@@ -53,6 +53,7 @@ import java.util.concurrent.Future;
  *   --byron-genesis &lt;file&gt;   byron-genesis.json (its avvmDistr/nonAvvmBalances seed the UTxO)
  *   --chunks &lt;N&gt;             stop after chunk N-1 (default: all chunks)
  *   --key-deposit &lt;n&gt;        protocol stake-key deposit (default 2_000_000, mainnet)
+ *   --pool-deposit &lt;n&gt;       protocol pool deposit (default 500_000_000, mainnet)
  *   --progress &lt;N&gt;           print a progress line every N chunks (default 100)
  *   --phase2                 also cross-check Conway phase-2 (Plutus) validity vs is_valid
  *   --lsdh                   also judge each tx's script_data_hash (WS74); implies --phase2
@@ -120,12 +121,22 @@ public final class GenesisReplayMain {
     return EnactedProtocolVersion.refusalMessage(network);
   }
 
+  /**
+   * The gate's fold. The pool deposit is known (never -1): with it unknown the value rule exempts
+   * every pool-registration transaction from conservation (ZD209).
+   */
+  static MultiEraReplay newReplay(long keyDeposit, long poolDeposit) {
+    // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes.
+    return new MultiEraReplay(keyDeposit, poolDeposit, 16_000_000);
+  }
+
   public static void main(String[] args) throws Exception {
     Path immutable = null;
     Path byronGenesis = null;
     Path dumpUtxo = null;
     int maxChunks = Integer.MAX_VALUE;
     long keyDeposit = 2_000_000L;
+    long poolDeposit = GenesisFoldSeed.MAINNET_POOL_DEPOSIT;
     int progressEvery = 100;
     boolean phase2 = false;
     boolean lsdh = false; // WS74: judge every phase-2-era tx's script_data_hash (L-SDH)
@@ -156,6 +167,7 @@ public final class GenesisReplayMain {
         case "--dump-utxo" -> dumpUtxo = Path.of(args[++i]);
         case "--chunks" -> maxChunks = Integer.parseInt(args[++i]);
         case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
+        case "--pool-deposit" -> poolDeposit = Long.parseLong(args[++i]);
         case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
         case "--phase2" -> phase2 = true;
         case "--lsdh" -> {
@@ -207,7 +219,7 @@ public final class GenesisReplayMain {
           "usage: GenesisReplayMain (--immutable <dir> | --mithril-stream --network <net>"
               + " [--to-chunk N --window N --fetch-threads N --stream-work-dir <dir>])"
               + " --byron-genesis <file>"
-              + " [--chunks N] [--key-deposit n] [--progress N]"
+              + " [--chunks N] [--key-deposit n] [--pool-deposit n] [--progress N]"
               + " [--phase2 --network <net>"
               + " (--shelley-genesis <f> --alonzo-genesis <f> --conway-genesis <f> [--conway-pv N]"
               + " | --conway-snapshot <dir>)]");
@@ -276,7 +288,7 @@ public final class GenesisReplayMain {
     ByronGenesis genesis = ByronGenesis.parse(readGenesisText(byronGenesis));
     // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes during the
     // run.
-    MultiEraReplay replay = new MultiEraReplay(keyDeposit, 16_000_000);
+    MultiEraReplay replay = newReplay(keyDeposit, poolDeposit);
     int seeded = 0;
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
       replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());

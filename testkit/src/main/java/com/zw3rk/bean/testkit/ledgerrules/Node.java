@@ -134,7 +134,8 @@ final class Node {
     if (o instanceof BigInteger) {
       throw fail(key, "integer " + o + " does not fit in 64 bits");
     }
-    throw fail(key, "expected an integer, got " + o.getClass().getSimpleName());
+    // A JSON null is an absent-looking value, not an integer: name it, rather than an NPE (ZD237).
+    throw fail(key, "expected an integer, got " + (o == null ? "null" : o.getClass().getSimpleName()));
   }
 
   /** An array value, as raw elements. */

@@ -67,20 +67,27 @@ public final class DeployGateCheck {
 
   /**
    * AFFECTED when any served datum hash differs from Koios, or when there is nothing to compare.
-   * A match on every sample is NOT AFFECTED.
+   * A sample with no hash on either side agrees (an output without a hash-form datum is healthy),
+   * but if no sample carries a hash at all nothing was compared and the verdict is AFFECTED. A hash
+   * on one side only differs. A match on every sample is NOT AFFECTED.
    */
   public static Status datumHashes(List<DatumSample> samples) {
     if (samples == null || samples.isEmpty()) {
       return Status.AFFECTED;
     }
+    boolean compared = false;
     for (DatumSample sample : samples) {
+      if (sample.nodeHash() == null && sample.koiosHash() == null) {
+        continue; // agreed: no hash-form datum on either side
+      }
       if (sample.nodeHash() == null
           || sample.koiosHash() == null
           || !sample.nodeHash().equalsIgnoreCase(sample.koiosHash())) {
         return Status.AFFECTED;
       }
+      compared = true;
     }
-    return Status.NOT_AFFECTED;
+    return compared ? Status.NOT_AFFECTED : Status.AFFECTED;
   }
 
   /** True when {@code served} is {@code expected} with each 8-byte word reversed. */

@@ -409,6 +409,29 @@ public final class CatchUpParityRun {
     }
   }
 
+  /**
+   * Tamper the first block at or after {@code faultAt} that can carry the fault (an empty block has
+   * no body bytes to change) and return its index. An index outside the run is a clear error, not
+   * an {@link IndexOutOfBoundsException} that loses the digest (ZD171).
+   */
+  static int placeFault(
+      List<byte[]> blocks, int faultAt, java.util.function.UnaryOperator<byte[]> tamper) {
+    int n = blocks.size();
+    int at = faultAt;
+    if (at < 0 || at >= n) {
+      throw new IllegalArgumentException(
+          "faultAt " + at + " is outside the " + n + " block(s) of this run");
+    }
+    byte[] bad;
+    while ((bad = tamper.apply(blocks.get(at))) == null) {
+      if (++at >= n) {
+        throw new IllegalArgumentException("no block from " + faultAt + " can carry a fault");
+      }
+    }
+    blocks.set(at, bad);
+    return at;
+  }
+
   private Outcome execute(long t0) throws Exception {
     List<byte[]> blocks =
         new ArrayList<>(
@@ -417,17 +440,7 @@ public final class CatchUpParityRun {
                 : input);
     int n = blocks.size();
     if (plan.fault() != Fault.NONE) {
-      // The first block at or after faultAt that can carry the fault (an empty block has no body
-      // bytes to change).
-      int at = plan.faultAt();
-      byte[] bad;
-      while ((bad = tamper(blocks.get(at))) == null) {
-        if (++at >= n) {
-          throw new IllegalArgumentException(
-              "no block from " + plan.faultAt() + " can carry a fault");
-        }
-      }
-      blocks.set(at, bad);
+      int at = placeFault(blocks, plan.faultAt(), this::tamper);
       out.put("run.faultAt", at);
     }
     out.put("run.driver", plan.driver()).put("run.fullChecks", plan.fullChecks());

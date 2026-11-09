@@ -1132,6 +1132,28 @@ public final class Phase2GenesisSoak {
         task.frozenUtxo());
   }
 
+  /** How one transaction's bean verdict relates to the chain's {@code is_valid}. */
+  enum Outcome {
+    MATCHED,
+    DANGEROUS,
+    PLAN_INVALID_CHAIN_INVALID,
+    SAFE_DIRECTION
+  }
+
+  /** Pure classification of a bean phase-2 result against the chain's verdict (ZD211). */
+  static Outcome outcomeOf(boolean planValid, boolean beanValid, boolean chainValid) {
+    if (planValid && beanValid == chainValid) {
+      return Outcome.MATCHED;
+    }
+    if (beanValid && !chainValid) {
+      return Outcome.DANGEROUS;
+    }
+    if (!planValid && !beanValid && !chainValid) {
+      return Outcome.PLAN_INVALID_CHAIN_INVALID;
+    }
+    return Outcome.SAFE_DIRECTION;
+  }
+
   /**
    * The shared phase-2 evaluation + divergence classification, used by both the inline (sequential)
    * and worker (parallel) paths. Pure with respect to the soak's mutable carried UTxO — it only
@@ -1170,11 +1192,23 @@ public final class Phase2GenesisSoak {
                     + " measure passed (is_valid=%s)",
                 chainValid ? "HARMFUL" : "repair", id, r.textMeasureDisagreements(), chainValid));
       }
-      if (r.planValid() && r.valid() == chainValid) {
+      Outcome outcome = outcomeOf(r.planValid(), r.valid(), chainValid);
+      if (outcome == Outcome.MATCHED) {
         matched.increment();
         return;
       }
-      if (r.valid() && !chainValid) {
+      if (outcome == Outcome.PLAN_INVALID_CHAIN_INVALID) {
+        // No script ran (the plan was invalid) and the chain also says is_valid=false: the
+        // directions agree, so this is neither a divergence nor a match — it is not judged (ZD211).
+        unjudged.increment();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[phase2] NOT JUDGED "
+                + id
+                + ": plan invalid, no script evaluated (chain is_valid=false)");
+        return;
+      }
+      if (outcome == Outcome.DANGEROUS) {
         // DANGEROUS: bean would accept a tx the chain rejected. The safety property — MUST be 0.
         dangerous.increment();
         System.err.printf("[phase2] ⛔ DANGEROUS %s: bean VALID but is_valid=false%n", id);

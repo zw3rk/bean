@@ -267,15 +267,16 @@ public final class ReplayBenchmarkMain {
     boolean mempoolOn = false;
     int runs = 5;
     String network = null;
+    CliArgs.requirePairs(args);
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
         case "--snapshot" -> snapshot = Path.of(args[i + 1]);
         case "--corpus" -> corpusDir = Path.of(args[i + 1]);
         case "--out" -> out = Path.of(args[i + 1]);
         case "--utxo-cache" -> utxoCache = Path.of(args[i + 1]);
-        case "--validate" -> validate = Validate.valueOf(args[i + 1].toUpperCase());
+        case "--validate" -> validate = parseValidate(args[i + 1]);
         case "--mempool" -> mempoolOn = args[i + 1].equalsIgnoreCase("on");
-        case "--runs" -> runs = Integer.parseInt(args[i + 1]);
+        case "--runs" -> runs = parseRuns(args[i + 1]);
         case "--network" -> network = args[i + 1];
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
@@ -298,6 +299,35 @@ public final class ReplayBenchmarkMain {
     }
   }
 
+  /** The {@code --validate} value; locale-independent, so {@code monitor} parses under tr_TR. */
+  static Validate parseValidate(String value) {
+    return Validate.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+  }
+
+  /** The {@code --runs} value: at least one pass, else the summary would be vacuously correct. */
+  static int parseRuns(String value) {
+    return requireRuns(Integer.parseInt(value));
+  }
+
+  static int requireRuns(int runs) {
+    if (runs < 1) {
+      throw new IllegalArgumentException("--runs must be at least 1, got " + runs);
+    }
+    return runs;
+  }
+
+  /**
+   * The ledger network id for a corpus's network name: 1 for mainnet, else 0 — including a
+   * synthetic or unrecognised network, which keeps the legacy raw-slot path (ZD175).
+   */
+  static int networkIdFor(String net) {
+    try {
+      return NetworkTarget.resolve(net).magic() == 764824073L ? 1 : 0;
+    } catch (IllegalArgumentException unknownNetwork) {
+      return 0;
+    }
+  }
+
   /**
    * Bootstrap the snapshot once (off-heap UTxO built/cached), then replay the corpus {@code runs}
    * times against a fresh ledger view each pass, and return the metrics JSON. Run 0 is treated as
@@ -312,6 +342,7 @@ public final class ReplayBenchmarkMain {
       int runs,
       Path utxoCache)
       throws IOException {
+    requireRuns(runs); // before any work: zero passes would be a vacuously correct summary (ZD70)
     Path stateFile = Files.isDirectory(snapshotDir) ? snapshotDir.resolve("state") : snapshotDir;
     Path tablesFile =
         (Files.isDirectory(snapshotDir) ? snapshotDir : snapshotDir.getParent()).resolve("tables");
@@ -328,7 +359,7 @@ public final class ReplayBenchmarkMain {
                 + " point — replay the corpus against the snapshot it was captured from");
       }
       String net = network != null ? network : corpus.network();
-      int networkId = NetworkTarget.resolve(net).magic() == 764824073L ? 1 : 0;
+      int networkId = networkIdFor(net);
       ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
       // GOV verification: seed the governance state (tabled proposals) from the snapshot, so the
       // replay's CONS-2 monitor can resolve each voted action's type for the DisallowedVoters
@@ -347,31 +378,100 @@ public final class ReplayBenchmarkMain {
 
       // Build the off-heap UTxO ONCE (expensive: a full scan of the snapshot tables); reuse it
       // read-only across runs. A fresh overlay is layered per run so each pass starts at base.
-      Path utxoDir = utxoCache != null ? utxoCache : Files.createTempDirectory("replay-utxo");
-      RawUtxoStore rawUtxo =
-          Files.isRegularFile(utxoDir.resolve("utxo.idx"))
-              ? RawUtxoStore.open(utxoDir)
-              : RawUtxoBootstrap.fromTables(tablesFile, networkId, utxoDir);
-
-      List<ReplayResult> results = new ArrayList<>();
-      for (int run = 0; run < runs; run++) {
-        results.add(
-            oneRun(
-                corpus,
-                tablesFile,
-                networkId,
-                basePoint,
-                rawUtxo,
-                pparams,
-                validate,
-                mempoolOn,
-                seedGovState,
-                stateBytes,
-                net));
-      }
-      rawUtxo.close();
+      // An auto-created cache is ours to delete; a caller's --utxo-cache is kept, but only reused
+      // when it was built from this very snapshot (ZD14).
+      final GovState seedGov = seedGovState; // the lambda below needs an effectively final
+      List<ReplayResult> results =
+          withUtxoDir(
+              utxoCache,
+              utxoDir -> {
+                List<ReplayResult> passes = new ArrayList<>();
+                try (RawUtxoStore rawUtxo =
+                    openOrBuildUtxo(utxoDir, tablesFile, networkId, basePoint)) {
+                  for (int run = 0; run < requireRuns(runs); run++) {
+                    passes.add(
+                        oneRun(
+                            corpus,
+                            tablesFile,
+                            networkId,
+                            basePoint,
+                            rawUtxo,
+                            pparams,
+                            validate,
+                            mempoolOn,
+                            seedGov,
+                            stateBytes,
+                            net));
+                  }
+                }
+                return passes;
+              });
       return toJson(corpusDir.getFileName().toString(), corpus, validate, mempoolOn, results);
     }
+  }
+
+  /** A body run against the UTxO cache directory. */
+  @FunctionalInterface
+  interface UtxoBody<T> {
+    T apply(Path utxoDir) throws IOException;
+  }
+
+  /**
+   * Runs {@code body} against {@code utxoCache}, or against a fresh temp directory that is deleted
+   * afterwards, whether the body returns or throws (ZD68, ZD176). A caller's cache is never deleted.
+   */
+  static <T> T withUtxoDir(Path utxoCache, UtxoBody<T> body) throws IOException {
+    boolean ownsCache = utxoCache == null;
+    Path utxoDir = ownsCache ? Files.createTempDirectory("replay-utxo") : utxoCache;
+    try {
+      return body.apply(utxoDir);
+    } finally {
+      if (ownsCache) {
+        deleteRecursively(utxoDir);
+      }
+    }
+  }
+
+  /** Names the snapshot a {@code --utxo-cache} was built from; refuses a cache for another. */
+  static final String CACHE_BINDING = "utxo.binding";
+
+  /** The binding text: network id, snapshot point slot and hash. */
+  static String cacheBinding(int networkId, LedgerPoint basePoint) {
+    return "network="
+        + networkId
+        + " slot="
+        + basePoint.slot()
+        + " hash="
+        + java.util.HexFormat.of().formatHex(basePoint.hash())
+        + "\n";
+  }
+
+  /**
+   * Opens {@code utxoDir} if it holds a cache bound to this snapshot, builds it if it is empty, and
+   * refuses a populated cache that is unbound or bound to a different snapshot (ZD14): reusing it
+   * would measure against the wrong UTxO while still reporting {@code correct=true}.
+   */
+  static RawUtxoStore openOrBuildUtxo(
+      Path utxoDir, Path tablesFile, int networkId, LedgerPoint basePoint) throws IOException {
+    Path binding = utxoDir.resolve(CACHE_BINDING);
+    String expected = cacheBinding(networkId, basePoint);
+    if (Files.isRegularFile(utxoDir.resolve("utxo.idx"))) {
+      String actual = Files.isRegularFile(binding) ? Files.readString(binding) : null;
+      if (!expected.equals(actual)) {
+        throw new IllegalStateException(
+            "--utxo-cache "
+                + utxoDir
+                + " was not built from this snapshot (expected "
+                + expected.strip()
+                + ", found "
+                + (actual == null ? "no binding" : actual.strip())
+                + "); delete it or point --utxo-cache at an empty directory");
+      }
+      return RawUtxoStore.open(utxoDir);
+    }
+    RawUtxoStore built = RawUtxoBootstrap.fromTables(tablesFile, networkId, utxoDir);
+    Files.writeString(binding, expected);
+    return built;
   }
 
   /**
@@ -405,9 +505,10 @@ public final class ReplayBenchmarkMain {
       String net)
       throws IOException {
     Path tmp = Files.createTempDirectory("replay-run");
-    try (ChainDb chainDb = new ChainDb(new ImmutableDb(tmp.resolve("immutable")), 2160)) {
-      LsmUtxoStore overlay =
-          LsmUtxoStore.create(tmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY);
+    // The overlay is closed with the pass (fds, mapped runs, single-writer dir lock; ZD69).
+    try (ChainDb chainDb = new ChainDb(new ImmutableDb(tmp.resolve("immutable")), 2160);
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(tmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
       SnapshotUtxoLsm utxo =
           new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, overlay, basePoint, null);
 

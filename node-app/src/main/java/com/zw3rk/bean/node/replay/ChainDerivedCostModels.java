@@ -310,8 +310,20 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
    * blocks of that epoch were phase-2-evaluated under a cost model the chain had not yet enacted.
    */
   private void foldPreConwayCostModelUpdate(SegwitBlock block) {
-    for (byte[] body : block.transactionBodies()) {
-      PreConwayPParamUpdate.decode(body)
+    // A phase-2-invalid transaction never ran its scripts, so the ledger drops it before PPUP ever
+    // sees it: its update proposal must not join the quorum tally (as GenesisStakingReplay does,
+    // ZD97).
+    java.util.List<byte[]> segments = block.segments();
+    java.util.Set<Integer> invalid =
+        segments.size() > 3
+            ? com.zw3rk.bean.ledger.conway.ConwayTx.decodeInvalidTransactions(segments.get(3))
+            : java.util.Set.of();
+    java.util.List<byte[]> bodies = block.transactionBodies();
+    for (int i = 0; i < bodies.size(); i++) {
+      if (invalid.contains(i)) {
+        continue;
+      }
+      PreConwayPParamUpdate.decode(bodies.get(i))
           .ifPresent(
               p -> {
                 // Group the verbatim ppupdate bytes (UPEC quorum is over the whole update), but

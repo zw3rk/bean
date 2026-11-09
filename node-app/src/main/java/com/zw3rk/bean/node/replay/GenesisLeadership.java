@@ -129,8 +129,50 @@ public final class GenesisLeadership {
       double d,
       ShelleyGenesis genesis,
       boolean issuerAbsent) {
-    Optional<String> overlayDelegate =
-        OverlayLeadership.expectedActiveOverlayDelegate(slot, d, genesis);
+    return leads(
+        slot,
+        issuerColdKeyHash,
+        leaderValue,
+        sigma,
+        activeSlotCoeff,
+        OverlayLeadership.expectedActiveOverlayDelegate(slot, d, genesis),
+        issuerAbsent);
+  }
+
+  /**
+   * As the {@code issuerAbsent} form, with the epoch's first slot taken from the network's {@link
+   * com.zw3rk.bean.consensus.runtime.EpochSchedule}: the overlay schedule is anchored at the
+   * real Shelley epoch start, which on a Byron-prefixed network is not a multiple of the epoch
+   * length (ZD210).
+   */
+  public static boolean leads(
+      long slot,
+      String issuerColdKeyHash,
+      BigInteger leaderValue,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      double d,
+      ShelleyGenesis genesis,
+      boolean issuerAbsent,
+      com.zw3rk.bean.consensus.runtime.EpochSchedule epochs) {
+    return leads(
+        slot,
+        issuerColdKeyHash,
+        leaderValue,
+        sigma,
+        activeSlotCoeff,
+        OverlayLeadership.expectedActiveOverlayDelegate(slot, d, genesis, epochs),
+        issuerAbsent);
+  }
+
+  private static boolean leads(
+      long slot,
+      String issuerColdKeyHash,
+      BigInteger leaderValue,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      Optional<String> overlayDelegate,
+      boolean issuerAbsent) {
     if (overlayDelegate.isPresent()) {
       // Overlay (BFT) slot: the issuer must be the scheduled genesis delegate; stake is irrelevant.
       return overlayDelegate.get().equals(issuerColdKeyHash);

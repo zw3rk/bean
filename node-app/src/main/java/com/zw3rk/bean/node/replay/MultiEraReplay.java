@@ -21,8 +21,10 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
@@ -295,6 +297,31 @@ public final class MultiEraReplay {
     return decodeOne(raw, null);
   }
 
+  /** The {@link Segwit} view of a CIP-176 non-segregated Dijkstra {@code block_body} (ZD22). */
+  static Object segwitOfNonSegregated(byte[] blockBody) {
+    ConwayBlockBody body =
+        ConwayBlockBody.decodeNonSegregated(blockBody, LeiosSpecPin.ERA_PROTOCOL_MAJOR);
+    List<Transaction> txs = new ArrayList<>();
+    List<WitnessSet> sets = new ArrayList<>();
+    Set<Integer> invalid = new java.util.HashSet<>();
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        throw new CborException("non-segregated Dijkstra block carries an undecodable transaction");
+      }
+      if (!bt.valid()) {
+        invalid.add(txs.size());
+      }
+      txs.add(bt.tx());
+      sets.add(bt.witnessSet());
+    }
+    return new Segwit(txs, sets, invalid);
+  }
+
+  /** The pool deposit this fold judges with; negative when unknown (pool registrations unjudged). */
+  long poolDeposit() {
+    return poolDeposit;
+  }
+
   /**
    * Decode one era-tagged block ({@code [arm, block]}) to its flat UTXOW witness batch (valid,
    * non-phase-2-invalid txs only) — the same batch {@link #applyDecoded} verifies. Package-private
@@ -304,9 +331,7 @@ public final class MultiEraReplay {
     List<Witnessing.TxWitnesses> batch = new ArrayList<>();
     if (decodeOne(rawBlock) instanceof Segwit s) {
       for (int i = 0; i < s.txs().size(); i++) {
-        if (!s.invalid().contains(i)) {
-          batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
-        }
+        batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
       }
     }
     return batch;
@@ -336,6 +361,17 @@ public final class MultiEraReplay {
     // part of it — split and read — frames the RecD records that way (WS75, WS77).
     int decoderVersion = TxPartGrammar.decoderVersionOfBlockArm(arm);
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
+    if (arm == 8 && n == 2) {
+      // CIP-176 non-segregated Dijkstra block: [header, block_body] (ZD22). The one body element is
+      // the whole block_body array, not a list of transaction bodies; read it with the reader the
+      // live follow path uses (MultiEraStakingReplay does the same).
+      r.skipValue(); // header
+      long bodyStart = r.position();
+      r.skipValue();
+      byte[] blockBody = seg.asSlice(bodyStart, r.position() - bodyStart).toArray(
+          java.lang.foreign.ValueLayout.JAVA_BYTE);
+      return segwitOfNonSegregated(blockBody);
+    }
     // Capture only the three items the fold uses; skip header (0) and aux (3) without copying.
     MemorySegment bodies = null;
     MemorySegment witnessSets = null;
@@ -455,27 +491,21 @@ public final class MultiEraReplay {
     // Phase 2 — one big parallel UTXOW witness verification across the whole batch (a vkey witness
     // signs the tx id = Blake2b256 of the body). Counted per batch: any invalid witness ⇒
     // violation.
+    // A phase-2-invalid transaction is witness-checked too: its UTXOW runs before UTXOS decides the
+    // script outcome (cardano-ledger Alonzo Rules/Utxow.hs `alonzoStyleWitness`: signatures are
+    // verified for every transaction, `IsValid` only steers the UTXOS rule), so its vkey signatures
+    // must be verified like any other (ZD23).
     int totalTxs = 0;
     for (Object block : decoded) {
       if (block instanceof Segwit s) {
-        int invalidInRange = 0;
-        for (int i : s.invalid()) {
-          if (i >= 0 && i < s.txs().size()) {
-            invalidInRange++;
-          }
-        }
-        totalTxs += s.txs().size() - invalidInRange;
+        totalTxs += s.txs().size();
       }
     }
     List<Witnessing.TxWitnesses> batch = new ArrayList<>(totalTxs);
     for (Object block : decoded) {
       if (block instanceof Segwit s) {
-        Set<Integer> invalid = s.invalid();
-        boolean hasInvalid = !invalid.isEmpty();
         for (int i = 0; i < s.txs().size(); i++) {
-          if (!hasInvalid || !invalid.contains(i)) {
-            batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
-          }
+          batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
         }
       }
     }

@@ -108,6 +108,11 @@ final class BoundarySink implements BlockSink {
   @Override
   public void rollbackTo(LedgerPoint point) {
     delegate.rollbackTo(point);
+    // The re-applied span must be observed afresh: forget the epoch and the freeze marks that lie
+    // beyond the rollback point, or the freeze digest is never retaken (ZD170). Idempotent, so two
+    // wrappers over one State may both do it.
+    state.lastEpoch = epochs.epochOf(point.slot());
+    state.frozenEpochs.removeIf(e -> epochs.firstSlotOf(e + 1) - stabilityWindow > point.slot());
   }
 
   @Override

@@ -105,25 +105,60 @@ public final class Corpus {
       throw new CorpusException("the reference report " + report + " is missing; " + FETCH_HINT);
     }
     try {
-      @SuppressWarnings("unchecked")
-      Map<String, Object> ref =
-          (Map<String, Object>) MiniJson.parse(Files.readString(report, StandardCharsets.UTF_8));
-      String pv = (String) ref.get("protocol_version");
-      String corpusName = (String) ref.get("corpus");
-      @SuppressWarnings("unchecked")
-      Map<String, Object> rules = (Map<String, Object>) ref.get("rules");
-      if (rules == null && ref.get("results") instanceof Map<?, ?> resMap) {
-        rules = rulesFromResults(resMap);
-        if (corpusName == null) {
-          String dc = (String) ref.get("dataset_commit");
-          corpusName = era + "-" + (dc != null && dc.length() >= 7 ? dc.substring(0, 7) : pinned.substring(0, 7));
-        }
-      }
-      EraContext ctx = new EraContext(era, pv, corpusName, pinned);
-      return new Corpus(root, era, samples, ctx, rules);
+      Reference ref = parseReference(Files.readString(report, StandardCharsets.UTF_8), era, pinned, report);
+      return new Corpus(root, era, samples, ref.context(), ref.rules());
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
+  }
+
+  /** The era context and per-rule reference rows read out of a reference report. */
+  record Reference(EraContext context, Map<String, Object> rules) {}
+
+  /**
+   * Parse a reference report. A report that is not a JSON object, or has neither a {@code rules}
+   * object nor a {@code results} object, is a {@link CorpusException} naming the file, not a bare
+   * NPE or ClassCastException later (ZD234).
+   */
+  static Reference parseReference(String json, String era, String pinned, Path report) {
+    Object parsed = MiniJson.parse(json);
+    if (!(parsed instanceof Map<?, ?> top)) {
+      throw new CorpusException("the reference report " + report + " is not a JSON object");
+    }
+    String pv = stringField(top, "protocol_version", report);
+    String corpusName = stringField(top, "corpus", report);
+    Map<String, Object> rules = null;
+    if (top.get("rules") != null) {
+      if (!(top.get("rules") instanceof Map<?, ?> rm)) {
+        throw new CorpusException("the reference report " + report + ": \"rules\" is not an object");
+      }
+      @SuppressWarnings("unchecked")
+      Map<String, Object> cast = (Map<String, Object>) rm;
+      rules = cast;
+    } else if (top.get("results") instanceof Map<?, ?> resMap) {
+      rules = rulesFromResults(resMap);
+      if (corpusName == null) {
+        String dc = stringField(top, "dataset_commit", report);
+        corpusName =
+            era + "-" + (dc != null && dc.length() >= 7 ? dc.substring(0, 7) : pinned.substring(0, 7));
+      }
+    }
+    if (rules == null) {
+      throw new CorpusException(
+          "the reference report " + report + " has neither a \"rules\" nor a \"results\" object");
+    }
+    return new Reference(new EraContext(era, pv, corpusName, pinned), rules);
+  }
+
+  private static String stringField(Map<?, ?> top, String key, Path report) {
+    Object v = top.get(key);
+    if (v == null) {
+      return null;
+    }
+    if (!(v instanceof String str)) {
+      throw new CorpusException("the reference report " + report + ": \"" + key + "\" is not a string");
+    }
+    return str;
   }
 
   private static Map<String, Object> rulesFromResults(Map<?, ?> results) {
