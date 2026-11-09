@@ -16,7 +16,12 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.math.BigInteger;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Package-private lazy product representation for large UPLC integers whose exact sign, bit length,
@@ -25,7 +30,7 @@ import java.math.BigInteger;
  *
  * <p>Deliberately does <em>not</em> subclass {@link BigInteger}, preserving HotSpot CHA leaf-class
  * inlining on all {@link BigInteger} methods across the JVM. Each deferred value is represented by
- * a unique 2047-bit {@link BigInteger} sentinel instance mapped in a small thread-local ring.
+ * a unique 2047-bit {@link BigInteger} sentinel instance mapped in a weak, process-wide registry.
  */
 final class DeferredBigInteger {
 
@@ -39,44 +44,70 @@ final class DeferredBigInteger {
   static final int SENTINEL_BIT_LENGTH = 2047;
   private static final int PREC = 256;
   private static final int DEFER_BIT_THRESHOLD = 4096;
-  private static final int RING_MASK = 63;
 
-  private static final byte[] SENTINEL_MAG = buildSentinelMag();
+  /**
+   * Source of the unique id stamped into the low 64 bits of every sentinel as {@code (id << 1) | 1}
+   * (odd, so the sentinel stays "not a power of two" for either sign). The id keys {@link
+   * #REGISTRY}; identity of the sentinel instance is still what {@link #find} checks.
+   */
+  private static final AtomicLong NEXT_ID = new AtomicLong();
 
-  private static byte[] buildSentinelMag() {
+  private static BigInteger newSentinel(int sign, long id) {
     byte[] mag = new byte[256];
     mag[0] = 0x40; // bit 2046 set -> bitLength == 2047
-    mag[255] = 0x01; // odd -> not a power of two, so negative sentinel also has bitLength == 2047
-    return mag;
+    long low = (id << 1) | 1L;
+    for (int i = 0; i < 8; i++) {
+      mag[255 - i] = (byte) (low >>> (8 * i));
+    }
+    return new BigInteger(sign, mag);
   }
 
-  private static final class Ring {
-    final DeferredBigInteger[] entries = new DeferredBigInteger[RING_MASK + 1];
-    int head = 0;
-
-    void put(DeferredBigInteger d) {
-      head = (head + 1) & RING_MASK;
-      entries[head] = d;
+  /** Id stamped into a candidate sentinel (junk for a genuine integer; identity is rechecked). */
+  private static long idOf(BigInteger x) {
+    long low = x.longValue(); // low 64 bits of the two's complement value
+    if (x.signum() < 0) {
+      low = -low;
     }
+    return low >>> 1;
+  }
 
-    DeferredBigInteger find(BigInteger candidate) {
-      int h = head;
-      for (int i = 0; i <= RING_MASK; i++) {
-        DeferredBigInteger d = entries[(h - i) & RING_MASK];
-        if (d == null) {
-          return null;
-        }
-        if (d.sentinel == candidate) {
-          return d;
-        }
-      }
-      return null;
+  /**
+   * A registry slot: weakly holds the sentinel (so the entry dies with the sentinel instead of
+   * being evicted while the sentinel is still live), strongly holds the deferred value. The
+   * deferred value must not reference its own sentinel, or the weak key could never clear.
+   */
+  private static final class Slot extends WeakReference<BigInteger> {
+    final long id;
+    final DeferredBigInteger value;
+
+    Slot(BigInteger sentinel, long id, DeferredBigInteger value, ReferenceQueue<BigInteger> q) {
+      super(sentinel, q);
+      this.id = id;
+      this.value = value;
     }
   }
 
-  private static final ThreadLocal<Ring> RING = ThreadLocal.withInitial(Ring::new);
+  /**
+   * Process-wide so a sentinel is found from any thread (a result {@code Const} is materialized on
+   * the caller's thread, not the evaluation thread) and never evicted while live (ZD27: a bounded
+   * ring dropped live values, after which the sentinel's concrete value was silently used).
+   */
+  private static final ConcurrentHashMap<Long, Slot> REGISTRY = new ConcurrentHashMap<>();
 
-  final BigInteger sentinel;
+  private static final ReferenceQueue<BigInteger> DEAD = new ReferenceQueue<>();
+
+  private static void register(BigInteger sentinel, long id, DeferredBigInteger d) {
+    for (Reference<? extends BigInteger> r = DEAD.poll(); r != null; r = DEAD.poll()) {
+      REGISTRY.remove(((Slot) r).id, r);
+    }
+    REGISTRY.put(id, new Slot(sentinel, id, d, DEAD));
+  }
+
+  /** Number of registered deferred values (test hook). */
+  static int registrySize() {
+    return REGISTRY.size();
+  }
+
   private final BigInteger left;
   private final BigInteger right;
   private final DeferredBigInteger leftDef;
@@ -100,7 +131,6 @@ final class DeferredBigInteger {
       BigInteger lo,
       BigInteger hi,
       int shift) {
-    this.sentinel = new BigInteger(sign, SENTINEL_MAG);
     this.left = left;
     this.right = right;
     this.leftDef = leftDef;
@@ -117,7 +147,8 @@ final class DeferredBigInteger {
     if (x.bitLength() != SENTINEL_BIT_LENGTH) {
       return null;
     }
-    DeferredBigInteger d = RING.get().find(x);
+    Slot slot = REGISTRY.get(idOf(x));
+    DeferredBigInteger d = slot != null && slot.get() == x ? slot.value : null;
     if (PROFILE) {
       UplcProfile.deferRingSearch(d != null);
     }
@@ -273,11 +304,13 @@ final class DeferredBigInteger {
             nextLo,
             nextHi,
             (int) totalShift);
-    RING.get().put(res);
+    long id = NEXT_ID.incrementAndGet();
+    BigInteger sentinel = newSentinel(res.sign, id);
+    register(sentinel, id, res);
     if (PROFILE) {
       UplcProfile.deferRoute(UplcProfile.DEFER_CREATED, totalBitLen);
     }
-    return res.sentinel;
+    return sentinel;
   }
 
   private static int absBitLength(BigInteger x) {
