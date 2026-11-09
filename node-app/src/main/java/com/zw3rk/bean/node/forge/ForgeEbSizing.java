@@ -25,7 +25,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 /**
- * Which rule sizes the endorser blocks this node forges, and why (rc-2026w44).
+ * Which rule sizes the endorser blocks this node forges, and why (rc-2026w45 controller).
  *
  * <p><b>The network decides whether the controller runs.</b> The node configuration ({@link
  * NodeConfigFile}: {@code --node-config}, {@code -Dcardano.bean.nodeConfig=<file>}, else the
@@ -34,7 +34,9 @@ import java.util.function.Function;
  * capacity; any other object enables the controller, {@code Enabled} defaulting to true and every
  * other field to the consensus default ({@code cardano-node b004fe0c}, {@code
  * cardano-node/src/Cardano/Node/Configuration/Leios.hs}). The w44 testnet config enables it
- * ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}).
+ * ({@code ouroboros-leios 12998e99}, {@code testnet/config/config.json:28-30}). rc-2026w45 reads
+ * {@code Enabled}, {@code Decrease}, {@code Increase} and {@code MinScale}; the w44 fields are
+ * ignored (logged once).
  *
  * <p><b>Explicit flags win</b>, and say so loudly when they contradict the network:
  *
@@ -172,7 +174,44 @@ public final class ForgeEbSizing {
     } catch (IllegalArgumentException e) {
       throw refused(source, KEY + "." + e.getMessage());
     }
+    logIgnoredKeysOnce(source, LeiosAdaptiveEndorsements.Config.ignoredKeys(m));
     return new NetworkConfig(source, true, enabled == null || (Boolean) enabled, config, null);
+  }
+
+  private static final java.util.concurrent.atomic.AtomicBoolean IGNORED_KEYS_LOGGED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean IGNORED_OVERRIDES_LOGGED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * Say once that the w44 fields of the section are ignored: rc-2026w45 reads only {@code
+   * Enabled}, {@code Decrease}, {@code Increase} and {@code MinScale} (cardano-node {@code
+   * Leios.hs:83-99}).
+   */
+  private static void logIgnoredKeysOnce(String source, List<String> ignored) {
+    if (!ignored.isEmpty() && IGNORED_KEYS_LOGGED.compareAndSet(false, true)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "📐 eb-sizing: node config "
+              + source
+              + " sets the rc-2026w44 fields "
+              + ignored
+              + " of "
+              + KEY
+              + ", which rc-2026w45 no longer reads; ignored (it reads Decrease, Increase and"
+              + " MinScale)");
+    }
+  }
+
+  private static void logIgnoredOverridesOnce(List<String> ignored) {
+    if (!ignored.isEmpty() && IGNORED_OVERRIDES_LOGGED.compareAndSet(false, true)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "📐 eb-sizing: the rc-2026w44 overrides "
+              + ignored
+              + " are ignored (rc-2026w45 reads decrease, increase and minScale)");
+    }
   }
 
   private static IllegalArgumentException refused(String source, String why) {
@@ -279,6 +318,7 @@ public final class ForgeEbSizing {
       mode = "auto";
     }
     LeiosAdaptiveEndorsements.Config cfg = net.config().withOverrides(props);
+    logIgnoredOverridesOnce(LeiosAdaptiveEndorsements.Config.ignoredOverrides(props));
     String capText = String.join(" ", caps);
     String netText = "network config " + net.text();
     if (mode.equals("upstream")) {

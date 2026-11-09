@@ -507,34 +507,46 @@ stranger lock; a fresh dial never is. The boot log says which mode runs
 - `-Dcardano.bean.leios.closure.reuseLinks=false` restores the old behaviour: no link is
   registered and every closure pull dials fresh.
 
-### EB sizing and adaptive endorsements (rc-2026w44)
+### EB sizing and adaptive endorsements (rc-2026w45)
 
-The upstream controller (ouroboros-consensus `2416493b`, `LeiosAdaptiveEndorsements.hs`) scales
+The upstream controller (ouroboros-consensus `1f2984cc`, `LeiosAdaptiveEndorsements.hs`) scales
 every EB capacity component this node forges under: `maxEndorserBlockTxsSize`, both
 `maxEndorserBlockExUnits` budgets, `maxRefScriptSizePerEndorserBlock` and the references capacity
-of `maxEndorserBlockReferencesSize`. Each sample is the next block after an announcement, while
-caught up. The error is `max(-1, (participation - alive) / (alive - tau))`. The filter uses gain 2,
-attack 0.1, release 0.03 and min scale 0.1 over a 20-sample alive window. Validation, the mempool
-and voting keep the unscaled parameters.
+of `maxEndorserBlockReferencesSize`. It is an AIMD rule on missed quorums and replaces the w44
+margin-share controller (bean's w44 port is gone; there is no version switch). Each sample is the
+next block after an announcement, while caught up. The scale starts at 1. With `participation` the
+weight of the voters, and `tau` the committee's quorum threshold:
+
+- `reached` (`participation >= tau`): add `Increase` (0.02), capped at 1. This holds **even when the
+  announcement was not certifiable**.
+- else, if the announcement was certifiable (the next block came at least `minCertificationGap`
+  slots later) and `participation < tau` (a miss): multiply by `Decrease` (0.8), floored at
+  `MinScale` (0.1).
+- otherwise the scale holds. Only a certifiable miss cuts. With no committee threshold nothing is
+  reached or missed.
+
+Validation, the mempool and voting keep the unscaled parameters.
 
 - **The network decides whether it runs.** bean reads `LeiosAdaptiveEndorsements` from the node
   config (see "Which config" under tx-submission below: `--node-config`, else
   `-Dcardano.bean.nodeConfig=<file>`, else `config.json` beside the shelley genesis). An absent
   key, `null` or `Enabled: false` forges as before. Any other object turns the controller on.
-  `Enabled` defaults to true, and `GainP`, `Attack`, `Release`, `MinScale` and `AliveWindow` default
-  to upstream's; a `null` field takes its default. The w44 testnet config turns it on. A malformed
-  section refuses boot, as cardano-node does: a non-object section, a non-boolean `Enabled`, a
-  non-number field, or a non-integer `AliveWindow`. An `AliveWindow` at or below 0 is accepted, as
-  upstream accepts it: the window stays empty, so every certifiable sample reads the whole margin
-  lost. A `config.json` that bean cannot parse at all, or a named node config that is not a
-  readable file, reads as off with a WARNING (tx-submission then refuses boot on the same file).
+  `Enabled` defaults to true, and `Decrease`, `Increase` and `MinScale` default to upstream's
+  (0.8, 0.02, 0.1); a `null` field takes its default. The testnet config is `{Enabled: true}`.
+  The w44 fields `GainP`, `Attack`, `Release` and `AliveWindow` are **ignored** (cardano-node w45
+  ignores them too, and a malformed one no longer refuses boot); bean logs one WARNING when any is
+  present. A malformed section still refuses boot: a non-object section, a non-boolean `Enabled`
+  or a non-number `Decrease`, `Increase` or `MinScale`. A `config.json` that bean cannot parse at
+  all, or a named node config that is not a readable file, reads as off with a WARNING
+  (tx-submission then refuses boot on the same file).
 - **Deviation: shadow until opt-in.** With the config on and no flag (or `ebAdaptive=auto`), bean
   runs the controller in SHADOW and logs a WARNING. It samples and logs, and never scales. bean
-  hears votes from far fewer peers than a Haskell node. A Haskell certificate names only the votes
-  that first crossed tau. So bean's participation reads low, and applying it would forge EBs
-  smaller than upstream does (a review simulation at tau 0.75 and alive 0.97: upstream settles at
-  0.83, bean at 0.26-0.70 depending on coverage). Compare `scale` with `estScale` in the shadow data
-  before turning it on (count first, then flip).
+  hears votes from far fewer peers than a Haskell node, so a reached-but-uncertified announcement
+  can read as a miss on its tally and make it cut more often and recover more slowly than a
+  Haskell node. A valid certificate's signers reach tau by construction, so every certified
+  announcement reads as reached. Count `missed_total`, `missed_yet_certified_total` and
+  `reached_total` against the chain's certificate outcome before turning it on (count first,
+  then flip).
 - **Explicit flags win.** `-Dcardano.bean.forge.ebAdaptive=upstream` applies the controller
   whatever the config says. Explicit caps then still bind, and the smaller limit wins.
   `ebAdaptive=apply|shadow|off` keep the E35 modes. Without the flag, fixed caps keep the forge
@@ -553,21 +565,22 @@ and voting keep the unscaled parameters.
   bounds on what the network saw. Caught up means the tip is within `…upstream.caughtUpSlots`
   (default 1200) slots of the wall clock. The certificate in the block that triggers a sample is
   waited for up to `…upstream.certWaitMs` (default 1500 ms).
-- **Estimate.** `coverage` is the mean share of a certificate's signer weight that bean heard
-  itself, over the last 20 certified samples. `estParticipation` is `min(alive, max(union, own /
-  coverage))`, `estMargin` the margin share on it, and `estScale` the scale the controller would
-  reach on `estMargin`. It is an estimate of what a well-connected node reads, not a measurement.
 - **Instrumentation.** `-Dcardano.bean.forge.ebAdaptive.upstream.trace=true` logs one
-  `📐 eb-upstream:` line per sample: participation (the union), own, cert, alive, tau, margin,
-  filtered, scale, coverage, estParticipation, estMargin and estScale. It also logs one
-  `📐 eb-upstream forge:` line per body build while the scale is below 1. A summary line is always
-  logged every 5 minutes. The `forge-eb-upstream` metrics section is always on:
-  `bean_forge_eb_upstream_{scale,would_scale,filtered_error,participation,alive,margin_share}`,
-  `bean_forge_eb_upstream_participation_{own,cert,union}`,
-  `bean_forge_eb_upstream_{coverage,est_participation,est_margin_share,est_scale}`,
-  `bean_forge_eb_upstream_samples_total{certifiable}`, `bean_forge_eb_upstream_cert_waits_total`
-  and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
-  `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
+  `📐 eb-upstream:` line per sample: participation (the union), own, cert, tau, reached, missed,
+  certifiable, certified and scale. It also logs one `📐 eb-upstream forge:` line per body build
+  while the scale is below 1. A summary line is always logged every 5 minutes. The
+  `forge-eb-upstream` metrics section is always on:
+  `bean_forge_eb_upstream_{scale,would_scale,participation}`,
+  `bean_forge_eb_upstream_participation_{own,cert,union}`, the counters
+  `bean_forge_eb_upstream_reached_total` (participation >= tau),
+  `bean_forge_eb_upstream_missed_total` (participation < tau, certifiable or not),
+  `bean_forge_eb_upstream_missed_certifiable_total` (the misses that cut the scale),
+  `bean_forge_eb_upstream_missed_yet_certified_total` (misses on bean's tally for an RB a valid
+  certificate was seen for: false misses), `bean_forge_eb_upstream_samples_total{certifiable}`,
+  `bean_forge_eb_upstream_cert_waits_total` and
+  `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
+  `-Dcardano.bean.forge.ebAdaptive.upstream.{decrease,increase,minScale}`; the w44 overrides
+  `{gainP,attack,release,aliveWindow}` are ignored (one WARNING).
 
 ### No EB while the committee cannot reach a quorum (rc-2026w45)
 

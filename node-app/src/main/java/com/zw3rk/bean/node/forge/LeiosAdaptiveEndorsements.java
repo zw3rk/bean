@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.node.forge;
 
-import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -29,30 +27,36 @@ import java.util.OptionalLong;
 import java.util.function.Function;
 
 /**
- * rc-2026w44 adaptive endorsements, ported from upstream: endorse less while recent announcements
- * lose their quorum margin, and more again as it recovers.
+ * rc-2026w45 adaptive endorsements, ported from upstream: endorse less after an announcement whose
+ * certification was possible missed its quorum, and creep back to the full capacity while quorums
+ * are made (an AIMD rule: multiplicative decrease, additive increase).
  *
- * <p>Source: ouroboros-consensus {@code 2416493b}, {@code
+ * <p>Source: ouroboros-consensus {@code 1f2984cc}, {@code
  * ouroboros-consensus/src/ouroboros-consensus/LeiosAdaptiveEndorsements.hs} (commits {@code
- * 904a8bd9} and {@code 9ce091a5}). The pieces map one to one:
+ * 0d14c786} and {@code 2de74d59}; "hs:N" below cites that file). It replaces the w44 margin-share
+ * P-controller ({@code 2416493b}); bean's w44 port is removed, as no version switch needs it. The
+ * pieces map one to one:
  *
  * <ul>
- *   <li>{@link Config} is {@code LeiosAdaptiveEbConfig}, {@link Config#DEFAULT} is {@code
- *       defaultLeiosAdaptiveEbConfig} (gain 2, attack 0.1, release 0.03, min scale 0.1, alive
- *       window 20);
- *   <li>{@link State} is {@code AdaptiveEbState}, {@link State#INITIAL} is {@code
- *       initialAdaptiveEbState} (filtered error 0, scale 1);
- *   <li>{@link #lostMarginShare} is {@code lostMarginShare}: {@code max(-1, (participation − alive)
- *       / (alive − τ))}, and {@code -1} when {@code alive <= τ};
- *   <li>{@link #step} is {@code stepAdaptiveEb}: the error filtered with the attack gain while it
- *       falls and the release gain while it rises, then {@code scale = clamp(minScale, 1, exp(gainP
- *       · min(0, filtered)))};
- *   <li>{@link Sampler} is {@code runAdaptiveEndorsements}: on each new tip that directly extends
- *       the previous tip, and only while caught up, an announcement by the previous tip is sampled.
- *       Participation is the weight of its voters at that moment; alive is the weight of the union
- *       of the voters of the last {@code aliveWindow} certifiable samples, read at sample time so
- *       late votes count; only an announcement whose next block is at least {@code
- *       minCertificationGap} slots later (certifiable) enters the window and moves the state.
+ *   <li>{@link Config} is {@code LeiosAdaptiveEbConfig} (hs:84-92), {@link Config#DEFAULT} is
+ *       {@code defaultLeiosAdaptiveEbConfig} (hs:94-99: decrease 0.8, increase 0.02, min scale
+ *       0.1);
+ *   <li>{@link #step} is {@code stepAdaptiveEb} (hs:104-107): on a miss {@code max minScale (scale
+ *       * decrease)}, otherwise {@code min 1 (scale + increase)}. The floor applies to a cut only
+ *       and the ceiling to a rise only, as there;
+ *   <li>{@link Sampler} is {@code runAdaptiveEndorsements} (hs:140-217): on each new tip that
+ *       directly extends the previous tip (hs:187-190, {@code prevHash == BlockHash ltHash}), only
+ *       while caught up (hs:189), an announcement by the previous tip is sampled (hs:179-185: the
+ *       announcement counts only when its slot is the tip's own). The scale starts at 1 (hs:127,
+ *       hs:149);
+ *   <li>the sample (hs:205-217): {@code participation = Σ voters} (a share of total stake); {@code
+ *       reachedQuorum = Σ >= τ}; {@code missedQuorum = Σ < τ}; both are false when the committee
+ *       gives no threshold ({@code any} over {@code Nothing}); {@code certifiable} is {@code
+ *       slot(next) - slot(announcer) >= minCertificationGap} and needs both the gap and τ known
+ *       (hs:198-201). The branches are ordered: {@code reachedQuorum} always adds {@code increase},
+ *       <b>even when the announcement was not certifiable</b>; else a certifiable announcement
+ *       steps with {@code missedQuorum}; else the scale holds. So only a certifiable announcement
+ *       below τ cuts. There is no alive window and no filtered error.
  * </ul>
  *
  * <p>The forge applies the scale to every component of the EB capacity ({@link
@@ -62,42 +66,48 @@ import java.util.function.Function;
  * LeiosVoteState.queryVoters}, which on a well-connected Haskell node holds nearly every vote. bean
  * hears votes from about 13 peers, so its own tally under-counts. {@link VoterBook} therefore
  * holds, per announcing RB and per pool, the union of bean's own accepted votes and the signers of
- * any valid certificate for it seen on the chain. Both are lower bounds on what the network saw, so
- * their union is the tightest lower bound bean has. Seats are keyed by pool id (stable across
- * epochs) rather than by seat index; within an epoch the two are one to one.
+ * any valid certificate for it seen on the chain. A valid certificate's signers reach τ by
+ * construction, so every certified announcement reads as reached; a reached-but-uncertified one can
+ * still read as a miss on bean's tally. Seats are keyed by pool id (stable across epochs) rather
+ * than by seat index; within an epoch the two are one to one. Weights are doubles, where upstream
+ * compares exact rationals: a sum within rounding of τ may read differently.
  */
 public final class LeiosAdaptiveEndorsements {
 
   private LeiosAdaptiveEndorsements() {}
 
+  /** The w44 node-config fields w45 no longer reads (aeson ignores them upstream). */
+  public static final List<String> IGNORED_W44_KEYS =
+      List.of("GainP", "Attack", "Release", "AliveWindow");
+
+  /** The w44 {@code -D} override names (under {@link Config#OVERRIDE_PREFIX}) now ignored. */
+  public static final List<String> IGNORED_W44_OVERRIDES =
+      List.of("gainP", "attack", "release", "aliveWindow");
+
   /**
-   * How the endorser-block capacity follows the quorum margin ({@code LeiosAdaptiveEbConfig}).
+   * How the endorser-block capacity follows missed quorums ({@code LeiosAdaptiveEbConfig},
+   * hs:84-92).
    *
-   * @param gainP how hard a lost margin cuts: a sustained loss {@code e} scales by {@code
-   *     exp(-gainP · e)}
-   * @param attack filter gain while the margin shrinks, in {@code (0, 1]}
-   * @param release filter gain while the margin recovers, in {@code (0, 1]}
+   * @param decrease the factor a missed quorum scales the capacity by, in {@code (0, 1)}
+   * @param increase the share of the protocol's capacity a quorum made adds back
    * @param minScale the capacity never shrinks below this share of what the protocol allows
-   * @param aliveWindow stake that voted on any of this many recent samples counts as alive
    */
-  public record Config(
-      double gainP, double attack, double release, double minScale, int aliveWindow) {
+  public record Config(double decrease, double increase, double minScale) {
 
     /** {@code defaultLeiosAdaptiveEbConfig}. */
-    public static final Config DEFAULT = new Config(2, 0.1, 0.03, 0.1, 20);
+    public static final Config DEFAULT = new Config(0.8, 0.02, 0.1);
 
-    /** The prefix of the {@code -D} overrides: {@code <prefix>gainP}, {@code <prefix>attack}, … */
+    /** The prefix of the {@code -D} overrides: {@code <prefix>decrease}, {@code increase}, … */
     public static final String OVERRIDE_PREFIX = "cardano.bean.forge.ebAdaptive.upstream.";
 
     /**
      * The node-config section's fields over the defaults, as cardano-node's {@code FromJSON
-     * LeiosAdaptiveEndorsements} reads them ({@code cardano-node b004fe0c}, {@code
-     * cardano-node/src/Cardano/Node/Configuration/Leios.hs}): every field optional ({@code .:?}, so
-     * an absent or {@code null} field takes the default). As there, a field of the wrong type
-     * refuses: {@code GainP}/{@code Attack}/{@code Release}/{@code MinScale} must be numbers and
-     * {@code AliveWindow} an integral number (aeson's {@code Int} refuses {@code 2.5}). Any integer
-     * {@code AliveWindow} is accepted, as there: at or below 0 the window stays empty, so alive
-     * reads 0 and every certifiable sample reads the whole margin lost.
+     * LeiosAdaptiveEndorsements} reads them ({@code cardano-node 7b8ca5a1}, {@code
+     * cardano-node/src/Cardano/Node/Configuration/Leios.hs:83-99}): {@code Decrease}, {@code
+     * Increase} and {@code MinScale} are optional ({@code .:?}: an absent or {@code null} field
+     * takes the default) and must be numbers when present. The w44 fields ({@link
+     * #IGNORED_W44_KEYS}) are not read, so even a malformed one no longer refuses the boot (aeson
+     * ignores unknown keys).
      *
      * @throws IllegalArgumentException for a field of the wrong type
      */
@@ -107,35 +117,38 @@ public final class LeiosAdaptiveEndorsements {
         return d;
       }
       return new Config(
-          number(section, "GainP", d.gainP()),
-          number(section, "Attack", d.attack()),
-          number(section, "Release", d.release()),
-          number(section, "MinScale", d.minScale()),
-          integer(section, "AliveWindow", d.aliveWindow()));
+          number(section, "Decrease", d.decrease()),
+          number(section, "Increase", d.increase()),
+          number(section, "MinScale", d.minScale()));
+    }
+
+    /** The w44 fields present (non-null) in {@code section}, in {@link #IGNORED_W44_KEYS} order. */
+    public static List<String> ignoredKeys(Map<?, ?> section) {
+      if (section == null) {
+        return List.of();
+      }
+      return IGNORED_W44_KEYS.stream().filter(k -> section.get(k) != null).toList();
+    }
+
+    /** The w44 {@code -D} overrides set, as full property names. */
+    public static List<String> ignoredOverrides(Function<String, String> props) {
+      return IGNORED_W44_OVERRIDES.stream()
+          .map(n -> OVERRIDE_PREFIX + n)
+          .filter(p -> props.apply(p) != null)
+          .toList();
     }
 
     /** This config with any {@code -D} override applied (a malformed value is ignored). */
     public Config withOverrides(Function<String, String> props) {
       return new Config(
-          dbl(props, "gainP", gainP),
-          dbl(props, "attack", attack),
-          dbl(props, "release", release),
-          dbl(props, "minScale", minScale),
-          intProp(props, "aliveWindow", aliveWindow));
+          dbl(props, "decrease", decrease),
+          dbl(props, "increase", increase),
+          dbl(props, "minScale", minScale));
     }
 
     /** The boot-line spelling. */
     public String text() {
-      return "gainP="
-          + gainP
-          + " attack="
-          + attack
-          + " release="
-          + release
-          + " minScale="
-          + minScale
-          + " aliveWindow="
-          + aliveWindow;
+      return "decrease=" + decrease + " increase=" + increase + " minScale=" + minScale;
     }
 
     private static double number(Map<?, ?> section, String key, double dflt) {
@@ -147,33 +160,6 @@ public final class LeiosAdaptiveEndorsements {
         return n.doubleValue();
       }
       throw new IllegalArgumentException(key + " must be a number, not " + v);
-    }
-
-    private static int integer(Map<?, ?> section, String key, int dflt) {
-      Object v = section.get(key);
-      if (v == null) {
-        return dflt;
-      }
-      if (v instanceof Number n) {
-        try {
-          return new java.math.BigDecimal(n.toString()).intValueExact();
-        } catch (ArithmeticException | NumberFormatException e) {
-          throw new IllegalArgumentException(key + " must be an integer, not " + v);
-        }
-      }
-      throw new IllegalArgumentException(key + " must be an integer, not " + v);
-    }
-
-    private static int intProp(Function<String, String> props, String name, int dflt) {
-      String v = props.apply(OVERRIDE_PREFIX + name);
-      if (v == null || v.isBlank()) {
-        return dflt;
-      }
-      try {
-        return Integer.parseInt(v.trim());
-      } catch (NumberFormatException e) {
-        return dflt;
-      }
     }
 
     private static double dbl(Function<String, String> props, String name, double dflt) {
@@ -190,39 +176,14 @@ public final class LeiosAdaptiveEndorsements {
   }
 
   /**
-   * {@code AdaptiveEbState}.
-   *
-   * @param filteredError the margin share, filtered
-   * @param scale the share of the protocol's endorser-block capacity to forge with
+   * {@code stepAdaptiveEb} (hs:104-107): take whether an announcement missed its quorum and move
+   * the share of the protocol's endorser-block capacity to forge with.
    */
-  public record State(double filteredError, double scale) {
-    /** {@code initialAdaptiveEbState}. */
-    public static final State INITIAL = new State(0, 1);
-  }
-
-  /**
-   * {@code lostMarginShare}: the share of the alive stake's quorum margin an announcement lost, in
-   * {@code [-1, 0]} when the participation is at most the alive stake. With no margin left nobody
-   * can certify, which reads as the whole margin lost.
-   */
-  public static double lostMarginShare(double threshold, double alive, double participation) {
-    if (alive > threshold) {
-      return Math.max(-1.0, (participation - alive) / (alive - threshold));
+  public static double step(Config cfg, boolean missed, double scale) {
+    if (missed) {
+      return Math.max(cfg.minScale(), scale * cfg.decrease());
     }
-    return -1.0;
-  }
-
-  /**
-   * {@code stepAdaptiveEb}: take the margin share of one announcement whose certification was
-   * possible.
-   */
-  public static State step(Config cfg, double err, State st) {
-    double prev = st.filteredError();
-    double gain = err < prev ? cfg.attack() : cfg.release();
-    double filtered = prev + gain * (err - prev);
-    double scale =
-        Math.max(cfg.minScale(), Math.min(1.0, Math.exp(cfg.gainP() * Math.min(0.0, filtered))));
-    return new State(filtered, scale);
+    return Math.min(1.0, scale + cfg.increase());
   }
 
   /** The sum of the weights in a voter map (a share of total stake). */
@@ -241,7 +202,7 @@ public final class LeiosAdaptiveEndorsements {
    * producer's own context retention. Bounded by count, oldest first-seen evicted. Thread-safe.
    */
   public static final class VoterBook {
-    /** RBs remembered; far above the alive window's 20 samples. */
+    /** RBs remembered; far above the few announcements in flight. */
     static final int MAX_RBS = 512;
 
     private final Map<String, Map<String, Double>> byRb =
@@ -276,17 +237,25 @@ public final class LeiosAdaptiveEndorsements {
     }
   }
 
-  /** What one sample saw ({@code TraceLeiosAdaptiveEb}, plus the filtered error and τ). */
+  /**
+   * What one sample saw ({@code TraceLeiosAdaptiveEb}: participation, missedQuorum, certifiable,
+   * scale; plus the RB, the slots, τ and reachedQuorum).
+   *
+   * @param threshold τ, or NaN when the committee gave none
+   * @param reached {@code Σ voters >= τ}
+   * @param missed {@code Σ voters < τ}
+   * @param certifiable the next block came at least {@code minCertificationGap} slots later
+   * @param scale the capacity scale after this sample
+   */
   public record Sample(
       String rb,
       long announceSlot,
       long nextSlot,
       double participation,
-      double alive,
       double threshold,
-      double marginShare,
+      boolean reached,
+      boolean missed,
       boolean certifiable,
-      double filteredError,
       double scale) {}
 
   /**
@@ -312,13 +281,9 @@ public final class LeiosAdaptiveEndorsements {
    */
   public static final class Sampler {
     private final Config cfg;
-
-    /** The most recent certifiable samples, oldest first: their voters are alive. */
-    private final ArrayDeque<String> window = new ArrayDeque<>();
-
     private byte[] lastHash;
     private long lastSlot;
-    private State state = State.INITIAL;
+    private double scale = 1.0;
 
     public Sampler(Config cfg) {
       this.cfg = cfg;
@@ -328,18 +293,9 @@ public final class LeiosAdaptiveEndorsements {
       return cfg;
     }
 
-    public State state() {
-      return state;
-    }
-
     /** The share of the protocol's EB capacity to forge with now. */
     public double scale() {
-      return state.scale();
-    }
-
-    /** The window's RB keys, oldest first (tests). */
-    public List<String> window() {
-      return new ArrayList<>(window);
+      return scale;
     }
 
     /** The tip this sampler last saw, or null. */
@@ -377,45 +333,30 @@ public final class LeiosAdaptiveEndorsements {
       return lastSlot;
     }
 
+    /** {@code sample} (hs:192-217). */
     private Sample sample(String rb, long announcerSlot, long slot, Inputs in) {
       OptionalLong gap = in.minCertificationGap(slot);
       OptionalDouble mThreshold = in.threshold(slot);
       boolean certifiable =
           gap.isPresent() && mThreshold.isPresent() && slot - announcerSlot >= gap.getAsLong();
-      if (certifiable) {
-        // Seq.drop (length window + 1 - aliveWindow) (window |> rbHash); empty for aliveWindow <= 0
-        window.addLast(rb);
-        while (!window.isEmpty() && window.size() > cfg.aliveWindow()) {
-          window.removeFirst();
-        }
-      }
-      Map<String, Double> voters = in.voters(rb);
-      // Read now rather than kept from each sample, so late votes count too. Map.unions is
-      // left-biased: the oldest sample's weight for a voter wins.
-      Map<String, Double> alive = new HashMap<>();
-      for (String w : window) {
-        for (Map.Entry<String, Double> e : in.voters(w).entrySet()) {
-          alive.putIfAbsent(e.getKey(), e.getValue());
-        }
-      }
-      double participation = weight(voters);
-      double aliveStake = weight(alive);
-      double threshold = mThreshold.orElse(1.0);
-      double err = lostMarginShare(threshold, aliveStake, participation);
-      if (certifiable) {
-        state = step(cfg, err, state);
+      double participation = weight(in.voters(rb));
+      boolean missed = mThreshold.isPresent() && participation < mThreshold.getAsDouble();
+      boolean reached = mThreshold.isPresent() && participation >= mThreshold.getAsDouble();
+      if (reached) {
+        scale = step(cfg, false, scale);
+      } else if (certifiable) {
+        scale = step(cfg, missed, scale);
       }
       return new Sample(
           rb,
           announcerSlot,
           slot,
           participation,
-          aliveStake,
-          threshold,
-          err,
+          mThreshold.orElse(Double.NaN),
+          reached,
+          missed,
           certifiable,
-          state.filteredError(),
-          state.scale());
+          scale);
     }
   }
 }
