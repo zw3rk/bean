@@ -29,6 +29,7 @@ import java.lang.System.Logger.Level;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -237,7 +238,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private record Signed(Beacon beacon, ProtocolMessage message) {}
 
   private final Map<SignedEntityKind, Long> lastSealPoll = new EnumMap<>(SignedEntityKind.class);
-  private final Map<String, MithrilMetrics.Timing> visibleSince = new ConcurrentHashMap<>();
+  // Insertion-ordered so the oldest in-flight timers are the ones evicted (ZD195).
+  private final Map<String, MithrilMetrics.Timing> visibleSince =
+      java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>());
   private SignerAggregatorClient.EpochSettings settings;
   private long settingsAt;
   private SignerAggregatorClient.AggregatorFeatures features;
@@ -291,13 +294,46 @@ final class MithrilEntityRuntime implements AutoCloseable {
     try {
       Files.createDirectories(f.getParent());
       Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
-      Files.writeString(tmp, h.key() + "\n" + w.wallClockMillis().getAsLong());
+      writeDurably(
+          tmp,
+          (h.key() + "\n" + w.wallClockMillis().getAsLong())
+              .getBytes(java.nio.charset.StandardCharsets.UTF_8));
       Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+      forceDirectory(f.getParent());
     } catch (IOException | RuntimeException e) {
       count("held_persist_errors");
       LOG.log(
           Level.WARNING,
           () -> "mithril: cannot persist the M7 hold of " + kind.wireTag() + ": " + e);
+    }
+  }
+
+  /**
+   * Write {@code bytes} to {@code tmp} and fsync it before the caller's atomic move (ZD196):
+   * after a power loss the renamed hold file must carry its payload, not be empty or torn.
+   */
+  static void writeDurably(Path tmp, byte[] bytes) throws IOException {
+    try (java.nio.channels.FileChannel ch =
+        java.nio.channels.FileChannel.open(
+            tmp,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.TRUNCATE_EXISTING)) {
+      java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(bytes);
+      while (buf.hasRemaining()) {
+        ch.write(buf);
+      }
+      ch.force(true);
+    }
+  }
+
+  /** fsync the directory so the rename is durable; a filesystem that cannot is tolerated. */
+  static void forceDirectory(Path dir) throws IOException {
+    try (java.nio.channels.FileChannel ch =
+        java.nio.channels.FileChannel.open(dir, StandardOpenOption.READ)) {
+      ch.force(true);
+    } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException ignored) {
+      // not forceable here; the rename itself is still atomic
     }
   }
 
@@ -1275,12 +1311,29 @@ final class MithrilEntityRuntime implements AutoCloseable {
 
   /** Start the beacon-visible to POST timer the first time a beacon is seen. */
   private void markVisible(SignedEntityKind kind, String key) {
-    if (visibleSince.size() > 64) {
-      visibleSince.clear(); // bounded: beacons that never reached a POST
+    synchronized (visibleSince) {
+      evictOldestBeyond(visibleSince, MAX_VISIBLE_TIMERS - 1); // bounded, oldest first
+      visibleSince.computeIfAbsent(
+          visibleKey(kind, key),
+          k -> w.metrics().startTimer(kind, MithrilMetrics.TimerName.BEACON_VISIBLE_TO_POST));
     }
-    visibleSince.computeIfAbsent(
-        visibleKey(kind, key),
-        k -> w.metrics().startTimer(kind, MithrilMetrics.TimerName.BEACON_VISIBLE_TO_POST));
+  }
+
+  private static final int MAX_VISIBLE_TIMERS = 64;
+
+  /**
+   * Drop the oldest entries of an insertion-ordered {@code map} until at most {@code max} remain.
+   * Beacons that never reached a POST are the oldest; the in-flight (newest) timers are kept, so a
+   * slow regime does not lose the very measurement it exists to make (ZD195).
+   */
+  static <V> void evictOldestBeyond(Map<String, V> map, int max) {
+    synchronized (map) {
+      var it = map.entrySet().iterator();
+      while (map.size() > max && it.hasNext()) {
+        it.next();
+        it.remove();
+      }
+    }
   }
 
   private static TickOutcome unavailable(SignedEntityKind kind) {

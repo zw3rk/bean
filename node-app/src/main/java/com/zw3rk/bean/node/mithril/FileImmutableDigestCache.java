@@ -256,10 +256,32 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
             + " store)");
     Files.createDirectories(mithrilDir);
     Path scratch = mithrilDir.resolve("rebuild.tmp");
-    deleteTree(scratch);
+    // ZD193: a scratch cache left by an interrupted rebuild is RESUMED when it validates (open
+    // checks magic, CRC and sidecar), not deleted: the expensive part is the re-hash, and a crash
+    // between the two publishing moves below must not cost a second 232.8-GB-class pass.
+    boolean keepScratch = false;
     try {
       long built;
-      try (FileImmutableDigestCache fresh = open(scratch, networkMagic)) {
+      FileImmutableDigestCache opened;
+      try {
+        opened = open(scratch, networkMagic);
+      } catch (IOException staleScratch) {
+        deleteTree(scratch);
+        opened = open(scratch, networkMagic);
+      }
+      // A resumed scratch must belong to THIS store (a respin keeps the network magic): re-hash
+      // its first and last chunk from the db and refuse the scratch on any mismatch.
+      long resumed = opened.contiguousFrom0();
+      if (resumed > 0
+          && !(digester.matches(db, opened, 0) && digester.matches(db, opened, resumed - 1))) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "mithril: leftover rebuild scratch does not match the chain store; discarding it");
+        opened.close();
+        deleteTree(scratch);
+        opened = open(scratch, networkMagic);
+      }
+      try (FileImmutableDigestCache fresh = opened) {
         digester.extend(db, fresh);
         built = fresh.contiguousFrom0();
       }
@@ -275,20 +297,46 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
                 + " node). Recovery is a re-copy of the backfilled store. The existing files were"
                 + " not modified.");
       }
-      Files.deleteIfExists(mithrilDir.resolve(SIDECAR_FILE_NAME));
+      keepScratch = true; // complete and sufficient from here on
+      // Copy (not move) so the finished scratch survives until BOTH files are in place; a crash
+      // in between leaves a refusing pair and a complete scratch that the next rebuild reuses.
+      Path binNew = mithrilDir.resolve(BIN_FILE_NAME + ".new");
+      Path sidecarNew = mithrilDir.resolve(SIDECAR_FILE_NAME + ".new");
+      Files.copy(
+          scratch.resolve(BIN_FILE_NAME), binNew, StandardCopyOption.REPLACE_EXISTING);
+      Files.copy(
+          scratch.resolve(SIDECAR_FILE_NAME), sidecarNew, StandardCopyOption.REPLACE_EXISTING);
+      // Durable BEFORE the rename and before the scratch goes: a power loss must never leave a
+      // torn published file with the only good copy already deleted.
+      forceFile(binNew);
+      forceFile(sidecarNew);
+      TxRangeRootStoreFile.fsyncDirectory(mithrilDir.toAbsolutePath());
       Files.move(
-          scratch.resolve(BIN_FILE_NAME),
+          binNew,
           mithrilDir.resolve(BIN_FILE_NAME),
           StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
       Files.move(
-          scratch.resolve(SIDECAR_FILE_NAME),
+          sidecarNew,
           mithrilDir.resolve(SIDECAR_FILE_NAME),
-          StandardCopyOption.ATOMIC_MOVE);
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+      TxRangeRootStoreFile.fsyncDirectory(mithrilDir.toAbsolutePath());
+      keepScratch = false;
     } finally {
-      deleteTree(scratch);
+      // Keep a finished scratch when publishing was interrupted; drop it once published or when
+      // the store cannot hold the history (nothing reusable then).
+      if (!keepScratch) {
+        deleteTree(scratch);
+      }
     }
     return open(mithrilDir, networkMagic);
+  }
+
+  private static void forceFile(Path file) throws IOException {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      ch.force(true);
+    }
   }
 
   private static void deleteTree(Path dir) throws IOException {

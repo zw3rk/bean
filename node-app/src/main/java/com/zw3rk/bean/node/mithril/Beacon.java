@@ -192,10 +192,35 @@ public sealed interface Beacon
     return Optional.empty();
   }
 
+  /**
+   * A beacon number as an exact non-negative integer that fits a {@code long}; anything else
+   * (fractional, negative, past 2^63-1, non-number) is empty, as the reference u64 codec fails
+   * closed rather than truncating or saturating (ZD191).
+   */
   private static Optional<Long> asEpoch(Object v) {
-    if (v instanceof Number n) {
-      return Optional.of(n.longValue());
+    long value;
+    if (v instanceof Long || v instanceof Integer || v instanceof Short || v instanceof Byte) {
+      value = ((Number) v).longValue();
+    } else if (v instanceof java.math.BigInteger bi) {
+      if (bi.bitLength() > 63) {
+        return Optional.empty();
+      }
+      value = bi.longValue();
+    } else if (v instanceof java.math.BigDecimal bd) {
+      try {
+        value = bd.longValueExact();
+      } catch (ArithmeticException e) {
+        return Optional.empty();
+      }
+    } else if (v instanceof Double d
+        && Double.isFinite(d)
+        && d == Math.floor(d)
+        && d >= 0
+        && d < 0x1p63) {
+      value = d.longValue();
+    } else {
+      return Optional.empty();
     }
-    return Optional.empty();
+    return value < 0 ? Optional.empty() : Optional.of(value);
   }
 }

@@ -99,10 +99,8 @@ public final class PinnedHttpsTransport implements PinnedTransport {
     int connectMillis = millis(connectTimeout);
     int readMillis = millis(readTimeout);
     SSLSocket socket = (SSLSocket) sniSockets(sslSockets, target.host()).createSocket();
-    boolean connected = false;
     try {
       socket.connect(new InetSocketAddress(dial, target.port()), connectMillis);
-      connected = true;
       socket.setSoTimeout(readMillis);
       socket.startHandshake();
       if (!verifyPeer(target.host(), socket.getSession())) {
@@ -119,14 +117,12 @@ public final class PinnedHttpsTransport implements PinnedTransport {
       InputStream body = new CloseHook(framed, () -> closeQuietly(socket));
       return new Response(raw.status, raw.headers, body);
     } catch (IOException | RuntimeException e) {
-      if (connected) {
-        try {
-          socket.close();
-        } catch (IOException suppressed) {
-          e.addSuppressed(suppressed);
-        }
-      } else {
+      // ZD197: a close failure is suppressed into the primary connect/TLS failure on every path,
+      // never allowed to replace it.
+      try {
         socket.close();
+      } catch (IOException suppressed) {
+        e.addSuppressed(suppressed);
       }
       throw e;
     }
@@ -137,7 +133,7 @@ public final class PinnedHttpsTransport implements PinnedTransport {
   }
 
   /** The operator's egress proxy for the URI, or {@link Proxy#NO_PROXY} for a direct dial. */
-  static Proxy proxyFor(ValidatedFetch target) {
+  static Proxy proxyFor(ValidatedFetch target) throws IOException {
     try {
       ProxySelector selector = ProxySelector.getDefault();
       if (selector == null) {
@@ -148,8 +144,11 @@ public final class PinnedHttpsTransport implements PinnedTransport {
           return proxy;
         }
       }
-    } catch (RuntimeException ignored) {
-      return Proxy.NO_PROXY;
+    } catch (RuntimeException selectorFailed) {
+      // ZD198: fail closed. A direct dial would silently bypass the operator's egress proxy.
+      throw new IOException(
+          "the proxy selector failed for " + target.uri() + "; refusing an unproxied dial",
+          selectorFailed);
     }
     return Proxy.NO_PROXY;
   }
@@ -323,11 +322,15 @@ public final class PinnedHttpsTransport implements PinnedTransport {
         throw new EOFException("Mithril response headers ended mid-block");
       }
       totalBytes += line.length() + 2;
-      if (totalBytes > MAX_HEAD_BYTES || ++lines > MAX_HEAD_LINES) {
+      if (totalBytes > MAX_HEAD_BYTES) {
         throw new IOException("Mithril response headers exceed the head budget — refusing");
       }
       if (line.isEmpty()) {
+        // ZD199: the terminating blank line is not a header line; "at most 100" means 100 headers.
         return new CountedHeaders(headers, totalBytes, lines);
+      }
+      if (++lines > MAX_HEAD_LINES) {
+        throw new IOException("Mithril response headers exceed the head budget — refusing");
       }
       int colon = line.indexOf(':');
       if (colon <= 0) {
@@ -517,11 +520,14 @@ public final class PinnedHttpsTransport implements PinnedTransport {
             throw new EOFException("Mithril chunked response ended in trailers");
           }
           trailerBytes += trailer.length() + 2;
-          if (trailerBytes > MAX_HEAD_BYTES || ++trailerLines > MAX_HEAD_LINES) {
+          if (trailerBytes > MAX_HEAD_BYTES) {
             throw new IOException("Mithril chunked trailers exceed the head budget — refusing");
           }
           if (trailer.isEmpty()) {
             break;
+          }
+          if (++trailerLines > MAX_HEAD_LINES) {
+            throw new IOException("Mithril chunked trailers exceed the head budget — refusing");
           }
         }
         finished = true;

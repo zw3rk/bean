@@ -24,6 +24,8 @@ import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -41,6 +43,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.zip.CRC32;
 
 /**
  * The history <b>decode scan</b>: the deploy gate that replays stored history against the current
@@ -112,6 +115,7 @@ public final class HistoryDecodeScanRunner {
       long fromChunk,
       long lastChunk,
       byte[] lastBlockHash,
+      boolean linkUnknown,
       long chunksLen,
       long findingsLen) {}
 
@@ -165,12 +169,20 @@ public final class HistoryDecodeScanRunner {
    *     network or span) or an I/O error; a decoder refusal is a finding, never an exception
    */
   public Result run(long fromChunk, long toChunkInclusive) throws IOException {
+    if (toChunkInclusive < fromChunk) {
+      // ZD201: an inverted span scans nothing; reporting success would pass the deploy gate.
+      throw new IOException(
+          "inverted span: --from-chunk " + fromChunk + " > --to-chunk " + toChunkInclusive);
+    }
     Instant started = Instant.now();
     Files.createDirectories(workDir);
     Path chunksFile = workDir.resolve(CHUNKS_FILE);
     Path findingsFile = workDir.resolve(FINDINGS_FILE);
     Optional<Cursor> cursor = loadCursor();
     byte[] expectedPrev = firstPrevHash;
+    // ZD202: true while the previous block's header could not be decoded, so the next block's
+    // prevHash has nothing to be checked against; that gap is reported, never silent.
+    boolean linkUnknown = false;
     long startChunk = fromChunk;
     if (cursor.isPresent()) {
       Cursor c = cursor.get();
@@ -190,6 +202,7 @@ public final class HistoryDecodeScanRunner {
       }
       startChunk = c.lastChunk() + 1;
       expectedPrev = c.lastBlockHash().length == 0 ? null : c.lastBlockHash();
+      linkUnknown = c.linkUnknown();
       truncate(chunksFile, c.chunksLen());
       truncate(findingsFile, c.findingsLen());
     } else {
@@ -207,7 +220,7 @@ public final class HistoryDecodeScanRunner {
     for (long chunkNo = startChunk; chunkNo <= toChunkInclusive; chunkNo++) {
       long phase = System.nanoTime();
       ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo);
-      String padded = "%05d".formatted(chunkNo);
+      String padded = String.format(java.util.Locale.ROOT, "%05d", chunkNo);
       byte[] chunkBytes = downloaded.chunk();
       verifyDigest(padded + ".chunk", chunkBytes);
       verifyDigest(padded + ".primary", downloaded.primary());
@@ -242,6 +255,15 @@ public final class HistoryDecodeScanRunner {
                   + o.slot()
                   + ": prevHash does not link to the previous block");
         }
+        if (linkUnknown && o.identityKnown()) {
+          findings.add(
+              new HistoryBlockDecode.Finding(
+                  HistoryBlockDecode.Finding.BLOCK,
+                  new IllegalStateException(
+                      "hash-chain link to the previous block is unverifiable: its header could"
+                          + " not be decoded")));
+        }
+        linkUnknown = !o.identityKnown();
         expectedPrev = o.identityKnown() ? o.hash() : null;
         long[] c = counts.computeIfAbsent(HistoryBlockDecode.eraName(o.eraTag()), k -> new long[3]);
         c[0]++;
@@ -277,6 +299,7 @@ public final class HistoryDecodeScanRunner {
               fromChunk,
               chunkNo,
               expectedPrev == null ? new byte[0] : expectedPrev,
+              linkUnknown,
               Files.size(chunksFile),
               Files.size(findingsFile)));
       chunksThisRun++;
@@ -431,49 +454,108 @@ public final class HistoryDecodeScanRunner {
     }
   }
 
+  /** The cursor's last line: the CRC-32 of every byte before it, as 8 hex digits (ZD204). */
+  private static final String CRC_KEY = "crc32=";
+
   private Optional<Cursor> loadCursor() throws IOException {
     Path path = workDir.resolve(CURSOR_FILE);
     if (!Files.exists(path)) {
       return Optional.empty();
     }
-    Map<String, String> kv = new TreeMap<>();
-    for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
-      int eq = line.indexOf('=');
-      if (eq > 0) {
-        kv.put(line.substring(0, eq), line.substring(eq + 1));
-      }
-    }
+    String text = Files.readString(path, StandardCharsets.UTF_8);
     try {
+      int crcAt = text.lastIndexOf(CRC_KEY);
+      if (crcAt < 0 || (crcAt > 0 && text.charAt(crcAt - 1) != '\n')) {
+        throw new IllegalArgumentException("no crc32 line");
+      }
+      CRC32 crc = new CRC32();
+      crc.update(text.substring(0, crcAt).getBytes(StandardCharsets.UTF_8));
+      String expected = text.substring(crcAt + CRC_KEY.length()).strip();
+      if (!expected.equals(String.format(java.util.Locale.ROOT, "%08x", crc.getValue()))) {
+        throw new IllegalArgumentException("crc32 mismatch (corrupt cursor)");
+      }
+      Map<String, String> kv = new TreeMap<>();
+      for (String line : text.substring(0, crcAt).split("\n")) {
+        int eq = line.indexOf('=');
+        if (eq > 0) {
+          kv.put(line.substring(0, eq), line.substring(eq + 1));
+        }
+      }
+      // ZD203: every key is required; a missing one is an unreadable cursor, not a null field.
+      for (String key :
+          List.of(
+              "network",
+              "fromChunk",
+              "lastChunk",
+              "lastBlockHash",
+              "linkUnknown",
+              "chunksLen",
+              "findingsLen")) {
+        if (kv.get(key) == null) {
+          throw new IllegalArgumentException("missing " + key);
+        }
+      }
+      long chunksLen = Long.parseLong(kv.get("chunksLen"));
+      long findingsLen = Long.parseLong(kv.get("findingsLen"));
+      if (chunksLen < 0 || findingsLen < 0) {
+        throw new IllegalArgumentException("negative length");
+      }
       return Optional.of(
           new Cursor(
               kv.get("network"),
               Long.parseLong(kv.get("fromChunk")),
               Long.parseLong(kv.get("lastChunk")),
               HexFormat.of().parseHex(kv.get("lastBlockHash")),
-              Long.parseLong(kv.get("chunksLen")),
-              Long.parseLong(kv.get("findingsLen"))));
+              Boolean.parseBoolean(kv.get("linkUnknown")),
+              chunksLen,
+              findingsLen));
     } catch (RuntimeException e) {
       throw new IOException("scan.cursor in " + workDir + " is unreadable: " + e, e);
     }
   }
 
   private void saveCursor(Cursor c) throws IOException {
+    String body =
+        String.format(
+            java.util.Locale.ROOT,
+            "network=%s%nfromChunk=%d%nlastChunk=%d%nlastBlockHash=%s%nlinkUnknown=%s%n"
+                + "chunksLen=%d%nfindingsLen=%d%n",
+            c.network(),
+            c.fromChunk(),
+            c.lastChunk(),
+            HexFormat.of().formatHex(c.lastBlockHash()),
+            c.linkUnknown(),
+            c.chunksLen(),
+            c.findingsLen());
+    CRC32 crc = new CRC32();
+    crc.update(body.getBytes(StandardCharsets.UTF_8));
     String text =
-        "network=%s%nfromChunk=%d%nlastChunk=%d%nlastBlockHash=%s%nchunksLen=%d%nfindingsLen=%d%n"
-            .formatted(
-                c.network(),
-                c.fromChunk(),
-                c.lastChunk(),
-                HexFormat.of().formatHex(c.lastBlockHash()),
-                c.chunksLen(),
-                c.findingsLen());
+        body + CRC_KEY + String.format(java.util.Locale.ROOT, "%08x", crc.getValue()) + "\n";
     Path tmp = workDir.resolve(CURSOR_FILE + ".tmp");
-    Files.writeString(tmp, text, StandardCharsets.UTF_8);
+    // fsync the temp file before the atomic move (as BackfillCursor does): after a power loss the
+    // renamed cursor must not be empty or torn.
+    try (FileChannel ch =
+        FileChannel.open(
+            tmp,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            StandardOpenOption.TRUNCATE_EXISTING)) {
+      ByteBuffer buf = ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+      while (buf.hasRemaining()) {
+        ch.write(buf);
+      }
+      ch.force(true);
+    }
     Files.move(
         tmp,
         workDir.resolve(CURSOR_FILE),
         StandardCopyOption.ATOMIC_MOVE,
         StandardCopyOption.REPLACE_EXISTING);
+    try (FileChannel dir = FileChannel.open(workDir.toAbsolutePath(), StandardOpenOption.READ)) {
+      dir.force(true);
+    } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException ignored) {
+      // a filesystem that cannot force a directory: the rename is still atomic
+    }
   }
 
   private static Map<String, EraTotals> readTotals(Path chunksFile) throws IOException {
@@ -509,14 +591,16 @@ public final class HistoryDecodeScanRunner {
       EraTotals t = e.getValue();
       j.append(sep)
           .append(
-              "    \"%s\": {\"firstChunk\": %d, \"lastChunk\": %d, \"blocks\": %d, \"transactions\": %d, \"findings\": %d}"
-                  .formatted(
-                      e.getKey(),
-                      t.firstChunk(),
-                      t.lastChunk(),
-                      t.blocks(),
-                      t.txs(),
-                      t.findings()));
+              String.format(
+                  java.util.Locale.ROOT,
+                  "    \"%s\": {\"firstChunk\": %d, \"lastChunk\": %d, \"blocks\": %d,"
+                      + " \"transactions\": %d, \"findings\": %d}",
+                  e.getKey(),
+                  t.firstChunk(),
+                  t.lastChunk(),
+                  t.blocks(),
+                  t.txs(),
+                  t.findings()));
       sep = ",\n";
     }
     j.append("\n  },\n  \"chunks\": [");

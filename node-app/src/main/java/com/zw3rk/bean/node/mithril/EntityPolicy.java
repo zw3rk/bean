@@ -532,11 +532,14 @@ public final class EntityPolicy {
       if (consecutive >= CONSECUTIVE_500_DISABLE_THRESHOLD) {
         autoDisable(kind, "two consecutive HTTP 500 responses (REVIEW M8)");
       }
-    } else if (statusCode < 500 || statusCode >= 600) {
+    } else if ((statusCode < 500 || statusCode >= 600)
+        && statusCode != 408
+        && statusCode != 425
+        && statusCode != 429) {
       // A non-5xx (success, or a 4xx client-side terminal) is real evidence the entity is working
-      // again -- reset. A 502/503/504, by contrast, is left alone: neither evidence of success (so
-      // it must not reset) nor evidence of a bad signature (so it must not count either) -- see the
-      // class-level rationale above.
+      // again -- reset. A 502/503/504 or a transient 408/425/429, by contrast, is left alone:
+      // neither evidence of success (so it must not reset) nor evidence of a bad signature (so it
+      // must not count either) -- see the class-level rationale above.
       state.consecutive500.set(0);
     }
     // Persist unconditionally: the consecutive500 count itself is part of plan §8 item 7's

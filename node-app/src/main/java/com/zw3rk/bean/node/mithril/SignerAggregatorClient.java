@@ -141,7 +141,14 @@ interface SignerAggregatorClient {
    * to verify it, must resolve the certificate's {@code hash} through {@link #certificate(String)}
    * first.
    */
-  record CertificateEntry(MithrilCertificate certificate, Optional<Beacon> beacon) {}
+  record CertificateEntry(
+      MithrilCertificate certificate, Optional<Beacon> beacon, long wireBytes) {
+
+    /** An entry with no known wire size (an in-memory source); counts as 0 against a budget. */
+    public CertificateEntry(MithrilCertificate certificate, Optional<Beacon> beacon) {
+      this(certificate, beacon, 0L);
+    }
+  }
 
   /**
    * {@code GET /certificates} — the {@value #LIST_MAX_ITEMS} <b>newest</b> certificates the
@@ -255,6 +262,22 @@ interface SignerAggregatorClient {
       }
     }
 
+    /**
+     * An absent or JSON-null optional signing config is empty; a PRESENT value that is not an
+     * object is malformed and loud (ZD89), never folded into "absent" (which would silently stop
+     * the CTx beacons).
+     */
+    private static Optional<SigningConfig> optionalSigningConfig(Map<?, ?> obj, String key) {
+      Object v = obj.get(key);
+      if (v == null) {
+        return Optional.empty();
+      }
+      if (!(v instanceof Map<?, ?> m)) {
+        throw new IllegalArgumentException("protocol-configuration's " + key + " is not an object");
+      }
+      return Optional.of(SigningConfig.parse(m, key));
+    }
+
     static ProtocolConfiguration parse(Object json) {
       if (!(json instanceof Map<?, ?> obj)) {
         throw new IllegalArgumentException("protocol-configuration is not a JSON object");
@@ -269,13 +292,9 @@ interface SignerAggregatorClient {
               asLong(ppm.get("m"), "m"),
               asDouble(ppm.get("phi_f"), "phi_f"));
       Optional<SigningConfig> ctx =
-          obj.get("cardano_transactions_signing_config") instanceof Map<?, ?> ctxm
-              ? Optional.of(SigningConfig.parse(ctxm, "cardano_transactions_signing_config"))
-              : Optional.empty();
+          optionalSigningConfig(obj, "cardano_transactions_signing_config");
       Optional<SigningConfig> cbt =
-          obj.get("cardano_blocks_transactions_signing_config") instanceof Map<?, ?> cbtm
-              ? Optional.of(SigningConfig.parse(cbtm, "cardano_blocks_transactions_signing_config"))
-              : Optional.empty();
+          optionalSigningConfig(obj, "cardano_blocks_transactions_signing_config");
       // REVIEW: upstream marks this field required (minItems 1; openapi.yaml:1137-1139 lists only
       // protocol_parameters + available_signed_entity_types as required) — a missing or malformed
       // gate must be loud, never silently "nothing allowed" (the pre-REVIEW code defaulted to an
@@ -340,14 +359,21 @@ interface SignerAggregatorClient {
       long registeredAt = asLong(obj.get("registered_at"), "registered_at");
       long signingAt = asLong(obj.get("signing_at"), "signing_at");
       List<Registration> registrations = new ArrayList<>();
-      if (obj.get("registrations") instanceof List<?> list) {
+      Object rows = obj.get("registrations");
+      if (rows != null && !(rows instanceof List<?>)) {
+        throw new IllegalArgumentException("registered-signers registrations is not an array");
+      }
+      if (rows instanceof List<?> list) {
+        // ZD90: a malformed row is loud, never silently dropped (a dropped row changes the
+        // signer set the seed parts are derived from).
         for (Object o : list) {
-          if (o instanceof Map<?, ?> r
-              && r.get("party_id") instanceof String partyId
-              && r.get("stake") != null) {
-            // Stakes exceed exact-double range in aggregate — never parse as double.
-            registrations.add(new Registration(partyId, asLong(r.get("stake"), "stake")));
+          if (!(o instanceof Map<?, ?> r)
+              || !(r.get("party_id") instanceof String partyId)
+              || r.get("stake") == null) {
+            throw new IllegalArgumentException("malformed registered-signers registration row");
           }
+          // Stakes exceed exact-double range in aggregate — never parse as double.
+          registrations.add(new Registration(partyId, asLong(r.get("stake"), "stake")));
         }
       }
       return new RegistrationRound(registeredAt, signingAt, List.copyOf(registrations));
@@ -410,15 +436,19 @@ interface SignerAggregatorClient {
 
     private static List<SignerEntry> signers(Object arr) {
       List<SignerEntry> out = new ArrayList<>();
+      if (arr != null && !(arr instanceof List<?>)) {
+        throw new IllegalArgumentException("epoch-settings signer list is not an array");
+      }
       if (arr instanceof List<?> list) {
+        // ZD90: a malformed row is loud — dropping a next_signers row would silently defeat
+        // computeSeedParts' join-gap guard and sign a divergent next AVK.
         for (Object o : list) {
-          if (o instanceof Map<?, ?> s) {
-            Object party = s.get("party_id");
-            Object vk = s.get("verification_key");
-            if (party instanceof String pid && vk instanceof String vkhex) {
-              out.add(new SignerEntry(pid, vkhex));
-            }
+          if (!(o instanceof Map<?, ?> s)
+              || !(s.get("party_id") instanceof String pid)
+              || !(s.get("verification_key") instanceof String vkhex)) {
+            throw new IllegalArgumentException("malformed epoch-settings signer row");
           }
+          out.add(new SignerEntry(pid, vkhex));
         }
       }
       return List.copyOf(out);
@@ -436,17 +466,25 @@ interface SignerAggregatorClient {
       String apiVersion = obj.get("open_api_version") instanceof String v ? v : "";
       List<String> types = new ArrayList<>();
       String aggType = "";
-      if (obj.get("capabilities") instanceof Map<?, ?> caps) {
-        if (caps.get("signed_entity_types") instanceof List<?> list) {
-          for (Object o : list) {
-            if (o instanceof String t) {
-              types.add(t);
-            }
-          }
+      // ZD91: upstream requires capabilities.signed_entity_types; a malformed answer is loud, not
+      // "nothing advertised" (which would silently halt registration and signing).
+      if (!(obj.get("capabilities") instanceof Map<?, ?> caps)) {
+        throw new IllegalArgumentException("aggregator features has no capabilities object");
+      }
+      if (!(caps.get("signed_entity_types") instanceof List<?> list)) {
+        throw new IllegalArgumentException("aggregator capabilities has no signed_entity_types");
+      }
+      for (Object o : list) {
+        if (!(o instanceof String t)) {
+          throw new IllegalArgumentException("aggregator signed_entity_types has a non-string");
         }
-        if (caps.get("aggregate_signature_type") instanceof String t) {
-          aggType = t;
-        }
+        types.add(t);
+      }
+      Object sig = caps.get("aggregate_signature_type");
+      if (sig instanceof String t) {
+        aggType = t;
+      } else if (sig != null) {
+        throw new IllegalArgumentException("aggregate_signature_type is not a string");
       }
       return new AggregatorFeatures(apiVersion, List.copyOf(types), aggType);
     }

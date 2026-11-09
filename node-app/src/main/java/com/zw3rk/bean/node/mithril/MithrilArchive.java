@@ -135,6 +135,13 @@ public final class MithrilArchive {
    */
   public static List<String> extractTarZst(InputStream tarZst, Path targetDir, ExtractLimits limits)
       throws IOException {
+    return extractTarZst(tarZst, targetDir, limits, MAX_TOTAL_NAME_CHARS);
+  }
+
+  /** As {@link #extractTarZst(InputStream, Path, ExtractLimits)} with an explicit name budget. */
+  static List<String> extractTarZst(
+      InputStream tarZst, Path targetDir, ExtractLimits limits, long maxTotalNameChars)
+      throws IOException {
     Path base = targetDir.toAbsolutePath().normalize();
     Files.createDirectories(base);
     List<String> written = new ArrayList<>();
@@ -142,15 +149,24 @@ public final class MithrilArchive {
     CountingInputStream counting = new CountingInputStream(tarZst);
     long totalOut = 0;
     long entryCount = 0;
+    long nameChars = 0;
     try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(counting);
-        TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
+        CountingInputStream metered = new CountingInputStream(zstd);
+        TarArchiveInputStream tar = new TarArchiveInputStream(metered)) {
       TarArchiveEntry entry;
-      while ((entry = tar.getNextEntry()) != null) {
+      long payloadEnd = 0;
+      while ((entry = nextEntryBounded(tar, metered)) != null) {
         if (++entryCount > limits.maxEntries()) {
           throw new IOException(
               "archive exceeds the entry-count budget (" + limits.maxEntries() + ")");
         }
         String entryName = entry.getName();
+        // ZD86: the returned list retains every regular-file name; bound the aggregate.
+        nameChars += entryName.length();
+        if (nameChars > maxTotalNameChars) {
+          throw new IOException(
+              "archive entry names exceed the aggregate name budget (" + maxTotalNameChars + ")");
+        }
         if (entryName.length() > MAX_ENTRY_NAME_CHARS) {
           throw new IOException(
               "archive entry name exceeds the entry-name budget ("
@@ -164,10 +180,15 @@ public final class MithrilArchive {
         // and zero-byte files stream no payload through boundedCopy below. Without this charge a
         // hostile archive of millions of empty entries never moves totalOut toward the ratio
         // floor or the total cap.
-        totalOut = chargeEntryMetadata(entryName, totalOut, counting, limits);
+        // ZD20: charge the larger of that estimate and the decompressed bytes the tar reader
+        // really consumed for this entry's header (PAX / long-name records are attacker-sized).
+        totalOut =
+            chargeEntryMetadata(
+                entryName, metered.count() - payloadEnd, totalOut, counting, limits);
         Path out = resolveWithinBase(base, entryName);
         if (entry.isDirectory()) {
           Files.createDirectories(out);
+          payloadEnd = metered.count();
           continue;
         }
         Path parent = out.getParent();
@@ -187,6 +208,7 @@ public final class MithrilArchive {
             Files.newOutputStream(out, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
           totalOut = boundedCopy(tar, os, entryName, totalOut, counting, limits);
         }
+        payloadEnd = metered.count();
         written.add(entryName);
       }
     }
@@ -238,19 +260,33 @@ public final class MithrilArchive {
     }
     CountingInputStream counting = new CountingInputStream(tarZst);
     long entryCount = 0;
+    long totalOut = 0;
     try (ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(counting);
-        TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
+        CountingInputStream metered = new CountingInputStream(zstd);
+        TarArchiveInputStream tar = new TarArchiveInputStream(metered)) {
       TarArchiveEntry entry;
-      while ((entry = tar.getNextEntry()) != null) {
+      long payloadEnd = 0;
+      while ((entry = nextEntryBounded(tar, metered)) != null) {
         if (++entryCount > limits.maxEntries()) {
           throw new IOException(
               "archive exceeds the entry-count budget (" + limits.maxEntries() + ")");
         }
+        // ZD194: entries ahead of the file (directories, PAX headers) are charged like
+        // extractTarZst charges them.
+        String entryName = entry.getName();
+        if (entryName.length() > MAX_ENTRY_NAME_CHARS) {
+          throw new IOException(
+              "archive entry name exceeds the entry-name budget (" + MAX_ENTRY_NAME_CHARS + ")");
+        }
+        totalOut =
+            chargeEntryMetadata(
+                entryName, metered.count() - payloadEnd, totalOut, counting, limits);
         if (!entry.isDirectory()) {
           var os = new java.io.ByteArrayOutputStream();
-          boundedCopy(tar, os, entry.getName(), 0, counting, limits);
+          boundedCopy(tar, os, entryName, totalOut, counting, limits);
           return os.toByteArray();
         }
+        payloadEnd = metered.count();
       }
     }
     throw new IOException("archive contained no regular file");
@@ -325,9 +361,36 @@ public final class MithrilArchive {
    * decompression-ratio guard exactly as payload bytes are enforced.
    */
   private static long chargeEntryMetadata(
-      String name, long totalSoFar, CountingInputStream counting, ExtractLimits limits)
+      String name,
+      long consumedHeaderBytes,
+      long totalSoFar,
+      CountingInputStream counting,
+      ExtractLimits limits)
       throws IOException {
-    return addAccountedBytes(totalSoFar, 512L + name.getBytes(UTF_8).length, counting, limits);
+    long estimate = 512L + name.getBytes(UTF_8).length;
+    return addAccountedBytes(
+        totalSoFar, Math.max(estimate, consumedHeaderBytes), counting, limits);
+  }
+
+  /**
+   * Maximum tar/PAX header bytes (header block, PAX records, long-name records, padding) accepted
+   * between two entries' payloads (ZD20). Legitimate headers are a few KiB; the reader allocates
+   * PAX records in memory, so the bound is enforced while reading, not after.
+   */
+  static final long MAX_ENTRY_METADATA_BYTES = 1024L * 1024;
+
+  /** Aggregate cap on the entry-name characters retained in the returned path list (ZD86). */
+  static final long MAX_TOTAL_NAME_CHARS = 64L * 1024 * 1024;
+
+  /** {@code tar.getNextEntry()} with the header bytes it consumes bounded while being read. */
+  private static TarArchiveEntry nextEntryBounded(
+      TarArchiveInputStream tar, CountingInputStream metered) throws IOException {
+    metered.limit = metered.count + MAX_ENTRY_METADATA_BYTES;
+    try {
+      return tar.getNextEntry();
+    } finally {
+      metered.limit = Long.MAX_VALUE;
+    }
   }
 
   /**
@@ -418,8 +481,20 @@ public final class MithrilArchive {
   private static final class CountingInputStream extends FilterInputStream {
     private long count;
 
+    /** Reads fail once {@code count} passes this (ZD20); {@code Long.MAX_VALUE} = unbounded. */
+    long limit = Long.MAX_VALUE;
+
     CountingInputStream(InputStream in) {
       super(in);
+    }
+
+    private void checkLimit() throws IOException {
+      if (count > limit) {
+        throw new IOException(
+            "archive entry header metadata exceeds the "
+                + MAX_ENTRY_METADATA_BYTES
+                + "-byte budget");
+      }
     }
 
     long count() {
@@ -431,6 +506,7 @@ public final class MithrilArchive {
       int b = super.read();
       if (b != -1) {
         count++;
+        checkLimit();
       }
       return b;
     }
@@ -440,6 +516,7 @@ public final class MithrilArchive {
       int n = super.read(b, off, len);
       if (n > 0) {
         count += n;
+        checkLimit();
       }
       return n;
     }
@@ -449,6 +526,7 @@ public final class MithrilArchive {
       long s = super.skip(n);
       if (s > 0) {
         count += s;
+        checkLimit();
       }
       return s;
     }

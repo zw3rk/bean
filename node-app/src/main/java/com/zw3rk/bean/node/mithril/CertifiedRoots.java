@@ -359,6 +359,7 @@ public final class CertifiedRoots {
   private List<MithrilCertificate> verifiedChain(String tipHash) throws IOException {
     List<MithrilCertificate> chain = new ArrayList<>();
     String hash = tipHash;
+    long downloaded = 0;
     while (true) {
       if (chain.size() >= MAX_CHAIN) {
         throw new MithrilVerificationException(
@@ -369,6 +370,18 @@ public final class CertifiedRoots {
         throw new IOException("aggregator has no certificate " + hash);
       }
       MithrilCertificate cert = entry.get().certificate();
+      // ZD192: an aggregate download budget, as the raw-chain walk has (MithrilAggregatorClient):
+      // MAX_CHAIN hops of the per-certificate cap alone would be ~156 GiB from a hostile
+      // aggregator.
+      downloaded += entry.get().wireBytes();
+      if (downloaded > MithrilAggregatorClient.CHAIN_MAX_BYTES) {
+        throw new MithrilVerificationException(
+            "certificate chain of "
+                + tipHash
+                + " exceeds the "
+                + MithrilAggregatorClient.CHAIN_MAX_BYTES
+                + "-byte download budget");
+      }
       // SEC-F-1: the fetched certificate must carry the requested hash — the walk keys every
       // subsequent link off it, so a mismatched tip silently verifies the wrong chain.
       if (!cert.hash().equals(hash)) {

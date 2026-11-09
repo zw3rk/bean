@@ -387,6 +387,11 @@ public final class MithrilSignerLoop {
   private volatile long registeredEpoch = -1;
   private long lastSignedImmutableFile = -1;
   private long lastSignedMsdEpoch = -1;
+  // ZD88: the last successfully computed CardanoDatabase root, keyed by its beacon. The root of a
+  // sealed beacon never changes, so a submit outage (5xx, retried every tick) must not redo the
+  // from-genesis digest on each 30 s tick. Written by the loop thread only.
+  private MithrilBeacon memoRootBeacon;
+  private String memoRoot;
   private volatile Thread thread;
 
   // The last tick's outcome (+ the epoch it happened at), so tick() logs at INFO only on a STATE
@@ -796,7 +801,13 @@ public final class MithrilSignerLoop {
     // degrades to a graceful skip rather than taking down the whole tick (and the MSD signature).
     String merkleRoot;
     try {
-      merkleRoot = context.cardanoDatabaseMerkleRoot(beacon);
+      if (beacon.equals(memoRootBeacon)) {
+        merkleRoot = memoRoot;
+      } else {
+        merkleRoot = context.cardanoDatabaseMerkleRoot(beacon);
+        memoRootBeacon = beacon;
+        memoRoot = merkleRoot;
+      }
     } catch (RuntimeException digestUnavailable) {
       logCardanoDatabaseDigestUnavailable(epoch, digestUnavailable);
       return TickOutcome.CARDANO_DATABASE_UNAVAILABLE;

@@ -225,9 +225,14 @@ final class VolatileTxTail {
       List<TailBlock> inRange = new ArrayList<>();
       for (long b = s; b < s + TxRangeRootStore.BLOCK_RANGE_LENGTH; b++) {
         TailBlock tb = byNumber.get(b);
-        if (tb != null) {
-          inRange.add(tb);
+        if (tb == null) {
+          // ZD200: the walk covers [settledEnd, topBlockNo] by prevHash, so a missing number is a
+          // gap in the chain's block numbering, not an empty block; filtering it out would sign a
+          // root over fewer blocks than the range holds.
+          throw new IOException(
+              "VolatileTxTail: no block numbered " + b + " on the walked chain (a numbering gap)");
         }
+        inRange.add(tb);
       }
       List<byte[]> leaves = leavesForBlocks(inRange);
       if (leaves.isEmpty()) {

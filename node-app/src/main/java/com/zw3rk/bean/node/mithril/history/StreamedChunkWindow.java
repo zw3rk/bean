@@ -249,7 +249,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
   }
 
   static String spoolName(long chunkNo) {
-    return "%05d.chunk".formatted(chunkNo);
+    return String.format(java.util.Locale.ROOT, "%05d.chunk", chunkNo);
   }
 
   /**
@@ -333,7 +333,7 @@ public final class StreamedChunkWindow implements AutoCloseable {
       if (closed) {
         return EMPTY; // nobody will read it; the prefetch window is shutting down too
       }
-      String padded = "%05d".formatted(chunkNo);
+      String padded = String.format(java.util.Locale.ROOT, "%05d", chunkNo);
       byte[] chunk = downloaded.chunk();
       verify(chunkNo, padded + ".chunk", chunk);
       verify(chunkNo, padded + ".primary", downloaded.primary());
