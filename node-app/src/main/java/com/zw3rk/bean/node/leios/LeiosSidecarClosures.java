@@ -84,4 +84,25 @@ public final class LeiosSidecarClosures {
       return sidecar.get(slot, ebHash).filter(txs -> !txs.isEmpty());
     };
   }
+
+  /**
+   * A side-effect-free "is this closure already held?" resolver over the same sources as {@link
+   * #live} (ZD80): in-memory first, then the durable sidecar, but it never calls {@link
+   * EbTxStore#markCertified} and never writes through. The closure prefetch pool asks this at
+   * ANNOUNCE time, when the EB is not known to be certified; asking {@link #live} there would mark
+   * every announced EB certified and defeat the sidecar's uncertified-EB collection.
+   */
+  public static EbFoldingBlockSink.ClosureResolver peek(
+      EbFoldingBlockSink.ClosureResolver inMemory, EbTxStore sidecar) {
+    if (sidecar == null) {
+      return inMemory;
+    }
+    return (slot, ebHash) -> {
+      Optional<List<byte[]>> resolved = inMemory.resolve(slot, ebHash);
+      if (resolved.isPresent() && !resolved.get().isEmpty()) {
+        return resolved;
+      }
+      return sidecar.get(slot, ebHash).filter(txs -> !txs.isEmpty());
+    };
+  }
 }

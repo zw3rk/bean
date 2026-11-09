@@ -264,7 +264,10 @@ final class FoldSinkStage {
             : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
     final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
         new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
-            targetDial::fetch, ebClosure, prefetchPrimaryPeerKey);
+            targetDial::fetch,
+            // ZD80: announce-time "already held?" must not mark the EB certified in the sidecar.
+            LeiosSidecarClosures.peek(ebTxsInMemory, ebTxStore),
+            prefetchPrimaryPeerKey);
     // WS97 — the certifying fetch JOINS an in-flight prefetch for the same EB instead of dialling a
     // second connection for it (WS93 measured both the prefetch's own dial AND the certifying
     // fetch's redundant re-dial being SERVED for the same EB). A round that finds a live prefetch
