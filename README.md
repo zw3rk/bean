@@ -9,6 +9,8 @@ unconditional: `bean-platform`, `benchmark`, `cbor`, `consensus`, `crypto`, `cry
 `node-diagnostics`, `node-diffusion`, `node-observability-api`, `plutus-uplc`, `storage`, and
 `testkit`. Anything outside that list belongs to a separate repository.
 
+Implemented performance optimizations, benchmark results, and a source review of algorithm and data-structure costs are in [PERF.md](PERF.md), and the remaining UPLC optimization backlog is in [TODO.PERF.md](TODO.PERF.md).
+
 The committed dependency helper keeps this root on in-tree zw3rk projects. Ordinary retained-node
 builds therefore need no owner-artifact environment. If a build resolves an external
 `com.zw3rk.bean` coordinate, repository settings demand and verify an exact local artifact
