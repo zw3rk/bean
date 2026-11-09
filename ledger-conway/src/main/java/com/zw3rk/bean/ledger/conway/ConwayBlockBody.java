@@ -269,7 +269,9 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               ConwayTx.BodyLevel.TOP_LEVEL,
               com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor));
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
-      return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
+      if (dijkstra == null || !dijkstra.refusedByDijkstraDecoder(bodyBytes)) {
+        return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
+      }
     } catch (RuntimeException refused) {
       if (dijkstra == null || refused instanceof TxFieldRefused) {
         // The era's decoder refused the transaction, or a field outside the size or range its
@@ -281,6 +283,13 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       dijkstra.requireEraDecodes(bodyBytes, witnessBytes, refused);
       return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
     }
+    // A Dijkstra block whose body the Conway decoder reads but the era decoder refuses (a removed
+    // certificate tag): the era decoder decides, and the block is refused.
+    IllegalStateException conwayRead =
+        new IllegalStateException(
+            "the Conway decoder reads this body, the Dijkstra decoder reads it differently");
+    dijkstra.requireEraDecodes(bodyBytes, witnessBytes, conwayRead);
+    return undecodable(bodyBytes, witnessBytes, auxBytes, valid, conwayRead);
   }
 
   /**

@@ -138,6 +138,12 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     return DijkstraTx.hasDijkstraFoldKey(rawBody);
   }
 
+  /** A certificate of the removed tag 0 or 1: the Dijkstra decoder refuses the body. */
+  @Override
+  public boolean refusedByDijkstraDecoder(byte[] rawBody) {
+    return DijkstraTx.carriesRemovedCertificateTag(rawBody);
+  }
+
   /**
    * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
    * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22) and a

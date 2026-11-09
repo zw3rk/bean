@@ -363,6 +363,43 @@ public final class DijkstraTx {
   }
 
   /**
+   * Does {@code body}, which the Conway decoder reads, carry a certificate of the removed tag 0 or
+   * 1 (key 4)? The Dijkstra decoder refuses it (cardano-ledger {@code 9df9f98c}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:241}: {@code fail "Certificates
+   * without deposits are no longer supported"}), so a Dijkstra block that carries one is refused;
+   * the Conway read would register or retire a stake credential. A Conway-era body may carry such a
+   * certificate, so the predicate is for a caller that already knows the block is a Dijkstra one.
+   *
+   * <p>Never throws: a body that is not a well-formed map answers {@code false}.
+   */
+  public static boolean carriesRemovedCertificateTag(byte[] body) {
+    try {
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        long key = r.readUInt();
+        if (key == KEY_CERTIFICATES) {
+          try {
+            requireNoRemovedCertificateTags(CborSegments.bytes(r.readRawItem()));
+          } catch (IllegalStateException removed) {
+            return true;
+          }
+        } else {
+          r.skipValue();
+        }
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the

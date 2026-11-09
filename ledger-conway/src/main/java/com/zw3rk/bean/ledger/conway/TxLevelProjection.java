@@ -198,6 +198,18 @@ public interface TxLevelProjection {
   }
 
   /**
+   * Does the Conway decoder accept {@code rawBody} while the Dijkstra decoder refuses it? True for a
+   * certificate of the removed tag 0 or 1. On a Dijkstra block {@link ConwayBlockBody} hands such a
+   * body to {@link #requireEraDecodes} as if Conway had refused it, so the block is refused.
+   *
+   * <p>The default is {@code false}: {@link #CONWAY} and a projection with no other era decoder
+   * keep the Conway read. Cheap and total: it never throws.
+   */
+  default boolean refusedByDijkstraDecoder(byte[] rawBody) {
+    return false;
+  }
+
+  /**
    * The mempool admission seam paired with this level projection. Defaults to {@link
    * TxAdmissionSeam#CONWAY}; the Dijkstra implementation returns a seam that admits W41 hierarchy,
    * guard, and PlutusV4 transactions.
