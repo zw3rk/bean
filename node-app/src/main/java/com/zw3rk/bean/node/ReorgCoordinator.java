@@ -426,7 +426,6 @@ public final class ReorgCoordinator {
         t.begin(AdoptionPhaseTimers.Phase.APPLY);
       }
       boolean consensusCommitAttempted = false;
-      RuntimeException inFlight = null; // ZD163: the primary failure a close failure must not mask
       try {
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
@@ -524,7 +523,6 @@ public final class ReorgCoordinator {
             switchFailed.addSuppressed(restoreFailed);
           }
         }
-        inFlight = switchFailed;
         throw switchFailed;
       } finally {
         // Flush the batched mempool prune on success; a no-op after a rolled-back failed apply. A
@@ -539,18 +537,7 @@ public final class ReorgCoordinator {
         try {
           sink.endReorgBatch();
         } catch (RuntimeException closeFailed) {
-          if (inFlight == null) {
-            throw closeFailed;
-          }
-          // ZD163: a throw from a finally replaces the in-flight exception, discarding the
-          // BranchBlockRejected result (and its classification) the caller acts on. Keep the
-          // primary failure and attach the close failure to it.
-          inFlight.addSuppressed(closeFailed);
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "[reorg] endReorgBatch ALSO FAILED while another failure was in flight: "
-                  + closeFailed,
-              closeFailed);
+          throw closeFailed;
         }
         if (t != null) {
           t.end(AdoptionPhaseTimers.Phase.END_BATCH);
