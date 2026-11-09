@@ -84,7 +84,13 @@ public final class EraPParamDefaults {
     if (!(v instanceof Number n)) {
       throw new IllegalArgumentException("genesis: expected a number for '" + key + "'");
     }
-    return n.longValue();
+    // Refuse a fractional or out-of-range scalar instead of truncating it (ZD208).
+    try {
+      return new java.math.BigDecimal(n.toString()).longValueExact();
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException(
+          "genesis: expected a whole number for '" + key + "', got " + n, e);
+    }
   }
 
   private static Map<?, ?> asObject(Object o) {

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -115,12 +116,36 @@ public final class OverlayLeadership {
    */
   public static Optional<String> expectedActiveOverlayDelegate(
       long slot, Ratio d, ShelleyGenesis genesis) {
+    // Anchored at slot 0: right for a chain whose Shelley epochs start there (a devnet), wrong on
+    // a Byron-prefixed network. Use the EpochSchedule overload there (ZD210).
+    long epochLength = genesis.epochLength();
+    return expectedActiveOverlayDelegate(
+        slot, d, genesis, Math.floorDiv(slot, epochLength) * epochLength);
+  }
+
+  /**
+   * As {@link #expectedActiveOverlayDelegate(long, Ratio, ShelleyGenesis)}, with the epoch's first
+   * slot taken from the network's {@link EpochSchedule} — cardano-ledger's {@code epochInfoFirst} —
+   * so a Byron-prefixed network (mainnet, preprod) gets its real Shelley epoch starts (ZD210).
+   */
+  public static Optional<String> expectedActiveOverlayDelegate(
+      long slot, Ratio d, ShelleyGenesis genesis, EpochSchedule epochs) {
+    return expectedActiveOverlayDelegate(
+        slot, d, genesis, epochs.firstSlotOf(epochs.epochOf(slot)));
+  }
+
+  /** The {@code double d} form of the {@link EpochSchedule} overload (ZD210). */
+  public static Optional<String> expectedActiveOverlayDelegate(
+      long slot, double d, ShelleyGenesis genesis, EpochSchedule epochs) {
+    return expectedActiveOverlayDelegate(slot, asRatio(d), genesis, epochs);
+  }
+
+  private static Optional<String> expectedActiveOverlayDelegate(
+      long slot, Ratio d, ShelleyGenesis genesis, long firstSlotOfEpoch) {
     double asc = genesis.activeSlotsCoeff();
     if (d.numerator().signum() <= 0 || asc <= 0.0) {
       return Optional.empty(); // d == 0: fully decentralised — every slot is a stake slot
     }
-    long epochLength = genesis.epochLength();
-    long firstSlotOfEpoch = Math.floorDiv(slot, epochLength) * epochLength;
     if (!isOverlaySlot(slot, firstSlotOfEpoch, d)) {
       return Optional.empty(); // a stake slot (the VRF lottery decides it), not an overlay slot
     }
