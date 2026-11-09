@@ -439,6 +439,39 @@ final class Regression_zd92_zd207_history {
     }
   }
 
+  @Test
+  void zd96_anEndlessDigestsBodyIsRefusedAtTheCapNotBuffered() throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/endless",
+        exchange -> {
+          exchange.sendResponseHeaders(200, 0); // chunked, never ends
+          try (var os = exchange.getResponseBody()) {
+            byte[] zeros = new byte[1 << 20];
+            while (true) {
+              os.write(zeros);
+            }
+          } catch (IOException clientClosed) {
+            // the client stopped reading at the cap
+          }
+        });
+    server.start();
+    try {
+      String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/endless";
+      // The pre-fix readAllBytes never returns (until OOM); the cap makes it fail fast.
+      IOException e =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(60),
+              () ->
+                  assertThrows(
+                      IOException.class,
+                      () -> MithrilHistoryBackfillMain.fetchDigests(url)));
+      assertTrue(e.getMessage().contains("exceeds"), e.getMessage());
+    } finally {
+      server.stop(0);
+    }
+  }
+
   // ---- ZD205: identifiers are ASCII whatever the default locale --------------------------
 
   @Test
