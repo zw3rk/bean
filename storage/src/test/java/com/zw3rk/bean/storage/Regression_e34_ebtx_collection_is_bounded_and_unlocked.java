@@ -239,17 +239,29 @@ final class Regression_e34_ebtx_collection_is_bounded_and_unlocked {
     System.setProperty(EbTxStore.COMPACT_RATE_PROPERTY, "0");
     // 30 survivors ≈ 1.2 MB; 1.5 MB free leaves 0.3 MB < 1 MB headroom, but a chunk fits.
     long[] peak = {0};
+    int[] probes = {0};
+    boolean[] drainFileSeen = {false};
     EbTxStore.usableSpaceForTest =
         () -> {
+          probes[0]++;
           try {
             peak[0] = Math.max(peak[0], filesBytes(dir));
           } catch (java.io.IOException e) {
             throw new java.io.UncheckedIOException(e);
           }
+          drainFileSeen[0] |= Files.exists(dir.resolve(EbTxStore.DRAIN_FILE));
           return 1_500_000L;
         };
 
     assertEquals(25, store.pruneUncertifiedBelow(50), "odd slots below 50");
+
+    // The drain path actually ran. A rewrite that never consults the disk guard (the pre-E34
+    // code) leaves probes at 0, peak at 0 and no drain file ever existing, so the bounded-peak
+    // check below would pass vacuously.
+    // 1 guard check + 1 per chunk: 60 records of ~40 kB in 3-record chunks, from slot 49 down.
+    assertTrue(probes[0] >= 10, "the disk guard was consulted per chunk, saw " + probes[0]);
+    assertTrue(drainFileSeen[0], "a drain file existed while the drain ran");
+    assertTrue(peak[0] >= before, "the probe measured the files");
 
     assertFalse(Files.exists(dir.resolve(EbTxStore.COMPACTING_FILE)), "no full staging copy");
     assertFalse(Files.exists(dir.resolve(EbTxStore.DRAIN_FILE)), "the drain finished");
