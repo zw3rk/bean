@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy.Offer;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounceClient;
@@ -121,23 +122,30 @@ public final class LeiosFollow {
         .name("leios-fetch")
         .uncaughtExceptionHandler(
             PeerThreadFailures.endsConnectionOnError("leios-fetch-client", mux))
-        .start(() -> fetchLoop(offers, fetch, sink, running));
+        .start(() -> fetchLoop(offers, fetch::fetchBlocks, sink, running));
   }
 
-  /** Pull the freshest outstanding EB, deliver it to the sink, repeat until shutdown. */
-  private static void fetchLoop(
-      OfferQueue offers, LeiosFetchClient fetch, LeiosFollowSink sink, BooleanSupplier running) {
+  /**
+   * Pull the freshest outstanding EB, deliver it to the sink, repeat until shutdown. A closed
+   * channel ends the worker quietly; any other failure (a protocol violation, a sink bug) is not
+   * swallowed (ZD16) but propagates to the thread's WS78 handler, which logs and counts it.
+   */
+  static void fetchLoop(
+      OfferQueue offers,
+      java.util.function.Function<List<byte[]>, List<LeiosFetch.Block>> fetch,
+      LeiosFollowSink sink,
+      BooleanSupplier running) {
     try {
       while (running.getAsBoolean()) {
         Offer next = offers.takeFreshest();
         if (next == null) {
           return; // shutdown
         }
-        for (LeiosFetch.Block block : fetch.fetchBlocks(List.of(next.ebHash()))) {
+        for (LeiosFetch.Block block : fetch.apply(List.of(next.ebHash()))) {
           sink.ebFetched(block.eb(), block.txs());
         }
       }
-    } catch (RuntimeException channelGone) {
+    } catch (MuxException channelGone) {
       // the connection dropped — the follow loop will reconnect and restart us.
     }
   }
