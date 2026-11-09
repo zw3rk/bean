@@ -82,8 +82,19 @@ public final class ChainSyncResponder {
     return override == null ? DEFAULT_IDLE_TIMEOUT_MILLIS : override;
   }
 
-  private static long millisToNanos(long millis) {
-    return millis * 1_000_000L;
+  /**
+   * Milliseconds to nanoseconds, saturating (ZD149). The plain product wraps negative for an
+   * override above ~9.2e12 ms, and a non-positive timeout means "untimed" to {@code
+   * MuxChannel.receive}. A huge override therefore clamps to a very long (~146 years) but still
+   * finite deadline; the clamp stays below {@code Long.MAX_VALUE} so {@code nanoTime() + timeout}
+   * cannot overflow either. A non-positive input stays "untimed" (0).
+   */
+  static long millisToNanos(long millis) {
+    if (millis <= 0) {
+      return 0L;
+    }
+    long max = Long.MAX_VALUE / 2;
+    return millis > max / 1_000_000L ? max : millis * 1_000_000L;
   }
 
   private final MuxChannel channel;
