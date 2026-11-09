@@ -83,6 +83,19 @@ final class FoldSinkStage {
       com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier ledgerCertVerifier) {}
 
   /**
+   * The closure prefetch pool, over the side-effect-free peek resolver (ZD80): its announce-time
+   * "already held?" question must not mark the EB certified in the sidecar.
+   */
+  static com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool(
+      com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool.Dial dial,
+      EbFoldingBlockSink.ClosureResolver inMemory,
+      com.zw3rk.bean.storage.EbTxStore sidecar,
+      String primaryPeerKey) {
+    return new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
+        dial, LeiosSidecarClosures.peek(inMemory, sidecar), primaryPeerKey);
+  }
+
+  /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
    * threads they start and the lines they log are unchanged.
    */
@@ -263,11 +276,7 @@ final class FoldSinkStage {
             ? null
             : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
     final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
-        new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
-            targetDial::fetch,
-            // ZD80: announce-time "already held?" must not mark the EB certified in the sidecar.
-            LeiosSidecarClosures.peek(ebTxsInMemory, ebTxStore),
-            prefetchPrimaryPeerKey);
+        closurePrefetchPool(targetDial::fetch, ebTxsInMemory, ebTxStore, prefetchPrimaryPeerKey);
     // WS97 — the certifying fetch JOINS an in-flight prefetch for the same EB instead of dialling a
     // second connection for it (WS93 measured both the prefetch's own dial AND the certifying
     // fetch's redundant re-dial being SERVED for the same EB). A round that finds a live prefetch
