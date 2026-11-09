@@ -100,15 +100,35 @@ public final class LocalNodeMain {
       // Event-driven: block on the mempool's change signal (no 250ms poll); capture the version
       // before reading so a tx admitted between the read and the wait is not missed.
       HexFormat hex = HexFormat.of();
-      int reported = 0;
+      java.util.Set<java.nio.ByteBuffer> reported = new java.util.HashSet<>();
       while (!Thread.currentThread().isInterrupted()) {
         long version = mempool.changeVersion();
-        List<byte[]> ids = mempool.txIds();
-        for (; reported < ids.size(); reported++) {
-          System.out.printf("  ✓ admitted tx %s%n", hex.formatHex(ids.get(reported)));
+        for (byte[] id : newlyAdmitted(reported, mempool.txIds())) {
+          System.out.printf("  ✓ admitted tx %s%n", hex.formatHex(id));
         }
         mempool.awaitChange(version, java.time.Duration.ofSeconds(5));
       }
     }
+  }
+
+  /**
+   * ZD186: the ids in {@code ids} not reported before, updating {@code reported}. Tracking ids
+   * rather than a count keeps the report aligned when the mempool evicts a transaction (a count
+   * cursor then skipped the next admissions and re-reported shifted ids). Ids no longer held are
+   * forgotten so the set stays bounded by the mempool.
+   */
+  static List<byte[]> newlyAdmitted(
+      java.util.Set<java.nio.ByteBuffer> reported, List<byte[]> ids) {
+    java.util.Set<java.nio.ByteBuffer> held = new java.util.HashSet<>();
+    List<byte[]> fresh = new java.util.ArrayList<>();
+    for (byte[] id : ids) {
+      java.nio.ByteBuffer key = java.nio.ByteBuffer.wrap(id.clone());
+      held.add(key);
+      if (reported.add(key)) {
+        fresh.add(id);
+      }
+    }
+    reported.retainAll(held);
+    return fresh;
   }
 }

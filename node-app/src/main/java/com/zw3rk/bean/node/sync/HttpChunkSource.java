@@ -116,6 +116,12 @@ public final class HttpChunkSource implements ChunkSource {
       try (java.io.InputStream in = resp.body()) {
         return readWithIdleDeadline(in, index);
       }
+    } catch (IllegalArgumentException malformed) {
+      // ZD214: a garbage Content-Length makes the JDK client itself throw a raw
+      // NumberFormatException; report it as the fetch error it is.
+      throw new java.io.UncheckedIOException(
+          "fetching chunk " + index + " from " + url,
+          new IOException("malformed response header: " + malformed.getMessage(), malformed));
     } catch (IOException e) {
       throw new java.io.UncheckedIOException("fetching chunk " + index + " from " + url, e);
     } catch (InterruptedException e) {

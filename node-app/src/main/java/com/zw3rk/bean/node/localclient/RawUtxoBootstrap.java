@@ -128,7 +128,21 @@ public final class RawUtxoBootstrap {
   // SnapshotUtxo; Stage 4 collapses the two onto one store so this lives in a single place.
 
   private static byte[] txIdOf(byte[] key) {
+    requireTxInShape(key);
     return Arrays.copyOf(key, 32);
+  }
+
+  /**
+   * ZD187: an upstream MemPack TxIn is exactly 34 bytes, a 32-byte tx id plus a Word16 index
+   * (cardano-ledger BaseTypes.hs:925-928, TxIn.hs:73-78). A shorter key used to be zero-padded
+   * into a fabricated tx id; a longer one is not a TxIn. Either is a corrupt table, so the
+   * bootstrap fails.
+   */
+  static void requireTxInShape(byte[] key) {
+    if (key.length != 34) {
+      throw new IllegalArgumentException(
+          "corrupt UTxO table: a MemPack TxIn key is exactly 34 bytes, got " + key.length);
+    }
   }
 
   private static long ixOf(byte[] key) {

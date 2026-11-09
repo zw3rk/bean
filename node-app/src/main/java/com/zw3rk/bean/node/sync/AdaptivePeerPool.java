@@ -20,9 +20,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.ToDoubleFunction;
 
 /**
  * Turbo adaptive peer pool (turbo-p2p #5, {@code lode/plan/turbo-p2p-sync.md}): the mutable set of
@@ -106,11 +111,30 @@ public final class AdaptivePeerPool<P> {
       int minSamples,
       long stalledFailures,
       int minKeep) {
+    return curate(
+        scoreboard::score, scoreboard::stats, dropFraction, minSamples, stalledFailures, minKeep);
+  }
+
+  /** As above over a score function and stats lookup (injectable so tests can make them live). */
+  List<P> curate(
+      ToDoubleFunction<P> scoreOf,
+      Function<P, Optional<PeerScoreboard.Stats>> statsOf,
+      double dropFraction,
+      int minSamples,
+      long stalledFailures,
+      int minKeep) {
     List<P> snapshot = candidates();
+    // ZD98: freeze every score once. The scoreboard is live (fetch workers record into it), so a
+    // sort that re-read it per comparison could see an inconsistent order and make TimSort throw
+    // "Comparison method violates its general contract", killing the curator thread.
+    Map<P, Double> score = new HashMap<>();
+    for (P p : snapshot) {
+      score.put(p, scoreOf.applyAsDouble(p));
+    }
     double best =
         snapshot.stream()
-            .filter(p -> scoreboard.stats(p).map(s -> s.samples() >= minSamples).orElse(false))
-            .mapToDouble(scoreboard::score)
+            .filter(p -> statsOf.apply(p).map(s -> s.samples() >= minSamples).orElse(false))
+            .mapToDouble(score::get)
             .max()
             .orElse(0.0);
     double threshold = dropFraction * best;
@@ -118,17 +142,16 @@ public final class AdaptivePeerPool<P> {
         snapshot.stream()
             .filter(
                 p ->
-                    scoreboard
-                        .stats(p)
+                    statsOf
+                        .apply(p)
                         .map(
                             s -> {
-                              boolean slow =
-                                  s.samples() >= minSamples && scoreboard.score(p) < threshold;
+                              boolean slow = s.samples() >= minSamples && score.get(p) < threshold;
                               boolean stalled = s.failures() >= stalledFailures;
                               return slow || stalled;
                             })
                         .orElse(false)) // no stats ⇒ un-auditioned ⇒ never drop
-            .sorted(Comparator.comparingDouble(scoreboard::score)) // worst first
+            .sorted(Comparator.comparingDouble(score::get)) // worst first, on the frozen scores
             .toList();
     List<P> dropped = new ArrayList<>();
     for (P p : droppable) {

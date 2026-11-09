@@ -178,19 +178,25 @@ public record ConwayGenesis(
       }
       threshold = unitInterval(committee.get("threshold"));
     }
+    List<Ratio> pool = thresholds(root.get("poolVotingThresholds"), POOL_THRESHOLD_KEYS);
+    List<Ratio> drep = thresholds(root.get("dRepVotingThresholds"), DREP_THRESHOLD_KEYS);
+    // ZD76: a document that carries both threshold groups seeds RATIFY, and then every governance
+    // scalar must be present too (upstream's FromJSON requires them all). The narrower sibling
+    // with only govActionLifetime still parses: it seeds no ratification.
+    boolean seeds = !pool.isEmpty() && !drep.isEmpty();
     return new ConwayGenesis(
         members,
         threshold,
         // Both spellings are in the wild for the same ledger field (ucppCommitteeMinSize);
         // accepting either is cheaper than guessing wrong and silently ratifying with minSize 0.
-        uint(root, "committeeMinSize", uint(root, "minCommitteeSize", 0L)),
-        uint(root, "committeeMaxTermLength", 0L),
-        uint(root, "govActionLifetime", ABSENT),
-        uint(root, "govActionDeposit", 0L),
-        uint(root, "dRepDeposit", 0L),
-        uint(root, "dRepActivity", 0L),
-        thresholds(root.get("poolVotingThresholds"), POOL_THRESHOLD_KEYS),
-        thresholds(root.get("dRepVotingThresholds"), DREP_THRESHOLD_KEYS));
+        uint(root, "committeeMinSize", "minCommitteeSize", seeds),
+        uint(root, "committeeMaxTermLength", null, seeds),
+        uint(root, "govActionLifetime", null, seeds, ABSENT),
+        uint(root, "govActionDeposit", null, seeds),
+        uint(root, "dRepDeposit", null, seeds),
+        uint(root, "dRepActivity", null, seeds),
+        pool,
+        drep);
   }
 
   /**
@@ -309,11 +315,13 @@ public record ConwayGenesis(
       if (!(n instanceof Number) || !(d instanceof Number)) {
         throw new IllegalArgumentException("conway-genesis: not a rational: " + value);
       }
-      BigInteger den = BigInteger.valueOf(((Number) d).longValue());
+      // ZD77: the terms are integers; a fractional term used to be truncated toward zero before
+      // the [0, 1] check, so 0.5/1 read as 0/1.
+      BigInteger den = wholeNumber((Number) d, value);
       if (den.signum() == 0) {
         throw new IllegalArgumentException("conway-genesis: zero denominator: " + value);
       }
-      r = new Ratio(BigInteger.valueOf(((Number) n).longValue()), den);
+      r = new Ratio(wholeNumber((Number) n, value), den);
     } else if (value instanceof Number n) {
       BigDecimal d = new BigDecimal(n.toString()).stripTrailingZeros();
       if (d.signum() < 0) {
@@ -341,8 +349,49 @@ public record ConwayGenesis(
     return r;
   }
 
-  private static long uint(Map<?, ?> root, String key, long fallback) {
-    return root.get(key) instanceof Number n ? n.longValue() : fallback;
+  /** A rational term as an integer; a fractional or out-of-range term is refused (ZD77). */
+  private static BigInteger wholeNumber(Number term, Object whole) {
+    try {
+      return new BigDecimal(term.toString()).toBigIntegerExact();
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException("conway-genesis: rational term is not whole: " + whole);
+    }
+  }
+
+  private static long uint(Map<?, ?> root, String key, String altKey, boolean required) {
+    return uint(root, key, altKey, required, 0L);
+  }
+
+  /**
+   * A non-negative integer scalar. Absent yields {@code fallback} unless {@code required} (ZD76);
+   * a present value that is not a non-negative whole number is refused (ZD78): it would be written
+   * as a CBOR unsigned integer, and a negative one would wrap to a huge value.
+   */
+  private static long uint(
+      Map<?, ?> root, String key, String altKey, boolean required, long fallback) {
+    Object v = root.get(key);
+    if (v == null && altKey != null) {
+      v = root.get(altKey);
+    }
+    if (v == null) {
+      if (required) {
+        throw new IllegalArgumentException("conway-genesis misses " + key);
+      }
+      return fallback;
+    }
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException("conway-genesis: " + key + " is not a number: " + v);
+    }
+    try {
+      long out = new BigDecimal(n.toString()).toBigIntegerExact().longValueExact();
+      if (out < 0) {
+        throw new IllegalArgumentException("conway-genesis: " + key + " is negative: " + v);
+      }
+      return out;
+    } catch (ArithmeticException | NumberFormatException e) {
+      throw new IllegalArgumentException(
+          "conway-genesis: " + key + " is not a non-negative integer: " + v);
+    }
   }
 
   /** {@code keyHash-<hex>} → key credential, {@code scriptHash-<hex>} → script credential. */

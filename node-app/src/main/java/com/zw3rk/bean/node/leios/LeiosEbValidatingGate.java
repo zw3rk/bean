@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
@@ -252,6 +253,27 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
   }
 
   private volatile MonitoredSink monitoredSink = (rule, judged, divergences, details) -> {};
+
+  /**
+   * The network slot-to-POSIX schedule the Phase-2 judgement translates script validity intervals
+   * with (ZD18). Null leaves the applier's own default, which is anchored at the Unix epoch and so
+   * wrong for every real network; the boot wires the live schedule.
+   */
+  private volatile SlotTime slotTime;
+
+  /** Give {@code applier} the wired schedule, if any (ZD18); returns it. */
+  LedgerHandleTxApplier withSchedule(LedgerHandleTxApplier applier) {
+    SlotTime live = slotTime;
+    if (live != null) {
+      applier.setSlotTime(live);
+    }
+    return applier;
+  }
+
+  /** Wire the live schedule every ledger-bearing closure applier judges Phase-2 with (ZD18). */
+  public void setSlotTime(SlotTime slotTime) {
+    this.slotTime = slotTime;
+  }
 
   /** Forward every counted closure's monitored totals to {@code sink} (null: this gate only). */
   public void setMonitoredSink(MonitoredSink sink) {
@@ -711,6 +733,7 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
     // overlay carrying each applied transaction's drains and registrations forward. Resolving live
     // state per transaction would let two closure transactions both "fully drain" the same account.
     applier.setRewardAccounts(effectiveRewards);
+    withSchedule(applier);
     if (applier instanceof LedgerHandleTxApplier lha) {
       lha.beginAccountsPassForProjected(projected);
     } else {

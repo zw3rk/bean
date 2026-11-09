@@ -35,12 +35,20 @@ public final class DirChunkSource implements ChunkSource {
   public DirChunkSource(Path immutableDir) {
     try (var s = Files.list(immutableDir)) {
       this.chunks =
-          s.filter(p -> p.getFileName().toString().endsWith(".chunk"))
+          s.filter(p -> isChunkFileName(p.getFileName().toString()))
               .sorted(java.util.Comparator.comparingLong(DirChunkSource::chunkNo))
               .toList();
     } catch (IOException e) {
       throw new UncheckedIOException("listing chunk dir " + immutableDir, e);
     }
+  }
+
+  /**
+   * ZD212: a chunk file is {@code <digits>.chunk}. Any other {@code *.chunk} name (a stray editor
+   * copy, a partial download) is not a chunk and is ignored rather than crashing the constructor.
+   */
+  static boolean isChunkFileName(String name) {
+    return name.matches("[0-9]{1,18}\\.chunk");
   }
 
   private static long chunkNo(Path p) {

@@ -385,6 +385,21 @@ final class FoldSinkStage {
                   networkId,
                   ledgerStateTracker,
                   governanceTracker);
+      // ZD18: Phase-2 translates script validity intervals to POSIX time. Give Gate B the same
+      // schedule the block validator and mempool use, not the applier's Unix-epoch default.
+      try {
+        concreteEbGate.setSlotTime(
+            shelleyGenesis.isPresent() && FullNodeMain.genesisClockOverridesNamedTable(network)
+                ? FullNodeMain.slotTimeFromGenesis(shelleyGenesis.get())
+                : com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(network));
+      } catch (RuntimeException noSchedule) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Gate B has no slot schedule for network "
+                + network
+                + "; its Phase-2 judges validity intervals on the default clock: "
+                + noSchedule);
+      }
       // NDC-A16: Gate B counts count-first rules (SCRIPT_WELL_FORMED, ...) on every certified
       // closure; fold them into the live BlockValidator's monitored totals, the ones the soak and
       // the monitored-rule reports read, instead of leaving them on a per-closure applier.

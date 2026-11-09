@@ -506,10 +506,22 @@ final class W42StakingQueries {
     return items;
   }
 
-  private static void writeRawItems(CborWriter w, List<byte[]> items) {
-    w.writeArrayHeader(items.size());
+  /**
+   * The relay items as upstream's {@code encodeStrictSeq} writes them: definite up to 23 entries,
+   * indefinite above (ZD188).
+   */
+  static void writeRawItems(CborWriter w, List<byte[]> items) {
+    boolean indefinite = items.size() > 23;
+    if (indefinite) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(items.size());
+    }
     for (byte[] item : items) {
       w.writeEncoded(item);
+    }
+    if (indefinite) {
+      w.writeBreak();
     }
   }
 

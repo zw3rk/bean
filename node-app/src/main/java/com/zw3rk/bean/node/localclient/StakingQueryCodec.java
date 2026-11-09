@@ -474,13 +474,14 @@ final class StakingQueryCodec {
   }
 
   /**
-   * The {@code relays : [* relay]} array (always a definite-length list — cardano-ledger encodes it
-   * with {@code encodeStrictSeq}). Each {@link Relay} maps to its CDDL sum arm: {@code Address →
+   * The {@code relays : [* relay]} array. cardano-ledger encodes it with {@code encodeStrictSeq},
+   * which is {@code variableListLenEncoding}: definite up to 23 entries, indefinite above (ZD188).
+   * Each {@link Relay} maps to its CDDL sum arm: {@code Address →
    * single_host_addr [0, port, ipvN, nil...]}, {@code Host → single_host_name [1, port, dns]},
    * {@code Srv → multi_host_name [2, dns]}.
    */
   static void writeRelays(CborWriter w, List<Relay> relays) {
-    w.writeArrayHeader(relays.size());
+    writeSeqHeader(w, relays.size());
     for (Relay relay : relays) {
       switch (relay) {
         case Relay.Address a -> {
@@ -498,6 +499,7 @@ final class StakingQueryCodec {
             w.writeArrayHeader(2).writeUInt(2).writeText(s.dnsName());
       }
     }
+    finishSeq(w, relays.size());
   }
 
   // ---- I4: StakeSnapshots (tag 20, GetCBOR) + StakeDistribution2 (tag 37)

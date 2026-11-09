@@ -195,6 +195,11 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     this.rewardAccounts = rewardAccounts;
   }
 
+  /** The slot schedule Phase-2 translates intervals with (ZD18: tests read what was wired). */
+  public SlotTime slotTime() {
+    return slotTime;
+  }
+
   /** Wire the network slot schedule the CON7-1 Phase-2 judgement translates intervals with. */
   public void setSlotTime(SlotTime slotTime) {
     this.slotTime = Objects.requireNonNull(slotTime, "slotTime");

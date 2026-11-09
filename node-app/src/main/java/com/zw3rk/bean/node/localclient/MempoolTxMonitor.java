@@ -73,7 +73,8 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
    * re-encoding poll.
    */
   @Override
-  public Snapshot awaitSnapshot(Snapshot previous) throws InterruptedException {
+  public Snapshot awaitSnapshot(Snapshot previous, java.util.function.BooleanSupplier cancelled)
+      throws InterruptedException {
     Mempool.SnapshotWithCapacity prevRaw = mempool.snapshotWithCapacity();
     long prevSlot = mempool.currentSlot();
     Snapshot candidate = snapshotFrom(prevRaw, prevSlot);
@@ -81,6 +82,10 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
       return candidate;
     }
     while (true) {
+      if (cancelled.getAsBoolean()) {
+        // ZD83: the client disconnected; stop polling instead of spinning for the thread's life.
+        throw new InterruptedException("LocalTxMonitor client went away while awaiting a change");
+      }
       Thread.sleep(10);
       Mempool.SnapshotWithCapacity curRaw = mempool.snapshotWithCapacity();
       long curSlot = mempool.currentSlot();
