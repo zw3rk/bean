@@ -24,6 +24,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A decoded Byron transaction (genesis-sync M8.5, ledger) — the era's UTxO-bearing payload, for the
@@ -57,6 +58,59 @@ public record ByronTx(
    * eras/byron/ledger/impl/src/Cardano/Chain/Common/Lovelace.hs:107-112, 179-187}).
    */
   public static final long MAX_LOVELACE = 45_000_000_000_000_000L;
+
+  /**
+   * Switch for refusing a transaction whose output address is not a CRC-valid Byron address. The
+   * node's {@code TxOut} decoder reads the address with {@code decodeCrcProtected} and fails the
+   * block on a CRC or payload mismatch (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:216-219}, {@code
+   * Cardano/Chain/Common/Address.hs:167-176}, {@code Cardano/Chain/Common/CBOR.hs:125-140}). The
+   * check here is a subset of that decode, so it never refuses what the node accepts. Default OFF
+   * (count and log): it changes whether a followed block is accepted, so it flips only after the
+   * count shows no disagreement on real data (ZD M1).
+   */
+  public static final String ADDRESS_ENFORCE_PROPERTY = "cardano.bean.byron.address.enforce";
+
+  private static final System.Logger LOG = System.getLogger(ByronTx.class.getName());
+
+  private static final AtomicLong MALFORMED_ADDRESSES = new AtomicLong();
+
+  /** How many output addresses failed the Byron address decode since start (counted, not fatal). */
+  public static long malformedAddressCount() {
+    return MALFORMED_ADDRESSES.get();
+  }
+
+  /** Whether {@link #ADDRESS_ENFORCE_PROPERTY} is set: a malformed output address is refused. */
+  static boolean addressEnforced() {
+    return Boolean.getBoolean(ADDRESS_ENFORCE_PROPERTY);
+  }
+
+  /**
+   * The output address must read as a CRC-valid Byron address ({@link
+   * ByronAddress#decodeRootInto}). Counts and logs a failure; refuses it only under {@link
+   * #ADDRESS_ENFORCE_PROPERTY}.
+   */
+  private static void checkOutputAddress(byte[] address, byte[] scratchRoot) {
+    try {
+      ByronAddress.decodeRootInto(address, scratchRoot, 0);
+    } catch (RuntimeException malformed) {
+      long n = MALFORMED_ADDRESSES.incrementAndGet();
+      if (addressEnforced()) {
+        throw new CborException("Byron TxOut address is not a CRC-valid Byron address", malformed);
+      }
+      if (n == 1 || n % 1000 == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Byron TxOut address is not a CRC-valid Byron address ("
+                + malformed.getMessage()
+                + "); counted #"
+                + n
+                + ", accepted because -D"
+                + ADDRESS_ENFORCE_PROPERTY
+                + " is not set");
+      }
+    }
+  }
 
   /** A spent input: a previous tx's id (32 bytes when decoded from a block) and output index. */
   public record Input(byte[] txId, long index) {}
@@ -209,6 +263,7 @@ public record ByronTx(
     }
 
     List<Output> outputs = new ArrayList<>();
+    byte[] scratchRoot = new byte[28];
     StrictCborReader.forEachItem(
         tr,
         () -> {
@@ -216,6 +271,7 @@ public record ByronTx(
             throw new CborException("Byron TxOut must be a 2-element array");
           }
           byte[] address = CborSegments.bytes(tr.readRawItem()); // verbatim Byron address item
+          checkOutputAddress(address, scratchRoot);
           long coin = tr.readUInt();
           if (coin < 0 || coin > MAX_LOVELACE) {
             throw new CborException(
