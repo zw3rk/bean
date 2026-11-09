@@ -45,8 +45,10 @@ public final class BlockForge {
   private BlockForge() {}
 
   /**
-   * The {@code protocol_version} <b>minor</b> cardano-bean stamps into the header of every block it
-   * forges (header_body idx 9 = {@code [major, minor]}). It is a producer-software
+   * The default {@code protocol_version} <b>minor</b> cardano-bean stamps into the header of every
+   * block it forges (header_body idx 9 = {@code [major, minor]}); the producer reads the effective
+   * value through {@link #protocolMinor()}, which the {@value #PROTOCOL_MINOR_PROPERTY} system
+   * property overrides. It is a producer-software
    * <em>fingerprint</em>, not a governance value: the header minor is consensus-irrelevant (only
    * the <b>major</b> is validated, by the obsolete-node check), so an observer can read it off the
    * chain to tell which implementation forged a block. cardano-node stamps {@code 0}; Dingo
@@ -60,6 +62,43 @@ public final class BlockForge {
    * when it lands. {@code 67} is an informal, unregistered choice (no CIP reserves these minors).
    */
   public static final int BEAN_PROTOCOL_MINOR = 67;
+
+  /**
+   * System property that overrides {@link #BEAN_PROTOCOL_MINOR}: an integer in {@code
+   * 0..Integer.MAX_VALUE}.
+   */
+  public static final String PROTOCOL_MINOR_PROPERTY = "cardano.bean.forge.protocolMinor";
+
+  /**
+   * The effective header {@code protocol_version} minor: the {@value #PROTOCOL_MINOR_PROPERTY}
+   * system property when set, otherwise {@link #BEAN_PROTOCOL_MINOR}. A producer operator who sets
+   * the property expects it to apply, so a value that is not an integer in {@code
+   * 0..Integer.MAX_VALUE} is rejected, never replaced by the default. Call it once at startup so a
+   * bad value fails the boot.
+   *
+   * @throws IllegalArgumentException if the property is set to an invalid value
+   */
+  public static int protocolMinor() {
+    String raw = System.getProperty(PROTOCOL_MINOR_PROPERTY);
+    if (raw == null) {
+      return BEAN_PROTOCOL_MINOR;
+    }
+    try {
+      int v = Integer.parseInt(raw.trim());
+      if (v >= 0) {
+        return v;
+      }
+    } catch (NumberFormatException e) {
+      // fall through to the uniform message below
+    }
+    throw new IllegalArgumentException(
+        "invalid -D"
+            + PROTOCOL_MINOR_PROPERTY
+            + "="
+            + raw
+            + ": expected an integer in 0.."
+            + Integer.MAX_VALUE);
+  }
 
   /** A slot's VRF certificate: the 64-byte output and the 80-byte draft-03 proof. */
   public record VrfCert(byte[] output, byte[] proof) {

@@ -806,6 +806,15 @@ slot's leader.
 - Live A/B on magic-164 (2026-11-03/04, 12 h, 171 forges, 0 lost): certifying-path forge median
   305 → 199 ms, prebuild-miss forge 334 → 221 ms.
 
+### Header protocol minor (`-Dcardano.bean.forge.protocolMinor`)
+
+- Every forged header carries `protocol_version = [major, minor]`. The minor is a producer
+  fingerprint and is not validated by other nodes. Default `67`.
+- `-Dcardano.bean.forge.protocolMinor=<n>` sets it, for `n` in `0..2147483647`. A value that is
+  not an integer in that range aborts startup with an `IllegalArgumentException` naming the
+  property; it never falls back to `67`. The producer boot line prints the effective
+  `protocol <major>.<minor>`.
+
 ### Forge benchmark and live SLO check
 
 - `make forge-bench` runs the budgeted forge-body benchmark (`ForgeBodyBench`, the `forgeBench`

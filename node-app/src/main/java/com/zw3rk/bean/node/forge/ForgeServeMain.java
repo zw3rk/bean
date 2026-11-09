@@ -78,7 +78,7 @@ public final class ForgeServeMain {
   /**
    * The {@code protocol_version} <b>major</b> to stamp into forged headers when none is configured
    * — the Conway devnet bootstrap protocol (9), used by the M3.5 genesis-successor cross-check.
-   * Unlike the {@link BlockForge#BEAN_PROTOCOL_MINOR minor} (a fixed bean fingerprint), the major
+   * Unlike the {@link BlockForge#BEAN_PROTOCOL_MINOR minor} (a bean fingerprint), the major
    * is <em>chain-specific</em> and must equal the network's enacted protocol major or the block is
    * rejected (obsolete-node check). On a real network forging on top of an existing chain, the
    * major must come from the loaded snapshot's enacted protocol parameters ({@code
@@ -164,13 +164,11 @@ public final class ForgeServeMain {
             praos.slotsPerKesPeriod(),
             praos.maxKesEvolutions(),
             // protocol_version: the major is chain-specific (devnet default, overridable per
-            // network
-            // via the system property — on a real network it must equal the enacted major); the
-            // minor
-            // is bean's producer fingerprint. See forgeProtocolMajor +
-            // BlockForge.BEAN_PROTOCOL_MINOR.
+            // network via the system property; on a real network it must equal the enacted
+            // major). The minor is bean's producer fingerprint (default 67, overridable). See
+            // forgeProtocolMajor + BlockForge.protocolMinor.
             forgeProtocolMajor(),
-            BlockForge.BEAN_PROTOCOL_MINOR);
+            BlockForge.protocolMinor());
     // #169 (Lat-1) opportunistic announce: publish each forged block into a lock-free fast-path
     // buffer the RelayServer's reader consults FIRST, so a peer parked at our tip is rolled the
     // header forward at forge-time (byte-identical to the ChainDB serve).

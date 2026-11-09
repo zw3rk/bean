@@ -961,6 +961,8 @@ public final class ProducerService {
     var slotsPerKesPeriod = spec.slotsPerKesPeriod();
     var maxKesEvolutions = spec.maxKesEvolutions();
     var protocolMajor = spec.protocolMajor();
+    // Resolved at construction so an invalid -Dcardano.bean.forge.protocolMinor fails the boot.
+    var protocolMinor = BlockForge.protocolMinor();
     var seedNonces = spec.seedNonces();
     var seedEpoch = spec.seedEpoch();
     var stabilityWindow = spec.stabilityWindow();
@@ -987,7 +989,7 @@ public final class ProducerService {
             slotsPerKesPeriod,
             maxKesEvolutions,
             protocolMajor,
-            BlockForge.BEAN_PROTOCOL_MINOR);
+            protocolMinor);
     // #137: install the leader-only forgeable gate (the event-driven late-spin) on this pool's
     // loop. Consulted inside forgeSlot AFTER leadership, so it runs only on slots bean leads — the
     // one point with that knowledge. null ⇒ veto OFF ⇒ the loop's default always-true gate.
@@ -1239,6 +1241,8 @@ public final class ProducerService {
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> monitorForgeVetoTelemetry,
       LoopClock loopClock) {
     Path ledSlotCsv = ledSlotCsvPath(network);
+    // The effective header minor, resolved once here (fails the boot on an invalid property).
+    final int protocolMinor = BlockForge.protocolMinor();
     // Wake-jitter fix (#65): a DEDICATED PLATFORM thread (not a virtual one). The loop sleeps to
     // each
     // slot boundary; on a virtual thread the unpark queues behind bean's hundreds of other VTs
@@ -1291,7 +1295,7 @@ public final class ProducerService {
                   System.Logger.Level.INFO,
                   String.format(
                       "⚒️  block producer started (%d pool(s) on %s, protocol %d.%d)",
-                      pools.size(), network, protocolMajor, BlockForge.BEAN_PROTOCOL_MINOR));
+                      pools.size(), network, protocolMajor, protocolMinor));
               try {
                 long lastSlot =
                     -1; // #104: loop-level leap tracking (one shared thread, one tracker)
