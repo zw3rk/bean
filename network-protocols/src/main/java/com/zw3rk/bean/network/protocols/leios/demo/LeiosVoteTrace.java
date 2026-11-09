@@ -130,9 +130,18 @@ public final class LeiosVoteTrace {
             .map(String::trim)
             .filter(s -> !s.isEmpty())
             .filter(s -> s.chars().allMatch(Character::isDigit))
-            .map(Integer::valueOf)
+            .flatMap(s -> parseSeat(s).stream())
             .collect(Collectors.toUnmodifiableSet());
     return parsed.isEmpty() ? OFF : new LeiosVoteTrace(parsed);
+  }
+
+  /** A seat token as an int, or empty when it does not fit (ZD152: never throw on a bad flag). */
+  private static java.util.Optional<Integer> parseSeat(String token) {
+    try {
+      return java.util.Optional.of(Integer.valueOf(token));
+    } catch (NumberFormatException outOfRange) {
+      return java.util.Optional.empty();
+    }
   }
 
   /** Whether any seat is traced. Callers must check this before building a record. */
