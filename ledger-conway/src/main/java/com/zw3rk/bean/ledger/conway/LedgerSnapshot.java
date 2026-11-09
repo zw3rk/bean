@@ -230,8 +230,10 @@ public final class LedgerSnapshot {
         AssetId asset =
             new AssetId(
                 CborSegments.bytes(r.readByteString()), CborSegments.bytes(r.readByteString()));
-        assets.put(
-            asset, r.readBigInteger()); // unsigned: snapshot quantities span the uint64 range
+        // unsigned: snapshot quantities span the uint64 range
+        if (assets.put(asset, r.readBigInteger()) != null) {
+          throw new IllegalStateException("duplicate asset id in a snapshot UTxO entry");
+        }
       }
       MultiAsset ma = assets.isEmpty() ? MultiAsset.EMPTY : new MultiAsset(assets);
       UtxoEntry entry =
@@ -242,7 +244,11 @@ public final class LedgerSnapshot {
       if (version >= 4) {
         entry = withDatum(entry, readDatum(r));
       }
-      utxo.put(new Transaction.Input(txId, index), entry);
+      // encode() writes each outpoint once, so a repeat is corruption: failing the load beats
+      // resuming into a UTxO in which the later entry silently replaced the earlier one.
+      if (utxo.putIfAbsent(new Transaction.Input(txId, index), entry) != null) {
+        throw new IllegalStateException("duplicate outpoint in the ledger snapshot");
+      }
     }
     if (r.remaining() != 0) {
       throw new IllegalStateException("trailing bytes in LedgerSnapshot: " + r.remaining());
