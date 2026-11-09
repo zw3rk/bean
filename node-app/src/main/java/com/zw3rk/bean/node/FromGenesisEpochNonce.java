@@ -236,6 +236,12 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     if (known != null && Arrays.equals(known, point.hash())) {
       return true; // idempotent re-delivery of the folded block
     }
+    if (known == null && holes.containsKey(point.slot())) {
+      // ZD158: a K-ETASWALLOW hole block has no folded hash by construction (it was adopted but
+      // never folded), so its re-delivery on a reconnect is not an equivocation. Skip it exactly
+      // as before, without the false CON-16 count/alarm; the store refold owns healing the hole.
+      return true;
+    }
     divergentBlocks++;
     LOG.log(
         System.Logger.Level.WARNING,
