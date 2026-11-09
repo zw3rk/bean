@@ -270,8 +270,43 @@ final class MultiPeerFollowBoot {
       long seedBlockNo,
       Path checkpointFile) {}
 
+  /**
+   * {@link FullNodeMain#resumableCheckpoint} and, when {@code epochs} is given, the state-to-point
+   * pairing check {@link FullNodeMain#checkpointStateMatchesPoint}: a poisoned sidecar left by an
+   * earlier bundle (the P4a outage) is discarded loudly, so the caller falls back to the snapshot.
+   */
+  static Optional<PraosNonceCheckpoint> pairedResumableCheckpoint(
+      ChainDb chainDb, PraosNonceCheckpoint checkpoint, EpochSchedule epochs) {
+    Optional<PraosNonceCheckpoint> resumable = resumableCheckpoint(chainDb, checkpoint);
+    if (resumable.isEmpty() || epochs == null || checkpointStateMatchesPoint(epochs, checkpoint)) {
+      return resumable;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠️ DISCARDING the nonce checkpoint at slot %d — it records epoch %d but that slot is"
+                + " in epoch %d, so its state does not correspond to its point (a checkpoint from"
+                + " a bundle that skipped a header era). Falling back to the snapshot seed.",
+            checkpoint.slot(), checkpoint.epoch(), epochs.epochOf(checkpoint.slot())));
+    return Optional.empty();
+  }
+
   static SnapshotSeed snapshotSeed(
       byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb, Path dbDir) {
+    return snapshotSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir, null);
+  }
+
+  /**
+   * As above, refusing a checkpoint whose state does not correspond to its point (ZD62): with a
+   * non-null {@code epochs}, the epoch the file records must be the epoch its slot falls in, the
+   * same guard the from-genesis branch applies. A null schedule skips the pairing check.
+   */
+  static SnapshotSeed snapshotSeed(
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      ChainDb chainDb,
+      Path dbDir,
+      EpochSchedule epochs) {
     // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
     // snapshot seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only
     // correct when the store is contiguous with the snapshot; a stale db (its earliest block
@@ -288,7 +323,7 @@ final class MultiPeerFollowBoot {
     Optional<PraosNonceCheckpoint> onDiskCk =
         PraosNonceCheckpoint.readForResume(nonceCheckpointFile);
     Optional<PraosNonceCheckpoint> resumeCk =
-        onDiskCk.flatMap(c -> resumableCheckpoint(chainDb, c));
+        onDiskCk.flatMap(c -> pairedResumableCheckpoint(chainDb, c, epochs));
     if (onDiskCk.isPresent() && resumeCk.isEmpty()) {
       // A checkpoint FILE exists but was filtered out: log the miss reason so a future
       // filter-miss
@@ -381,10 +416,20 @@ final class MultiPeerFollowBoot {
    */
   static SnapshotSeed settledSeed(
       byte[] snapshotStateBytes, Point snapshotPoint, ChainDb chainDb, Path dbDir) {
+    return settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir, null);
+  }
+
+  /** As above, with the state-to-point pairing check of {@link #snapshotSeed} (ZD11). */
+  static SnapshotSeed settledSeed(
+      byte[] snapshotStateBytes,
+      Point snapshotPoint,
+      ChainDb chainDb,
+      Path dbDir,
+      EpochSchedule epochs) {
     Path nonceCheckpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
     Optional<PraosNonceCheckpoint> resumeCk =
         PraosNonceCheckpoint.readForResume(nonceCheckpointFile)
-            .flatMap(c -> resumableCheckpoint(chainDb, c));
+            .flatMap(c -> pairedResumableCheckpoint(chainDb, c, epochs));
     Optional<PraosNonceCheckpoint> seedCk = resumeCk;
     if (resumeCk.isPresent()) {
       PraosNonceCheckpoint c = resumeCk.get();
@@ -627,7 +672,7 @@ final class MultiPeerFollowBoot {
     final SettledNonceCheckpointer nonceCheckpointer; // #78 (snapshot) / P4a (from-genesis) writer
 
     if (snapshotStateBytes != null) {
-      SnapshotSeed seed = snapshotSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir);
+      SnapshotSeed seed = snapshotSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir, epochs);
       seedNonces = seed.nonces();
       seedEpoch = seed.epoch();
       seedOcert = seed.ocert();
@@ -643,7 +688,7 @@ final class MultiPeerFollowBoot {
           settledNonceCheckpointer(
               settledNonceSeed != null
                   ? settledNonceSeed
-                  : settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir),
+                  : settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir, epochs),
               epochs,
               stabilityWindow);
     } else if (fromGenesisSeed != null && shelleyGenesis.isPresent()) {

@@ -110,7 +110,9 @@ public final class CatchUpParityComposition implements AutoCloseable {
                     bootStorage.snapshotStateBytes(),
                     bootStorage.snapshotPoint(),
                     bootStorage.chainDb(),
-                    bootConfig.dbDir()),
+                    bootConfig.dbDir(),
+                    FullNodeMain.followEpochSchedule(
+                        false, bootConfig.shelleyGenesis(), bootConfig.network())),
                 FullNodeMain.followEpochSchedule(
                     false, bootConfig.shelleyGenesis(), bootConfig.network()),
                 bootConfig.praos().randomnessStabilisationWindow());
