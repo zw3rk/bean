@@ -60,6 +60,7 @@ public final class CorpusExportMain {
     long count = -1;
     String network = "unknown";
     String commit = gitCommit();
+    CliArgs.requirePairs(args);
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[i + 1]);
