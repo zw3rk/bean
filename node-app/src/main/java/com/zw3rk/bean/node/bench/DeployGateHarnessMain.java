@@ -224,7 +224,7 @@ public final class DeployGateHarnessMain {
   }
 
   /** Serves one raw store and a fixed reward map. The tip slot selects the epoch. */
-  private static final class StoreQueryState implements NodeQueryState {
+  static final class StoreQueryState implements NodeQueryState {
     private final RawUtxoStore utxo;
     private final long slot;
     private final Map<String, Long> rewards;
@@ -249,10 +249,15 @@ public final class DeployGateHarnessMain {
       long n = r.readArrayHeader();
       boolean indef = n < 0;
       List<byte[]> pairs = new ArrayList<>();
+      // The production reply is a map, so a repeated txin answers once (ZD172).
+      java.util.Set<String> seen = new java.util.HashSet<>();
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         r.readArrayHeader();
         byte[] txId = CborSegments.bytes(r.readByteString());
         long ix = r.readUInt();
+        if (!seen.add(java.util.HexFormat.of().formatHex(txId) + "#" + ix)) {
+          continue;
+        }
         utxo.get(txId, ix)
             .ifPresent(
                 value -> {

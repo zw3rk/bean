@@ -295,6 +295,9 @@ public final class BlockCorpus implements AutoCloseable {
 
     // Verify blocks.dat integrity before handing out a single byte.
     verifySha(datPath, storedSha);
+    // The SHA covers blocks.dat only; the record table is trusted nowhere else, so bound every
+    // record to the verified data file (ZD169).
+    validateRecords(offsets, lens, Files.size(datPath));
 
     FileChannel data = FileChannel.open(datPath, StandardOpenOption.READ);
     return new BlockCorpus(
@@ -311,6 +314,24 @@ public final class BlockCorpus implements AutoCloseable {
         offsets,
         lens,
         data);
+  }
+
+  /** Refuses a record table whose offset/length pair falls outside the {@code dataSize} bytes. */
+  static void validateRecords(long[] offsets, int[] lens, long dataSize) throws IOException {
+    for (int i = 0; i < offsets.length; i++) {
+      if (offsets[i] < 0 || lens[i] <= 0 || offsets[i] > dataSize - lens[i]) {
+        throw new IOException(
+            "corrupt corpus: block record "
+                + i
+                + " (offset "
+                + offsets[i]
+                + ", length "
+                + lens[i]
+                + ") is outside blocks.dat ("
+                + dataSize
+                + " bytes)");
+      }
+    }
   }
 
   // ── accessors ────────────────────────────────────────────────────────────
