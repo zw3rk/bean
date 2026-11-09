@@ -105,10 +105,6 @@ final class Regression_zd158_hole_redelivery_is_not_an_equivocation {
     e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(block)), block);
   }
 
-  private static void fold(FromGenesisEpochNonce e, long slot, byte[] prevHash, byte[] vrfOutput) {
-    byte[] block = dijkstraBlock(slot, prevHash, vrfOutput);
-    e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(block)), block);
-  }
 
   /** A Shelley-era (arm 2) block this fold cannot read: recorded as a K-ETASWALLOW hole. */
   private static void foldUnreadableShelley(FromGenesisEpochNonce e, long slot) {
