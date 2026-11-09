@@ -1564,13 +1564,20 @@ public final class UplcParser {
     private UplcAst.Term parseVariable() {
       Token tok = current;
       advance(); // consume it
-      // Try to parse as de Bruijn index
-      try {
-        int index = Integer.parseInt(tok.text);
+      if (tok.type == TokenType.INTEGER_LITERAL) {
+        // A numeric token is a de Bruijn index, never a textual name (ZD232): one beyond the int
+        // range is a parse error rather than a silently reinterpreted name. Index 0 is still
+        // accepted here because UplcParserTest pins it; the 1-based rule awaits an owner-approved
+        // test edit (see the ZD232 patch).
+        int index;
+        try {
+          index = Integer.parseInt(tok.text);
+        } catch (NumberFormatException e) {
+          throw error("de Bruijn index out of range: " + tok.text);
+        }
         return new UplcAst.Term.Variable(UplcAst.Name.deBruijn(index));
-      } catch (NumberFormatException e) {
-        return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
       }
+      return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
     }
   }
 

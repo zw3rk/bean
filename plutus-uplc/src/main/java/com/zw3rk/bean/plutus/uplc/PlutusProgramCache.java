@@ -20,6 +20,7 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -216,11 +217,13 @@ public final class PlutusProgramCache {
 
   /** One cached key: its verdict, its CLOCK weight, its second-chance bit. */
   private static final class Slot {
+    final ProgramKey key;
     final Entry entry;
     final long weight;
     volatile boolean ref;
 
-    Slot(Entry entry, long weight) {
+    Slot(ProgramKey key, Entry entry, long weight) {
+      this.key = key;
       this.entry = entry;
       this.weight = weight;
     }
@@ -228,6 +231,9 @@ public final class PlutusProgramCache {
 
   private static final ConcurrentHashMap<ProgramKey, Slot> MAP = new ConcurrentHashMap<>();
   private static final ArrayDeque<ProgramKey> RING = new ArrayDeque<>();
+  /** Winners not yet tracked (their install missed the eviction lock); drained by lock holders. */
+  private static final ConcurrentLinkedQueue<Slot> PENDING = new ConcurrentLinkedQueue<>();
+
   private static final ReentrantLock EVICT = new ReentrantLock();
   private static final AtomicLong WEIGHT = new AtomicLong();
 
@@ -264,26 +270,37 @@ public final class PlutusProgramCache {
   public static Entry install(ProgramKey key, Entry fresh) {
     Objects.requireNonNull(key, "key");
     Objects.requireNonNull(fresh, "fresh");
-    Slot slot = new Slot(fresh, weightOf(fresh));
+    Slot slot = new Slot(key, fresh, weightOf(fresh));
     Slot prev = MAP.putIfAbsent(key, slot);
     if (prev == null) {
-      if (EVICT.tryLock()) {
-        try {
-          RING.addLast(key);
-          WEIGHT.addAndGet(slot.weight);
-          evictLocked();
-        } finally {
-          EVICT.unlock();
-        }
-      }
-      // tryLock missed: entry is cached but untracked (never evicted by this install); a later
-      // successful install amortizes the eviction. Validation never blocks on the cache.
+      // Always enqueue first, then drain if the lock is free: a winner that misses the lock is
+      // tracked by the next lock holder (or the re-check below), never left untracked (ZD108).
+      // Validation never blocks on the cache.
+      PENDING.add(slot);
+      drainAndEvict();
       return fresh;
     }
     if (Arrays.equals(rawFlat(prev.entry), rawFlat(fresh))) {
       return prev.entry;
     }
     return fresh;
+  }
+
+  /** Track every pending winner and evict to budget, whenever the eviction lock is free. */
+  private static void drainAndEvict() {
+    // The re-check after unlock closes the window where a producer enqueues just after the
+    // holder's final drain and then misses the lock.
+    while (!PENDING.isEmpty() && EVICT.tryLock()) {
+      try {
+        for (Slot s; (s = PENDING.poll()) != null; ) {
+          RING.addLast(s.key);
+          WEIGHT.addAndGet(s.weight);
+        }
+        evictLocked();
+      } finally {
+        EVICT.unlock();
+      }
+    }
   }
 
   /** Evict second-chance losers until the tracked weight fits the budget (eviction lock held). */
@@ -327,7 +344,7 @@ public final class PlutusProgramCache {
     return BUDGET_BYTES;
   }
 
-  /** The number of cached keys (tracked and untracked). */
+  /** The number of cached keys (tracked, plus winners momentarily awaiting tracking). */
   public static int size() {
     return MAP.size();
   }
@@ -342,6 +359,7 @@ public final class PlutusProgramCache {
     EVICT.lock();
     try {
       MAP.clear();
+      PENDING.clear();
       RING.clear();
       WEIGHT.set(0);
     } finally {
