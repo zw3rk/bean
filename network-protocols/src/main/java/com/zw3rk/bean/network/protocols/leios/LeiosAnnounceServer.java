@@ -66,6 +66,9 @@ public final class LeiosAnnounceServer {
     try {
       while (channel.isOpen()) {
         LeiosAnnounce msg = channel.receive(LeiosAnnounce::decode);
+        if (msg instanceof LeiosAnnounce.Done) {
+          return; // ZD150: the consumer's MsgDone is the pinned StIdle -> StDone transition
+        }
         if (msg instanceof LeiosAnnounce.RequestNext rn) {
           for (int served = 0; served < rn.credit(); served++) {
             Optional<LeiosAnnounce.BlockAnnouncement> next = source.awaitNext();

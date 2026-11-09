@@ -69,6 +69,9 @@ public final class LeiosBlockNotifyServer {
     try {
       while (channel.isOpen()) {
         LeiosBlockNotify msg = channel.receive(LeiosBlockNotify::decode);
+        if (msg instanceof LeiosBlockNotify.Done) {
+          return; // ZD150: the consumer's MsgDone is the pinned StIdle -> StDone transition
+        }
         if (msg instanceof LeiosBlockNotify.RequestNext rn) {
           // Serve up to `credit` offers this window, blocking-awaiting each one.
           for (int served = 0; served < rn.credit(); served++) {

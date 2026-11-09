@@ -64,6 +64,9 @@ public final class LeiosVotesServer {
     try {
       while (channel.isOpen()) {
         LeiosVotes msg = channel.receive(LeiosVotes::decode);
+        if (msg instanceof LeiosVotes.Done) {
+          return; // ZD150: the consumer's MsgDone is the pinned StIdle -> StDone transition
+        }
         if (msg instanceof LeiosVotes.RequestNext rn) {
           for (int served = 0; served < rn.credit(); served++) {
             Optional<LeiosVote> next = source.awaitNext();
