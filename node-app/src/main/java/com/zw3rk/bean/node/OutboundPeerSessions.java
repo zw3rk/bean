@@ -113,6 +113,37 @@ final class OutboundPeerSessions {
     }
   }
 
+  /**
+   * ZD161: a peer address that is not {@code host:port}. Permanent for that entry — re-dialling the
+   * identical string can never succeed — so the multi-peer follower bans it rather than treating
+   * it as a routine network drop.
+   */
+  static final class MalformedPeerAddressException extends RuntimeException {
+    MalformedPeerAddressException(String address) {
+      super("malformed peer address (expected host:port): \"" + address + "\"");
+    }
+  }
+
+  record HostPort(String host, int port) {}
+
+  /** Split {@code host:port}; a missing host, missing/unparsable/out-of-range port is refused. */
+  static HostPort parseHostPort(String address) {
+    int colon = address == null ? -1 : address.lastIndexOf(':');
+    if (colon <= 0 || colon == address.length() - 1) {
+      throw new MalformedPeerAddressException(address);
+    }
+    int port;
+    try {
+      port = Integer.parseInt(address.substring(colon + 1));
+    } catch (NumberFormatException e) {
+      throw new MalformedPeerAddressException(address);
+    }
+    if (port < 1 || port > 65_535) {
+      throw new MalformedPeerAddressException(address);
+    }
+    return new HostPort(address.substring(0, colon), port);
+  }
+
   static Connection connect(
       String address,
       long networkMagic,
@@ -123,9 +154,9 @@ final class OutboundPeerSessions {
       RttTracker rttTracker,
       IntSupplier diffuseEraIndex,
       BooleanSupplier shedding) {
-    int colon = address.lastIndexOf(':');
-    String host = address.substring(0, colon);
-    int port = Integer.parseInt(address.substring(colon + 1));
+    HostPort target = parseHostPort(address);
+    String host = target.host();
+    int port = target.port();
     Mux mux;
     try {
       mux =
