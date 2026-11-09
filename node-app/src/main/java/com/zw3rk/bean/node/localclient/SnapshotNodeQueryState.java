@@ -504,9 +504,18 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       return null;
     }
     int net = networkId;
+    long poolDeposit;
+    try {
+      poolDeposit = poolDeposit();
+    } catch (RuntimeException noPParams) {
+      poolDeposit = 0L; // no served parameters: an unrecorded pool deposit reports 0 (ZD190)
+    }
+    final long depositFallback = poolDeposit;
     List<W42StakingQueries.StakePoolRow> rows =
         gate.read(
-            ls -> W42LedgerQueries.stakePoolRows(ls, maybePoolIdSetCbor, includeDelegators, net));
+            ls ->
+                W42LedgerQueries.stakePoolRows(
+                    ls, maybePoolIdSetCbor, includeDelegators, net, depositFallback));
     return rows == null ? null : W42StakingQueries.encodeStakePoolState(rows);
   }
 

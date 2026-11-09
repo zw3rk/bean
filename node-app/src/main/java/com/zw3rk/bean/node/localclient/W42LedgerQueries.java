@@ -77,6 +77,21 @@ final class W42LedgerQueries {
    */
   static List<StakePoolRow> stakePoolRows(
       LedgerState ledger, byte[] maybePoolIdSetCbor, boolean includeDelegators, int networkId) {
+    return stakePoolRows(ledger, maybePoolIdSetCbor, includeDelegators, networkId, 0L);
+  }
+
+  /**
+   * As above. {@code poolDepositFallback} is the current poolDeposit protocol parameter, reported
+   * for a pool whose own paid deposit is not recorded (ZD190: the ledger's "unseeded" value is
+   * {@code -1}, which {@link #unsigned} would turn into a 2^64-1 lovelace deposit). A negative
+   * fallback counts as 0.
+   */
+  static List<StakePoolRow> stakePoolRows(
+      LedgerState ledger,
+      byte[] maybePoolIdSetCbor,
+      boolean includeDelegators,
+      int networkId,
+      long poolDepositFallback) {
     if (ledger == null) {
       return null;
     }
@@ -128,7 +143,7 @@ final class W42LedgerQueries {
                   ownerHashes(p),
                   relays,
                   metadata(p),
-                  unsigned(ledger.poolDepositOf(hex)),
+                  unsigned(depositOrFallback(ledger.poolDepositOf(hex), poolDepositFallback)),
                   BigInteger.valueOf(memberCount),
                   includeDelegators ? members : null,
                   retiring.get(hex) == null ? null : unsigned(retiring.get(hex)),
@@ -355,6 +370,11 @@ final class W42LedgerQueries {
         metadata(params));
   }
 
+  /** The recorded deposit, else the fallback; never the ledger's negative unseeded value. */
+  static long depositOrFallback(long recorded, long fallback) {
+    return recorded >= 0 ? recorded : Math.max(fallback, 0L);
+  }
+
   private static BigInteger unsigned(long v) {
     return v >= 0 ? BigInteger.valueOf(v) : BigInteger.valueOf(v & Long.MAX_VALUE).setBit(63);
   }
@@ -399,11 +419,18 @@ final class W42LedgerQueries {
       reader.readNull();
       return null;
     }
+    // ZD85: the ledger admits either array spelling ([url, hash] definite or indefinite) and
+    // stores the bytes verbatim, so both must read here; the reply re-encodes it definite.
     long n = reader.readArrayHeader();
-    if (n != 2) {
+    if (n >= 0 && n != 2) {
       throw new CborException("PoolMetadata is 2 fields, not " + n);
     }
-    return new PoolMetadata(reader.readTextString(), CborSegments.bytes(reader.readByteString()));
+    PoolMetadata metadata =
+        new PoolMetadata(reader.readTextString(), CborSegments.bytes(reader.readByteString()));
+    if (n < 0 && !reader.tryReadBreak()) {
+      throw new CborException("PoolMetadata is 2 fields, not more");
+    }
+    return metadata;
   }
 
   private static byte[] hexToBytes(String hex) {

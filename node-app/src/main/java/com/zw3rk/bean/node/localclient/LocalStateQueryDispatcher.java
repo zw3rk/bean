@@ -784,9 +784,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * {@code GetPoolState} reply = a CBOR bytestring holding {@code QueryPoolStateResult =
-   * [registered, future, retiring, deposits]}. The empty form (unsynced) is the four-empty-map
-   * struct wrapped as a bytestring.
+   * {@code GetPoolState} reply = a CBOR-in-CBOR value (tag 24 over a bytestring) holding {@code
+   * QueryPoolStateResult = [registered, future, retiring, deposits]}. The empty form (unsynced) is
+   * the four-empty-map struct in the same framing as the populated reply (ZD19: it used to be a
+   * bare untagged bytestring, so one node answered the same query in two framings).
    */
   private static byte[] poolStateOrEmpty(byte[] poolState) {
     if (poolState != null) {
@@ -800,13 +801,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
             .writeMapHeader(0)
             .writeMapHeader(0)
             .toByteArray();
-    return new CborWriter().writeBytes(empty).toByteArray();
+    return StakingQueryCodec.wrapCbor(empty); // tag 24, like the populated reply (ZD19)
   }
 
   /**
    * {@code GetStakeSnapshots} reply = a CBOR bytestring holding {@code StakeSnapshots = [perPool,
    * markTotal, setTotal, goTotal]}. The empty form (unsynced) is an empty per-pool map + zero
-   * totals, wrapped as a bytestring.
+   * totals, in the same tag-24 framing as the populated reply (ZD19).
    */
   private static byte[] stakeSnapshotsOrEmpty(byte[] snapshots) {
     if (snapshots != null) {
@@ -820,7 +821,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
             .writeUInt(0)
             .writeUInt(0)
             .toByteArray();
-    return new CborWriter().writeBytes(empty).toByteArray();
+    return StakingQueryCodec.wrapCbor(empty); // tag 24, like the populated reply (ZD19)
   }
 
   /**
@@ -1108,9 +1109,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
    * Serialise (Serialised a)} is {@code [encodeTag 24, encodeBytes bs]}, unlike bean's existing
    * {@code GetPoolState}/{@code GetStakeSnapshots} handlers ({@link #poolStateOrEmpty}/{@link
-   * #stakeSnapshotsOrEmpty}), which wrap bare (no tag) and are separately live-verified correct
-   * that way — the two GetCBOR-wrapped queries are not byte-identical in their outer framing, so do
-   * not generalise one to the other. {@code cardano-cli query kes-period-info} / {@code query
+   * #stakeSnapshotsOrEmpty}) — every GetCBOR reply is the same {@code Serialised} framing (ZD19
+   * removed the bare-bytestring empty form those two used to have). {@code cardano-cli query kes-period-info} / {@code query
    * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} — the
    * per-pool operational-certificate issue-number counter the chain has recorded — and compare it
    * against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
