@@ -317,11 +317,11 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 - `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
   `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43`, `rc-2026w43`, `w44`,
-  `2026w44` and `rc-2026w44` are aliases for the same assertion: rc-2026w43 is byte- and
-  rule-identical to the W42 line, and rc-2026w44 changes no genesis, wire or ledger rule (no
-  respin), so there is no separate W43 or W44 generation. What rc-2026w44 changed in behaviour, the
-  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`
-  or `w44` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
+  `2026w44`, `rc-2026w44`, `w45`, `2026w45` and `rc-2026w45` are aliases for the same assertion:
+  rc-2026w43 is byte- and rule-identical to the W42 line, and rc-2026w44 and rc-2026w45 change no
+  genesis, wire or ledger rule (no respin), so there is no separate W43, W44 or W45 generation. What rc-2026w44 changed in behaviour, the
+  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`,
+  `w44` or `w45` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
   unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
   assert the 16-key W36 document. The property does not select a generation: unset, the key count
   decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
@@ -341,7 +341,7 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
-  (rc-2026w42 line (w42, w43, w44) · …)`.
+  (rc-2026w42 line (w42, w43, w44, w45) · …)`.
 
 ### Vote window, governed EB limits and closure latency (rc-2026w44)
 
