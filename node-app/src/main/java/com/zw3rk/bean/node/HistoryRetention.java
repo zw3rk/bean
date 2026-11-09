@@ -127,13 +127,22 @@ public final class HistoryRetention {
     Pruner pruner =
         new Pruner(
             policy,
-            () -> chainDb.tip().map(StoredBlock::slotNo).orElse(0L),
+            prunerFrontier(chainDb),
             horizon ->
                 chainDb.pruneBelow(horizon)
                     + (ebTxStore == null ? 0L : ebTxStore.pruneBelow(horizon)),
             safeCheckpointSlot,
             PRUNE_INTERVAL);
     return pruner.start(running, NodeFatal.HANDLER); // WS78: node-wide
+  }
+
+  /**
+   * The pruner's frontier: our settled tip slot (ZD57), as documented on {@link #startPruner}. The
+   * volatile tip runs up to {@code k} slots ahead of it, so keying the horizon on it retained
+   * less settled history than the configured window.
+   */
+  static LongSupplier prunerFrontier(ChainDb chainDb) {
+    return () -> chainDb.settledTip().map(StoredBlock::slotNo).orElse(0L);
   }
 
   /**
