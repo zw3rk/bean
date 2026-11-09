@@ -472,6 +472,38 @@ final class Regression_zd92_zd207_history {
     }
   }
 
+  @Test
+  void zd94_aStalledDigestsBodyFailsAsATimeout() throws Exception {
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/stall",
+        exchange -> {
+          exchange.sendResponseHeaders(200, 1000);
+          OutputStream os = exchange.getResponseBody();
+          os.write(new byte[10]);
+          os.flush();
+          try {
+            Thread.sleep(60_000); // the stall
+          } catch (InterruptedException ignored) {
+            // server stopping
+          }
+        });
+    server.start();
+    try {
+      String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/stall";
+      IOException e =
+          assertTimeoutPreemptively(
+              Duration.ofSeconds(20),
+              () ->
+                  assertThrows(
+                      IOException.class,
+                      () -> MithrilHistoryBackfillMain.fetchDigests(url, Duration.ofMillis(400))));
+      assertTrue(e instanceof HttpTimeoutException, e.toString());
+    } finally {
+      server.stop(0);
+    }
+  }
+
   // ---- ZD205: identifiers are ASCII whatever the default locale --------------------------
 
   @Test

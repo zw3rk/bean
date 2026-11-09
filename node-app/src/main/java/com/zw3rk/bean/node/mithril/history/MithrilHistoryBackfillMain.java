@@ -362,6 +362,12 @@ public final class MithrilHistoryBackfillMain {
    * A small, bounded GET — the digests list is ~3.2 MB on mainnet today (draft data, 2026-10-04).
    */
   public static byte[] fetchDigests(String url) throws IOException, InterruptedException {
+    return fetchDigests(url, MithrilCdnClient.BODY_IDLE_TIMEOUT);
+  }
+
+  /** {@link #fetchDigests(String)} with an explicit body idle deadline (ZD94 policy). */
+  static byte[] fetchDigests(String url, Duration bodyIdle)
+      throws IOException, InterruptedException {
     HttpClient http =
         HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -377,7 +383,7 @@ public final class MithrilHistoryBackfillMain {
       }
       // ZD96: read at most the cap plus one byte, so a hostile host cannot make the tool buffer
       // more than the cap before the size check fires.
-      byte[] body = in.readNBytes((int) MAX_DIGESTS_BYTES + 1);
+      byte[] body = MithrilCdnClient.readBounded(in, MAX_DIGESTS_BYTES + 1, bodyIdle);
       if (body.length > MAX_DIGESTS_BYTES) {
         throw new IOException(
             "digests response exceeds " + MAX_DIGESTS_BYTES + " bytes — refusing");

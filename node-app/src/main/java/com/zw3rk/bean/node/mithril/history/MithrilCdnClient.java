@@ -199,6 +199,33 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
   }
 
   /**
+   * Reads at most {@code max} bytes of {@code raw}, aborting a read that delivers no byte for
+   * {@code idle} (ZD94 policy, shared with the digests fetch). Returns up to {@code max} bytes;
+   * the caller decides whether a full read means "too big".
+   *
+   * @throws HttpTimeoutException if the body stalled
+   */
+  static byte[] readBounded(InputStream raw, int max, Duration idle) throws IOException {
+    IdleGuardInputStream body = new IdleGuardInputStream(raw, idle);
+    long tickMillis = Math.max(5L, Math.min(5_000L, idle.toMillis() / 4));
+    ScheduledFuture<?> watch =
+        WATCHDOG.scheduleAtFixedRate(body::check, tickMillis, tickMillis, TimeUnit.MILLISECONDS);
+    try {
+      return body.readNBytes(max);
+    } catch (IOException e) {
+      if (body.timedOut) {
+        HttpTimeoutException timeout =
+            new HttpTimeoutException("body stalled: no bytes for " + idle.toMillis() + " ms");
+        timeout.addSuppressed(e);
+        throw timeout;
+      }
+      throw e;
+    } finally {
+      watch.cancel(false);
+    }
+  }
+
+  /**
    * Passes reads through and lets {@link #check} abort a read that has been blocked for longer than
    * {@code idle} by closing the underlying body (ZD94).
    */
