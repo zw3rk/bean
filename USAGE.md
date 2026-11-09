@@ -569,6 +569,30 @@ and voting keep the unscaled parameters.
   and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
   `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
 
+### No EB while the committee cannot reach a quorum (rc-2026w45)
+
+- bean forges no EB, and announces nothing, in a slot whose epoch committee cannot reach a quorum:
+  the committee seats that hold a `leios_key` (keyed seats) must together hold at least the quorum
+  threshold τ of the total active stake. This is upstream's `leiosQuorumPossible`
+  (ouroboros-consensus `1f2984cc`, `ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/
+  Shelley/Ledger/Mempool.hs:891-899`): `sum [seatWeight | keyed seat] >= ppLeiosQuorumStakeThreshold`.
+  The comparison is exact and non-strict, so keyed seats at exactly τ still announce. A seat with no
+  key (absent registration or failed proof of possession) counts for nothing. Upstream sets the EB
+  capacity to zero then (`Mempool.hs:1010-1012`); the overflow stays in the mempool and the RB is
+  forged plain.
+- **Default ON**, as upstream. `-Dcardano.bean.leios.forge.ebRequiresReachableQuorum=false` is the
+  explicit override: announce whenever there is overflow, as before w45. It matters on a fresh
+  network or a respin whose pools have not yet registered BLS keys; on magic-164 today the quorum
+  is reachable and nothing changes. The gate holds only on evidence: a committee that is not yet
+  the slot epoch's, or a total active stake of 0, does not hold an EB back.
+- **Observability.** One WARNING per epoch when the gate first holds an EB back (`no EB in epoch
+  N: the keyed committee seats hold less than the quorum threshold …`). `/metrics`:
+  `bean_leios_eb_held_no_quorum_total` (announcements held back since boot) and
+  `bean_leios_eb_quorum_reachable` (1 or 0 at the last EB decision).
+- **Not mirrored:** upstream also sizes its mempool as Praos while the quorum is unreachable
+  (`Mempool/Capacity.hs:79-81`). bean's mempool byte budget is fixed at boot
+  (`--mempool-capacity-bytes`), so there is no counterpart; a larger mempool is harmless.
+
 ### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
 
 - A local client following the node socket (LocalChainSync, every N2C version) gets each
