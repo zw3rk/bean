@@ -1689,6 +1689,12 @@ public final class LedgerValidator implements AdmissionRules {
       // NDC-4: the minimum cost is a pure function of the parameters, but they move at an epoch
       // boundary, so a held registration is re-checked here like the VRF key.
       requirePoolMinCostArmed(tx);
+      // ZD2: POOL Sum 4 and Sum 5 are rules of the same POOL transition (Shelley/Rules/Pool.hs:
+      // 229-250, shared by Dijkstra's poolTransition, Dijkstra/Rules/Pool.hs at 9df9f98c), and
+      // applyTransaction and the block path judge both. A Dijkstra hierarchy level reaches only
+      // this method, so without them a level's pool registration skipped both at every level.
+      requirePoolRewardAccountNetwork(tx);
+      requirePoolMetadataHash(tx);
     }
     // The registration rules an armed validator judges (the mempool, the forge re-check): the tip
     // may have gained or lost the DRep a held certificate names. Inert on every other validator.
@@ -1840,6 +1846,9 @@ public final class LedgerValidator implements AdmissionRules {
     }
     Set<Credential> union = new LinkedHashSet<>();
     for (Transaction tx : txs) {
+      // ZD126: and the stake credentials its certificates are judged against, which covers() holds
+      // this pass to (registeredAccount), as the mempool and forge-retention unions do.
+      collectStakeCredentials(tx, union);
       for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
         Credential credential = Addresses.rewardAccountCredential(w.rewardAccount());
         if (credential != null) {
