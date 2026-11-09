@@ -17,15 +17,12 @@
 package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
-import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
-import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
 import com.zw3rk.bean.plutus.uplc.UplcParser;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -209,23 +206,22 @@ final class Regression_ndc2_gate_b_counts_script_well_formedness {
     }
   }
 
+  /**
+   * OWNER DECISION 2026-11-09: Gate B always counts SCRIPT_WELL_FORMED, so even with the rule
+   * enforced on the block path ({@code =true}) the same closure entry is counted and folds.
+   */
   @Test
-  void onceTheRuleIsEnforcedTheSameClosureEntryIsRefusedWithSum17(@TempDir Path dir)
-      throws Exception {
+  void evenOnceTheRuleIsEnforcedOnTheBlockPathGateBCountsTheClosureEntryAndFoldsIt(
+      @TempDir Path dir) throws Exception {
     Closure c = closureWith(malformedV3());
     String property = MonitoredRule.SCRIPT_WELL_FORMED.property();
     String before = System.getProperty(property);
     System.setProperty(property, "true");
     try (LsmUtxoStore s = settled(dir, c)) {
-      LedgerHandle base = LedgerHandle.base(s);
-      ValidationException refused =
-          assertThrows(
-              ValidationException.class, () -> new LedgerHandleTxApplier(SLOT).apply(base, c.tx()));
-      assertTrue(
-          refused.structuredError().orElseThrow()
-              instanceof ConwayApplyTxErr.MalformedReferenceScripts,
-          refused.getMessage());
-      assertTrue(base.get(c.inputTxId(), 0).isPresent(), "the handle is not advanced");
+      LedgerHandleTxApplier applier = new LedgerHandleTxApplier(SLOT);
+      LedgerHandle next = applier.apply(LedgerHandle.base(s), c.tx());
+      assertTrue(next.get(c.inputTxId(), 0).isEmpty(), "the closure entry is folded: input spent");
+      assertEquals(1, applier.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED));
     } finally {
       if (before == null) {
         System.clearProperty(property);
