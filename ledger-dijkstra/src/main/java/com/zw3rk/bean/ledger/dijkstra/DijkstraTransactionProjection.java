@@ -17,6 +17,8 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
@@ -91,6 +93,10 @@ public final class DijkstraTransactionProjection {
    */
   public static TransactionView fromBody(byte[] bodyCbor, boolean phase2Valid) {
     byte[] body = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
+    // ZD144: judge the ORIGINAL bytes at decoder version 12 first. decodeBody reads the body
+    // normalized, and the normalization silently rewrites the header-first record framing
+    // (`9f ff f1 ...`) that version 12 refuses, so the refusal would never fire below.
+    TxPartGrammar.check(body, TxPartGrammar.Part.BODY, TxEnvelope.DIJKSTRA_DECODER_VERSION);
     DijkstraTransaction decoded = DijkstraTx.decodeBody(body);
     Transaction transaction = decoded.conway();
 
