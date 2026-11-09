@@ -57,6 +57,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
@@ -333,7 +334,8 @@ public final class FromGenesisSync {
       // per-probe timeout, so a peer that connects then stalls blocks the whole probe. Once fetch
       // grades peers, the header MIGRATES to a fast one (the single header peer paces the sync —
       // M8-net #31, the 21-vs-38 MB/s gap).
-      HeaderConn hc0 = openHeader(startIntersect, headerCursor, scoreboard);
+      HeaderConn hc0 =
+          openHeader(startIntersect, headerCursor, scoreboard, stop::get, Integer.MAX_VALUE);
       if (hc0 == null) {
         throw new ProtocolException(
             "no peer accepted the resume/origin intersection " + startIntersect);
@@ -385,7 +387,12 @@ public final class FromGenesisSync {
                           inFlight.release();
                           closeQuietly(muxes, hc[0].mux());
                           HeaderConn re =
-                              openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
+                              openHeader(
+                                  List.of(lastPoint[0]),
+                                  headerCursor,
+                                  scoreboard,
+                                  stop::get,
+                                  MAX_OPEN_ATTEMPTS_PER_PASS);
                           if (re == null) {
                             Thread.sleep(1000); // no peer right now — back off, then retry the pool
                             continue;
@@ -466,7 +473,12 @@ public final class FromGenesisSync {
                             break; // the network tip — no reachable peer serves past lastPoint
                           }
                           HeaderConn re =
-                              openHeader(List.of(lastPoint[0]), headerCursor, scoreboard);
+                              openHeader(
+                                  List.of(lastPoint[0]),
+                                  headerCursor,
+                                  scoreboard,
+                                  stop::get,
+                                  MAX_OPEN_ATTEMPTS_PER_PASS);
                           if (re != null) {
                             closeQuietly(muxes, hc[0].mux());
                             hc[0] = re;
@@ -511,19 +523,23 @@ public final class FromGenesisSync {
                 .name("sync-fetch-" + slot)
                 .start(
                     () ->
-                        fetchWorker(
-                            scoreboard,
-                            selector,
-                            conns,
-                            unitQueue,
-                            ready,
-                            assigned,
-                            storedSeq,
-                            lock,
-                            totalUnits,
-                            stop,
-                            muxes,
-                            deadlinePool)));
+                        failOnThrowable(
+                            () ->
+                                fetchWorker(
+                                    scoreboard,
+                                    selector,
+                                    conns,
+                                    unitQueue,
+                                    ready,
+                                    assigned,
+                                    storedSeq,
+                                    lock,
+                                    totalUnits,
+                                    stop,
+                                    muxes,
+                                    deadlinePool),
+                            failure,
+                            stop)));
       }
       LOG.log(
           System.Logger.Level.INFO,
@@ -1112,12 +1128,37 @@ public final class FromGenesisSync {
    * #headerCandidateOrder}, M8-net #29/#31).
    */
   private HeaderConn openHeader(
-      List<Point> intersect, AtomicInteger cursor, PeerScoreboard<Peer> scoreboard) {
+      List<Point> intersect,
+      AtomicInteger cursor,
+      PeerScoreboard<Peer> scoreboard,
+      BooleanSupplier stop,
+      int maxAttempts) {
     List<Peer> candidates = pool.candidates(); // snapshot of the live (curated) pool
-    for (Peer cand : headerCandidateOrder(candidates, scoreboard, cursor.getAndIncrement())) {
-      HeaderConn hc = openHeaderOn(cand, intersect);
-      if (hc != null) {
-        return hc;
+    return firstOpened(
+        headerCandidateOrder(candidates, scoreboard, cursor.getAndIncrement()),
+        maxAttempts,
+        stop,
+        cand -> openHeaderOn(cand, intersect));
+  }
+
+  /**
+   * ZD24: walk {@code order} trying {@code open} on each candidate until one yields a non-null
+   * result, but stop at once when {@code stop} is set and give up after {@code maxAttempts}
+   * candidates. Each failed attempt can cost a full connect timeout (15 s), so an unbounded walk
+   * over a pool of hundreds of dead relays stalled the single header stream — and shutdown — for
+   * hours. The caller backs off and retries the pool on {@code null}.
+   */
+  static <P, R> R firstOpened(
+      List<P> order, int maxAttempts, BooleanSupplier stop, Function<P, R> open) {
+    int attempts = 0;
+    for (P cand : order) {
+      if (stop.getAsBoolean() || attempts >= maxAttempts) {
+        return null;
+      }
+      attempts++;
+      R r = open.apply(cand);
+      if (r != null) {
+        return r;
       }
     }
     return null;
@@ -1400,6 +1441,20 @@ public final class FromGenesisSync {
     stop.set(true);
   }
 
+  /**
+   * ZD100: run a stage body and route anything it throws (an {@link Error} included) into the
+   * run's failure path. A fetch worker killed by an Error used to die silently, stranding its unit
+   * and leaving the store waiting forever; now the run stops and reports the cause.
+   */
+  static void failOnThrowable(
+      Runnable body, AtomicReference<Throwable> failure, AtomicBoolean stop) {
+    try {
+      body.run();
+    } catch (Throwable t) {
+      fail(failure, stop, t);
+    }
+  }
+
   private static void join(Thread t) {
     try {
       t.join();
@@ -1490,6 +1545,9 @@ public final class FromGenesisSync {
       throw new ProtocolException(what + " interrupted");
     } catch (ExecutionException failed) {
       Throwable cause = failed.getCause();
+      if (cause instanceof Error error) {
+        throw error; // ZD99: a terminal Error must not be rewrapped into a retryable exception
+      }
       if (cause instanceof RuntimeException runtime) {
         throw runtime; // the call's own failure — the caller's normal connection-error path
       }
