@@ -5376,7 +5376,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private String preferTrustedSeedAtEqualHeight(String winner, Map<String, SelectView> tips) {
     String chosen =
-        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(winner, tips, seedPeers);
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
+            winner,
+            tips,
+            seedPeers,
+            peer -> registry.fragment(peer).flatMap(CandidateFragment::tipHash).orElse(null),
+            TrustedPeerReanchorPolicy.hashTieEnforced());
     if (!chosen.equals(winner)) {
       LOG.log(
           System.Logger.Level.WARNING,
