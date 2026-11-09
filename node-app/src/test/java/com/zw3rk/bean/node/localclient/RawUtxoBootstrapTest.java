@@ -32,7 +32,7 @@ import org.junit.jupiter.api.io.TempDir;
  * MemPack TxOut → Conway re-encoding is exercised separately (gated) by {@code
  * MithrilSnapshotLoadTest}; here we drive the scan/build glue with an identity value transform so
  * arbitrary value bytes (incl. embedded zeros) round-trip, and pin the MemPack TxIn key parsing
- * (32-byte txId ‖ big-endian ix).
+ * (32-byte txId ‖ 2-byte big-endian ix).
  */
 class RawUtxoBootstrapTest {
 
@@ -45,7 +45,7 @@ class RawUtxoBootstrapTest {
     CborWriter w = new CborWriter().writeArrayHeader(1).writeMapHeader(3);
     w.writeBytes(memPackTxIn(0x0A, 0)).writeBytes(new byte[] {1, 2, 3});
     w.writeBytes(memPackTxIn(0x0B, 5)).writeBytes(new byte[] {0, 0, 9}); // embedded zeros
-    w.writeBytes(memPackTxIn(0x0C, 258)).writeBytes(new byte[] {(byte) 0xFF}); // 2-byte ix
+    w.writeBytes(memPackTxIn(0x0C, 258)).writeBytes(new byte[] {(byte) 0xFF});
     Files.write(tablesFile, w.toByteArray());
 
     // Identity transform: store the MemPack TxOut bytes verbatim so we can assert exact round-trip.
@@ -87,12 +87,9 @@ class RawUtxoBootstrapTest {
     return id;
   }
 
-  /** A MemPack TxIn key: the 32-byte txId followed by the minimal big-endian TxIx bytes. */
+  /** A MemPack TxIn key: the 32-byte txId followed by the 2-byte big-endian TxIx (34 bytes). */
   private static byte[] memPackTxIn(int seed, long ix) {
-    int nbytes = 0;
-    for (long t = ix; t != 0; t >>>= 8) {
-      nbytes++;
-    }
+    int nbytes = 2; // ZD187: upstream TxIn is exactly 32 + Word16
     byte[] key = new byte[32 + nbytes];
     System.arraycopy(txId(seed), 0, key, 0, 32);
     for (int b = 0; b < nbytes; b++) {
