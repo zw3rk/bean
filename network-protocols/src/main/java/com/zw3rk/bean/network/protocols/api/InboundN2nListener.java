@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.api;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.ProtocolViolationType;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
@@ -779,7 +780,7 @@ public final class InboundN2nListener {
                   emit(
                       new N2nResponderSession.Event.Violation(
                           violation.peer(),
-                          N2nResponderSession.ViolationKind.valueOf(violation.type().name()),
+                          violationKind(violation.type()),
                           violation.detail(),
                           violation.at())));
       server.violationLog(violationLog);
@@ -1003,6 +1004,22 @@ public final class InboundN2nListener {
     }
   }
 
+  /**
+   * Total, compile-checked mapping of the internal violation bucket to the published one (ZD41): a
+   * name-based {@code valueOf} threw for any bucket the facade did not mirror, replacing the real
+   * event with a bogus PROTOCOL_STATE one.
+   */
+  static N2nResponderSession.ViolationKind violationKind(ProtocolViolationType type) {
+    return switch (type) {
+      case HANDSHAKE_REFUSED -> N2nResponderSession.ViolationKind.HANDSHAKE_REFUSED;
+      case MALFORMED_CBOR -> N2nResponderSession.ViolationKind.MALFORMED_CBOR;
+      case OVER_DEPTH_CBOR -> N2nResponderSession.ViolationKind.OVER_DEPTH_CBOR;
+      case OVERSIZED_FRAME -> N2nResponderSession.ViolationKind.OVERSIZED_FRAME;
+      case PROTOCOL_STATE -> N2nResponderSession.ViolationKind.PROTOCOL_STATE;
+      case HEADER_CRYPTO -> N2nResponderSession.ViolationKind.HEADER_CRYPTO;
+    };
+  }
+
   static ChainReader adapt(
       ChainView chain, String peer, Consumer<N2nResponderSession.Event> events) {
     Objects.requireNonNull(chain, "chain");
@@ -1020,7 +1037,10 @@ public final class InboundN2nListener {
       public Optional<com.zw3rk.bean.network.protocols.Point> findIntersect(
           List<com.zw3rk.bean.network.protocols.Point> points) {
         List<N2nResponderSession.Point> external =
-            points.stream().map(ApiPoints::fromInternal).toList();
+            points.stream()
+                .filter(ApiPoints::representable)
+                .map(ApiPoints::fromInternal)
+                .toList();
         return chain.findIntersect(external).map(ApiPoints::toInternal);
       }
 
@@ -1099,6 +1119,9 @@ public final class InboundN2nListener {
       public List<byte[]> blockRange(
           com.zw3rk.bean.network.protocols.Point from,
           com.zw3rk.bean.network.protocols.Point to) {
+        if (!ApiPoints.representable(from) || !ApiPoints.representable(to)) {
+          return List.of();
+        }
         return chain.blockRange(ApiPoints.fromInternal(from), ApiPoints.fromInternal(to)).stream()
             .map(byte[]::clone)
             .toList();

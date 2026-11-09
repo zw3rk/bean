@@ -29,6 +29,15 @@ final class ApiPoints {
 
   private ApiPoints() {}
 
+  /**
+   * Whether a wire point can be expressed as a facade point. The wire decoders accept a 1..32 byte
+   * hash, the facade only 32 bytes; a shorter hash names no block of any chain, so a peer-supplied
+   * one must be answered as "not found", never handed to {@link #fromInternal} (ZD40).
+   */
+  static boolean representable(com.zw3rk.bean.network.protocols.Point point) {
+    return point.isOrigin() || point.hash().length == 32;
+  }
+
   static com.zw3rk.bean.network.protocols.Point toInternal(N2nResponderSession.Point point) {
     return point.isOrigin()
         ? com.zw3rk.bean.network.protocols.Point.ORIGIN
