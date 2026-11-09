@@ -377,7 +377,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // NDC-2: a closure folded here is a certified, followed BLOCK's worth of transactions, not an
     // admission: a bean-only verdict on a new rule must be COUNTED (MonitoredRule, count-first),
     // never decide whether the closure is applied.
+    // OWNER DECISION 2026-11-09: at Gate B SCRIPT_WELL_FORMED is ALWAYS counted, never enforced,
+    // whatever -Dcardano.bean.scriptWellFormed.blockEnforce says (unset, true or false). Upstream
+    // folds a certified closure with `ruleApplyTxValidation @"LEDGER" ValidateNone`
+    // (Shelley/Ledger/Leios.hs applyLeiosClosure), so a bean-only verdict must not decide it. The
+    // followed-block path keeps the rule's configured posture (enforced by default).
     validator.setWellFormedCountOnly(true);
+    validator.setWellFormedAlwaysCounted(true);
     long phase1Started = ValidationCostProbe.startTimer();
     try {
       validator.validate(decoded, slot);
