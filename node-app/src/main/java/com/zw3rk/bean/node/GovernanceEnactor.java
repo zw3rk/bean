@@ -467,6 +467,7 @@ public final class GovernanceEnactor implements BlockSink {
     // boundary's outcome take the parent epoch's array back.
     if (point != null && epochs.epochOf(point.slot()) < targetEpoch) {
       enacted = false;
+      failedAttempts = 0; // ZD159: the re-crossed boundary gets its full retry budget again
       pendingOutcome = null; // the re-crossed boundary is ratified afresh
       restoreParentPParams();
     }
