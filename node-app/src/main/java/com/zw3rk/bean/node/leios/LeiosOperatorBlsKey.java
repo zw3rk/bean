@@ -460,7 +460,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
             PosixFilePermissions.asFileAttribute(
                 EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
         try (SeekableByteChannel channel = Files.newByteChannel(file, opts, ownerOnly)) {
-          channel.write(ByteBuffer.wrap(envelope));
+          writeFully(channel, ByteBuffer.wrap(envelope));
         }
       } else {
         // No POSIX permissions to request (e.g. a plain Windows filesystem): the umask/ACL applies.
@@ -468,6 +468,28 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
       }
     } catch (NoSuchFileException missingParent) {
       throw new IOException("cannot write Leios BLS key " + file, missingParent);
+    } catch (IOException | RuntimeException failed) {
+      // A short or failed write must not leave a truncated key behind: CREATE_NEW would then
+      // refuse the retry, and a reader could load a damaged envelope.
+      try {
+        Files.deleteIfExists(file);
+      } catch (IOException cleanupFailed) {
+        failed.addSuppressed(cleanupFailed);
+      }
+      throw failed;
+    }
+  }
+
+  /**
+   * Drain {@code buf} completely (ZD184, the STO38-1 family): one {@code write} may transfer fewer
+   * bytes than remain, or none. A zero/negative transfer is refused rather than looped on.
+   */
+  static void writeFully(java.nio.channels.WritableByteChannel channel, ByteBuffer buf)
+      throws IOException {
+    while (buf.hasRemaining()) {
+      if (channel.write(buf) <= 0) {
+        throw new IOException("short write to the Leios BLS key file");
+      }
     }
   }
 
