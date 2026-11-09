@@ -541,7 +541,6 @@ public final class DijkstraTx {
             accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_CERTIFICATES -> {
           byte[] certs = CborSegments.bytes(r.readRawItem());
-          requireNoRemovedCertificateTags(certs);
           sharedPairs.writeUInt(key).writeEncoded(certs);
           sharedCount++;
         }
@@ -590,48 +589,5 @@ public final class DijkstraTx {
         accountBalanceIntervals,
         startingAccountBalanceIntervals,
         prototype);
-  }
-
-  /**
-   * Reject the certificate tags Dijkstra removed: 0 ({@code stake_registration}) and 1 ({@code
-   * stake_deregistration}), the deposit-free reg/dereg. Conway still accepts them, so this is the
-   * decode-time enforcement of the Dijkstra cert delta — a focused scan of the {@code certificates}
-   * set that reads only each cert's leading tag. The surviving tags (2-4, 7-18) are left for the
-   * reused Conway cert decoder to handle (their wire shape is unchanged), and so is the Dijkstra
-   * <em>addition</em> <b>19</b> ({@code bls_key_registration_cert}, cardano-ledger#6048) — a tag
-   * this scan must pass through, not reject.
-   */
-  private static void requireNoRemovedCertificateTags(byte[] certs) {
-    CborReader r = new CborReader(MemorySegment.ofArray(certs));
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258) — value not asserted here (the Conway decode does that)
-    }
-    long count = r.readArrayHeader();
-    boolean indef = count < 0;
-    long i = 0;
-    while (indef ? !r.tryReadBreak() : i < count) {
-      i++;
-      long arity = r.readArrayHeader(); // certificate = [tag, field...]
-      long tag = r.readUInt();
-      if (tag == 0 || tag == 1) {
-        throw new IllegalStateException(
-            "certificate tag "
-                + tag
-                + " (stake_registration/deregistration) is removed in Dijkstra");
-      }
-      // Only the leading tag is inspected here; the reused Conway cert decoder fully decodes the
-      // surviving tags. Skip the rest of this certificate's fields (arity - 1, the tag consumed) so
-      // the reader is positioned at the next certificate. An indefinite cert array is not a real
-      // wire shape (sets are definite), but tolerate it by reading to its break.
-      if (arity < 0) {
-        while (!r.tryReadBreak()) {
-          r.skipValue();
-        }
-      } else {
-        for (long f = 1; f < arity; f++) {
-          r.skipValue();
-        }
-      }
-    }
   }
 }
