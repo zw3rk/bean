@@ -35,6 +35,8 @@ import com.zw3rk.bean.ledger.byron.ByronAddress;
  *       by its script, which this fold does not run.
  * </ul>
  *
+ * <p>A Byron-shaped address that does not decode is {@link #UNSPENDABLE}, never {@link #NONE}.
+ *
  * <p>{@link #NONE} is an output whose address this class cannot read as either form. It asks for no
  * signature, as the ledger's {@code _ -> ans} arm does for whatever is not one of the two.
  */
@@ -53,6 +55,14 @@ final class OutputCredential {
 
   /** A Byron address: its root follows. */
   static final byte BOOTSTRAP = 3;
+
+  /**
+   * A Byron-shaped address (CBOR array header) that does not decode as a Byron address, e.g. whose
+   * attributes are not a Word8-to-bytes map (ZD120). Upstream refuses such an output when it
+   * decodes the body, so a followed chain never carries one. If a hostile chain does, no witness
+   * may ever unlock it: {@link FoldWitnessRule} reports it as missing a witness for any spender.
+   */
+  static final byte UNSPENDABLE = 4;
 
   private static final int HASH_BYTES = 28;
 
@@ -76,11 +86,14 @@ final class OutputCredential {
         out[offset] = BOOTSTRAP;
         return;
       } catch (RuntimeException notAByronAddress) {
-        kind = NONE;
+        // Never NONE: that asks for no witness, which would make the output spendable by anyone.
+        kind = UNSPENDABLE;
+        from = 0;
+        hash = new byte[HASH_BYTES];
       }
     }
     out[offset] = kind;
-    if (kind == NONE) {
+    if (kind == NONE || kind == UNSPENDABLE) {
       java.util.Arrays.fill(out, offset + 1, offset + 1 + HASH_BYTES, (byte) 0);
     } else {
       System.arraycopy(hash, from, out, offset + 1, HASH_BYTES);
