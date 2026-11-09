@@ -73,7 +73,7 @@ public final class MithrilImmutableDigester {
    * The immutable file name {@code NNNNN.<ext>} (at least 5 zero-padded digits, upstream's format).
    */
   public static String fileName(long chunkNo, String ext) {
-    return String.format("%05d", chunkNo) + "." + ext;
+    return String.format(java.util.Locale.ROOT, "%05d", chunkNo) + "." + ext;
   }
 
   /**
@@ -163,15 +163,28 @@ public final class MithrilImmutableDigester {
       throw new IllegalArgumentException("empty chunk range: " + fromChunk + " > " + toChunk);
     }
     requireCovers(db, fromChunk, toChunk);
+    long firstChunk = info.chunkNoOfSlot(db.firstSlot().orElseThrow());
     Map<Long, List<ImmutableBlock>> byChunk = collect(db, fromChunk, toChunk);
     Map<String, String> digests = new TreeMap<>();
     for (long chunkNo = fromChunk; chunkNo <= toChunk; chunkNo++) {
       List<ImmutableBlock> blocks = byChunk.get(chunkNo);
-      if (blocks == null || blocks.isEmpty()) {
+      // ZD21: a chunk the chain skipped (no block landed in it) is an empty-file trio, exactly as
+      // IncrementalTrioDigester.extend builds it; requireCovers already proved the store brackets
+      // the range, so an interior empty bucket is a skipped chunk, not a gap.
+      boolean empty = blocks == null || blocks.isEmpty();
+      if (empty && chunkNo <= firstChunk) {
+        // Nothing precedes this chunk, so it is not a skipped chunk but a store that does not
+        // start where the range does.
         throw new IllegalStateException(
             "no blocks for chunk " + chunkNo + " in range [" + fromChunk + ", " + toChunk + "]");
       }
-      ImmutableFileReconstructor.Trio trio = reconstructChunk(chunkNo, blocks, true);
+      ImmutableFileReconstructor.Trio trio =
+          empty
+              ? new ImmutableFileReconstructor.Trio(
+                  new byte[0],
+                  ImmutableFileReconstructor.primaryBytes(List.of(), info, true),
+                  new byte[0])
+              : reconstructChunk(chunkNo, blocks, true);
       putChunkDigests(chunkNo, trio, digests);
     }
     return new Result(digests, CardanoDatabaseDigests.rootHexFromDigests(digests));
