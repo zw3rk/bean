@@ -802,7 +802,8 @@ final class LedgerAccountingGenesisSeed {
     if (count < 0L) {
       throw new IllegalStateException("Byron genesis live UTxO must be definite-length");
     }
-    Map<InputRef, Long> liveUtxo = new LinkedHashMap<>(Math.toIntExact(count));
+    // ZD136: never size a table from the wire count.
+    Map<InputRef, Long> liveUtxo = new LinkedHashMap<>((int) Math.min(count, 65_536L));
     for (long index = 0L; index < count; index++) {
       requireArray(reader, 3L, "Byron genesis live UTxO entry");
       InputRef input = new InputRef(readBytes(reader), reader.readUInt());

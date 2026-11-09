@@ -2065,7 +2065,7 @@ final class LedgerAccountingGovernanceState {
     if (count > Integer.MAX_VALUE / 2L) {
       throw new IllegalStateException("checkpoint collection is too large");
     }
-    return Math.max(16, Math.toIntExact(count * 2L));
+    return (int) Math.max(16L, Math.min(count, 32_768L) * 2L); // ZD136: never size from the wire
   }
 
   private static void requireConsumed(CborReader reader) {

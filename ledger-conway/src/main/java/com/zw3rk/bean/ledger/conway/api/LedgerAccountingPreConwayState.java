@@ -568,7 +568,8 @@ final class LedgerAccountingPreConwayState {
 
   private static List<Ratio> readRatios(CborReader reader, String what) {
     long count = requireArrayNonNegative(reader, what);
-    List<Ratio> ratios = new ArrayList<>(Math.toIntExact(count));
+    // ZD136: never size a list from the wire count.
+    List<Ratio> ratios = new ArrayList<>((int) Math.min(count, 65_536L));
     for (long index = 0; index < count; index++) {
       ratios.add(readRatio(reader));
     }
