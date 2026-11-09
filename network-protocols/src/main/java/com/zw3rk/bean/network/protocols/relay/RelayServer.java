@@ -1204,8 +1204,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
 
   private void acceptLoop() {
     while (running) {
+      // ZD51: what this iteration holds, so the recovery path below can give it back. A permit,
+      // a per-IP count and the socket are owned by the iteration until startConnectionTask returns.
+      Socket socket = null;
+      boolean slotHeld = false;
+      boolean ipHeld = false;
       try {
-        Socket socket = serverSocket.accept();
+        socket = serverSocket.accept();
         // MUX-7: bound concurrent connections. Beyond the cap, refuse (close) the socket rather
         // than
         // spawning unbounded per-connection threads/buffers.
@@ -1217,12 +1222,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           closeQuietly(socket);
           continue;
         }
+        slotHeld = true;
         // Memory-governor soft cap: even with a free hard slot, refuse if serving this peer would
         // push
         // us past the governor's current effective cap (lowered under RSS pressure to hold the
         // fan-out
         // under the kill line). activeConnections() already counts the slot just acquired.
         if (activeConnections() > effectiveMaxConnections) {
+          slotHeld = false;
           connectionSlots.release();
           closeQuietly(socket);
           continue;
@@ -1231,12 +1238,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         if (!tryAcquireIp(socket.getInetAddress())) {
           refusedPerIp.incrementAndGet();
           recordRefusal("per-IP cap " + MAX_CONNECTIONS_PER_IP, socket.getInetAddress());
+          slotHeld = false;
           connectionSlots.release();
           closeQuietly(socket);
           continue;
         }
+        ipHeld = true;
         startConnectionTask(socket);
       } catch (IOException | RuntimeException e) {
+        releaseAbandonedAccept(socket, slotHeld, ipHeld);
         if (!running || serverSocket.isClosed()) {
           return; // intentional shutdown (close() set running=false and closed the socket)
         }
@@ -1255,6 +1265,29 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         }
       }
     }
+  }
+
+  /**
+   * Give back what an accept iteration took before it failed (ZD51): the connection permit, the
+   * per-IP count and the socket. Without this each such fault shrank the inbound surface by one
+   * slot for the life of the process. Safe on a half-built socket: a throwing address getter only
+   * skips the per-IP release.
+   */
+  private void releaseAbandonedAccept(Socket socket, boolean slotHeld, boolean ipHeld) {
+    if (socket == null) {
+      return;
+    }
+    if (ipHeld) {
+      try {
+        releaseIp(socket.getInetAddress());
+      } catch (RuntimeException unreadable) {
+        // the address was readable when the count was taken; nothing more can be done
+      }
+    }
+    if (slotHeld) {
+      connectionSlots.release();
+    }
+    closeQuietly(socket);
   }
 
   private void startConnectionTask(Socket socket) {
@@ -1689,10 +1722,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                           ::run);
           // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
           // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
+          // NON-FATAL (ZD7): like tx-submission2, peer sharing is additive. A legal MsgDone, or one
+          // violation from an inbound peer, must end only this mini-protocol, never the
+          // ChainSync/BlockFetch/KeepAlive diffusion multiplexed on the same bearer.
           Thread peerSharing =
               sharing == null
                   ? null
-                  : startResponder(
+                  : startNonFatalResponder(
                       liveMux,
                       "peersharing-server",
                       new PeerSharingServer(

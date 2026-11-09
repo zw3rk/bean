@@ -74,7 +74,37 @@ public final class PublicAddressFilter {
         || isCgnatV4(address)) { // 100.64.0.0/10 (RFC 6598) — #163
       return false;
     }
-    return !isUniqueLocalV6(address);
+    if (isUniqueLocalV6(address)) {
+      return false;
+    }
+    return isPublicNat64(address);
+  }
+
+  /**
+   * ZD50: NAT64. {@code 64:ff9b::/96} (RFC 6052) embeds an IPv4 address in its last four bytes, so
+   * it is public only if that embedded address is; otherwise a peer-shared {@code 64:ff9b::a00:1}
+   * would steer us at {@code 10.0.0.1} through a NAT64 gateway. {@code 64:ff9b:1::/48} (RFC 8215)
+   * is local-use translation space and never a public peer. Any other address is unaffected.
+   */
+  private static boolean isPublicNat64(InetAddress address) {
+    byte[] b = address.getAddress();
+    if (b.length != 16 || b[0] != 0x00 || b[1] != 0x64 || (b[2] & 0xFF) != 0xFF
+        || (b[3] & 0xFF) != 0x9B) {
+      return true;
+    }
+    boolean wellKnown = true;
+    for (int i = 4; i < 12; i++) {
+      wellKnown &= b[i] == 0;
+    }
+    if (wellKnown) {
+      try {
+        return isPublic(InetAddress.getByAddress(java.util.Arrays.copyOfRange(b, 12, 16)));
+      } catch (UnknownHostException impossibleLength) {
+        return false;
+      }
+    }
+    // 64:ff9b:1::/48: bytes 4..5 are 0x0001 and 6..7 are the rest of the /48.
+    return !(b[4] == 0x00 && b[5] == 0x01);
   }
 
   /**

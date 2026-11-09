@@ -548,7 +548,9 @@ public sealed interface DemoLeiosNotify {
   private static Announcement announcedEb(byte[] ns8Header) {
     try {
       return readAnnouncedEb(ns8Header);
-    } catch (CborException malformedHeader) {
+    } catch (CborException | IllegalArgumentException | IllegalStateException malformedHeader) {
+      // ZD46: readAnnouncementItem rejects a short hash / out-of-Word32 size with these, which a
+      // peer controls just as it controls the CBOR; they are the same malformed-header class.
       return Announcement.NONE;
     }
   }

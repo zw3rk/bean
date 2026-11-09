@@ -467,8 +467,8 @@ public final class LeiosClosurePuller implements AutoCloseable {
   }
 
   private void schedule(DemoPoint point, long deferMillisForThis) {
-    if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
-      return; // already complete / shutting down — nothing to acquire
+    if (closed || !running.getAsBoolean() || store.hasTxs(point) || store.isSettledEmpty(point)) {
+      return; // already complete (or settled empty) / shutting down — nothing to acquire
     }
     Entry e = new Entry();
     if (pending.putIfAbsent(point, e) != null) {
@@ -512,7 +512,10 @@ public final class LeiosClosurePuller implements AutoCloseable {
         if (waitMillis > 0) {
           Thread.sleep(waitMillis);
         }
-        if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
+        if (closed
+            || !running.getAsBoolean()
+            || store.hasTxs(point)
+            || store.isSettledEmpty(point)) {
           return; // landed elsewhere (a late offer pull, another path) — stop dialing
         }
         // Bounded concurrency: a burst of announcements never floods the upstream with dials.

@@ -414,6 +414,17 @@ public final class LeiosObservationSession implements AutoCloseable {
   }
 
   /**
+   * Guarantee the terminal marker lands (ZD42). A full queue gives up its oldest item; an
+   * emitter that passed its terminal check just before the flag flipped may refill the slot, so
+   * retry until the marker is in. Only that bounded set of in-flight emitters can race the loop.
+   */
+  static void offerTerminal(BlockingQueue<Item> queue, Item.Failure failure) {
+    while (!queue.offer(failure)) {
+      queue.poll();
+    }
+  }
+
+  /**
    * One request per hash: a batch may hold a slot-less and a slotted fetch of the same block, and
    * the server answers once per requested hash. The slotted request wins, at the position of the
    * hash's first request.
@@ -703,10 +714,7 @@ public final class LeiosObservationSession implements AutoCloseable {
       if (closed.get() || !terminal.compareAndSet(false, true)) {
         return;
       }
-      if (!items.offer(new Item.Failure(kind, detail))) {
-        items.poll();
-        items.offer(new Item.Failure(kind, detail));
-      }
+      LeiosObservationSession.offerTerminal(items, new Item.Failure(kind, detail));
       mux.close();
     }
 

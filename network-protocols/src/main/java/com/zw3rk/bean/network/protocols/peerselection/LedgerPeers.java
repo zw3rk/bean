@@ -132,6 +132,9 @@ public final class LedgerPeers {
     NavigableMap<Rational, PoolRelays> map = new TreeMap<>();
     Rational prevCum = Rational.ZERO;
     for (PoolRelays pool : sortedDesc) {
+      if (pool.stake().compareTo(Rational.ZERO) == 0) {
+        continue; // ZD49: a zero-stake pool must not take over the previous pool's boundary key
+      }
       // takeWhilePrev: keep a pool only while the cumulative stake of all *preceding* pools ≤ 0.9.
       if (prevCum.compareTo(BIG_LEDGER_PEER_QUOTA) > 0) {
         break;
@@ -147,6 +150,11 @@ public final class LedgerPeers {
     NavigableMap<Rational, PoolRelays> map = new TreeMap<>();
     Rational cum = Rational.ZERO;
     for (PoolRelays pool : pools) {
+      if (pool.stake().compareTo(Rational.ZERO) == 0) {
+        // ZD49: the key is the cumulative stake, so a zero-stake pool would reuse the preceding
+        // pool's key and (put replaces) take over its whole sampling probability.
+        continue;
+      }
       cum = cum.add(pool.stake());
       map.put(cum, pool);
     }

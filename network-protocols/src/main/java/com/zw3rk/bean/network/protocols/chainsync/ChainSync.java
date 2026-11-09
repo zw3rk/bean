@@ -339,6 +339,12 @@ public final class ChainSync {
       throw new ProtocolException("invalid point: expected an array of 0 or 2 elements, got " + n);
     }
     long slot = r.readUInt();
+    if (slot < 0) {
+      // readUInt returns a Java long: a wire slot >= 2^63 reads back negative. No chain has such
+      // a slot; refuse it as a typed protocol fault instead of letting Point's constructor throw
+      // an untyped IllegalArgumentException (ZD148).
+      throw new ProtocolException("ChainSync point slot out of range (>= 2^63)");
+    }
     byte[] hash = CborSegments.bytes(r.readByteString());
     // A header hash is 32 bytes; anything longer is malformed and — at up to the frame cap —
     // a parked allocation. Shorter hashes are still accepted: several loopback suites drive

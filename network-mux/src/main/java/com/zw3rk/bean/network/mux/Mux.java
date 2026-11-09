@@ -1418,6 +1418,12 @@ public final class Mux implements AutoCloseable {
    * the same channel).
    */
   void writeSdu(int protocolId, boolean responder, byte[] payload, int off, int len) {
+    if (len == 0) {
+      // ZD145: an empty payload is no mini-protocol message, and the one length-0 SDU it would
+      // frame is a "short SDU" violation on every receiver (NET9-1, as ouroboros-network does
+      // for mhLength == 0). Send nothing rather than tear the peer's connection down.
+      return;
+    }
     noteActivity(); // our reply is traffic too — a served client is not idle
     if (protocolId == CHAIN_SYNC_ID && !responder) {
       noteUpstreamSend(System.nanoTime());

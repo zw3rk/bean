@@ -63,6 +63,16 @@ public final class Responders {
   }
 
   /**
+   * Whether a responder-loop exception is the PEER's doing (a malformed or out-of-protocol message:
+   * {@link CborException} or {@link ProtocolException}) rather than a fault of this node's own
+   * handler behind the protocol (an NPE or other runtime failure in the mempool, say). The N2C
+   * servers use it so a node-side fault is not logged as "a bad client message" (ZD153).
+   */
+  public static boolean isPeerFault(RuntimeException failure) {
+    return failure instanceof CborException || failure instanceof ProtocolException;
+  }
+
+  /**
    * Map a responder-loop exception to its violation type: a decode failure is {@link
    * ProtocolViolationType#MALFORMED_CBOR} (depth-bomb refusals carry "nesting depth" → {@link
    * ProtocolViolationType#OVER_DEPTH_CBOR}), a framing/SDU fault is {@link

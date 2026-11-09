@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.localtxsubmission;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Responders;
 
 /**
  * The responder (node) side of LocalTxSubmission: in {@code Idle} the client either submits a
@@ -45,13 +46,21 @@ public final class LocalTxSubmissionServer {
       serve();
     } catch (MuxException closed) {
       return; // the client disconnected (the mux closed the channel)
-    } catch (RuntimeException badMessage) {
+    } catch (RuntimeException failure) {
       // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
       // THIS protocol — not the whole N2C connection (which would kill a sibling in-flight query on
       // the same connection). Mirrors the LocalStateQuery hardening (STOR-15).
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "n2c tx-submission: ending protocol on a bad client message: " + badMessage);
+      if (Responders.isPeerFault(failure)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "n2c tx-submission: ending protocol on a bad client message: " + failure);
+      } else {
+        // ZD153: our own mempool handler failed; do not report it as the client's fault.
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "n2c tx-submission: ending protocol on an internal handler fault: " + failure,
+            failure);
+      }
     }
   }
 

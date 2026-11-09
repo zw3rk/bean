@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.api;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -54,6 +55,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Provider-owned outbound N2N dial, handshake, responder, capture, block-fetch, and peer-sharing
@@ -69,12 +71,22 @@ public final class OutboundN2nCaptureTransport
   public static final int MAX_CONNECTIONS = 1_000;
   public static final int MAX_ADVERTISED_PEERS = 255;
 
+  /**
+   * Bound on consecutive unparseable live ChainSync headers from one upstream (ZD43). Each one
+   * emits a CORRUPTION violation; an upstream that never sends a parseable header would otherwise
+   * pin the link task and flood the event queue forever. Reaching the bound ends the link as a
+   * protocol violation.
+   */
+  static final int MAX_CONSECUTIVE_UNPARSEABLE_HEADERS = 1_024;
+
   private final Settings settings;
   private final Dialer dialer;
   private final Optional<CaptureDelivery> captureDelivery;
   private final BlockingQueue<Event> events;
   private final ThreadLocal<Integer> deliveringDepth = ThreadLocal.withInitial(() -> 0);
   private final Object lifecycle = new Object();
+  private final Object overflowLock = new Object();
+  private final AtomicLong droppedEvents = new AtomicLong();
   private final Map<PeerDeliveryObserver.Peer, TrackedLink> links = new LinkedHashMap<>();
   private boolean closed;
   private boolean closeComplete;
@@ -91,11 +103,21 @@ public final class OutboundN2nCaptureTransport
   /** Construct the real provider-owned TCP/N2N transport. */
   public static OutboundN2nCaptureTransport open(Settings settings) {
     Objects.requireNonNull(settings, "settings");
-    return open(
-        settings,
-        new KeepAlivePolicy(settings.readTimeout(), KeepAliveClient.DEFAULT_RESPONSE_TIMEOUT),
-        false,
-        Optional.empty());
+    return open(settings, defaultKeepAlivePolicy(settings), true, Optional.empty());
+  }
+
+  /**
+   * The default keepalive cadence: probe every {@code readTimeout}, with the library's response
+   * deadline clamped to {@code readTimeout} so the bearer cannot time out before the probe does
+   * (ZD147). The sibling overload rejects a deadline above the read timeout; this default must
+   * never build one.
+   */
+  static KeepAlivePolicy defaultKeepAlivePolicy(Settings settings) {
+    Duration deadline = KeepAliveClient.DEFAULT_RESPONSE_TIMEOUT;
+    if (deadline.compareTo(settings.readTimeout()) > 0) {
+      deadline = settings.readTimeout();
+    }
+    return new KeepAlivePolicy(settings.readTimeout(), deadline);
   }
 
   /**
@@ -170,6 +192,34 @@ public final class OutboundN2nCaptureTransport
             captureDelivery);
     holder[0] = transport;
     return transport;
+  }
+
+  /** Count one more consecutive unparseable header; past the bound the link ends (ZD43). */
+  static int nextUnparseableStreak(int streak) {
+    if (streak >= MAX_CONSECUTIVE_UNPARSEABLE_HEADERS) {
+      throw new ProtocolException(
+          "more than "
+              + MAX_CONSECUTIVE_UNPARSEABLE_HEADERS
+              + " consecutive unparseable ChainSync headers");
+    }
+    return streak + 1;
+  }
+
+  /**
+   * Whether a link-task failure is an ordinary disconnect rather than peer misbehaviour (ZD146): a
+   * failure while the link is already closing, or a mux transport fault (EOF, reset, closed
+   * channel). Frame-level mux violations (oversize, bad mini-protocol, short SDU) still count.
+   */
+  static boolean routineDisconnect(RuntimeException failure, boolean linkAlive) {
+    if (!(failure instanceof MuxException mux)) {
+      return false;
+    }
+    String message = mux.getMessage();
+    return !linkAlive
+        || mux.idlePeerClose()
+        || mux.closedChannelId() >= 0
+        || mux.getCause() instanceof java.io.IOException
+        || (message != null && message.startsWith("bearer reached end of stream"));
   }
 
   /** Package-private deterministic factory for offline tests. */
@@ -336,14 +386,41 @@ public final class OutboundN2nCaptureTransport
       }
     }
     if (!events.offer(event)) {
-      events.poll();
-      events.offer(
-          new Event.Violation(
-              peerOf(event),
-              FailureKind.OVERFLOW,
-              "outbound N2N capture event capacity exceeded",
-              Instant.now()));
+      overflow(peerOf(event));
     }
+  }
+
+  /**
+   * Queue-full path (ZD44). Link tasks emit concurrently: serialise the replacement and retry the
+   * marker until it lands, so a racing emitter that refills the freed slot cannot swallow the
+   * OVERFLOW marker. Every lost event (the new one and each evicted one) is counted and the running
+   * total is reported in the marker.
+   */
+  private void overflow(PeerDeliveryObserver.Peer peer) {
+    synchronized (overflowLock) {
+      long lost = droppedEvents.incrementAndGet();
+      Event.Violation marker =
+          new Event.Violation(
+              peer,
+              FailureKind.OVERFLOW,
+              "outbound N2N capture event capacity exceeded; " + lost + " events dropped so far",
+              Instant.now());
+      while (!events.offer(marker)) {
+        Event evicted = events.poll();
+        if (evicted != null && !isOverflowMarker(evicted)) {
+          droppedEvents.incrementAndGet();
+        }
+      }
+    }
+  }
+
+  private static boolean isOverflowMarker(Event event) {
+    return event instanceof Event.Violation violation && violation.kind() == FailureKind.OVERFLOW;
+  }
+
+  /** Events lost to queue overflow since construction, for tests and diagnostics. */
+  long droppedEvents() {
+    return droppedEvents.get();
   }
 
   private void deliver(CaptureEvent event) {
@@ -1032,9 +1109,11 @@ public final class OutboundN2nCaptureTransport
                 } catch (DeliveryFailure ignored) {
                   // deliver already published the owner-attributed DELIVERY violation.
                 } catch (RuntimeException failure) {
-                  events.emit(
-                      new Event.Violation(
-                          peer, FailureKind.PROTOCOL, detail(failure), Instant.now()));
+                  if (!routineDisconnect(failure, alive.get())) {
+                    events.emit(
+                        new Event.Violation(
+                            peer, FailureKind.PROTOCOL, detail(failure), Instant.now()));
+                  }
                 } finally {
                   initiateClose(name + " ended");
                 }
@@ -1051,6 +1130,7 @@ public final class OutboundN2nCaptureTransport
         }
       }
       boolean positioned = false;
+      int unparseable = 0;
       while (alive.get()) {
         ChainSyncMessage update = client.requestNext();
         switch (update) {
@@ -1058,6 +1138,7 @@ public final class OutboundN2nCaptureTransport
             positioned = true;
             Optional<BlockHeader> decoded = BlockHeader.tryDecode(forward.header());
             if (decoded.isEmpty() || !decoded.get().isParsed()) {
+              unparseable = nextUnparseableStreak(unparseable);
               events.emit(
                   new Event.Violation(
                       peer,
@@ -1066,6 +1147,7 @@ public final class OutboundN2nCaptureTransport
                       Instant.now()));
               continue;
             }
+            unparseable = 0;
             BlockHeader header = decoded.get();
             events.emit(
                 new Event.RollForward(

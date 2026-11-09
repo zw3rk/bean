@@ -228,6 +228,10 @@ public interface N2nResponderSession extends AutoCloseable {
     MALFORMED_CBOR,
     OVER_DEPTH_CBOR,
     PROTOCOL_STATE,
-    OVERSIZED_FRAME
+    OVERSIZED_FRAME,
+    /** The version handshake was refused (no common version, magic mismatch, downgrade). */
+    HANDSHAKE_REFUSED,
+    /** An inbound header failed KES / VRF / operational-certificate validation. */
+    HEADER_CRYPTO
   }
 }
