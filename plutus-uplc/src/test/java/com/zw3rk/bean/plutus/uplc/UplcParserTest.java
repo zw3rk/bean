@@ -366,12 +366,12 @@ class UplcParserTest {
         @Test
         @DisplayName("parses numeric variables as de Bruijn indices")
         void parseDeBruijn() {
-            var prog = UplcParser.parse("(program 1.0.0 (lam x 0))");
+            var prog = UplcParser.parse("(program 1.0.0 (lam x 1))");
             var lam = (UplcAst.Term.Lambda) prog.term();
             assertEquals(UplcAst.Name.text("x"), lam.name());
             var var = (UplcAst.Term.Variable) lam.body();
             assertTrue(var.name().isDeBruijn());
-            assertEquals(0, var.name().deBruijnIndex());
+            assertEquals(1, var.name().deBruijnIndex());
         }
 
         @Test

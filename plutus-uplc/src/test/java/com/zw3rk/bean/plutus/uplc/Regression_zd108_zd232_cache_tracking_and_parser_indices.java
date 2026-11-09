@@ -100,4 +100,18 @@ class Regression_zd108_zd232_cache_tracking_and_parser_indices {
         () -> UplcParser.parse("(program 1.1.0 (lam x 99999999999))"));
     assertTrue(UplcParser.parse("(program 1.1.0 (lam x 1))") != null);
   }
+
+  /** (-) Variables are 1-based (upstream checkScope: {@code i > 0}): index 0 is refused. */
+  @Test
+  void deBruijnIndexZeroIsRefused() {
+    assertThrows(
+        IllegalArgumentException.class, () -> UplcParser.parse("(program 1.1.0 (lam x 0))"));
+  }
+
+  /** (-) A negative literal is refused as well. */
+  @Test
+  void negativeDeBruijnIndexIsRefused() {
+    assertThrows(
+        IllegalArgumentException.class, () -> UplcParser.parse("(program 1.1.0 (lam x -1))"));
+  }
 }
