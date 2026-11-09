@@ -426,6 +426,7 @@ public final class ReorgCoordinator {
         t.begin(AdoptionPhaseTimers.Phase.APPLY);
       }
       boolean consensusCommitAttempted = false;
+      RuntimeException inFlight = null; // ZD163: what the batch close below would replace
       try {
         for (int i = 0; i < newBranch.size(); i++) {
           ReorgCoordinator.ForkBlock fb = newBranch.get(i);
@@ -516,6 +517,7 @@ public final class ReorgCoordinator {
           t.end(AdoptionPhaseTimers.Phase.COMMIT);
         }
       } catch (RuntimeException switchFailed) {
+        inFlight = switchFailed;
         if (consensusCommitAttempted) {
           try {
             restoreConsensusState.run();
@@ -537,6 +539,14 @@ public final class ReorgCoordinator {
         try {
           sink.endReorgBatch();
         } catch (RuntimeException closeFailed) {
+          // ZD163: the close failure still leaves the call (pinned), but the in-flight rejection
+          // or switch failure it replaces is kept for forensics as a suppressed exception.
+          if (inFlight != null && inFlight != closeFailed) {
+            closeFailed.addSuppressed(
+                inFlight instanceof BranchBlockRejected rejected
+                    ? rejected.block.cause()
+                    : inFlight);
+          }
           throw closeFailed;
         }
         if (t != null) {
