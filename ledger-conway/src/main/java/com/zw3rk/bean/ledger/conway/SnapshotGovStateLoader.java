@@ -843,7 +843,11 @@ public final class SnapshotGovStateLoader {
       long term = e.getValue();
       Optional<Credential> hot =
           committeeHotAuthorizations.getOrDefault(e.getKey(), Optional.empty());
-      boolean active = ratifyEpoch <= term && hot.isPresent();
+      // ZD131: a member term is an EpochNo (Word64) and upstream compares it as such:
+      // `currentEpoch <= validUntil` (cardano-ledger 9df9f98c, Conway/Governance/Internal.hs:481,
+      // and `currentEpoch > expiry` in Conway/Rules/Ratify.hs:151). A term >= 2^63 is a negative
+      // long here, so the compare must be unsigned or the member is wrongly expired.
+      boolean active = Long.compareUnsigned(ratifyEpoch, term) <= 0 && hot.isPresent();
       if (active) {
         activeCount++;
       }
@@ -925,7 +929,7 @@ public final class SnapshotGovStateLoader {
 
   private static void forEachItem(CborReader r, Runnable item) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258)
+      ConwayCbor.requireSetTag258(r); // a present set tag must be 258 (T107/ZD132)
     }
     long n = r.readArrayHeader();
     if (n < 0) {
