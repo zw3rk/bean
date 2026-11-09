@@ -80,7 +80,7 @@ final class Regression_gen14_1_number_callers_accept_bigdecimal {
 
     // Neighbours that keep working: whole-number Long and legacy Double.
     assertEquals(
-        Ratio.of(3, 1), poolParameters(poolParams(3L)).orElseThrow().margin(), "Long margin");
+        Ratio.of(1, 1), poolParameters(poolParams(1L)).orElseThrow().margin(), "Long margin");
     assertEquals(
         new Ratio(BigInteger.valueOf(5), BigInteger.valueOf(100)),
         poolParameters(poolParams(0.05d)).orElseThrow().margin(),
