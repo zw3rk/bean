@@ -744,13 +744,20 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     // settledRawIterator walks the skiplist in UtxoKey order — already strictly ascending with
     // unique keys (see UtxoKey) — so the sorted single-pass sink writes byte-identical runs
     // without buffering an index record per key on the heap.
-    UtxoRun run =
-        UtxoRun.buildSortedRaw(
-            providerDirectory,
-            runName(nextRunSeq),
-            memtable.settledRawIterator(settledSlot),
-            settledCount,
-            bitsPerKey);
+    skipOccupiedRunNames();
+    UtxoRun run;
+    try {
+      run =
+          UtxoRun.buildSortedRaw(
+              providerDirectory,
+              runName(nextRunSeq),
+              memtable.settledRawIterator(settledSlot),
+              settledCount,
+              bitsPerKey);
+    } catch (IOException | RuntimeException | Error failure) {
+      spendNameIfFilesLeft();
+      throw failure;
+    }
     nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
     List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
     commitManifest(next, flushedSlot, run);
@@ -904,17 +911,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     for (RunRef rr : segment) {
       mergedUpperBound = Math.addExact(mergedUpperBound, rr.entryCount());
     }
-    UtxoRun merged =
-        UtxoRun.buildSortedUpToRaw(
-            providerDirectory,
-            runName(nextRunSeq),
-            mergeIterator(segment, dropTombstones, baseFloor),
-            mergedUpperBound,
-            bitsPerKey);
+    skipOccupiedRunNames();
+    UtxoRun merged;
+    try {
+      merged =
+          UtxoRun.buildSortedUpToRaw(
+              providerDirectory,
+              runName(nextRunSeq),
+              mergeIterator(segment, dropTombstones, baseFloor),
+              mergedUpperBound,
+              bitsPerKey);
+    } catch (IOException | RuntimeException | Error failure) {
+      spendNameIfFilesLeft();
+      throw failure;
+    }
     try {
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
     } catch (RuntimeException failure) {
       closeQuietly(merged);
+      spendNameIfFilesLeft();
       throw failure;
     }
     nextRunSeq++;
@@ -924,8 +939,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     next.addAll(cur.subList(0, start));
     next.add(mergedRef);
     next.addAll(cur.subList(end, cur.size()));
-    runs.set(List.copyOf(next));
-    persistManifest(); // commit point: from here the merged run is authoritative
+    List<RunRef> published = List.copyOf(next);
+    // Commit before publishing, as flush does (ZD110): the manifest is the authority. On a failed
+    // commit nothing is published and the displaced runs stay open and registered, so their mmap
+    // arenas and files are neither leaked nor orphaned; only the staged merged run is closed. Its
+    // files are left on disk (a failure after the rename can leave a manifest naming them) and the
+    // next open sweeps whatever the surviving manifest does not name.
+    try {
+      persistManifest(published, highestFlushedSlot);
+    } catch (IOException | RuntimeException | Error failure) {
+      closeQuietly(merged);
+      try {
+        // a torn manifest temporary would make every later manifest write refuse to run
+        providerDirectory.deleteIfExists(Manifest.FILE + ".tmp", false);
+      } catch (IOException | RuntimeException cleanupFailed) {
+        failure.addSuppressed(cleanupFailed);
+      }
+      throw failure;
+    }
+    runs.set(published); // from here the merged run is authoritative
 
     for (RunRef old : segment) {
       closeQuietly(old.run());
@@ -1014,6 +1046,35 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   static String runName(long seq) {
     return String.format("run-%08x", seq);
+  }
+
+  /**
+   * Whether any file of the run named for {@code seq} is on disk (an unpublished leftover: a failed
+   * build whose best-effort cleanup also failed, or an orphan from an earlier failure).
+   */
+  private boolean runFilesExist(long seq) {
+    String name = runName(seq);
+    return providerDirectory.exists(name + ".dat")
+        || providerDirectory.exists(name + ".idx")
+        || providerDirectory.exists(name + ".bloom");
+  }
+
+  /**
+   * Advance {@link #nextRunSeq} past any run name whose files are already on disk, so a leftover
+   * from a failed build can never make every later flush or compaction refuse to run (ZD109). Names
+   * stay monotone; skipped names are orphans the next open sweeps.
+   */
+  private void skipOccupiedRunNames() {
+    while (runFilesExist(nextRunSeq)) {
+      nextRunSeq++;
+    }
+  }
+
+  /** After a failed build: spend the current name if it left files behind (see above). */
+  private void spendNameIfFilesLeft() {
+    if (runFilesExist(nextRunSeq)) {
+      nextRunSeq++;
+    }
   }
 
   /** Close a run's mmap, retrying briefly if a reader is mid-access (shared-arena handshake). */
