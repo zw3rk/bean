@@ -68,13 +68,12 @@ final class Regression_zd186_zd187_zd188_local_client_edges {
 
   @Test
   void aTxInKeyOfTheRightShapeIsAccepted() {
-    RawUtxoBootstrap.requireTxInShape(new byte[32]);
     RawUtxoBootstrap.requireTxInShape(new byte[34]);
   }
 
   @Test
   void aShortOrOverlongTxInKeyIsRefused() {
-    for (int len : new int[] {0, 31, 41}) {
+    for (int len : new int[] {0, 31, 32, 33, 35, 40, 41}) {
       byte[] key = new byte[len];
       assertThrows(IllegalArgumentException.class, () -> RawUtxoBootstrap.requireTxInShape(key));
     }
