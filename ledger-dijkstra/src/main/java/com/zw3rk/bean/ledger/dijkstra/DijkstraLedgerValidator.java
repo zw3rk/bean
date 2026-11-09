@@ -427,7 +427,9 @@ public final class DijkstraLedgerValidator {
   /**
    * NDC-2: this validator judges a followed BLOCK (the Dijkstra hierarchy judge), not a transaction
    * on its way into the mempool. Script well-formedness ({@code MonitoredRule.SCRIPT_WELL_FORMED})
-   * is then count-first; admission (the default) enforces it.
+   * then follows that rule's block-path posture; admission (the default) enforces it. The name
+   * predates 44aaf87ec, which graduated the posture to enforced by default: the rule is counted
+   * only under its kill-switch {@code -Dcardano.bean.scriptWellFormed.blockEnforce=false}.
    */
   public void setWellFormedCountOnly(boolean wellFormedCountOnly) {
     this.wellFormedCountOnly = wellFormedCountOnly;

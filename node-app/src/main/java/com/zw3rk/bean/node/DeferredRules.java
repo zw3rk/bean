@@ -166,10 +166,10 @@ public final class DeferredRules {
           new Candidate(
               "script well-formedness (block path)",
               "MalformedScriptWitnesses / MalformedReferenceScripts are enforced at mempool"
-                  + " admission; on the follow path they are judged on every block but only counted"
-                  + " (MonitoredRule.SCRIPT_WELL_FORMED) until a monitored soak shows zero"
-                  + " divergences; -Dcardano.bean.scriptWellFormed.blockEnforce=true rejects",
-              "HE-B5 residue — NDC-2 (count-first MonitoredRule, flip after the soak)",
+                  + " admission and, by default, on the follow path; this process set the"
+                  + " kill-switch -Dcardano.bean.scriptWellFormed.blockEnforce=false, so followed"
+                  + " blocks only count them (MonitoredRule.SCRIPT_WELL_FORMED)",
+              "HE-B5 residue — NDC-2 (graduated to enforced by default; unset the kill-switch)",
               posture -> !MonitoredRule.SCRIPT_WELL_FORMED.enforcementConfigured()),
           new Candidate(
               "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
