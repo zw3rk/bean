@@ -170,9 +170,9 @@ public final class TxSubmission2Server {
     /**
      * The production policy, each value overridable with a {@code
      * -Dcardano.bean.txsub2.ingest.<name>.seconds} system property so a live producer can retune
-     * without a rebuild. A non-positive value disables that bound — for the two idle deadlines only;
-     * {@code response} falls back to its default and {@code poll} is rejected outright (see the
-     * compact constructor).
+     * without a rebuild. A non-positive value disables that bound — for the two idle deadlines
+     * only; {@code response} falls back to its default and {@code poll} is rejected outright (see
+     * the compact constructor).
      */
     public static IdlePolicy defaults() {
       return new IdlePolicy(

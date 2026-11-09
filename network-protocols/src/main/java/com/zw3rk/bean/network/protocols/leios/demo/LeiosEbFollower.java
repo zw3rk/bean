@@ -1428,8 +1428,8 @@ public final class LeiosEbFollower {
       // received body (840e789b LeiosDemoLogic.hs:901-913,1171-1172).
       checkW41Body(point, eb, NO_OFFERED_SIZE, maxEbTxsSizeAt.applyAsLong(point.slot()), store);
     }
-    if (store.block(point).isEmpty()) {
-      store.putEb(point, eb);
+    if (store.block(point).isEmpty() && !eb.references().isEmpty()) {
+      store.putEb(point, eb); // an empty EB is settled by pullClosure, never stored (ZD48)
     }
     int pulled =
         pullClosure(
@@ -2284,7 +2284,7 @@ public final class LeiosEbFollower {
    */
   static void spillOffer(
       LeiosClosurePuller puller, LeiosRelayStore store, DemoPoint point, boolean closureOffer) {
-    if (store.hasTxs(point)) {
+    if (store.hasTxs(point) || store.isSettledEmpty(point)) {
       return;
     }
     if (closureOffer) {
@@ -2327,6 +2327,12 @@ public final class LeiosEbFollower {
             maxEbTxsSizeAt.applyAsLong(offer.point().slot()),
             store);
       }
+      if (eb.references().isEmpty()) {
+        // ZD48: settle it (pullClosure) without storing, offering or counting it.
+        pullClosure(
+            fetch, offer.point(), eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
+        return;
+      }
       store.putEb(offer.point(), eb);
       tally.ebs++;
       if (puller != null) {
@@ -2334,11 +2340,7 @@ public final class LeiosEbFollower {
         // (missingEbTxs offers early); pulling it here can hit the upstream error-kill and
         // reset THIS standing link. Hand it to the puller: defer for the BlockTxsOffer,
         // then ladder on throwaway connections.
-        if (eb.references().isEmpty()) {
-          // ZD48: nothing to wait for — an empty closure is complete (pullClosure records it).
-          pullClosure(
-              fetch, offer.point(), eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
-        } else if (!store.hasTxs(offer.point())) {
+        if (!store.hasTxs(offer.point())) {
           puller.ebOffered(offer.point());
         }
       } else {
@@ -2358,12 +2360,37 @@ public final class LeiosEbFollower {
       // empty-body sentinel) or a lying peer. Either way it is not this point's body, so treat
       // it exactly like no reply at all: hand the point to the ladder, which fetches a body
       // itself, instead of dropping it for the lifetime of the offer.
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "🌿 LeiosFetch: EB-body reply does not hash to offered " + offer.point() + " — skipping");
+      logBodyMismatch(offer.point());
       if (puller != null && !store.hasTxs(offer.point())) {
         puller.ebOffered(offer.point());
       }
+    }
+  }
+
+  /** Minimum gap between two WARNING lines about a mismatched EB body (the log is huge). */
+  private static final long BODY_MISMATCH_LOG_GAP_NANOS = 10_000_000_000L;
+
+  private static final java.util.concurrent.atomic.AtomicLong BODY_MISMATCH_LAST_LOG =
+      new java.util.concurrent.atomic.AtomicLong(System.nanoTime() - BODY_MISMATCH_LOG_GAP_NANOS);
+  private static final java.util.concurrent.atomic.AtomicLong BODY_MISMATCH_SUPPRESSED =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** ZD6 log line, at WARNING at most once per gap (the rest are counted into the next line). */
+  private static void logBodyMismatch(DemoPoint point) {
+    long now = System.nanoTime();
+    long last = BODY_MISMATCH_LAST_LOG.get();
+    if (now - last >= BODY_MISMATCH_LOG_GAP_NANOS
+        && BODY_MISMATCH_LAST_LOG.compareAndSet(last, now)) {
+      long suppressed = BODY_MISMATCH_SUPPRESSED.getAndSet(0);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosFetch: EB-body reply does not hash to offered "
+              + point
+              + " — skipping (+"
+              + suppressed
+              + " similar since the last line)");
+    } else {
+      BODY_MISMATCH_SUPPRESSED.incrementAndGet();
     }
   }
 
@@ -2419,7 +2446,10 @@ public final class LeiosEbFollower {
     // throwing "no EB body". Store it when absent + it hashes to the offered point (the same
     // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
     // BlockOffer-discovered EBs; this is a store-consistency repair.
-    if (!fromStore && ebHashMatches && store.block(txOffer.point()).isEmpty()) {
+    if (!fromStore
+        && ebHashMatches
+        && !eb.references().isEmpty()
+        && store.block(txOffer.point()).isEmpty()) {
       store.putEb(txOffer.point(), eb);
     }
     if (!ebHashMatches) {
@@ -2593,15 +2623,18 @@ public final class LeiosEbFollower {
       WireGeneration wire,
       PullControl control) {
     int n = eb.references().size();
-    if (n == 0 && !store.hasTxs(point)) {
-      // ZD48: a zero-reference EB (W36 admits it; the caller has hash-verified the body) has a
-      // trivially complete closure. Record it as held, as the forging side does for its own EB —
-      // otherwise hasTxs stays false and every re-offer re-arms the full ladder for nothing.
-      store.putTxs(point, java.util.List.of());
+    if (n == 0) {
+      // ZD48: a hash-verified zero-reference EB. Upstream never acquires one (W36 sqlInsertEbBody
+      // throws on an empty body, so AcquiredEbTxs is never emitted and the voter never acts;
+      // w45 decodeLeiosEb rejects count < 1; w45 uses acquireEbBody ... emptyLeiosJobPool for a
+      // body it will not use: "we must never offer this one onward"). So settle it as
+      // done-with-nothing — stop the ladder re-arming — WITHOUT putTxs: it must not become
+      // votable, offered, relayed, or reach the EB-tx observer.
+      store.settleEmptyEb(point);
       return 0;
     }
-    if (n == 0 || store.hasTxs(point)) {
-      return 0; // nothing to pull, or the closure is already complete — never re-request
+    if (store.hasTxs(point)) {
+      return 0; // the closure is already complete — never re-request
     }
     byte[][] bodies = new byte[n][];
     int missing = n;

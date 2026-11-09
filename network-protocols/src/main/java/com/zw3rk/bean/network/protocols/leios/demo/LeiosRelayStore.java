@@ -454,6 +454,32 @@ public final class LeiosRelayStore implements LeiosServable {
   private final java.util.Set<DemoPoint> haveTxs = ConcurrentHashMap.newKeySet();
 
   /**
+   * Hash-verified zero-reference EB points this node has settled as done-with-nothing (ZD48).
+   * Upstream never acquires such a body (a W36 {@code sqlInsertEbBody} throws on an empty one, w45
+   * {@code decodeLeiosEb} rejects it), so it must not be held, offered, voted or folded here; this
+   * set only stops the closure ladder from re-arming for it. Bounded oldest-first.
+   */
+  private final java.util.Set<DemoPoint> settledEmpty =
+      java.util.Collections.newSetFromMap(
+          java.util.Collections.synchronizedMap(
+              new java.util.LinkedHashMap<DemoPoint, Boolean>() {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<DemoPoint, Boolean> eldest) {
+                  return size() > MAX_RETAINED_EBS;
+                }
+              }));
+
+  /** Record {@code point} as an empty EB that is settled without being stored (ZD48). */
+  public void settleEmptyEb(DemoPoint point) {
+    settledEmpty.add(point);
+  }
+
+  /** Whether {@code point} was settled as an empty EB: nothing to acquire, and never held. */
+  public boolean isSettledEmpty(DemoPoint point) {
+    return settledEmpty.contains(point);
+  }
+
+  /**
    * One link in the append-only notification log. {@code next} is completed exactly once, by the
    * thread that appended the successor, so a consumer can either take the successor immediately
    * ({@link CompletableFuture#getNow}) or BLOCK on it ({@link CompletableFuture#get}, interruptibly
