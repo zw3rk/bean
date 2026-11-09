@@ -51,7 +51,18 @@ public final class RelayProducerHealthGate {
     }
     List<RelayHealthCheck.Result> results = new ArrayList<>(fanouts.size());
     for (String fanout : fanouts) {
-      RelayHealthCheck.Endpoint relay = parseFanout(fanout);
+      RelayHealthCheck.Endpoint relay;
+      try {
+        relay = parseFanout(fanout);
+      } catch (RuntimeException malformed) {
+        // The gate never throws: a malformed endpoint is an unhealthy verdict with a named cause,
+        // not an uncaught exception on the gate thread (ZD228).
+        return new Verdict(
+            false,
+            producerTip,
+            results,
+            "invalid --relay-health endpoint '" + fanout + "': " + malformed.getMessage());
+      }
       results.add(
           RelayHealthCheck.probe("producer", "", relay, networkMagic, producerTip, probeTimeout));
     }
