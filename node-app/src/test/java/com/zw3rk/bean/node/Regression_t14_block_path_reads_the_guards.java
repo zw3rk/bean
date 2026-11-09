@@ -157,27 +157,20 @@ final class Regression_t14_block_path_reads_the_guards {
   }
 
   /**
-   * (−) The arm on a body the Conway decoder reads and the Dijkstra decoder refuses (certificate
-   * tag 0, {@code stake_registration}, which Dijkstra removed): its guards cannot be read, so it is
-   * not judged, and an enforcing validator refuses the block. At the base the same block was
-   * refused at decode: the witness set did not type, and the Dijkstra decoder, asked in its place,
-   * refused the body.
+   * (−) A body with certificate tag 0 ({@code stake_registration}, which Dijkstra removed) is
+   * refused when the Dijkstra block decodes: the certificate decoder at decoder version 12 throws
+   * (cardano-ledger {@code Dijkstra/TxCert.hs:241}), before any guard arm is judged. At the base
+   * the same block was refused at decode too: the witness set did not type, and the Dijkstra
+   * decoder, asked in its place, refused the body.
    */
   @Test
-  void aGuardArmOnABodyTheDijkstraDecoderRefusesIsNotJudged() {
+  void aGuardArmOnABodyTheDijkstraDecoderRefusesIsRefusedAtDecode() {
     byte[] tx =
         minting(requireGuard(keyHash(SEED)), keyHash(SEED), Map.of(4, stakeRegistration()), SEED);
-    ConwayBlockBody body = rankingBlockBody(tx);
-    assertTrue(body.transactions().get(0).decoded(), "the Conway decoder reads it");
 
-    List<String> divergences =
-        new BlockValidator(seededView(), null, -1, false).divergences(SLOT, body);
+    RuntimeException refused = assertThrows(RuntimeException.class, () -> rankingBlockBody(tx));
 
-    assertEquals(1, divergences.size(), divergences.toString());
-    assertTrue(divergences.get(0).contains("NOT JUDGED"), divergences.get(0));
-    assertThrows(
-        ValidationException.class,
-        () -> new BlockValidator(seededView(), null, -1, true).check(SLOT, body));
+    assertTrue(refused.getMessage().contains("no longer supported"), refused.toString());
   }
 
   // ---- wire builders ---------------------------------------------------------------------------
