@@ -92,7 +92,7 @@ final class LeiosNotifyW41SitesTest {
   @DisplayName("(+) LeiosVoteCarry under W41 ends with MsgQuit and returns on MsgDone")
   void voteCarryQuitsWhenStopped() throws Exception {
     // The one-request sequence (RequestNext, Votes, Quit, Done): pin depth 1, since the default
-    // window sends 64 requests first. LeiosFollowMainNotifyW41Test pins the pipelined quit.
+    // window sends 64 requests first. The next test pins the carry's pipelined quit.
     String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
     System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, "1");
     try (LeiosNotifyLoopback wire = new LeiosNotifyLoopback()) {
@@ -118,6 +118,51 @@ final class LeiosNotifyW41SitesTest {
       sendHex(wire.producer(), W41_DONE);
 
       assertTrue(consumer.join(Duration.ofSeconds(10)), "MsgDone ends the drain");
+      assertEquals(List.of(vote(4)), carried);
+    } finally {
+      if (before == null) {
+        System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+      } else {
+        System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      }
+    }
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("(+) LeiosVoteCarry under W41 pipelined: quits with the window, reads owed replies")
+  void voteCarryPipelinedQuitReadsEveryOwedReply() throws Exception {
+    int depth = 8;
+    String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+    System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, Integer.toString(depth));
+    try (LeiosNotifyLoopback wire = new LeiosNotifyLoopback()) {
+      AtomicBoolean running = new AtomicBoolean(true);
+      List<DemoLeiosNotify.Vote> carried = new CopyOnWriteArrayList<>();
+      Thread consumer =
+          Thread.ofVirtual()
+              .start(
+                  () ->
+                      LeiosVoteCarry.drain(
+                          wire.consumer(),
+                          votes -> {
+                            carried.addAll(votes);
+                            running.set(false); // stop after the first batch
+                            return votes.size();
+                          },
+                          running::get,
+                          WireGeneration.W41));
+
+      for (int i = 0; i < depth; i++) {
+        assertEquals(W41_REQUEST_NEXT, readHex(wire.producer()), "request " + (i + 1));
+      }
+      sendHex(wire.producer(), w41Votes(4));
+      assertEquals(W41_QUIT, readHex(wire.producer()), "stopping quits without a refill");
+      for (int i = 1; i < depth; i++) {
+        sendHex(wire.producer(), W41_CANCELED); // one per request still owed
+      }
+      sendHex(wire.producer(), W41_DONE);
+
+      assertTrue(consumer.join(Duration.ofSeconds(10)), "MsgDone after the owed replies ends it");
       assertEquals(List.of(vote(4)), carried);
     } finally {
       if (before == null) {
