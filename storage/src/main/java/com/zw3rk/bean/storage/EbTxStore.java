@@ -45,6 +45,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 import java.util.zip.CRC32;
 
@@ -289,6 +290,15 @@ public final class EbTxStore implements AutoCloseable {
   static volatile java.util.function.LongSupplier usableSpaceForTest;
 
   private static final System.Logger LOG = System.getLogger(EbTxStore.class.getName());
+
+  /** The first this many corrupt-survivor skips each log a WARNING; later ones log every 100th. */
+  private static final long CORRUPT_LOG_FIRST = 10;
+
+  /**
+   * Records a rewrite or drain skipped because their bytes no longer matched their CRC (see {@link
+   * #skipCorrupt}); since this store object was created.
+   */
+  private final AtomicLong corruptSkipped = new AtomicLong();
 
   /**
    * The index key: an EB's announce slot plus its hash (binary; empty for a legacy v1 record).
@@ -901,6 +911,14 @@ public final class EbTxStore implements AutoCloseable {
     return new EbKey(slot, ebHash == null ? EMPTY_HASH : ebHash);
   }
 
+  /**
+   * How many survivors a rewrite or drain dropped because their stored bytes failed their CRC
+   * (each already read as "not held"); see {@link #skipCorrupt}.
+   */
+  public long corruptRecordsSkipped() {
+    return corruptSkipped.get();
+  }
+
   /** The current durable length of the data file (a test seam for the torn-tail path). */
   public synchronized long dataFileLength() {
     return writeOffset + drainWriteOffset;
@@ -1245,6 +1263,7 @@ public final class EbTxStore implements AutoCloseable {
     long at = drainWriteOffset;
     List<Map.Entry<EbKey, long[]>> movedTo = new ArrayList<>();
     List<Map.Entry<EbKey, long[]>> dropped = new ArrayList<>();
+    List<Map.Entry<EbKey, long[]>> corrupt = new ArrayList<>();
     try {
       for (Map.Entry<EbKey, long[]> entry : chunk) {
         long[] loc = entry.getValue();
@@ -1253,6 +1272,10 @@ public final class EbTxStore implements AutoCloseable {
           continue;
         }
         long end = copyRecord(current.channel(), loc[0], (int) loc[1], drain, at, what);
+        if (end < 0) {
+          corrupt.add(entry); // unreadable already: skip it rather than stall the drain
+          continue;
+        }
         movedTo.add(Map.entry(entry.getKey(), new long[] {at, loc[1], 1}));
         at = end;
       }
@@ -1281,6 +1304,11 @@ public final class EbTxStore implements AutoCloseable {
     }
     for (Map.Entry<EbKey, long[]> entry : dropped) {
       index.remove(entry.getKey(), entry.getValue());
+    }
+    for (Map.Entry<EbKey, long[]> entry : corrupt) {
+      if (index.remove(entry.getKey(), entry.getValue())) {
+        skipCorrupt(entry.getKey(), entry.getValue()[0], what);
+      }
     }
     current.channel().truncate(chunkStart);
     current.channel().force(true);
@@ -1339,8 +1367,12 @@ public final class EbTxStore implements AutoCloseable {
             LinkOption.NOFOLLOW_LINKS)) {
       for (Map.Entry<EbKey, long[]> survivor : bulk) {
         long from = survivor.getValue()[0];
+        long end = copyRecord(base.channel(), from, (int) survivor.getValue()[1], out, at, what);
+        if (end < 0) {
+          continue; // corrupt: not moved; phase 2 meets it again, drops it and reports it
+        }
         moved.put(from, at);
-        at = copyRecord(base.channel(), from, (int) survivor.getValue()[1], out, at, what);
+        at = end;
         pace(started, at, bytesPerSecond);
       }
       out.force(true);
@@ -1389,8 +1421,13 @@ public final class EbTxStore implements AutoCloseable {
       for (Map.Entry<EbKey, long[]> survivor : late) {
         long from = survivor.getValue()[0];
         long len = survivor.getValue()[1];
+        long end = copyRecord(base.channel(), from, (int) len, out, at, what);
+        if (end < 0) {
+          skipCorrupt(survivor.getKey(), from, what); // not published: it reads as not held anyway
+          continue;
+        }
         index.put(survivor.getKey(), new long[] {at, len});
-        at = copyRecord(base.channel(), from, (int) len, out, at, what);
+        at = end;
       }
       // A bulk-copied record can be superseded by a later put of the same key (identical bytes,
       // an EB is immutable); the copy appended above comes later, so a rescan's last-write-wins
@@ -1437,7 +1474,10 @@ public final class EbTxStore implements AutoCloseable {
    * Copy the record of {@code len} bytes at {@code from} in {@code in} verbatim to {@code out} at
    * {@code at}, returning the new end. Verifies the CRC first (MEDIUM-12): a bit-rotted survivor
    * copied verbatim would make the next open's scan truncate at it, losing it AND every survivor
-   * after it, so a store that is already corrupt is refused instead.
+   * after it, so it is not copied. Returns {@code -1} for such a record and writes nothing; the
+   * caller drops its index entry and reports it ({@link #skipCorrupt}). A read of that record
+   * already returns empty, so the closure is re-acquired from the network, as for any record the
+   * store does not hold.
    */
   private long copyRecord(FileChannel in, long from, int len, FileChannel out, long at, String what)
       throws IOException {
@@ -1447,12 +1487,7 @@ public final class EbTxStore implements AutoCloseable {
           "EB record at offset " + from + " vanished during prune " + what + " in " + dir);
     }
     if (!crcMatches(record)) {
-      throw new StorageException(
-          "EB record CRC mismatch at offset "
-              + from
-              + " during prune in "
-              + dir
-              + " — refusing to propagate a corrupt record");
+      return -1;
     }
     int zeroProgress = 0;
     while (record.hasRemaining()) {
@@ -1471,6 +1506,28 @@ public final class EbTxStore implements AutoCloseable {
       at += n;
     }
     return at;
+  }
+
+  /**
+   * Account for a survivor skipped because its bytes failed their CRC: count it and log a WARNING
+   * naming its slot and EB hash. Rate-limited to the first {@value #CORRUPT_LOG_FIRST} per store,
+   * then every 100th, so a badly rotted file cannot flood the log.
+   */
+  private void skipCorrupt(EbKey key, long offset, String what) {
+    long n = corruptSkipped.incrementAndGet();
+    if (n <= CORRUPT_LOG_FIRST || n % 100 == 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ eb-txs: skipped a corrupt record %s (CRC mismatch at offset %d in %s): slot %d,"
+                  + " EB %s; it is no longer held and is re-acquired on demand (%d skipped so far).",
+              what,
+              offset,
+              dir,
+              key.slot(),
+              HexFormat.of().formatHex(key.ebHash()),
+              n));
+    }
   }
 
   /** Sleep so that {@code bytes} since {@code startedNanos} stay at or under the given rate. */

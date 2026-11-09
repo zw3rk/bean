@@ -460,11 +460,12 @@ final class EbTxStoreTest {
   }
 
   @Test
-  void pruneRefusesToPropagateACrcCorruptedSurvivor(@TempDir Path dir) throws Exception {
+  void pruneSkipsACrcCorruptedSurvivor(@TempDir Path dir) throws Exception {
     // MEDIUM-12: pruneBelow copies survivors VERBATIM. A bit-rotted survivor must be caught by its
-    // CRC and refused, not propagated (a later scan() would truncate at it, losing it and every
-    // survivor after). Corrupt the survivor's body WHILE the store is open (its index still points
-    // at the good offset), then prune — the copy reads the rot and the CRC check fires.
+    // CRC and not propagated (a later scan() would truncate at it, losing it and every survivor
+    // after). E34 F6: it is skipped and counted, not a reason to fail the whole prune — it already
+    // reads as not held. Corrupt the survivor's body WHILE the store is open (its index still
+    // points at the good offset), then prune — the copy reads the rot and the CRC check fires.
     Path store = dir.resolve("eb-txs");
     try (EbTxStore w = new EbTxStore(store)) {
       w.put(10L, EB_A, List.of(filled(32, 0x11))); // below the horizon -> pruned
@@ -484,8 +485,14 @@ final class EbTxStoreTest {
         ch.write(one, at);
         ch.force(true);
       }
-      StorageException e = assertThrows(StorageException.class, () -> w.pruneBelow(50L));
-      assertTrue(e.getMessage().contains("CRC mismatch"), e.getMessage());
+      assertEquals(1, w.pruneBelow(50L), "the one record below the horizon is dropped");
+      assertEquals(1, w.corruptRecordsSkipped(), "the corrupt survivor was skipped, not copied");
+      assertFalse(w.contains(100L, EB_B), "and its index entry is gone");
+      assertEquals(0, w.size());
+    }
+    try (EbTxStore reopened = new EbTxStore(store)) {
+      assertEquals(0, reopened.size(), "nothing corrupt was written to the new file");
+      assertEquals(0, reopened.dataFileLength());
     }
   }
 
