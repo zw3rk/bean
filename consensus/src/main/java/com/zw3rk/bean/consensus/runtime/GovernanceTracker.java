@@ -679,7 +679,42 @@ public final class GovernanceTracker implements BlockSink {
       LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
     Runnable tick = armedTick;
     armedTick = null;
-    fold(point, rawBlock, endorserBlockTxBodies, tick);
+    foldRunningTickOnce(tick, once -> fold(point, rawBlock, endorserBlockTxBodies, once));
+  }
+
+  /**
+   * Run {@code body} with {@code tick} wrapped so it runs at most once, and run it here if {@code
+   * body} throws before reaching it (a decode failure ahead of the tick point). The armed tick was
+   * already taken off {@link #armedTick}, so without this a throwing fold would drop the boundary
+   * tick that {@link #foldAtTick} promises to run exactly once (ZD118). A tick that itself threw
+   * counts as run and is not retried.
+   */
+  private static void foldRunningTickOnce(
+      Runnable tick, java.util.function.Consumer<Runnable> body) {
+    if (tick == null) {
+      body.accept(null);
+      return;
+    }
+    boolean[] ran = {false};
+    Runnable once =
+        () -> {
+          if (!ran[0]) {
+            ran[0] = true;
+            tick.run();
+          }
+        };
+    try {
+      body.accept(once);
+    } catch (Throwable t) {
+      if (!ran[0]) {
+        try {
+          once.run();
+        } catch (Throwable tickFailure) {
+          t.addSuppressed(tickFailure);
+        }
+      }
+      throw t;
+    }
   }
 
   /**
@@ -696,7 +731,10 @@ public final class GovernanceTracker implements BlockSink {
     }
     Runnable tick = armedTick;
     armedTick = null;
-    foldDecoded(pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies(), tick);
+    foldRunningTickOnce(
+        tick,
+        once ->
+            foldDecoded(pre.point(), pre.view(), pre.body(), pre.endorserBlockTxBodies(), once));
   }
 
   /**

@@ -247,20 +247,39 @@ public final class DeepStack {
       return out;
     }
 
+    private boolean submittedOrAbandoned() {
+      int s = state.get();
+      return s == STATE_SUBMITTED || s == STATE_INTERRUPTED;
+    }
+
     private void loop() {
       for (; ; ) {
-        for (int i = 0; i < WORKER_SPIN_ITERS && state.get() != STATE_SUBMITTED; i++) {
+        for (int i = 0; i < WORKER_SPIN_ITERS && !submittedOrAbandoned(); i++) {
           Thread.onSpinWait();
         }
-        if (state.get() != STATE_SUBMITTED) {
+        if (!submittedOrAbandoned()) {
           workerParked = true;
           try {
-            while (state.get() != STATE_SUBMITTED) {
+            while (!submittedOrAbandoned()) {
+              // A late nudge from a caller that bailed after this worker already finished its
+              // task leaves the flag set; clear it, or park() would return at once and spin hot.
+              Thread.interrupted();
               LockSupport.park(this);
             }
           } finally {
             workerParked = false;
           }
+        }
+        if (state.get() == STATE_INTERRUPTED) {
+          // The caller bailed before this worker picked the task up: nobody awaits the outcome
+          // and nothing is running, so drop the task and release the baton (ZD26). Without this
+          // the worker waits for SUBMITTED forever and busy is never released.
+          Thread.interrupted();
+          taskSlot = null;
+          callerSlot = null;
+          state.set(STATE_IDLE);
+          busy.set(false);
+          continue;
         }
         // Drain any flag a raced caller-interrupt left behind so it cannot leak into user code.
         Thread.interrupted();

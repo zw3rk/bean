@@ -263,6 +263,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   Runnable restoreReplayKeyHookForTest;
 
   /**
+   * Test seam (ZD28): invoked in {@link #reset} after the settled backing is truncated and before
+   * the new head is published, so a test can widen the window a lock-free reader could tear in.
+   * Null in production.
+   */
+  Runnable resetTruncatedHookForTest;
+
+  /**
    * Test seam (S-UTXO-STAGE): invoked with the settle slot immediately before the overlay flush in
    * {@link SnapshotSettled#flush}, so a test can make the <b>failure-capable</b> step of a fold
    * ({@link LedgerHandle#foldThrough}, which flushes through here) throw exactly where a real
@@ -697,6 +704,25 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (base == null) {
       return null;
     }
+    // T118 (ZD29): the same fence as byTxIn/byAddress - a scan that overlapped a below-frontier
+    // restore may mix restored settled values with orphaned ones, so it is re-run, never served.
+    while (true) {
+      long fence = awaitRestoreQuiescent();
+      try {
+        byte[] scanned = wholeCborScan(maxBytes);
+        if (restoreEpoch == fence) {
+          return scanned;
+        }
+      } catch (UtxoQueryLimitExceededException overBudget) {
+        if (restoreEpoch == fence) {
+          throw overBudget;
+        }
+        // the overrun may itself be torn - re-scan rather than fail
+      }
+    }
+  }
+
+  private byte[] wholeCborScan(int maxBytes) {
     utxoScanSingleFlight.acquireUninterruptibly();
     try {
       Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
@@ -1758,12 +1784,26 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   @Override
   public synchronized void reset(LedgerPoint base) {
+    // T118 (ZD28): fence the truncate-then-swap for lock-free readers exactly as rollbackTo fences
+    // a below-frontier restore. Between the truncate and the head swap a reader would resolve the
+    // orphaned head's volatile layers against the already-truncated settled backing - a per-key
+    // torn mix that is neither the pre- nor the post-reset UTxO view. The epoch goes odd before the
+    // first mutation and even only after the new head is published (or the truncate threw).
+    restoreEpoch++;
     try {
-      overlay.truncate();
-    } catch (IOException e) {
-      throw new UncheckedIOException("resetting the UTxO overlay failed", e);
+      try {
+        overlay.truncate();
+      } catch (IOException e) {
+        throw new UncheckedIOException("resetting the UTxO overlay failed", e);
+      }
+      Runnable hook = resetTruncatedHookForTest;
+      if (hook != null) {
+        hook.run();
+      }
+      head = LedgerHandle.base(settled);
+    } finally {
+      restoreEpoch++;
     }
-    head = LedgerHandle.base(settled);
     volatilePoints.clear();
     volatileUndo.clear();
     undoLog.clear();

@@ -1564,13 +1564,24 @@ public final class UplcParser {
     private UplcAst.Term parseVariable() {
       Token tok = current;
       advance(); // consume it
-      // Try to parse as de Bruijn index
-      try {
-        int index = Integer.parseInt(tok.text);
+      if (tok.type == TokenType.INTEGER_LITERAL) {
+        // A numeric token is a de Bruijn index, never a textual name (ZD232): one beyond the int
+        // range is a parse error rather than a silently reinterpreted name. Variables are
+        // 1-based, matching upstream checkScope (plutus-core
+        // UntypedPlutusCore/Check/Scope.hs:40-44, i > 0 && i <= lvl), so 0 and negatives are
+        // refused.
+        int index;
+        try {
+          index = Integer.parseInt(tok.text);
+        } catch (NumberFormatException e) {
+          throw error("de Bruijn index out of range: " + tok.text);
+        }
+        if (index < 1) {
+          throw error("de Bruijn index must be >= 1: " + tok.text);
+        }
         return new UplcAst.Term.Variable(UplcAst.Name.deBruijn(index));
-      } catch (NumberFormatException e) {
-        return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
       }
+      return new UplcAst.Term.Variable(UplcAst.Name.text(tok.text));
     }
   }
 

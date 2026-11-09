@@ -56,6 +56,10 @@ final class Regression_plt24_1_phase2_check_scope_before_cek {
   private static WitnessSet.PlutusScript v3Script(String version, String body) {
     UplcAst.Program program =
         UplcParser.toDeBruijn(UplcParser.parse("(program " + version + " (lam ctx " + body + "))"));
+    return v3Script(program);
+  }
+
+  private static WitnessSet.PlutusScript v3Script(UplcAst.Program program) {
     byte[] flat = UplcFlatEncoder.encode(program);
     return new WitnessSet.PlutusScript(
         WitnessSet.PlutusScript.Language.V3, new CborWriter().writeBytes(flat).toByteArray());
@@ -191,7 +195,17 @@ final class Regression_plt24_1_phase2_check_scope_before_cek {
   /** (-) A dormant {@code Var(0)} inside {@code Delay} is rejected across all three entries. */
   @Test
   void dormantVarZeroInDelayRejectedAllThreeEntries() {
-    WitnessSet.PlutusScript script = v3Script("[(lam unused (con unit ())) (delay 0)]");
+    // Built as an AST: the text parser refuses index 0 (1-based, ZD232), but flat can carry it.
+    UplcAst.Term unit = new UplcAst.Term.Constant(new UplcAst.Const.UnitValue());
+    UplcAst.Term dormant =
+        new UplcAst.Term.Delay(new UplcAst.Term.Variable(UplcAst.Name.deBruijn(0)));
+    UplcAst.Term body =
+        new UplcAst.Term.Lambda(
+            UplcAst.Name.deBruijn(0),
+            new UplcAst.Term.Apply(
+                new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), unit), dormant));
+    WitnessSet.PlutusScript script =
+        v3Script(new UplcAst.Program(new UplcAst.Version(1, 0, 0), body));
     assertFailsAllThree(script, mintFixture(script));
   }
 

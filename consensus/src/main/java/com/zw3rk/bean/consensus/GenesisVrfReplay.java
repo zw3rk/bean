@@ -181,10 +181,14 @@ public final class GenesisVrfReplay {
     }
 
     // Tick across any epoch boundaries this block crosses (Byron-prefix aware) — BEFORE verifying,
-    // since the VRF is checked against the block's own epoch nonce.
-    tickTo(slot);
+    // since the VRF is checked against the block's own epoch nonce. The tick is computed on the
+    // side and committed only if the VRF verifies: a rejected header must not leave the replay's
+    // chain-dependent state advanced (ZD113).
+    long blockEpoch = epochs.epochOf(slot);
+    boolean crossesBoundary = currentEpoch < blockEpoch;
+    PraosNonces ticked = crossesBoundary ? nonces.tickEpoch() : nonces;
 
-    byte[] epochNonce = nonces.epoch().isNeutral() ? new byte[0] : nonces.epoch().value();
+    byte[] epochNonce = ticked.epoch().isNeutral() ? new byte[0] : ticked.epoch().value();
 
     boolean ok;
     if (tpraos) {
@@ -197,6 +201,11 @@ public final class GenesisVrfReplay {
     }
     if (!ok) {
       return false;
+    }
+    if (crossesBoundary) {
+      nonces = ticked;
+      currentEpoch = blockEpoch;
+      candidateFrozen = false; // #137: the new epoch's candidate resumes evolving from here
     }
 
     // Advance: fold the contribution, freeze the candidate with the era's window (erratum 17.3).
