@@ -141,6 +141,9 @@ public final class ParallelSettledReplay {
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
       Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
+      if (SettledSinkReplay.refusesGenesisSuffix(chainDb, resumeFrom, cursor)) {
+        return 0L; // ZD66: never fold a front-pruned suffix onto the genesis seed
+      }
       boolean metResume = false; // the walk has passed resumeFrom itself
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
