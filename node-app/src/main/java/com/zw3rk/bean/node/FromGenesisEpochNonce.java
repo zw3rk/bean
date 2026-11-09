@@ -105,6 +105,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    */
   private final TreeMap<Long, Long> holes = new TreeMap<>();
 
+  /**
+   * ZD158: the hash of the block recorded as the hole at each slot, so a re-delivery of THAT block
+   * is skipped silently while a different block at the same slot is still a CON-16 divergence.
+   * Holes recorded without a block (front-prune, refused read) have no entry: any block at such a
+   * slot is skipped as before.
+   */
+  private final TreeMap<Long, byte[]> holeHashes = new TreeMap<>();
+
   /** No era word. {@link #holeVetoes} treats the hole as tainting rather than assuming Conway. */
   private static final long UNKNOWN_STABILITY_WINDOW = -1L;
 
@@ -228,6 +236,11 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    *
    * @return true when the block must be skipped (idempotent or divergent)
    */
+  private boolean holeBlockMatches(long slot, byte[] hash) {
+    byte[] recorded = holeHashes.get(slot);
+    return recorded == null || Arrays.equals(recorded, hash);
+  }
+
   private boolean alreadyFolded(LedgerPoint point) {
     if (point.slot() > lastFoldedSlot) {
       return false;
@@ -235,6 +248,15 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     byte[] known = foldedHashes.get(point.slot());
     if (known != null && Arrays.equals(known, point.hash())) {
       return true; // idempotent re-delivery of the folded block
+    }
+    if (known == null
+        && holes.containsKey(point.slot())
+        && holeBlockMatches(point.slot(), point.hash())) {
+      // ZD158: a K-ETASWALLOW hole block has no folded hash by construction (it was adopted but
+      // never folded), so its re-delivery on a reconnect is not an equivocation. Skip it exactly
+      // as before, without the false CON-16 count/alarm; the store refold owns healing the hole.
+      // Only the SAME block is exempt: a different block at the hole slot is a real equivocation.
+      return true;
     }
     divergentBlocks++;
     LOG.log(
@@ -289,7 +311,8 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
           recordHole(
               point.slot(),
               stabilityWindowFor(block.eraIndex()),
-              "an unparsed era (cardanoBlock arm " + block.eraIndex() + ")");
+              "an unparsed era (cardanoBlock arm " + block.eraIndex() + ")",
+              point.hash());
         }
         return;
       }
@@ -317,9 +340,9 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       if (era.isPresent() && era.getAsInt() <= BYRON_MAIN_ARM) {
         // Byron has no Praos VRF. Same posture as an unparsed Byron block: not a hole.
       } else if (era.isPresent()) {
-        recordHole(point.slot(), stabilityWindowFor(era.getAsInt()), e.toString());
+        recordHole(point.slot(), stabilityWindowFor(era.getAsInt()), e.toString(), point.hash());
       } else {
-        recordHole(point.slot(), UNKNOWN_STABILITY_WINDOW, e.toString());
+        recordHole(point.slot(), UNKNOWN_STABILITY_WINDOW, e.toString(), point.hash());
       }
     }
   }
@@ -348,7 +371,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   private static final int BYRON_MAIN_ARM = 1;
 
   private void recordHole(long slot, long stabilityWindow, String why) {
+    recordHole(slot, stabilityWindow, why, null);
+  }
+
+  private void recordHole(long slot, long stabilityWindow, String why, byte[] blockHash) {
     boolean isNew = holes.putIfAbsent(slot, stabilityWindow) == null;
+    if (isNew && blockHash != null) {
+      holeHashes.put(slot, blockHash.clone());
+    }
     if (!bulkFolding) {
       healPending = true;
     }
@@ -405,6 +435,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // incident): losing contributions stayed folded, overlapping-slot winners were guard-skipped.
     long target = point.slot();
     holes.tailMap(target, false).clear(); // K-ETASWALLOW: those blocks are rolled away
+    holeHashes.tailMap(target, false).clear();
     foldedHashes.tailMap(target, false).clear(); // CON-16: re-apply re-folds (and re-records)
     if (lastFoldedSlot <= target) {
       return; // at/behind the rollback point already — nothing folded above it
@@ -447,6 +478,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     steps.clear();
     foldedHashes.clear();
     holes.clear(); // re-recorded by the refold if a stored block still cannot fold
+    holeHashes.clear();
     boolean outer = bulkFolding;
     bulkFolding = true;
     Optional<StoredBlock> first = Optional.empty();

@@ -633,7 +633,13 @@ final class SnapshotBoot {
       }
       deleteRecursively(scratchDir);
     }
-    if (intact) {
+    // ZD165: a front-pruned store makes the replay refuse (STO25-1) and fold ZERO blocks with the
+    // scratch UTxO still "intact" — that is not a complete-from-genesis record, and marking it so
+    // would consume the one-time backfill for good. Complete only if the chain really starts at
+    // genesis (an empty chain is complete by construction, as at the cold-boot call site).
+    boolean fromGenesis = FromGenesisCertStateReplay.holdsFromGenesis(chainDb);
+    boolean complete = intact && fromGenesis;
+    if (complete) {
       collateralFees.markCompleteFromGenesis();
     }
     LOG.log(
@@ -641,7 +647,9 @@ final class SnapshotBoot {
         String.format(
             "✓ from-genesis: collateral-fee backfill %s — %d block(s), %d block(s) with a record,"
                 + " %.1f s",
-            intact ? "complete" : "INCOMPLETE (retried next boot)",
+            complete
+                ? "complete"
+                : fromGenesis ? "INCOMPLETE (retried next boot)" : "SKIPPED (front-pruned store)",
             folded,
             collateralFees.blockCount(),
             (System.nanoTime() - started) / 1e9));

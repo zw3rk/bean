@@ -35,7 +35,8 @@ package com.zw3rk.bean.node;
  *       BlockValidator}); the mempool always enforces.
  *   <li><b>Phase-2</b> — the follow path enforces when its resolved posture is on ({@link
  *       #resolvePhase2Enforce}; default-on under {@code enforce} since the HE-C6 flip, overridable
- *       per-layer via {@code -Dcardano.bean.phase2.enforce}); the mempool always enforces.
+ *       per-layer via {@code -Dcardano.bean.phase2.enforce}, only {@code true}/{@code false} count);
+ *       the mempool always enforces.
  *   <li><b>Ledger admission on the multi-peer path</b> (L-A1, 2026-09-18) — {@code
  *       BlockValidator.check}, the thing the phase-1/phase-2 "follow" column describes, runs in
  *       {@code NodeFollower} and {@code SinglePeerValidationWindow}: the <em>single-peer</em> sink.
@@ -69,7 +70,26 @@ public final class EnforcementPosture {
    * @param override the {@code cardano.bean.phase2.enforce} system property, or null if unset
    */
   public static boolean resolvePhase2Enforce(boolean enforce, String override) {
-    return override == null ? enforce : Boolean.parseBoolean(override);
+    if (override == null) {
+      return enforce;
+    }
+    String v = override.trim();
+    if (v.equalsIgnoreCase("true")) {
+      return true;
+    }
+    if (v.equalsIgnoreCase("false")) {
+      return false;
+    }
+    // ZD156: a malformed value (e.g. "flase", "0", "") used to parse as false and silently switch
+    // phase-2 to monitor while the banner still read "enforce". Only an exact "false" is the
+    // kill-switch; anything else falls back to the posture, loudly.
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠ -Dcardano.bean.phase2.enforce=\"%s\" is not true/false — ignoring it; phase-2"
+                + " follows the %s posture",
+            override, enforce ? "enforce" : "monitor"));
+    return enforce;
   }
 
   /**

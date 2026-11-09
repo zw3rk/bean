@@ -20,6 +20,8 @@ import com.zw3rk.bean.consensus.SelectView;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 /**
  * #183 (LF-2): the <b>pure, side-effect-free</b> decision at the heart of the trusted-peer
@@ -47,6 +49,9 @@ import java.util.Set;
  * before this fix.
  */
 public final class TrustedPeerReanchorPolicy {
+
+  private static final System.Logger LOG =
+      System.getLogger(TrustedPeerReanchorPolicy.class.getName());
 
   /** What to do with a peer whose preferred chain forks deeper than {@code k} below our tip. */
   public enum Action {
@@ -100,6 +105,41 @@ public final class TrustedPeerReanchorPolicy {
    */
   public static String preferTrustedSeedAtEqualHeight(
       String winner, Map<String, SelectView> candidateTips, Set<String> trustedPeers) {
+    return preferTrustedSeedAtEqualHeight(winner, candidateTips, trustedPeers, p -> null, false);
+  }
+
+  /** ZD168: system property that makes a same-fields, different-hash tie a divergence. */
+  static final String HASH_TIE_PROPERTY = "cardano.bean.reanchor.sameSlotHashTie";
+
+  /** ZD168: ties whose views were equal but whose tip header hashes differed (count-first). */
+  private static final AtomicLong HASH_ONLY_DIVERGENCES = new AtomicLong();
+
+  static long hashOnlyDivergences() {
+    return HASH_ONLY_DIVERGENCES.get();
+  }
+
+  /** Whether {@link #HASH_TIE_PROPERTY} is on; default off (count and log only). */
+  static boolean hashTieEnforced() {
+    return Boolean.getBoolean(HASH_TIE_PROPERTY);
+  }
+
+  /**
+   * As above, additionally telling a same-slot double-sign from the same block. {@link SelectView}
+   * carries no header hash, and the VRF output is a deterministic function of (slot, epoch nonce,
+   * VRF key), so two blocks the same issuer signed at the SAME slot have identical views: they
+   * looked like "the same block", and the untrusted sibling won exactly the tie this policy exists
+   * to settle (ZD168). {@code tipHashOf} supplies each peer's candidate tip header hash (null =
+   * unknown, which keeps the old identity test). Where the views are equal but both hashes are
+   * known and differ, the blocks are distinct: with {@code enforceHashDistinct} that is a
+   * divergence like any other; without it the case is only counted and logged, so the live choice
+   * does not move until the count has been read (count-first).
+   */
+  public static String preferTrustedSeedAtEqualHeight(
+      String winner,
+      Map<String, SelectView> candidateTips,
+      Set<String> trustedPeers,
+      Function<String, byte[]> tipHashOf,
+      boolean enforceHashDistinct) {
     if (winner == null
         || trustedPeers == null
         || trustedPeers.isEmpty()
@@ -112,19 +152,64 @@ public final class TrustedPeerReanchorPolicy {
     }
     for (Map.Entry<String, SelectView> e : candidateTips.entrySet()) {
       SelectView view = e.getValue();
-      if (isTrusted(e.getKey(), trustedPeers)
-          && view.blockNo() == winnerView.blockNo()
-          && !sameBlock(view, winnerView)) {
+      if (!isTrusted(e.getKey(), trustedPeers) || view.blockNo() != winnerView.blockNo()) {
+        continue;
+      }
+      if (!sameBlock(view, winnerView)) {
         return e.getKey();
+      }
+      if (view.issueNo() < winnerView.issueNo()) {
+        // Upstream comparePraos prefers the higher opcert issue number for a same-slot,
+        // same-issuer pair: the winner is the better block, so the seed must not displace it.
+        continue;
+      }
+      byte[] seedHash = tipHashOf.apply(e.getKey());
+      byte[] winnerHash = tipHashOf.apply(winner);
+      if (seedHash != null && winnerHash != null && !Arrays.equals(seedHash, winnerHash)) {
+        long n = HASH_ONLY_DIVERGENCES.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[reanchor] ZD168: trusted %s and untrusted %s tips are equal in (block, slot,"
+                    + " issuer, VRF) but differ in header hash — a same-slot double-sign; %s"
+                    + " (%d so far)",
+                e.getKey(),
+                winner,
+                enforceHashDistinct
+                    ? "preferring the trusted seed"
+                    : "NOT redirecting (-D" + HASH_TIE_PROPERTY + "=true to enforce)",
+                n));
+        if (enforceHashDistinct) {
+          return e.getKey();
+        }
       }
     }
     return winner;
   }
 
   /**
-   * Whether two {@link SelectView}s are the same block (not a competing fork) — equal height, slot,
-   * issuer and certified VRF output. A genuine equal-height fork differs in the VRF (a different
-   * leader / a self-issued double-forge), so this excludes only identity.
+   * The tip hash to use for {@code snapshot}'s peer: {@code live}'s hash, but only when {@code
+   * live}'s view (read together with the hash under one lock) still equals the snapshot's selection
+   * fields. A tip that moved since the snapshot yields {@code null} (unknown), so a concurrent
+   * extend cannot pair a stale view with a newer header's hash (ZD168).
+   */
+  static byte[] hashIfSnapshotCurrent(
+      SelectView snapshot,
+      java.util.Optional<com.zw3rk.bean.consensus.CandidateFragment.TipAndHash> live) {
+    if (snapshot == null || live.isEmpty()) {
+      return null;
+    }
+    SelectView v = live.get().view();
+    boolean same = sameBlock(snapshot, v) && snapshot.issueNo() == v.issueNo();
+    return same ? live.get().hash() : null;
+  }
+
+  /**
+   * Whether two {@link SelectView}s agree on height, slot, issuer and certified VRF output. This is
+   * NOT block identity: the VRF output is a deterministic function of (slot, epoch nonce, VRF key),
+   * so a self-issued double-forge at one slot has the same VRF and is told apart only by the header
+   * hash (see the hash-tie handling in {@code preferTrustedSeedAtEqualHeight}). A genuine
+   * equal-height fork by a different leader differs in issuer and VRF, which is what this excludes.
    */
   private static boolean sameBlock(SelectView a, SelectView b) {
     return a.blockNo() == b.blockNo()

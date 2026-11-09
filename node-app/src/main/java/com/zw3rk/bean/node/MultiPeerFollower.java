@@ -4126,6 +4126,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             String.format(
                 "[multipeer] peer %s BANNED — wrong network / version, no reconnect: %s",
                 peer, wrongNet.reason()));
+      } catch (OutboundPeerSessions.MalformedPeerAddressException malformed) {
+        // ZD161: an unparsable host:port can never dial — ban so it is not re-dialled forever.
+        registry.ban(peer);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format("[multipeer] peer %s BANNED — %s", peer, malformed.getMessage()));
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return;
@@ -5370,7 +5376,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private String preferTrustedSeedAtEqualHeight(String winner, Map<String, SelectView> tips) {
     String chosen =
-        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(winner, tips, seedPeers);
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
+            winner,
+            tips,
+            seedPeers,
+            // ZD168: view+hash from ONE header (tipWithHash), used only while it is the snapshot's.
+            peer ->
+                TrustedPeerReanchorPolicy.hashIfSnapshotCurrent(
+                    tips.get(peer),
+                    registry.fragment(peer).flatMap(CandidateFragment::tipWithHash)),
+            TrustedPeerReanchorPolicy.hashTieEnforced());
     if (!chosen.equals(winner)) {
       LOG.log(
           System.Logger.Level.WARNING,

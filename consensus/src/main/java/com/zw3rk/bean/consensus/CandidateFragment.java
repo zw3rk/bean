@@ -328,6 +328,22 @@ public final class CandidateFragment {
     return entries.isEmpty() ? Optional.empty() : Optional.of(entries.peekLast().hash());
   }
 
+  /**
+   * A candidate tip's {@link SelectView} and identity hash read together under the fragment's
+   * monitor, so the pair always describes ONE header (ZD168: reading {@link #tip()} and {@link
+   * #tipHash()} separately can straddle a concurrent {@link #extend}).
+   */
+  public record TipAndHash(SelectView view, byte[] hash) {}
+
+  /** The tip's view and hash from one header; empty when the fragment holds no headers. */
+  public synchronized Optional<TipAndHash> tipWithHash() {
+    if (entries.isEmpty()) {
+      return Optional.empty();
+    }
+    Entry last = entries.peekLast();
+    return Optional.of(new TipAndHash(SelectView.from(last.header()), last.hash()));
+  }
+
   /** The headers in the fragment, oldest-first (a snapshot copy). */
   public synchronized List<BlockHeader> headers() {
     List<BlockHeader> out = new ArrayList<>(entries.size());

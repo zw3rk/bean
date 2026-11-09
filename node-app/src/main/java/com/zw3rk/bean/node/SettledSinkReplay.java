@@ -155,6 +155,9 @@ public final class SettledSinkReplay {
     // #78 nonce checkpoint keys off) and the follow re-follows the last-k tail. Either way we fold
     // exactly what is on local disk — never re-fetching it from the network.
     Optional<StoredBlock> cursor = readOrStop(() -> chainDb.next(null), -1L);
+    if (refusesGenesisSuffix(chainDb, resumeFrom, cursor)) {
+      return 0L;
+    }
     boolean metResume = false; // the walk has passed resumeFrom itself
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
@@ -211,6 +214,37 @@ public final class SettledSinkReplay {
               sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
+  }
+
+  /**
+   * ZD66 — whether a replay must be refused because it would fold a front-pruned suffix onto the
+   * genesis seed. A {@code RESET_TO_GENESIS} repair resets the overlay to the all-zero genesis point
+   * and replays the local store; on a retention-pruned store (oldest retained block is not block 0,
+   * {@link ChainDb#holdsGenesis()} false) every retained block sits above the seed by slot, so the
+   * suffix would be applied onto the empty genesis UTxO and serve a silently corrupt set. Same rule
+   * as the CertState replay (STO25-1) and the η checkpointer: refuse, warn, leave the seed. A real
+   * snapshot/checkpoint resume point is never the genesis seed, so is unaffected.
+   *
+   * <p>Package-private: {@link ParallelSettledReplay} applies the same guard.
+   */
+  static boolean refusesGenesisSuffix(
+      ChainDb chainDb, LedgerPoint resumeFrom, Optional<StoredBlock> first) {
+    boolean seedIsGenesis =
+        resumeFrom.slot() == 0L && Arrays.equals(resumeFrom.hash(), new byte[32]);
+    if (!seedIsGenesis || first.isEmpty()) {
+      return false;
+    }
+    if (first.get().blockNo() == 0L && chainDb.holdsGenesis()) {
+      return false;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "⚠ fast-restart: refusing to replay a front-pruned local chain onto the genesis UTxO"
+                + " (oldest retained block %d, holdsGenesis=%s) — the suffix would be folded onto"
+                + " an empty seed and serve a corrupt UTxO; the overlay stays at genesis",
+            first.get().blockNo(), chainDb.holdsGenesis()));
+    return true;
   }
 
   /**

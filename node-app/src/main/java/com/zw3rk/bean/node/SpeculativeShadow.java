@@ -187,6 +187,12 @@ final class SpeculativeShadow {
   private final PendingParentFeed feed; // null: offers arrive only through onPendingParent
   private final Consumer<PendingParent> subscriber = this::onOffer;
   private final AtomicReference<Seen> seen = new AtomicReference<>();
+  // Test seams (ZD166): run right after atSlot reads the offer; whether an offer is registered.
+  volatile Runnable afterSeenRead;
+
+  boolean offerRegistered() {
+    return seen.get() != null;
+  }
   private final AtomicReference<Candidate> candidate = new AtomicReference<>();
   // At most one queued task: it always builds the LATEST offer (the queue is bounded to one).
   private final AtomicBoolean queued = new AtomicBoolean();
@@ -523,6 +529,10 @@ final class SpeculativeShadow {
     try {
       sweep(slot);
       Seen s = seen.get();
+      Runnable afterRead = afterSeenRead;
+      if (afterRead != null) {
+        afterRead.run();
+      }
       if (s == null || s.slot != slot) {
         return; // no pending parent was registered for this slot
       }
@@ -532,7 +542,13 @@ final class SpeculativeShadow {
         s.noted = true;
         return;
       }
-      seen.set(null);
+      // ZD166: claim exactly the offer we compared against. An unconditional set(null) erased a
+      // replacement offer onPendingParent registered since the read (and its candidate, which that
+      // offer's build is about to publish). Lost the claim: a newer offer owns the slot now.
+      if (!seen.compareAndSet(s, null)) {
+        stats.inc("superseded");
+        return;
+      }
       Candidate c = candidate.getAndSet(null);
       stats.inc("eligible");
       // Reads taken on the forge thread, judged on the worker: the post-H state at this slot.

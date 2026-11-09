@@ -62,6 +62,9 @@ public final class CertStateTracker implements BlockSink {
 
   private CertState certState;
   private LedgerPoint currentPoint;
+  // True once the oldest checkpoint was evicted: the seed is then no longer the state "before the
+  // oldest retained checkpoint", so a rollback below that checkpoint cannot be restored.
+  private boolean evicted;
 
   /** Seed from a snapshot's cert state (or {@link CertState#EMPTY} for a fresh chain). */
   public CertStateTracker(CertState seed, Supplier<ProtocolParams> pparams) {
@@ -118,8 +121,11 @@ public final class CertStateTracker implements BlockSink {
   /** Snapshot the state after the block at {@code point} (for reorg restore) and advance. */
   synchronized void commitCheckpoint(LedgerPoint point) {
     history.addLast(new Checkpoint(point, certState));
-    while (history.size() > maxHistory) {
+    // maxHistory + 1 checkpoints: a rollback of exactly maxHistory (= k) blocks targets the
+    // checkpoint k blocks behind the tip, which must still be retained.
+    while (history.size() > maxHistory + 1) {
       history.removeFirst();
+      evicted = true;
     }
     currentPoint = point;
   }
@@ -131,6 +137,17 @@ public final class CertStateTracker implements BlockSink {
     }
     if (currentPoint != null && point.slot() >= currentPoint.slot()) {
       return; // forward / idempotent — not a real rewind
+    }
+    if (evicted && !history.isEmpty() && history.peekFirst().point().slot() > point.slot()) {
+      // ZD155: the state at the target was evicted. Restoring the seed (or the oldest retained
+      // state) while advancing currentPoint would desync state from point silently — fail loud and
+      // leave the tracker untouched.
+      throw new IllegalStateException(
+          "rollbackTo: target slot "
+              + point.slot()
+              + " is deeper than the retained history (oldest checkpoint slot "
+              + history.peekFirst().point().slot()
+              + ")");
     }
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
       history.removeLast();

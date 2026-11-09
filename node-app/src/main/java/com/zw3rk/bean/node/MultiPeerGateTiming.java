@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -38,17 +37,38 @@ public final class MultiPeerGateTiming {
   /** One judged block: phase-1 and phase-2 are the two loops inside {@code judgeBranch}. */
   public record BlockSample(long slot, int redeemers, long phase1Nanos, long phase2Nanos) {}
 
-  private final List<BlockSample> blocks = new ArrayList<>();
+  /** Retained per-block samples; older ones are dropped (ZD160) but stay in the running totals. */
+  static final int DEFAULT_MAX_SAMPLES = 100_000;
+
+  private final int maxSamples;
+  private final java.util.ArrayDeque<BlockSample> blocks = new java.util.ArrayDeque<>();
+  private long judgedBlocks;
+  private long phase1Total;
+  private long phase2Total;
   private long gateTotalNanos;
   private long reconstructNanos;
   private int reconstructCalls;
+
+  public MultiPeerGateTiming() {
+    this(DEFAULT_MAX_SAMPLES);
+  }
+
+  MultiPeerGateTiming(int maxSamples) {
+    this.maxSamples = maxSamples;
+  }
 
   public static boolean enabled() {
     return Boolean.getBoolean(PROPERTY);
   }
 
   synchronized void recordBlock(long slot, int redeemers, long phase1Nanos, long phase2Nanos) {
-    blocks.add(new BlockSample(slot, redeemers, phase1Nanos, phase2Nanos));
+    blocks.addLast(new BlockSample(slot, redeemers, phase1Nanos, phase2Nanos));
+    judgedBlocks++;
+    phase1Total += phase1Nanos;
+    phase2Total += phase2Nanos;
+    while (blocks.size() > maxSamples) {
+      blocks.removeFirst(); // ZD160: a long armed run must not grow without bound
+    }
   }
 
   /** Ancestor-state work in {@link AnchoredBranchLedger} that is not phase-1 or phase-2. */
@@ -62,12 +82,19 @@ public final class MultiPeerGateTiming {
     gateTotalNanos += nanos;
   }
 
+  /** Retained samples (at most the cap); {@link #judgedBlocks()} counts every judged block. */
   public synchronized int blockCount() {
     return blocks.size();
   }
 
+  /** Every block judged since the recorder was armed, including samples already dropped. */
+  public synchronized long judgedBlocks() {
+    return judgedBlocks;
+  }
+
+  /** The {@code index}-th oldest retained sample. */
   public synchronized BlockSample blockAt(int index) {
-    return blocks.get(index);
+    return List.copyOf(blocks).get(index);
   }
 
   public synchronized List<BlockSample> blocks() {
@@ -87,19 +114,11 @@ public final class MultiPeerGateTiming {
   }
 
   public synchronized long phase1Nanos() {
-    long sum = 0L;
-    for (BlockSample sample : blocks) {
-      sum += sample.phase1Nanos();
-    }
-    return sum;
+    return phase1Total;
   }
 
   public synchronized long phase2Nanos() {
-    long sum = 0L;
-    for (BlockSample sample : blocks) {
-      sum += sample.phase2Nanos();
-    }
-    return sum;
+    return phase2Total;
   }
 
   /** Phase-1 plus phase-2. Reconstruction subtracts this from the ancestor-judge wall time. */

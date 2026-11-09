@@ -318,7 +318,10 @@ public final class ForgeAdoptionTracker implements BlockSink {
     // only for ORPHANED (an ADOPTED block's later blocks are its own canonical descendants). Cheap:
     // pending is tiny.
     for (Pending p : pending.values()) {
-      if (slot >= p.slot && !followedHash.equals(p.hashHex)) {
+      // ZD157: the single-peer path feeds the SAME block twice (NodeFollower.onFollowed per fetched
+      // header, then BlockSink.applyBlock on adoption) — count each distinct block once, or the
+      // verdict finalizes at half the designed depth and reorgDepth doubles.
+      if (slot >= p.slot && !followedHash.equals(p.hashHex) && p.counted.add(followedHash)) {
         p.competing.incrementAndGet();
       }
     }
@@ -429,6 +432,9 @@ public final class ForgeAdoptionTracker implements BlockSink {
     final long slot;
     final String hashHex;
     final AtomicLong competing = new AtomicLong(0);
+    // ZD157: hashes already counted into `competing` (bounded by finalizeBlocks: the entry is
+    // dropped once competing reaches it).
+    final java.util.Set<String> counted = java.util.concurrent.ConcurrentHashMap.newKeySet();
     // FORGE-5: the last verdict emitted for this forge (PENDING = none yet). A sweep emits only on
     // a
     // transition (CAS), so a stable verdict never re-emits and a reorg emits one [revised] line.

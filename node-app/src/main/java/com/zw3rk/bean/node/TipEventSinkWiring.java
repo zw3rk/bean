@@ -42,8 +42,11 @@ final class TipEventSinkWiring {
   private TipEventSinkWiring() {}
 
   /**
-   * Start the subscriber loop on a virtual thread. A no-op if {@code sinks} is empty. Every
-   * published tip is fanned out to every sink.
+   * Start the subscriber loop on a virtual thread. A no-op if {@code sinks} is empty. Each time
+   * the published tip advances, the LATEST tip is fanned out to every sink. {@link TipEvents} is a
+   * single-slot bus, so tips published while a dispatch is in flight coalesce into the newest one
+   * (the same latest-wins semantics the producer's late-spin relies on); intermediate tips are not
+   * delivered (ZD167). A sink that needs every adoption must hook the follow, not this bridge.
    */
   static void start(TipEvents tipEvents, List<TipEventSinkV1> sinks, BooleanSupplier running) {
     start(tipEvents, sinks, running, AWAIT_TIMEOUT_MILLIS);
