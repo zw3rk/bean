@@ -110,6 +110,14 @@ public final class RelayHealthCheck {
   }
 
   /**
+   * The TCP connect timeout for a probe budget: at least 1 ms, because {@link Mux#connectTcp}
+   * treats 0 as "no connect timeout" and a zero-duration probe would park forever (ZD227).
+   */
+  static int connectTimeoutMillis(Duration timeout) {
+    return (int) Math.max(1L, Math.min(Integer.MAX_VALUE, timeout.toMillis()));
+  }
+
+  /**
    * Probe one of {@code pool}'s registered {@code relay} endpoints against {@code ourTip}. Never
    * throws; {@code timeout} bounds the whole exchange. {@link Srv} endpoints are not dialed
    * directly (they need an SRV lookup) and report unreachable with a note.
@@ -142,7 +150,7 @@ public final class RelayHealthCheck {
     long start = System.nanoTime();
     long budgetNanos = Math.max(1L, timeout.toNanos());
     long deadlineNanos = start + budgetNanos;
-    try (Mux mux = Mux.connectTcp(host, port, (int) timeout.toMillis())) {
+    try (Mux mux = Mux.connectTcp(host, port, connectTimeoutMillis(timeout))) {
       long hsRemaining = deadlineNanos - System.nanoTime();
       if (hsRemaining <= 0) {
         throw new MuxException("relay probe timeout exceeded");

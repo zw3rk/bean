@@ -163,7 +163,9 @@ final class RelayClientWiring {
                             pushSource,
                             // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer
                             // (flag-gated).
-                            leiosVotes),
+                            leiosVotes,
+                            // ZD106: tag pushed txs with the live tip era, not a fixed Conway.
+                            NodeFollower.cachedEraIndexSupplier(chainDb)),
                         LeiosBootWiring.wireOf(
                             com.zw3rk.bean.ledger.conway.LeiosPrototype.active())));
         LOG.log(

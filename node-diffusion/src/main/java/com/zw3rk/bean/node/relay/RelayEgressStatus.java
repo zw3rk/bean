@@ -56,6 +56,8 @@ public final class RelayEgressStatus {
   // the reported down-duration is honest; reset only on the connected→disconnected transition.
   private volatile long downSinceNanos;
   private volatile String downReason = "not yet connected";
+  // When a served-tip read failure was last logged (UNSET = none since the last good read).
+  private long lastTipFailureLogNanos = UNSET;
 
   /** A fresh status is DOWN since {@code nowNanos} (nothing served, never connected). */
   public RelayEgressStatus(String host, int port, long nowNanos) {
@@ -68,6 +70,11 @@ public final class RelayEgressStatus {
   public synchronized void markUp(long nowNanos) {
     connected = true;
     downReason = null;
+    // Re-anchor the served-tip gauge on this new session: the strict > guard in markServed would
+    // otherwise reject the reconnect seed for an unchanged tip and leave the age growing from the
+    // previous session (ZD226). The caller seeds the gauge right after.
+    lastServedBlockNo = -1;
+    lastServedNanos = UNSET;
   }
 
   /**
@@ -80,6 +87,23 @@ public final class RelayEgressStatus {
       lastServedBlockNo = blockNo;
       lastServedNanos = nowNanos;
     }
+  }
+
+  /**
+   * Whether a served-tip read failure should be logged now: true for the first failure after a
+   * success (or ever), then at most once per {@code intervalNanos} while it keeps failing (ZD107).
+   */
+  public synchronized boolean tipFailureLogDue(long nowNanos, long intervalNanos) {
+    if (lastTipFailureLogNanos == UNSET || nowNanos - lastTipFailureLogNanos >= intervalNanos) {
+      lastTipFailureLogNanos = nowNanos;
+      return true;
+    }
+    return false;
+  }
+
+  /** A served-tip read succeeded: the next failure is a fresh one and logs at once. */
+  public synchronized void tipReadOk() {
+    lastTipFailureLogNanos = UNSET;
   }
 
   /**

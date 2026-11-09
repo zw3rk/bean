@@ -40,6 +40,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -265,6 +266,8 @@ public final class RelayUpstreamClient {
    *     every (re)connection AND, while a live link has no Leios responders yet, on every park-loop
    *     tick (E29), so a link dialed before the store existed starts serving once it does. {@code null}, or a supplier returning {@code null}, or {@link
    *     #SERVE_LEIOS_VOTES_PROPERTY} being off, all keep this link byte-for-byte as before.
+   * @param eraIndex the live tip's era index, tagged onto every pushed tx so a peer past a fork
+   *     accepts it (ZD106); {@code null} tags Conway
    */
   public record ServeSpec(
       String relayHost,
@@ -279,7 +282,49 @@ public final class RelayUpstreamClient {
       DiffusionObserver diffusion,
       RelayEgressStatus status,
       RelayBlockPushClient.BlockSource pushSource,
-      Supplier<LeiosServable> leiosVotes) {}
+      Supplier<LeiosServable> leiosVotes,
+      IntSupplier eraIndex) {
+
+    /**
+     * As the canonical constructor with no era supplier: txs are tagged {@link
+     * TxSubmission2#CONWAY_ERA} (the pre-ZD106 behaviour).
+     */
+    public ServeSpec(
+        String relayHost,
+        int relayPort,
+        long networkMagic,
+        byte[] authSecret,
+        RelayAuthCert cert,
+        ChainReader chainToServe,
+        N2nDuplex.TxSide transactions,
+        BooleanSupplier running,
+        long reconnectBackoffMillis,
+        DiffusionObserver diffusion,
+        RelayEgressStatus status,
+        RelayBlockPushClient.BlockSource pushSource,
+        Supplier<LeiosServable> leiosVotes) {
+      this(
+          relayHost,
+          relayPort,
+          networkMagic,
+          authSecret,
+          cert,
+          chainToServe,
+          transactions,
+          running,
+          reconnectBackoffMillis,
+          diffusion,
+          status,
+          pushSource,
+          leiosVotes,
+          null);
+    }
+
+    /** The era tag for pushed txs: the supplied live-tip era, else Conway. */
+    IntSupplier eraIndexOrConway() {
+      return eraIndex != null ? eraIndex : () -> TxSubmission2.CONWAY_ERA;
+    }
+  }
 
   /**
    * As the egress-status overload above, plus the SW-2 (#172) trusted forge-time block PUSH: when
@@ -376,7 +421,7 @@ public final class RelayUpstreamClient {
           // RelayAuth has no acknowledgement, so wait for the relay to speak on a post-auth id.
           awaitPromotion(promoted, relayHost, relayPort);
           // Push our mempool to the relay (initiator half of the diffusion bundle).
-          N2nDuplex.startProvider(mux, transactions, () -> TxSubmission2.CONWAY_ERA, () -> false);
+          N2nDuplex.startProvider(mux, transactions, spec.eraIndexOrConway(), () -> false);
           // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
@@ -446,6 +491,12 @@ public final class RelayUpstreamClient {
             dropped(status, relayHost, relayPort, sessionStartNanos, why);
             reasonRecorded = true;
           }
+        } else {
+          // ZD229: a refused handshake (wrong magic, version mismatch) used to take no log path at
+          // all; the loop redialed silently forever. Name it and let the backoff grow.
+          dropped(
+              status, relayHost, relayPort, sessionStartNanos, "handshake refused: " + handshake);
+          reasonRecorded = true;
         }
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
@@ -558,13 +609,14 @@ public final class RelayUpstreamClient {
     }
     long now = System.nanoTime();
     status.markUp(now);
-    status.markServed(servedTipBlockNo(chainToServe), now);
+    status.markServed(servedTipBlockNo(chainToServe, status, now), now);
   }
 
   /** P3.2 (6.3): refresh the served tip block number from the chain we are serving the relay. */
   private static void markServed(RelayEgressStatus status, ChainReader chainToServe) {
     if (status != null) {
-      status.markServed(servedTipBlockNo(chainToServe), System.nanoTime());
+      long now = System.nanoTime();
+      status.markServed(servedTipBlockNo(chainToServe, status, now), now);
     }
   }
 
@@ -602,12 +654,31 @@ public final class RelayUpstreamClient {
    * recovers on its own once the reader does.
    */
   static long servedTipBlockNo(ChainReader chainToServe) {
+    return servedTipBlockNo(chainToServe, null, 0L);
+  }
+
+  /**
+   * As {@link #servedTipBlockNo(ChainReader)}, rate-limiting the failure WARNING per relay: the
+   * park loop calls this once a second, so a persistently failing reader would otherwise log a
+   * line per second per relay (ZD107). With a {@code status}, a failure logs once and then at most
+   * once per heartbeat interval until a read succeeds; with {@code null} it always logs.
+   */
+  static long servedTipBlockNo(ChainReader chainToServe, RelayEgressStatus status, long nowNanos) {
     try {
-      return chainToServe.tip().blockNo();
+      long blockNo = chainToServe.tip().blockNo();
+      if (status != null) {
+        status.tipReadOk();
+      }
+      return blockNo;
     } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "relay-egress: served-tip read failed (" + e.getMessage() + ") — heartbeat reports -1");
+      long intervalNanos = EGRESS_HEARTBEAT_MILLIS * 1_000_000L;
+      if (status == null || status.tipFailureLogDue(nowNanos, intervalNanos)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "relay-egress: served-tip read failed ("
+                + e.getMessage()
+                + ") — heartbeat reports -1");
+      }
       return -1;
     }
   }
