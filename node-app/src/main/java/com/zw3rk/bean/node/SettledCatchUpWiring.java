@@ -383,7 +383,8 @@ public final class SettledCatchUpWiring {
     EpochSchedule epochs = FullNodeMain.followEpochSchedule(false, shelleyGenesis, network);
     long stabilityWindow = praos.randomnessStabilisationWindow();
     MultiPeerFollowBoot.SnapshotSeed seed =
-        MultiPeerFollowBoot.snapshotSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir);
+        MultiPeerFollowBoot.snapshotSeed(
+            snapshotStateBytes, snapshotPoint, chainDb, dbDir, epochs);
     PeerHeaderValidator validator =
         MultiPeerFollowBoot.validatorFactory(
                 seed.nonces(),

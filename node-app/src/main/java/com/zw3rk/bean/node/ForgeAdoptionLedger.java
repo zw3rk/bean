@@ -178,7 +178,10 @@ public final class ForgeAdoptionLedger {
     if (verdict == null) {
       return;
     }
-    PendingLedSlot pending = pendingByHash.remove(verdict.hashHex());
+    // Not removed: the tracker REVISES a verdict when a reorg flips the answer (FORGE-5), and each
+    // revision must append a row (the last row per hash wins offline). The map is bounded by
+    // MAX_PENDING (oldest slot evicted), so a finalized entry costs nothing lasting.
+    PendingLedSlot pending = pendingByHash.get(verdict.hashHex());
     if (pending == null) {
       return;
     }

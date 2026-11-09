@@ -155,7 +155,12 @@ final class FollowStage {
       // start at the handoff block from the nonce state the stage verified.
       final MultiPeerFollowBoot.SnapshotSeed settledNonceSeed =
           snapshotStateBytes != null
-              ? MultiPeerFollowBoot.settledSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir)
+              ? MultiPeerFollowBoot.settledSeed(
+                  snapshotStateBytes,
+                  snapshotPoint,
+                  chainDb,
+                  dbDir,
+                  FullNodeMain.followEpochSchedule(false, shelleyGenesis, network))
               : null;
       com.zw3rk.bean.node.sync.SettledCatchUpBoot.maybeRunMultiPeer(
           () ->

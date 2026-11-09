@@ -76,7 +76,7 @@ final class PendingParentOffers {
               feed.epochOf(header.slot()),
               leiosCertified(header),
               feed.isOwnIssuer(header.issuerVkeyHash()),
-              lazyTxs(view)));
+              lazyTxs(view, header.protocolMajor())));
     } catch (RuntimeException e) {
       stats.inc("follow:error");
       // the seam must never disturb the follow path
@@ -98,28 +98,35 @@ final class PendingParentOffers {
   }
 
   /** Decoded on the shadow worker, never on the follow thread. */
-  private static Supplier<List<Mempool.Tx>> lazyTxs(BlockView view) {
-    return () -> {
-      ConwayBlockBody body = ConwayShapedBody.of(view);
-      List<Mempool.Tx> out = new ArrayList<>(body.transactions().size());
-      for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        if (bt.decodeFailure() != null) {
-          throw bt.decodeFailure();
-        }
-        CborWriter w =
-            new CborWriter()
-                .writeArrayHeader(4)
-                .writeEncoded(bt.bodyBytes())
-                .writeEncoded(bt.witnessBytes())
-                .writeBool(bt.valid());
-        if (bt.auxBytes() == null) {
-          w.writeNull();
-        } else {
-          w.writeEncoded(bt.auxBytes());
-        }
-        out.add(Mempool.Tx.decode(w.toByteArray()));
+  private static Supplier<List<Mempool.Tx>> lazyTxs(BlockView view, long protocolMajor) {
+    return () -> txsOf(ConwayShapedBody.of(view), protocolMajor);
+  }
+
+  /**
+   * The block's transactions as mempool entries, decoded at the block's own protocol major (ZD64),
+   * so a Dijkstra block's transactions get the Dijkstra decoder and its admission seam rather than
+   * the Conway-era (major 9) rules. Package-private for the regression.
+   */
+  static List<Mempool.Tx> txsOf(ConwayBlockBody body, long protocolMajor) {
+    int major = Math.toIntExact(protocolMajor);
+    List<Mempool.Tx> out = new ArrayList<>(body.transactions().size());
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.decodeFailure() != null) {
+        throw bt.decodeFailure();
       }
-      return out;
-    };
+      CborWriter w =
+          new CborWriter()
+              .writeArrayHeader(4)
+              .writeEncoded(bt.bodyBytes())
+              .writeEncoded(bt.witnessBytes())
+              .writeBool(bt.valid());
+      if (bt.auxBytes() == null) {
+        w.writeNull();
+      } else {
+        w.writeEncoded(bt.auxBytes());
+      }
+      out.add(Mempool.Tx.decode(w.toByteArray(), major));
+    }
+    return out;
   }
 }

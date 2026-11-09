@@ -934,7 +934,7 @@ public final class NodeFollower {
                 // than leave the stores inconsistent.
                 long tipBeforeRollback = chainDb.tip().map(b -> b.blockNo()).orElse(-1L);
                 boolean rolled = rollBackTo(chainDb, rollBackward.point());
-                if (!rolled && !rollBackward.point().isOrigin()) {
+                if (rollbackRefused(rolled, rollBackward.point(), chainDb.tip().isEmpty())) {
                   throw new ProtocolException(
                       "peer rolled back to a point the chain DB cannot reach ("
                           + rollBackward.point()
@@ -2324,6 +2324,17 @@ public final class NodeFollower {
       return false;
     }
     return chainDb.rollbackTo(point.hash());
+  }
+
+  /**
+   * Whether a mid-connection {@code RollBackward} the chain store declined must end the connection
+   * (resync) instead of being absorbed (ZD63). Every declined rollback does, including one to
+   * ORIGIN: the store never rolls below its whole chain, so absorbing it left the follow on
+   * origin-era blocks that cannot extend the tip until the stall watchdog fired. The one exception
+   * is an empty store, where a rollback to ORIGIN is already satisfied.
+   */
+  static boolean rollbackRefused(boolean rolled, Point point, boolean chainStoreEmpty) {
+    return !rolled && !(point.isOrigin() && chainStoreEmpty);
   }
 
   /**

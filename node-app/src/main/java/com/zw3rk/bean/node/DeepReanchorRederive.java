@@ -20,6 +20,8 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Optional;
 
 /**
  * Belt-and-braces self-heal on the trusted deep-re-anchor seam (RCA option 3 in {@code
@@ -170,6 +172,20 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
     overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
     long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
+    Optional<String> shortfall = foldShortfall(coreSink, chainDb);
+    if (shortfall.isPresent()) {
+      // SettledSinkReplay degrades to a partial fold (it stops at the first block that fails to
+      // re-fold and returns normally), and the runs were already truncated above: the live UTxO
+      // now ends short of the chain. Say so, and do not report a heal that did not happen.
+      LOG.log(
+          System.Logger.Level.ERROR,
+          String.format(
+              "✗ [deep-reanchor] PARTIAL re-derive: folded %d local block(s) but %s — the live UTxO"
+                  + " is missing the tail of the canonical chain; a resync from the snapshot is"
+                  + " needed to restore it",
+              folded, shortfall.get()));
+      return false;
+    }
     LOG.log(
         System.Logger.Level.WARNING,
         String.format(
@@ -178,5 +194,26 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
                 + " orphaned fold had dropped are restored on the canonical chain",
             folded));
     return true;
+  }
+
+  /**
+   * Why the re-derive did not reach the chain store tip, or empty when it did (or when the sink
+   * reports no applied point, so completeness cannot be judged). The replay swallows a per-block
+   * fold failure and returns the count so far, so only the sink's applied point against the store
+   * tip tells a complete fold from a truncated one.
+   */
+  static Optional<String> foldShortfall(BlockSink sink, ChainDb chainDb) {
+    Optional<LedgerPoint> applied = sink.appliedPoint();
+    Optional<StoredBlock> tip = chainDb.tip();
+    if (applied.isEmpty() || tip.isEmpty()) {
+      return Optional.empty();
+    }
+    if (applied.get().slot() >= tip.get().slotNo()) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        String.format(
+            "the sink stopped at slot %d, below the chain tip slot %d",
+            applied.get().slot(), tip.get().slotNo()));
   }
 }

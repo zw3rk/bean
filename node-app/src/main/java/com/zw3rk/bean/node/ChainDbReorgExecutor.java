@@ -809,8 +809,19 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // MONITOR does not judge here. It pins the parent state and, after a successful reorg, hands
     // the chunk to one worker. ENFORCE and every other validator stay on the synchronous call.
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
+    final byte[] commitGateAncestorHash = ancestorHash;
     Object monitorHandoff = null;
-    boolean forwardExtend = !bootstrap && rollbackDepth == 0;
+    // ZD53: decided HERE, against the tip now, not the entry snapshot. The forge is not under the
+    // selection monitor, so a block it landed on our tip during the body fetch makes the live view
+    // one block ahead of the common ancestor; "the live view IS the ancestor view" is then false and
+    // the gate must reconstruct the ancestor state instead of judging against the wrong one.
+    boolean forwardExtend =
+        !bootstrap
+            && rollbackDepth == 0
+            && chainDb
+                .tip()
+                .filter(t -> Arrays.equals(t.hash(), commitGateAncestorHash))
+                .isPresent();
     final SyncTimers timers = syncTimers;
     if (ledgerGate != null && ledgerGate.judgesAfterAdopt()) {
       SyncTimers.Span gateSpan = timers.start();

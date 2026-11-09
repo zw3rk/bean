@@ -165,6 +165,12 @@ final class FinishStage {
                 foldedUtxoSink, snapshotUtxo, bootStorage.collateralFees()),
         chainDb);
 
+    // ZD54: the replays above drive the Leios UTxO fold sink with no closure stall; the live follow
+    // that starts next gets it.
+    if (foldedUtxoSink instanceof EbFoldingBlockSink liveFold) {
+      liveFold.armDeferredClosureStall();
+    }
+
     // #204: every replay path above has now finished, so this is the first instant at which the
     // chain store and the derived state can legitimately agree. Seed the forge's
     // mempool-readiness
