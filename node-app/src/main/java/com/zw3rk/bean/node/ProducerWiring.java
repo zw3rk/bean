@@ -4829,6 +4829,7 @@ final class ProducerWiring {
       leios.setVoteWallClock(System::currentTimeMillis);
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
       installEbCapSources(leios);
+      leios.registerQuorumGateMetrics();
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

@@ -317,11 +317,11 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
 
 - `-Dcardano.bean.leios.prototype=w42` (also `2026w42` or `rc-2026w42`) asserts that
   `dijkstra-genesis.json` is the 24-key W42 document. `w43`, `2026w43`, `rc-2026w43`, `w44`,
-  `2026w44` and `rc-2026w44` are aliases for the same assertion: rc-2026w43 is byte- and
-  rule-identical to the W42 line, and rc-2026w44 changes no genesis, wire or ledger rule (no
-  respin), so there is no separate W43 or W44 generation. What rc-2026w44 changed in behaviour, the
-  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`
-  or `w44` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
+  `2026w44`, `rc-2026w44`, `w45`, `2026w45` and `rc-2026w45` are aliases for the same assertion:
+  rc-2026w43 is byte- and rule-identical to the W42 line, and rc-2026w44 and rc-2026w45 change no
+  genesis, wire or ledger rule (no respin), so there is no separate W43, W44 or W45 generation. What rc-2026w44 changed in behaviour, the
+  governed vote window, bean follows from the protocol parameters (below), not from this name. `w43`,
+  `w44` or `w45` against a genesis of any other shape refuses boot, like a contradicting `w42`; an
   unknown name still throws. `w36`, `2026w36` and `prototype-2026w36`
   assert the 16-key W36 document. The property does not select a generation: unset, the key count
   decides, and a value that contradicts the file refuses boot. `w35` and `w41` are not generations
@@ -341,7 +341,7 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   without announcing, offers twice, offers below bean's immutable tip, or claims a size of 0 or
   above 600 000 bytes ends that Leios mini-protocol.
 - The 16-key W36 wire ignores the setting. A 24-key boot prints `🌿 leios wire: W42 pop_dst=POP_SUITE
-  (rc-2026w42 line (w42, w43, w44) · …)`.
+  (rc-2026w42 line (w42, w43, w44, w45) · …)`.
 
 ### Vote window, governed EB limits and closure latency (rc-2026w44)
 
@@ -568,6 +568,30 @@ and voting keep the unscaled parameters.
   `bean_forge_eb_upstream_samples_total{certifiable}`, `bean_forge_eb_upstream_cert_waits_total`
   and `bean_forge_eb_upstream_cert_wait_timeouts_total`. The constants can be overridden with
   `-Dcardano.bean.forge.ebAdaptive.upstream.{gainP,attack,release,minScale,aliveWindow}`.
+
+### No EB while the committee cannot reach a quorum (rc-2026w45)
+
+- bean forges no EB, and announces nothing, in a slot whose epoch committee cannot reach a quorum:
+  the committee seats that hold a `leios_key` (keyed seats) must together hold at least the quorum
+  threshold τ of the total active stake. This is upstream's `leiosQuorumPossible`
+  (ouroboros-consensus `1f2984cc`, `ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/
+  Shelley/Ledger/Mempool.hs:891-899`): `sum [seatWeight | keyed seat] >= ppLeiosQuorumStakeThreshold`.
+  The comparison is exact and non-strict, so keyed seats at exactly τ still announce. A seat with no
+  key (absent registration or failed proof of possession) counts for nothing. Upstream sets the EB
+  capacity to zero then (`Mempool.hs:1010-1012`); the overflow stays in the mempool and the RB is
+  forged plain.
+- **Default ON**, as upstream. `-Dcardano.bean.leios.forge.ebRequiresReachableQuorum=false` is the
+  explicit override: announce whenever there is overflow, as before w45. It matters on a fresh
+  network or a respin whose pools have not yet registered BLS keys; on magic-164 today the quorum
+  is reachable and nothing changes. The gate holds only on evidence: a committee that is not yet
+  the slot epoch's, or a total active stake of 0, does not hold an EB back.
+- **Observability.** One WARNING per epoch when the gate first holds an EB back (`no EB in epoch
+  N: the keyed committee seats hold less than the quorum threshold …`). `/metrics`:
+  `bean_leios_eb_held_no_quorum_total` (announcements held back since boot) and
+  `bean_leios_eb_quorum_reachable` (1 or 0 at the last EB decision).
+- **Not mirrored:** upstream also sizes its mempool as Praos while the quorum is unreachable
+  (`Mempool/Capacity.hs:79-81`). bean's mempool byte budget is fixed at boot
+  (`--mempool-capacity-bytes`), so there is no counterpart; a larger mempool is harmless.
 
 ### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
 

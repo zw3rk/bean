@@ -1213,6 +1213,124 @@ public final class LeiosProducerService {
     this.splitVoteBatches = enabled;
   }
 
+  /** The override property of the reachable-quorum EB gate (default ON, like upstream). */
+  public static final String EB_REQUIRES_REACHABLE_QUORUM_PROPERTY =
+      "cardano.bean.leios.forge.ebRequiresReachableQuorum";
+
+  /**
+   * No EB while the committee cannot reach a quorum (rc-2026w45, ouroboros-consensus {@code
+   * 1f2984cc}). Default ON, as upstream; {@code
+   * -Dcardano.bean.leios.forge.ebRequiresReachableQuorum=false} is the explicit override that
+   * announces EBs whenever there is overflow, as before w45.
+   */
+  private volatile boolean ebRequiresReachableQuorum =
+      !"false".equalsIgnoreCase(System.getProperty(EB_REQUIRES_REACHABLE_QUORUM_PROPERTY));
+
+  /** Announcements the reachable-quorum gate held back (an overflow that would have announced). */
+  private final AtomicLong ebsHeldNoQuorum = new AtomicLong();
+
+  /** The epoch the gate last logged for, so it speaks once per epoch. */
+  private final AtomicLong ebQuorumGateLoggedEpoch = new AtomicLong(Long.MIN_VALUE);
+
+  /** 0 while the last gate evaluation found the quorum unreachable, 1 otherwise. */
+  private volatile int ebQuorumReachableGauge = 1;
+
+  /** Set the reachable-quorum gate at runtime (tests/ops). */
+  void setEbRequiresReachableQuorum(boolean enabled) {
+    this.ebRequiresReachableQuorum = enabled;
+  }
+
+  /** EB announcements the reachable-quorum gate held back since boot. */
+  public long ebsHeldNoReachableQuorum() {
+    return ebsHeldNoQuorum.get();
+  }
+
+  /**
+   * Whether the keyed seats of {@code state} hold at least the quorum threshold {@code
+   * tauNum/tauDen} of the total active stake: upstream's {@code leiosQuorumPossible}
+   * (ouroboros-consensus {@code 1f2984cc}, {@code
+   * ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:891-899}):
+   * {@code sum [seatWeight seat | seat <- seats, SJust _ <- [seatVKey seat]] >= quorumThreshold}.
+   * A keyed seat is one holding a usable {@code leios_key} (anything but {@link
+   * #KEYLESS_SEAT_KEY}); the weight is the seat's share of the total active stake, so the test is
+   * the exact integer comparison {@code keyedStake * tauDen >= tauNum * total} (non-strict, as
+   * upstream's {@code >=}). A committee with no seat reaches nothing. A total of 0 cannot be
+   * judged and counts as reachable (never holds an EB back on no evidence).
+   */
+  static boolean keyedSeatsReachQuorum(CommitteeState state, long tauNum, long tauDen) {
+    LeiosCommittee committee = state.committee();
+    long total = committee.totalActiveStake();
+    if (total <= 0) {
+      return true;
+    }
+    BigInteger keyed = BigInteger.ZERO;
+    for (LeiosCommittee.Member m : committee.members()) {
+      if (!Arrays.equals(state.committeeKeys().get(m.voterId()), KEYLESS_SEAT_KEY)) {
+        keyed = keyed.add(BigInteger.valueOf(m.stake()));
+      }
+    }
+    return keyed.multiply(BigInteger.valueOf(tauDen))
+            .compareTo(BigInteger.valueOf(tauNum).multiply(BigInteger.valueOf(total)))
+        >= 0;
+  }
+
+  /**
+   * Whether the reachable-quorum gate forbids an EB at {@code slot}: the committee derived for the
+   * slot's epoch cannot reach τ with its keyed seats. A committee that is not (yet) the slot
+   * epoch's (the refresher polls) is not judged: the gate holds only on evidence.
+   */
+  private boolean quorumUnreachableAt(long slot) {
+    if (!ebRequiresReachableQuorum) {
+      return false;
+    }
+    CommitteeState state = committeeState;
+    if (!state.validForEpoch(slotToEpoch.applyAsLong(slot))) {
+      return false;
+    }
+    LeiosParams p = paramsAt(slot);
+    boolean reachable = keyedSeatsReachQuorum(state, p.tauNum(), p.tauDen());
+    ebQuorumReachableGauge = reachable ? 1 : 0;
+    return !reachable;
+  }
+
+  /** Count the held announcement and say so once per epoch. */
+  private void noteEbHeldNoQuorum(long slot, int overflowTxs) {
+    ebsHeldNoQuorum.incrementAndGet();
+    long epoch = slotToEpoch.applyAsLong(slot);
+    if (ebQuorumGateLoggedEpoch.getAndSet(epoch) != epoch) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios: no EB in epoch {0}: the keyed committee seats hold less than the quorum"
+              + " threshold, so no EB could certify (rc-2026w45 leiosQuorumPossible; first at"
+              + " slot {1}, {2} overflow txs stay in the mempool). Override:"
+              + " -D{3}=false",
+          epoch,
+          slot,
+          overflowTxs,
+          EB_REQUIRES_REACHABLE_QUORUM_PROPERTY);
+    }
+  }
+
+  /** Export the gate's counter and gauge on {@code /metrics}. */
+  public com.zw3rk.bean.node.perf.MetricsSections.Registration registerQuorumGateMetrics() {
+    return com.zw3rk.bean.node.perf.MetricsSections.shared()
+        .register(
+            "leios-eb-quorum-gate",
+            () ->
+                "# HELP bean_leios_eb_held_no_quorum_total EB announcements held back because the"
+                    + " keyed committee seats cannot reach the quorum threshold\n"
+                    + "# TYPE bean_leios_eb_held_no_quorum_total counter\n"
+                    + "bean_leios_eb_held_no_quorum_total "
+                    + ebsHeldNoQuorum.get()
+                    + "\n"
+                    + "# HELP bean_leios_eb_quorum_reachable 1 when the keyed committee seats"
+                    + " reach the quorum threshold at the last EB decision, else 0\n"
+                    + "# TYPE bean_leios_eb_quorum_reachable gauge\n"
+                    + "bean_leios_eb_quorum_reachable "
+                    + ebQuorumReachableGauge
+                    + "\n");
+  }
+
   /**
    * Per-seat count of this bean's own votes that reached its own tally BEFORE / AFTER its own
    * certificate for that RB was finalized. A vote in the "after" bucket is valid, correctly signed,
@@ -4506,6 +4624,10 @@ public final class LeiosProducerService {
     if (overflow.isEmpty()) {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
+    if (quorumUnreachableAt(slot)) {
+      noteEbHeldNoQuorum(slot, overflow.size()); // upstream: ebCap zero, no EB, nil announcement
+      return Optional.empty();
+    }
     // Default-off phase timers (one forge-eb-phases line per reservation, via an async sink).
     final ForgePhaseTimers.Phases phases =
         ForgePhaseTimers.start(
@@ -4609,8 +4731,8 @@ public final class LeiosProducerService {
    * takes no lock and touches no shared state.
    */
   public Optional<PreparedEb> prepareEbAhead(long slot, List<Mempool.Tx> overflow) {
-    if (overflow.isEmpty()) {
-      return Optional.empty();
+    if (overflow.isEmpty() || quorumUnreachableAt(slot)) {
+      return Optional.empty(); // a held EB is counted at the slot-time decision, not here
     }
     try {
       EbParams p = ebParamsAt(slot);
