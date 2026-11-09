@@ -4418,6 +4418,33 @@ public final class LedgerValidator implements AdmissionRules {
    * and the return account (the NDC-5 order work owns them) and inserts the new rules at their
    * upstream positions relative to their neighbours.
    */
+  /**
+   * GOV A10 ({@code MalformedProposal}): every proposal's parameter change, if any, is well formed
+   * (non-empty update, no guarded field set to zero). A pure read of the transaction and the
+   * enacted major — no state — so the mempool runs it ahead of phase-2 evaluation for a Plutus
+   * transaction (NDC-12): a transaction that is both malformed and phase-2-invalid is malformed
+   * first, as the stock node reports (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Ledger.hs} runs CERTS :411 and GOV :426 before UTXOW :445, whose UTXOS runs the
+   * scripts). A pure reorder: the same reads run, only the first reported failure moves.
+   */
+  public void requireWellFormedProposals(Transaction tx) {
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      Optional<String> malformed =
+          GovStateChecks.malformedParameterChange(proposal.action(), protocolMajor);
+      if (malformed.isPresent()) {
+        // ConwayGovPredFailure.MalformedProposal (GOV Sum 1) carries the whole GovAction, which
+        // has no structured form here, so the reject carries the text reason.
+        throw new ValidationException(
+            "parameter change sets "
+                + malformed.get()
+                + " at protocol major "
+                + protocolMajor
+                + " (MalformedProposal) in tx "
+                + id(tx));
+      }
+    }
+  }
+
   private void requireGovernanceProposals(Transaction tx, GovGate gate) {
     if (tx.governanceProposals().isEmpty()) {
       return;
@@ -4444,21 +4471,7 @@ public final class LedgerValidator implements AdmissionRules {
     // A10: MalformedProposal, the test conwayGovTransition runs next (Gov.hs:501-502). For every
     // proposal ahead of the deposit test, for the reason given above: a deposit report must not
     // hide it.
-    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
-      Optional<String> malformed =
-          GovStateChecks.malformedParameterChange(proposal.action(), protocolMajor);
-      if (malformed.isPresent()) {
-        // ConwayGovPredFailure.MalformedProposal (GOV Sum 1) carries the whole GovAction, which
-        // has no structured form here, so the reject carries the text reason.
-        throw new ValidationException(
-            "parameter change sets "
-                + malformed.get()
-                + " at protocol major "
-                + protocolMajor
-                + " (MalformedProposal) in tx "
-                + id(tx));
-      }
-    }
+    requireWellFormedProposals(tx);
     List<Governance.ProposalProcedure> proposals = tx.governanceProposals();
     // PERF-DS-R5-01: one cursor for the whole proposal loop, so the prev-action fold advances
     // through 0..index at most once per transaction instead of refolding every prefix.

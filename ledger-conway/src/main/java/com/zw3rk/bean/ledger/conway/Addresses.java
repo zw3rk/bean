@@ -18,11 +18,10 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.zip.CRC32;
 
 /**
@@ -115,6 +114,46 @@ public final class Addresses {
 
   /** Shared non-null marker for legacy/synthetic UTxO entries with no retained raw address. */
   public static final PaymentAddress UNKNOWN_PAYMENT_ADDRESS = new PaymentAddress.Unknown();
+
+  /**
+   * The canonical encoding of a valid Byron (bootstrap) address: what the stock node holds as its
+   * {@code CompactAddr} ({@code compactAddr = serialiseAddr}, {@code Address.hs:427-428}) and
+   * {@code putAddr} writes ({@code :279-280}), {@code serialize byronProtVer} of the decoded
+   * value. The payload array is written with its shortest head ({@code 83}), the attribute map and
+   * every value likewise, and the CRC is recomputed over the canonical payload bytes — a wide
+   * payload head ({@code 9803}) decodes but re-encodes as {@code 83} with a new CRC. Throws {@link
+   * IllegalStateException} when the bytes are not a valid Byron address.
+   */
+  static byte[] canonicalBootstrapAddress(byte[] address) {
+    if (!(decodePaymentAddress(address) instanceof PaymentAddress.Bootstrap bootstrap)) {
+      throw new IllegalStateException("not a valid Byron address");
+    }
+    CborReader attributes = new CborReader(MemorySegment.ofArray(bootstrap.attributesCbor()));
+    long entries = attributes.readMapHeader();
+    if (entries < 0) {
+      throw new IllegalStateException("bootstrap address attributes must be a definite map");
+    }
+    CborWriter rewritten = new CborWriter(bootstrap.attributesCbor().length);
+    rewritten.writeMapHeader(entries);
+    for (long index = 0; index < entries; index++) {
+      rewritten.writeUInt(attributes.readUInt());
+      rewritten.writeBytes(CborSegments.bytes(attributes.readByteStringDefinite()));
+    }
+    byte[] payload =
+        new CborWriter(rewritten.size() + 64)
+            .writeArrayHeader(3)
+            .writeBytes(bootstrap.root())
+            .writeEncoded(rewritten.toByteArray())
+            .writeUInt(bootstrap.addressType())
+            .toByteArray();
+    CRC32 crc = new CRC32();
+    crc.update(payload);
+    return new CborWriter(payload.length + 16)
+        .writeArrayHeader(2)
+        .writeCborInCbor(payload)
+        .writeUInt(crc.getValue())
+        .toByteArray();
+  }
 
   /**
    * Decode one raw output address without throwing. This is deliberately separate from {@link
@@ -256,7 +295,10 @@ public final class Addresses {
       if (outer.readArrayHeader() != 2) {
         throw new IllegalStateException("bootstrap address must contain two fields");
       }
-      byte[] payload = outer.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+      // The payload is CBOR-in-CBOR read with decodeBytes: definite-only below decoder version
+      // 12, and Byron decodes at byronProtVer (Cardano/Chain/Common/CBOR.hs:97-98). An
+      // indefinite-length payload (byron-payload-indefinite) is malformed.
+      byte[] payload = outer.readCborInCborDefinite().toArray(ValueLayout.JAVA_BYTE);
       long encodedCrc = outer.readUInt();
       if (Long.compareUnsigned(encodedCrc, 0xffff_ffffL) > 0 || outer.hasRemaining()) {
         throw new IllegalStateException("invalid bootstrap address envelope");
@@ -271,17 +313,19 @@ public final class Addresses {
       if (inner.readArrayHeader() != 3) {
         throw new IllegalStateException("bootstrap address payload must contain three fields");
       }
-      byte[] root = CborSegments.bytes(inner.readByteString());
+      // The root and every attribute value are typed byte strings read with decodeBytes:
+      // definite-only at byronProtVer.
+      byte[] root = CborSegments.bytes(inner.readByteStringDefinite());
       if (root.length != 28) {
         throw new IllegalStateException("bootstrap address root must be 28 bytes");
       }
-      byte[] attributes = inner.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      int networkId = bootstrapNetworkId(attributes);
+      BootstrapAttributes attributes = readBootstrapAttributes(inner);
       long addressType = inner.readUInt();
       if ((addressType != 0 && addressType != 2) || inner.hasRemaining()) {
         throw new IllegalStateException("invalid bootstrap address type or trailing bytes");
       }
-      return new PaymentAddress.Bootstrap(root, attributes, (int) addressType, networkId);
+      return new PaymentAddress.Bootstrap(
+          root, attributes.cbor(), (int) addressType, attributes.networkId());
     } catch (RuntimeException malformed) {
       return malformed(
           address,
@@ -291,24 +335,40 @@ public final class Addresses {
     }
   }
 
-  /** Mainnet has no network-magic attribute; key 2 identifies every Byron testnet address. */
-  private static int bootstrapNetworkId(byte[] attributes) {
-    CborReader reader = new CborReader(MemorySegment.ofArray(attributes));
-    long size = reader.readMapHeader();
+  /** The attribute map of a decoded Byron address: its verbatim bytes and network. */
+  private record BootstrapAttributes(byte[] cbor, int networkId) {}
+
+  /**
+   * Read the Byron attribute map at the reader's cursor. Upstream decodes it at {@code
+   * byronProtVer} with {@code decodeMapSkel} ({@code Binary/Decoding/Decoder.hs:726-756}): a
+   * definite-length map (an indefinite one is malformed) whose keys are strictly increasing
+   * (descending or repeated keys violate canonicity). The walk returns the map's verbatim bytes —
+   * the map holds exactly {@code size} entries, so nothing after it is consumed.
+   *
+   * <p>Mainnet has no network-magic attribute; key 2 identifies every Byron testnet address.
+   */
+  private static BootstrapAttributes readBootstrapAttributes(CborReader inner) {
+    long start = inner.position();
+    long size = inner.readMapHeader();
+    if (size < 0) {
+      throw new IllegalStateException("bootstrap address attributes must be a definite map");
+    }
     int networkId = 1;
-    Set<Long> seen = new HashSet<>();
-    for (long index = 0; size < 0 ? !reader.tryReadBreak() : index < size; index++) {
-      long key = reader.readUInt();
-      if (Long.compareUnsigned(key, 0xffL) > 0 || !seen.add(key)) {
+    long previousKey = -1;
+    for (long index = 0; index < size; index++) {
+      long key = inner.readUInt();
+      if (Long.compareUnsigned(key, 0xffL) > 0 || key <= previousKey) {
         throw new IllegalStateException("invalid bootstrap address attribute key");
       }
-      byte[] value = CborSegments.bytes(reader.readByteString());
+      previousKey = key;
       if (key == 1) {
         // LED11-1: key 1 is the HD derivation path, an HDAddressPayload (Cardano/Chain/Common/
         // AddrAttributes.hs:121-138,178-179) decoded with decodeFull' byronProtVer: one canonical
         // definite-length CBOR byte string (<= 64 bytes of payload) read whole. An indefinite
         // item, a non-bytestring, a non-canonical header or trailing bytes is one upstream never
-        // decodes, so an address carrying one is malformed.
+        // decodes, so an address carrying one is malformed. This dedicated check also rejects the
+        // indefinite-length form, so the definite-only read below only guards the other keys.
+        byte[] value = CborSegments.bytes(inner.readByteString());
         if (value.length == 0 || (value[0] & 0xff) == 0x5f) {
           throw new IllegalStateException("invalid bootstrap derivation-path attribute");
         }
@@ -327,7 +387,12 @@ public final class Addresses {
         if (!canonicalHeader || path.hasRemaining()) {
           throw new IllegalStateException("invalid bootstrap derivation-path attribute");
         }
-      } else if (key == 2) {
+        continue;
+      }
+      // Every other attribute value is a typed byte string read with decodeBytes: definite-only at
+      // byronProtVer. An indefinite-length value is malformed.
+      byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
+      if (key == 2) {
         CborReader magic = new CborReader(MemorySegment.ofArray(value));
         long protocolMagic = magic.readUInt();
         if (Long.compareUnsigned(protocolMagic, 0xffff_ffffL) > 0 || magic.hasRemaining()) {
@@ -336,10 +401,7 @@ public final class Addresses {
         networkId = 0;
       }
     }
-    if (reader.hasRemaining()) {
-      throw new IllegalStateException("trailing bytes after bootstrap address attributes");
-    }
-    return networkId;
+    return new BootstrapAttributes(inner.copyBytes(start, inner.position()), networkId);
   }
 
   /**

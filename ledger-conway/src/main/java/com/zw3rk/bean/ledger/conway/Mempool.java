@@ -8320,13 +8320,13 @@ public final class Mempool {
     long refScriptsBytes = -1L;
     if (!seamClaimed && validator != null) {
       try {
-        // NDC-5 O1: the declared caps precede the fee shortfall, so a fee-short over-cap
-        // transaction reports the cap (RefScriptsSizeTooBig / ExecutionUnitsTooLarge), not the
-        // fee. Pure reads like the checks below, so they stay in the cheap pre-CEK group.
+        // NDC-5 O1: the reference-script cap precedes the fee shortfall, so a fee-short
+        // over-cap transaction reports RefScriptsSizeTooBig, not the fee. (The execution-units
+        // cap instead follows the fee: NDC-12 below.) Pure reads like the checks below, so
+        // they stay in the cheap pre-CEK group.
         refScriptsBytes = validator.referenceScriptsSize(tx.transaction());
         shadowRefScriptsBytes = refScriptsBytes; // B4: observed, not used
         validator.requireRefScriptSizeCap(tx.transaction(), refScriptsBytes);
-        validator.requireExUnits(tx.transaction(), tx.witnessSet());
         validator.requireValidityInterval(tx.transaction(), effectiveSlot());
         validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
         validator.requirePoolBlsKeyPossession(tx.transaction(), tx.rawBody);
@@ -8335,6 +8335,11 @@ public final class Mempool {
           validator.requireFeeAndSize(
               tx.transaction(), tx.witnessSet(), minFeeSize, refScriptsBytes);
         }
+        // NDC-12 (00285): UTXO's fee shortfall (Babbage Utxo.hs:375) precedes its execution-units
+        // cap (:416), so a fee-short over-cap transaction reports FeeTooSmallUTxO, not
+        // ExUnitsTooBigUTxO. The reference-script cap above stays first: LEDGER runs it (:381)
+        // before every UTXO rule. A pure reorder of pure reads; verdicts do not move.
+        validator.requireExUnits(tx.transaction(), tx.witnessSet());
         // The UTxO/witness reads below touch the working view: run them only when phase-2
         // could execute at all (a declared redeemer exists), so redeemer-free transactions keep
         // byte-for-byte the old admission cost (the at-cap shed bound pins this). The
@@ -8370,32 +8375,37 @@ public final class Mempool {
     // txs
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
-    // NDC-5 O1 (00071): for a Plutus tx the UTXO phase-1 rules — validity interval, pool-retirement
-    // epoch, BLS proof of possession, reference-script cap, fee — run BEFORE phase 2, as in
-    // cardano-ledger (Babbage Utxo.hs: inInterval :374 and feesOK :386 precede UTXOS :460, where
-    // the scripts run), so a fee-short or expired Plutus tx is refused by the cheap rule with no
-    // CEK
-    // run. The ExUnits cap stays ahead of both (L-EXU: the fee prices the declared units). A pure
-    // reorder: the same reads run, the same rules reject, only the first reported failure of a tx
-    // with several defects moves. A tx without Plutus keeps its place for the block, after the
+    // NDC-5 O1 (00071), corrected by NDC-12 (00285): for a Plutus tx the UTXO phase-1 rules —
+    // validity interval, pool-retirement epoch, BLS proof of possession, reference-script cap,
+    // fee — run BEFORE phase 2, as in cardano-ledger (Babbage Utxo.hs: inInterval :374 and
+    // feesOK :386 precede UTXOS :460, where the scripts run), so a fee-short or expired Plutus
+    // tx is refused by the cheap rule with no CEK run. The ExUnits cap runs after the fee (UTXO
+    // :416 follows feesOK :375: a fee-short over-cap tx is FeeTooSmallUTxO), still ahead of
+    // phase 2 (L-EXU: the CEK stays bounded by the declared units). A pure reorder: the same
+    // reads run, the same rules reject, only the first reported failure of a tx with several
+    // defects moves. A tx without Plutus keeps its place for the block, after the
     // script-integrity, auxiliary-data and metadata checks (so its reports do not move at all).
     final boolean plutus = hasPlutus(tx, working);
     if (plutus) {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
-      // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
-      // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
-      // ATTACKER-declared ExBudget(exUnitsSteps, exUnitsMem) — unclamped — so a non-terminating
-      // script declaring exUnitsSteps=2^63 would otherwise spin in the CEK (formerly under this
-      // `synchronized` monitor, wedging all mempool traffic; since M-GOD2 on the admitting thread,
-      // which this cap still bounds because it runs before admit defers phase-2). The block path
-      // already orders
-      // requireExUnits before evaluatePhase2 (LedgerValidator#applyBlockTransaction); mirror it
-      // here so a tx whose declared Σ exUnits exceed maxTxExUnits is rejected (ExUnitsTooBigUTxO,
-      // what the node rejects) with no CEK run. Guarded on the validator being present: in
-      // relaxed/witness-only mode it is null and validatePhase2 returns "unsupported" with no CEK,
-      // so the cap is moot and skipped (as today); requireExUnits itself no-ops without pparams or
-      // for a tx with no redeemers.
+      if (fullValidation) {
+        seam = activeTxAdmissionSeam();
+        seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
+      }
+      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
+      if (phase1.isPresent()) {
+        return phase1;
+      }
       if (validator != null) {
+        // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
+        // phase-2 CEK evaluation (and, NDC-12, after the fee: the cap follows feesOK). The block
+        // path already orders requireExUnits before evaluatePhase2
+        // (LedgerValidator#applyBlockTransaction); mirror it here so a tx whose declared Σ
+        // exUnits exceed maxTxExUnits is rejected (ExUnitsTooBigUTxO, what the node rejects)
+        // with no CEK run. Guarded on the validator being present: in relaxed/witness-only
+        // mode it is null and validatePhase2 returns "unsupported" with no CEK, so the cap is
+        // moot and skipped (as today); requireExUnits itself no-ops without pparams or for a
+        // tx with no redeemers.
         List<WitnessSet.Redeemer> redeemers = new ArrayList<>(tx.witnessSet().redeemers());
         try {
           redeemers.addAll(TxLevelProjection.active().subTransactionRedeemers(tx.rawBody));
@@ -8408,14 +8418,26 @@ public final class Mempool {
         } catch (ValidationException tooBig) {
           return Optional.of(Reject.of(tooBig));
         }
-      }
-      if (fullValidation) {
-        seam = activeTxAdmissionSeam();
-        seamClaimed = effectiveProtocolMajor() >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx);
-      }
-      Optional<Reject> phase1 = requireUtxoPhase1(tx, seamClaimed, refScriptsBytes);
-      if (phase1.isPresent()) {
-        return phase1;
+        // NDC-12 (00327, the 00332-00379 malformed-proposal series): CERTS and GOV precede
+        // UTXOS scripts (Conway/Rules/Ledger.hs :411, :426 before UTXOW :445), so a Plutus
+        // transaction that is both phase-1-invalid there and phase-2-invalid is refused for
+        // the phase-1 predicate, as the stock node reports. The withdrawals read judges the
+        // same live view the accounts pass would pin under this monitor (no concurrent
+        // mutation inside validate); the proposal check is a pure transaction read. A pure
+        // reorder: verdicts do not move, only the first reported failure of a transaction
+        // with several defects. Withdrawals first, then proposals: applyTransaction's order.
+        try {
+          validator.requireWithdrawals(
+              tx.transaction(),
+              validator.withdrawalRuleFor(tx.transaction(), tx.witnessSet()));
+        } catch (ValidationException withdrawals) {
+          return Optional.of(Reject.of(withdrawals));
+        }
+        try {
+          validator.requireWellFormedProposals(tx.transaction());
+        } catch (ValidationException malformed) {
+          return Optional.of(Reject.of(malformed));
+        }
       }
       Optional<Reject> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {

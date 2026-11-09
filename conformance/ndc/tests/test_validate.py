@@ -67,11 +67,15 @@ class Tmp(unittest.TestCase):
 class ReferenceReports(unittest.TestCase):
     """The reference reports in scenarios/*/preview/ against the schemas next to them."""
 
-    # Measured against pragma 00be740: both CBOR preview reports are still v1 / legacy and do
-    # not satisfy the v2 cbor-decoding schema. Pinned here so a change in either direction is noticed.
-    KNOWN_INVALID = {
-        "cbor-decoding/preview/amaru.json": 'must be "2", got "1"',
-        "cbor-decoding/preview/cardano-node.json": "missing required property 'generated_at'",
+    # Measured against pragma 13bb269: the suite ships no cbor-decoding preview reports at all
+    # (and no amaru ledger-rules/uplc-conformance ones), so every remaining reference report must
+    # validate. Pinned here so a change in either direction is noticed.
+    KNOWN_INVALID = {}
+    EXPECTED_REPORTS = {
+        "ledger-rules/preview/cardano-node.json.zst",
+        "uplc-conformance/preview/cardano-node.json.zst",
+        "uplc-turbo/preview/amaru.json.zst",
+        "uplc-turbo/preview/cardano-node.json.zst",
     }
 
     def reports(self):
@@ -84,7 +88,7 @@ class ReferenceReports(unittest.TestCase):
 
     def test_reference_reports_validate_except_the_known_deviations(self):
         reports = self.reports()
-        self.assertGreaterEqual(len(reports), 8, reports)
+        self.assertEqual(self.EXPECTED_REPORTS, {os.path.relpath(p, SCHEMAS) for p in reports}, reports)
         zst = [r for r in reports if r.endswith(".zst")]
         self.assertTrue(zst, "no turbo .zst reference report found")
         for path in reports:
@@ -99,14 +103,18 @@ class ReferenceReports(unittest.TestCase):
     def test_main_prints_one_line_per_report_and_exits_nonzero_on_failure(self):
         import io
         import contextlib
+        import tempfile
         buf = io.StringIO()
-        ok = os.path.join(SCHEMAS, "ledger-rules", "preview", "amaru.json.zst")
+        ok = os.path.join(SCHEMAS, "ledger-rules", "preview", "cardano-node.json.zst")
         with contextlib.redirect_stdout(buf):
             self.assertEqual(0, validate.main(["--schemas", SCHEMAS, ok]))
         self.assertIn("OK   " + ok, buf.getvalue())
-        bad = os.path.join(SCHEMAS, "cbor-decoding", "preview", "cardano-node.json")
-        with contextlib.redirect_stdout(buf):
-            self.assertEqual(1, validate.main(["--schemas", SCHEMAS, bad]))
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "ledger-rules.json")
+            with open(bad, "w") as f:
+                json.dump(envelope("ledger-rules", scenarios=[{"id": "00001"}]), f)
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(1, validate.main(["--schemas", SCHEMAS, bad]))
 
 
 @unittest.skipUnless(HAVE_CACHE, NO_CACHE)

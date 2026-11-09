@@ -128,6 +128,19 @@ final class PredicateMapping {
           Map.entry(
               "TreasuryWithdrawalReturnAccountsDoNotExist",
               "TreasuryWithdrawalReturnAccountsDoNotExist"),
+          // NDC-12: the phase-1 collection predicates the new fixtures expect, each the rule
+          // bean already raises (the reference report and the scenario schema spell them this
+          // way; cardano-node reports each for the matching fixture).
+          Map.entry("MissingRedeemers", "MissingRedeemers"),
+          Map.entry("MissingRequiredDatums", "MissingRequiredDatums"),
+          Map.entry("NotAllowedSupplementalDatums", "NotAllowedSupplementalDatums"),
+          Map.entry("ExtraneousRedeemers", "ExtraRedeemers"),
+          Map.entry("MissingCostModels", "MissingCostModel"),
+          Map.entry("ScriptIntegrityHashMismatch", "PPViewHashesDontMatch"),
+          Map.entry("FailingNativeScripts", "ScriptWitnessNotValidatingUTXOW"),
+          Map.entry("ConflictingCommitteeUpdate", "ConflictingCommitteeUpdate"),
+          Map.entry("GovernanceProposalDepositMismatch", "ProposalDepositIncorrect"),
+          Map.entry("ExecutionUnitsTooLarge", "ExUnitsTooBigUTxO"),
           // NDC-5 (g): the structured form of three rejections that used to be text only; the
           // TEXT_RULES for the same names stay for a rejection that still carries no structure.
           Map.entry("WrongNetworkWithdrawal", "WrongNetworkWithdrawal"),
@@ -163,24 +176,14 @@ final class PredicateMapping {
   static final Set<String> UNMAPPED =
       Set.of(
           "InvalidMetadata",
-          "FailingNativeScripts",
           "NonAdaCollateral",
-          "ExecutionUnitsTooLarge",
-          "GovernanceProposalDepositMismatch",
           "PoolMetadataHashTooBig",
           "TreasuryWithdrawalNetworkMismatch",
           "DisallowedProposalDuringBootstrap",
-          "MissingRequiredDatums",
-          "NotAllowedSupplementalDatums",
           "StakePoolVrfKeyAlreadyRegistered",
           "BlsKeyInvalidProofOfPossession",
           "BootstrapAddrAttrsTooBig",
-          "ExtraneousRedeemers",
-          "ScriptIntegrityHashMismatch",
-          "MissingRedeemers",
-          "MissingCostModels",
           "BadTranslation",
-          "ConflictingCommitteeUpdate",
           // NDC-B5: the MEMPOOL rule's text failure (LEDGER Sum 7). FixtureRunner drops the
           // unelected-voters policy as mempool-only; any other text is reported as
           // bean:MempoolFailure.
@@ -201,11 +204,27 @@ final class PredicateMapping {
           new TextRule("withdrawal reward account on wrong network (", "WrongNetworkWithdrawal"),
           new TextRule("(ProposalReturnAccountDoesNotExist)", "ProposalReturnAccountDoesNotExist"),
           new TextRule("(ConwayDRepIncorrectDeposit)", "IncorrectDepositDRep"),
+          // NDC-12: the unregistration refund names the same rule's refund arm.
+          new TextRule("(ConwayDRepIncorrectRefund)", "IncorrectDepositDRep"),
           new TextRule("multi-asset not conserved for ", "ValueNotConservedUTxO"),
+          // NDC-12: the ADA-only and overflowing conservation rejects carry no structured
+          // error (the sums do not fit the variant's longs); the message is the same rule.
+          new TextRule("value not conserved (consumed ", "ValueNotConservedUTxO"),
           new TextRule("invalid bootstrap witness signature", "InvalidWitnessesUTXOW"),
           new TextRule("invalid bootstrap witness shape", "InvalidWitnessesUTXOW"),
           new TextRule(
-              "missing bootstrap witness for root", "MissingVerificationKeyWitnessesUTXOW"));
+              "missing bootstrap witness for root", "MissingVerificationKeyWitnessesUTXOW"),
+          // NDC-12: text-only phase-1 rejects whose message names the predicate.
+          new TextRule("(ExpirationEpochTooSmall)", "ExpirationEpochTooSmall"),
+          new TextRule("(MalformedProposal)", "MalformedProposal"),
+          new TextRule("insufficient collateral: ", "InsufficientCollateral"),
+          new TextRule("missing redeemer ", "MissingRedeemers"),
+          new TextRule("missing spending datum", "UnspendableUTxONoDatumHash"),
+          // NDC-12: a phase-2 collection failure that quotes bean's own context-translation
+          // refusal: the inner name is the predicate upstream reports.
+          new TextRule(
+              "BadTranslation (InlineDatumsNotSupported:", "InlineDatumsNotSupported"),
+          new TextRule("BadTranslation (ByronTxOutInContext:", "ByronTxOutInContext"));
 
   /**
    * The transaction-and-fixture structure the mapping may read (never the fixture's expectation).
@@ -425,7 +444,8 @@ final class PredicateMapping {
     }
     for (ConwayApplyTxErr err : o.allErrors()) {
       Named candidate = structured(err, facts);
-      if ((candidate.name().equals(f.predicate()) || matchesHarnessAlias(err, f.predicate()))
+      if ((candidate.name().equals(f.predicate())
+              || matchesHarnessAlias(err, o.message(), f.predicate()))
           && (f.description() == null || f.description().equals(candidate.description()))) {
         return true;
       }
@@ -443,16 +463,66 @@ final class PredicateMapping {
    *       with the pre-1.20 {@code VotersDoNotExist} predicate in the fixture;
    *   <li>00280: a bootstrap address with &gt;64-byte attributes ({@code OutputBootAddrAttrsTooBig}
    *       / {@code BootstrapAddrAttrsTooBig}) is labeled {@code OutputTooBigUTxO} in the fixture.
+   *   <li>00306-00313: a V1/V2 script in a transaction with a Conway-only field is refused with
+   *       the guard's own {@code ContextError} (Conway {@code TxInfo.hs} tags 11-14), and the
+   *       harness reports that guard's name, not {@code BadTranslation};
+   *   <li>00365-00367: a V1 script with a Byron address is refused with {@code BadTranslation
+   *       (ByronTxOutInContext ...)}, whose message names the refusal; the harness reports it.
    * </ul>
    */
-  private static boolean matchesHarnessAlias(ConwayApplyTxErr err, String expectedPredicate) {
+  private static boolean matchesHarnessAlias(
+      ConwayApplyTxErr err, String message, String expectedPredicate) {
     return switch (err) {
-      case ConwayApplyTxErr.BadTranslation _ -> "OutsideForecast".equals(expectedPredicate);
+      case ConwayApplyTxErr.BadTranslation bt -> {
+        // The guard's tag rides in the encoded ContextError ([11..14, ...]); the Babbage
+        // refusals (Byron address, inline datum) ride in the refusal's own message, which
+        // names the ContextError the same way the harness does. Any other translation
+        // failure keeps the harness's OutsideForecast rename (00088).
+        String inner = conwayGuardName(bt.contextError());
+        if (inner == null) {
+          inner = contextRefusal(message);
+        }
+        yield inner != null
+            ? inner.equals(expectedPredicate)
+            : "OutsideForecast".equals(expectedPredicate);
+      }
       case ConwayApplyTxErr.UnelectedCommitteeVoters _ ->
           "VotersDoNotExist".equals(expectedPredicate);
       case ConwayApplyTxErr.BootstrapAddrAttrsTooBig _ ->
           "OutputTooBigUTxO".equals(expectedPredicate);
       default -> false;
+    };
+  }
+
+  /**
+   * The Babbage script-context refusal a {@code BadTranslation} message quotes, by the {@code
+   * ContextError} constructor it names (the same name the harness reports), or null. Only the
+   * two refusals the suite's text-only rejects do not already cover: the Byron-address refusal
+   * stays structured, the inline-datum one is text (see {@link #TEXT_RULES}).
+   */
+  private static String contextRefusal(String message) {
+    if (message != null && message.contains("(ByronTxOutInContext:")) {
+      return "ByronTxOutInContext";
+    }
+    return null;
+  }
+
+  /**
+   * The Conway V1/V2 script-context guard ({@code guardConwayFeaturesForPlutusV1V2}, Conway {@code
+   * TxInfo.hs:255-262}) a {@code BadTranslation} carries, by its encoded tag (11 current treasury,
+   * 12 voting procedures, 13 proposal procedures, 14 donation), or null for any other context
+   * error. Reads the tag bean itself wrote, never the fixture.
+   */
+  private static String conwayGuardName(byte[] contextError) {
+    if (contextError == null || contextError.length < 2 || contextError[0] != (byte) 0x82) {
+      return null;
+    }
+    return switch (contextError[1]) {
+      case 0x0B -> "CurrentTreasuryFieldNotSupported";
+      case 0x0C -> "VotingProceduresFieldNotSupported";
+      case 0x0D -> "ProposalProceduresFieldNotSupported";
+      case 0x0E -> "TreasuryDonationFieldNotSupported";
+      default -> null;
     };
   }
 }

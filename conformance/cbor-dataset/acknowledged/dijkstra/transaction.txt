@@ -85,3 +85,5 @@ transaction/valid/00097-0021878f80ce69b2	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00098-90f1ca5e03871959	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00099-f873ef6058daf2b2	ACCEPT	REJECT	-	UNTRIAGED
 transaction/valid/00100-2f603cf325c912a1	ACCEPT	REJECT	-	UNTRIAGED
+transaction/manual-valid/wide-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+transaction/manual-valid/widest-heads-1	ACCEPT	REJECT	-	UNTRIAGED

@@ -534,3 +534,5 @@ block/valid/00597-de8a9fc37bfd1421	ACCEPT	REJECT	-	UNTRIAGED
 block/valid/00598-2caaaebaa8a70cc5	ACCEPT	REJECT	-	UNTRIAGED
 block/valid/00599-c639a8dd85f68552	ACCEPT	REJECT	-	UNTRIAGED
 block/valid/00600-e21ba51faea1a2d1	ACCEPT	REJECT	-	UNTRIAGED
+block/manual-valid/wide-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+block/manual-valid/widest-heads-1	ACCEPT	REJECT	-	UNTRIAGED

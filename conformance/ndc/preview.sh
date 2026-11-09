@@ -14,8 +14,9 @@
 #    report, and NDC_TURBO_BASIS (as-shipped, the default and the production basis, or current-thread)
 #    picks which <reports-dir>/uplc-turbo.<basis>.json becomes its preview report;
 #    then checks each report's provenance (see "Provenance");
-# 3. removes every other node whose metadata declares a report source that has no local preview file
-#    (build.py would download it); see "Why nodes are removed" below;
+# 3. drops every per-scenario report source that has no local preview file (build.py would
+#    download it), and removes the nodes left with no sources at all; see "Why nodes are removed"
+#    below;
 # 4. runs `python3 scripts/build.py --preview` inside the copy with all network entry points blocked
 #    (offline_run.py) and fails if anything tried to connect;
 # 5. prints bean's per-scenario and overall score from the generated _site/catalog.json and writes
@@ -40,7 +41,9 @@
 # Why nodes are removed (Dingo). The suite's metadata gives Dingo a `github_releases` source for every
 # scenario and ships no preview report for it, so `build.py --preview` would download its reports from
 # GitHub. Only `make ndc-fetch` may touch the network (pragma, amaru and the r2rationality dataset
-# only), so Dingo is removed from the COPY, only to stay offline.
+# only), so a source with no local preview file is dropped from the COPY — per scenario, so a node
+# keeps the scenarios it can prove offline (amaru keeps uplc-turbo) — and a node left with no sources
+# at all (Dingo, yano) is removed, only to stay offline.
 #
 # What that changes, per scenario:
 #  * Denominators: unchanged. Each scenario's denominator is the largest total any node reports (the
@@ -161,9 +164,9 @@ done
 
 # Drop every other node that build.py would have to download (see the header), and seed build_common's
 # .cache for any offline cbor-decoding v2 dataset_commit metadata lookups.
-python3 - "$src" "$repo/.cache/cbor-dataset" "${NDC_PREVIEW_KEEP_NODES:-}" <<'PY'
-import hashlib, json, os, shutil, sys
-src, cbor_cache, keep_nodes = sys.argv[1:4]
+python3 - "$src" "$repo/.cache/cbor-dataset" "${NDC_PREVIEW_KEEP_NODES:-}" "$repo" <<'PY'
+import hashlib, json, os, re, shutil, sys
+src, cbor_cache, keep_nodes, repo = sys.argv[1:5]
 suffixes = ("", ".zst", ".gz", ".gzip")
 for node in sorted(os.listdir(os.path.join(src, "nodes"))):
     meta = os.path.join(src, "nodes", node, "metadata.json")
@@ -184,22 +187,44 @@ for node in sorted(os.listdir(os.path.join(src, "nodes"))):
                         break
     if keep_nodes:
         continue
+    # Drop the per-scenario sources that have no local preview file: build.py --preview would
+    # download them. Era-split sources keep the eras that do (a lone <node>.json still feeds the
+    # sourceless fallback). A node left with no sources at all is removed from the copy.
     missing = []
-    for sid, source in sorted(declared.items()):
-        eras = list(source) if (isinstance(source, dict) and "github_releases" not in source) else [None]
-        for era in eras:
-            stem = node if era is None else "%s-%s" % (node, era)
-            if not any(os.path.isfile(os.path.join(src, "scenarios", sid, "preview", stem + ".json" + s))
-                       for s in suffixes):
+    for sid in sorted(declared):
+        source = declared[sid]
+        if isinstance(source, dict) and "github_releases" not in source:
+            keep = {era: url for era, url in source.items()
+                    if any(os.path.isfile(os.path.join(src, "scenarios", sid, "preview",
+                                                       "%s-%s.json%s" % (node, era, s)))
+                           for s in suffixes)}
+            if keep:
+                declared[sid] = keep
+            else:
+                del declared[sid]
                 missing.append(sid)
-                break
-    if missing:
+        elif not any(os.path.isfile(os.path.join(src, "scenarios", sid, "preview", node + ".json" + s))
+                     for s in suffixes):
+            del declared[sid]
+            missing.append(sid)
+    if declared != json.load(open(meta)).get("reports", {}):
+        doc = json.load(open(meta))
+        doc["reports"] = declared
+        json.dump(doc, open(meta, "w"), indent=2)
+        open(meta, "a").write("\n")
+    if missing and not declared:
         shutil.rmtree(os.path.join(src, "nodes", node))
         print("ndc-preview: removed node %s: metadata declares a download source for %s but there is no local "
               "preview report, and the build must stay offline" % (node, ", ".join(missing)))
+    elif missing:
+        print("ndc-preview: node %s keeps only %s: no local preview report for %s, and the build must stay offline"
+              % (node, ", ".join(sorted(declared)), ", ".join(missing)))
 
-# Seed build_common.CACHE (src/.cache) for scenarios/cbor-decoding/build.py's dataset_change and
-# ledger_commit lookups so v2 cbor-decoding reports build 100% offline.
+# Seed build_common.CACHE (src/.cache) for the dataset_change and ledger_commit lookups so the
+# reports build 100% offline: scenarios/cbor-decoding/build.py's (r2rationality/cardano-cbor-dataset)
+# and scenarios/ledger-rules/build.py's (pragma-org/amaru). Each seeded answer reports the newest
+# dataset change the preview knows — the newest dataset_commit across the scenario's preview
+# reports — so a report is never marked Outdated for a change that is only newer online.
 cache_dir = os.path.join(src, ".cache")
 os.makedirs(cache_dir, exist_ok=True)
 dockerfile = b""
@@ -231,6 +256,42 @@ for era in ("conway", "dijkstra"):
         h = hashlib.sha256(raw_url.encode()).hexdigest()
         with open(os.path.join(cache_dir, h), "wb") as f:
             f.write(dockerfile)
+# scenarios/ledger-rules/build.py asks GitHub for the latest amaru commit that changed the
+# scenario corpus (bare) and for the change reachable from each preview report's dataset_commit.
+# Since 13bb269 the suite ships no local amaru preview report, so without a seed the offline
+# build would reach for the network here. Answer every query with the newest change the preview
+# knows: a bare lookup returns the newest preview commit, a sha-qualified one its own commit.
+rules_prev = os.path.join(src, "scenarios", "ledger-rules", "preview")
+rules_commits = set()
+if os.path.isdir(rules_prev):
+    for fn in os.listdir(rules_prev):
+        if fn.endswith(".json"):
+            try:
+                dc = json.load(open(os.path.join(rules_prev, fn))).get("dataset_commit")
+                if dc:
+                    rules_commits.add(dc)
+            except Exception:
+                pass
+amaru_slug = "pragma-org/amaru"
+amaru_path = "crates/amaru-ledger/tests/data/transaction/scenarios"
+if not rules_commits:
+    # No preview report names a dataset (synthetic reports only): the recorded corpus pin is the
+    # newest change this repository knows, so the bare lookup still builds offline. Reports without
+    # a dataset_commit are outdated with or without it.
+    try:
+        pins = open(os.path.join(repo, "conformance", "ndc", "pins.env")).read()
+        rules_commits.add(re.search(r"^AMARU_SCENARIOS_PIN=([0-9a-f]{40})", pins, re.M).group(1))
+    except Exception:
+        pass
+if rules_commits:
+    bare = "https://api.github.com/repos/%s/commits?path=%s&per_page=1" % (amaru_slug, amaru_path)
+    answers = {bare: sorted(rules_commits)[-1]}
+    for c in sorted(rules_commits):
+        answers["%s&sha=%s" % (bare, c)] = c
+    for url, sha in answers.items():
+        h = hashlib.sha256(url.encode()).hexdigest()
+        with open(os.path.join(cache_dir, h), "wb") as f:
+            f.write(json.dumps([{"sha": sha}]).encode())
 PY
 
 # Build with the network blocked; build.py swallows per-node exceptions, so offline_run.py logs attempts.
@@ -260,7 +321,8 @@ for s in bean["scenario_scores"]:
     # The provenance entry of the report that fed this scenario (<id>.json* or <id>.<basis>.json*).
     source = next((e for n, e in provenance.items() if n.startswith(s["id"] + ".")), None)
     rows.append({"id": s["id"], "passed": s["passed"], "total": s["total"], "denominator": denom,
-                 "percentage": s["percentage"], "configured": s["configured"], "error": err, "source": source})
+                 "percentage": 100 * s["ratio"] if s["ratio"] is not None else 0.0,
+                 "configured": s["configured"], "error": err, "source": source})
 # The uplc-turbo budget vote (see the header): who voted, and how often bean was the outlier.
 turbo = json.load(open(os.path.join(src, "_site", "scenarios", "uplc-turbo", "data.json")))
 dis = turbo.get("turbo_disagreements", {})
@@ -268,19 +330,20 @@ voters = sorted(dis.get("by_node", {}))  # by_node holds exactly the nodes that 
 vote = {"voters": voters, "budget_disagreements_total": dis.get("total", 0),
         "budget_outlier_count_for_bean": dis.get("by_node", {}).get("cardano-bean", 0),
         "note": "uplc-turbo pass/fail includes a cross-node budget majority vote; nodes removed from the offline "
-                "preview (dingo) did not vote, which can only raise bean's turbo numerator versus the real site"}
+                "preview (no local preview report) did not vote, which can only raise bean's turbo numerator versus the real site"}
 other = "current-thread" if turbo_basis == "as-shipped" else "as-shipped"
 turbo_caveat = ("uplc-turbo measured on %s; the other basis is uplc-turbo.%s.json; never quote the "
                 "current-thread score alone" % (turbo_used, other)) if turbo_used else None
 for r in rows:
     if r["id"] == "uplc-turbo":
         r["basis"], r["caveat"] = turbo_used or None, turbo_caveat
-out = {"node": "cardano-bean", "built_at": catalog["built_at"], "overall_percentage": bean["conformance"]["percentage"],
+out = {"node": "cardano-bean", "built_at": catalog["built_at"],
+       "overall_percentage": 100 * bean["conformance"]["ratio"],
        "scenarios": rows, "turbo_budget_vote": vote,
        "head": head, "allow_stale": allow_stale == "1",
        "stale_allowed": {n: e["stale_allowed"] for n, e in provenance.items() if e["stale_allowed"]},
        "turbo_basis": turbo_used or None, "turbo_caveat": turbo_caveat,
-       "all_nodes_overall": {n["id"]: n["conformance"]["percentage"] for n in catalog["nodes"]}}
+       "all_nodes_overall": {n["id"]: 100 * n["conformance"]["ratio"] for n in catalog["nodes"]}}
 json.dump(out, open(os.path.join(preview, "bean-scores.json"), "w"), indent=2)
 open(os.path.join(preview, "bean-scores.json"), "a").write("\n")
 print("ndc-preview: bean scores (denominator = largest total any node reports)")
@@ -296,6 +359,6 @@ if turbo_caveat:
 for n, e in sorted(provenance.items()):
     if e["stale_allowed"]:
         print("  NDC_ALLOW_STALE=1: %s scored despite: %s" % (n, "; ".join(e["stale_allowed"])))
-print("  %-17s %s%%   (mean over the four scenarios; unavailable counts as 0)" % ("overall", bean["conformance"]["percentage"]))
+print("  %-17s %s%%   (mean over the four scenarios; unavailable counts as 0)" % ("overall", 100 * bean["conformance"]["ratio"]))
 print("ndc-preview: site in %s/_site, scores in %s/bean-scores.json" % (src, preview))
 PY

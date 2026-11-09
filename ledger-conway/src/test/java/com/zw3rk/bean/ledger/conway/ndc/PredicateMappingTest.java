@@ -299,6 +299,57 @@ final class PredicateMappingTest {
   }
 
   @Test
+  void newVariantsMapToTheirVocabularyNames() {
+    assertEquals(
+        "MissingRedeemers",
+        PredicateMapping.structured(new ConwayApplyTxErr.MissingRedeemers(List.of()), List.of())
+            .full());
+    assertEquals(
+        "MissingRequiredDatums",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.MissingRequiredDatums(List.of(), List.of()), List.of())
+            .full());
+    assertEquals(
+        "NotAllowedSupplementalDatums",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.NotAllowedSupplementalDatums(List.of(), List.of()), List.of())
+            .full());
+    assertEquals(
+        "ExtraRedeemers",
+        PredicateMapping.structured(new ConwayApplyTxErr.ExtraneousRedeemers(List.of()), List.of())
+            .full());
+    assertEquals(
+        "MissingCostModel",
+        PredicateMapping.structured(new ConwayApplyTxErr.MissingCostModels(List.of()), List.of())
+            .full());
+    assertEquals(
+        "PPViewHashesDontMatch",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.ScriptIntegrityHashMismatch(null, null), List.of())
+            .full());
+    assertEquals(
+        "ScriptWitnessNotValidatingUTXOW",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.FailingNativeScripts(List.of()), List.of())
+            .full());
+    assertEquals(
+        "ConflictingCommitteeUpdate",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.ConflictingCommitteeUpdate(List.of()), List.of())
+            .full());
+    assertEquals(
+        "ProposalDepositIncorrect",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.GovernanceProposalDepositMismatch(1, 2), List.of())
+            .full());
+    assertEquals(
+        "ExUnitsTooBigUTxO",
+        PredicateMapping.structured(
+                new ConwayApplyTxErr.ExecutionUnitsTooLarge(1, 2, 3, 4), List.of())
+            .full());
+  }
+
+  @Test
   void textRulesNameThePredicateTheMessageStates() {
     assertEquals("WrongNetworkInTxBody", text("tx body on wrong network (1 != 0) in tx ab"));
     assertEquals(
@@ -309,6 +360,40 @@ final class PredicateMappingTest {
         text(
             "proposal return account is not registered (ProposalReturnAccountDoesNotExist) in tx"));
     assertEquals("ValueNotConservedUTxO", text("multi-asset not conserved for abc.def"));
+    assertEquals(
+        "ValueNotConservedUTxO",
+        text("value not conserved (consumed 5 != produced 18446744073714351615) in tx ab"));
+    assertEquals(
+        "IncorrectDepositDRep",
+        text("unreg_drep refund 110 exceeds ppDRepDeposit 100, so it cannot be the deposit any "
+            + "reg_drep recorded (ConwayDRepIncorrectRefund) in tx ab"));
+    assertEquals(
+        "ExpirationEpochTooSmall",
+        text("update_committee member expiration epoch 1 <= currentEpoch 9 "
+            + "(ExpirationEpochTooSmall) in tx ab"));
+    assertEquals(
+        "MalformedProposal",
+        text("parameter change sets protocol_param_update sets key 2 to 0 at protocol major 10 "
+            + "(MalformedProposal) in tx ab"));
+    assertEquals(
+        "InsufficientCollateral",
+        text("insufficient collateral: 1000000 * 100 < fee 42 * 150% in tx ab"));
+    assertEquals(
+        "MissingRedeemers",
+        text("phase-2 evaluation error: missing redeemer Pointer[tag=SPEND, index=0] for script "
+            + "ab in tx cd"));
+    assertEquals(
+        "UnspendableUTxONoDatumHash",
+        text("phase-2 evaluation error: missing spending datum for Pointer[tag=SPEND, index=1] "
+            + "in tx cd"));
+    assertEquals(
+        "InlineDatumsNotSupported",
+        text("phase-2 evaluation error: CollectErrors [BadTranslation "
+            + "(InlineDatumsNotSupported: TxOutFromInput ab)] for the PlutusV1 script of SPEND 0"));
+    assertEquals(
+        "ByronTxOutInContext",
+        text("phase-2 evaluation error: CollectErrors [BadTranslation (ByronTxOutInContext: "
+            + "TxOutFromInput ab)] for the PlutusV1 script of SPEND 0"));
     assertEquals("InvalidWitnessesUTXOW", text("invalid bootstrap witness signature in tx ab"));
     assertEquals("InvalidWitnessesUTXOW", text("invalid bootstrap witness shape in tx ab"));
     assertEquals(
@@ -514,5 +599,28 @@ final class PredicateMappingTest {
     assertTrue(
         PredicateMapping.matches(
             fail("OutputTooBigUTxO", null), Outcome.REJECTED, bootAttrs, emptyFacts));
+
+    // NDC-12: a V1/V2 Conway-guard refusal matches the guard's own predicate; any other
+    // translation failure keeps the OutsideForecast rename.
+    Observed proposalGuard =
+        rejected(
+            "guard",
+            new ConwayApplyTxErr.BadTranslation(new byte[] {(byte) 0x82, 0x0D, 0x00}));
+    assertEquals("bean:BadTranslation", PredicateMapping.name(proposalGuard, emptyFacts).full());
+    assertTrue(
+        PredicateMapping.matches(
+            fail("ProposalProceduresFieldNotSupported", null),
+            Outcome.REJECTED,
+            proposalGuard,
+            emptyFacts));
+    assertFalse(
+        PredicateMapping.matches(
+            fail("OutsideForecast", null), Outcome.REJECTED, proposalGuard, emptyFacts));
+    assertFalse(
+        PredicateMapping.matches(
+            fail("VotingProceduresFieldNotSupported", null),
+            Outcome.REJECTED,
+            proposalGuard,
+            emptyFacts));
   }
 }

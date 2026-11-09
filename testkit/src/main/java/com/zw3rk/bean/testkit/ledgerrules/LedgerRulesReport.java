@@ -94,6 +94,29 @@ public final class LedgerRulesReport {
       Map<String, Object> implementation,
       Map<String, Object> detailsHeader,
       List<Row> rows) {
+    return write(reportDir, generatedAt, null, corpus, implementation, detailsHeader, rows);
+  }
+
+  /**
+   * Write {@code <reportDir>/ledger-rules.json} and {@code
+   * <reportDir>/../ndc-details/ledger-rules.json}.
+   *
+   * @param datasetCommit the 40-hex Amaru commit that last changed the scenario corpus, recorded
+   *     as {@code dataset_commit} (the suite marks a report without it Outdated); null or empty
+   *     omits the field
+   * @param corpus the corpus string of the envelope
+   * @param implementation the {@code implementation} object (must name the implementation)
+   * @param detailsHeader extra top-level entries of the details file (posture, counters)
+   * @param rows one row per fixture; ids must be unique
+   */
+  public static Written write(
+      Path reportDir,
+      Instant generatedAt,
+      String datasetCommit,
+      String corpus,
+      Map<String, Object> implementation,
+      Map<String, Object> detailsHeader,
+      List<Row> rows) {
     Set<String> seen = new HashSet<>();
     int passed = 0;
     for (Row r : rows) {
@@ -107,9 +130,15 @@ public final class LedgerRulesReport {
     int total = rows.size();
     String stamp = generatedAt.truncatedTo(ChronoUnit.SECONDS).toString();
 
+    if (datasetCommit != null && !datasetCommit.isEmpty() && !datasetCommit.matches("[0-9a-f]{40}")) {
+      throw new IllegalArgumentException("dataset_commit must be 40 hex, got: " + datasetCommit);
+    }
     StringBuilder rep = new StringBuilder();
     rep.append("{\n  \"version\": \"1\",\n  \"scenario\": ").append(Json.quote(SCENARIO));
     rep.append(",\n  \"generated_at\": ").append(Json.quote(stamp));
+    if (datasetCommit != null && !datasetCommit.isEmpty()) {
+      rep.append(",\n  \"dataset_commit\": ").append(Json.quote(datasetCommit));
+    }
     rep.append(",\n  \"implementation\": ").append(render(implementation, 2));
     rep.append(",\n  \"corpus\": ").append(Json.quote(corpus));
     rep.append(",\n  \"totals\": {\"passed\": ").append(passed);

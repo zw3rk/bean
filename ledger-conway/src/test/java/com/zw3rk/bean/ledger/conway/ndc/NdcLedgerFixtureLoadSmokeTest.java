@@ -45,7 +45,7 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-ledger")
 final class NdcLedgerFixtureLoadSmokeTest {
 
-  private static final int FIXTURES = 290;
+  private static final int FIXTURES = 368;
 
   private static List<LedgerFixture> loaded;
 
@@ -57,13 +57,13 @@ final class NdcLedgerFixtureLoadSmokeTest {
   }
 
   @Test
-  void loadsAll277FixturesWithEveryRefResolved() throws IOException {
+  void loadsAll368FixturesWithEveryRefResolved() throws IOException {
     Path root = FixtureRoot.fromSystemProperties();
     List<LedgerFixture> fixtures = all();
     assertEquals(FIXTURES, fixtures.size());
-    // Ids are five-digit and strictly increasing; the pinned corpus runs 00001..00298 with gaps.
+    // Ids are five-digit and strictly increasing; the pinned corpus runs 00001..00382 with gaps.
     assertEquals("00001", fixtures.get(0).id());
-    assertEquals("00298", fixtures.get(fixtures.size() - 1).id());
+    assertEquals("00382", fixtures.get(fixtures.size() - 1).id());
     for (int i = 1; i < fixtures.size(); i++) {
       assertTrue(fixtures.get(i - 1).id().compareTo(fixtures.get(i).id()) < 0);
     }
@@ -96,17 +96,17 @@ final class NdcLedgerFixtureLoadSmokeTest {
             .filter(f -> f.expected() instanceof LedgerFixture.DecodingFailure)
             .count();
     long fail = fixtures.stream().filter(f -> f.expected() instanceof LedgerFixture.Fail).count();
-    assertEquals(116, pass);
-    assertEquals(3, decode);
-    assertEquals(171, fail);
+    assertEquals(126, pass);
+    assertEquals(5, decode);
+    assertEquals(237, fail);
     assertEquals(
-        44, fixtures.stream().filter(f -> !f.initialState().committee().isEmpty()).count());
+        76, fixtures.stream().filter(f -> !f.initialState().committee().isEmpty()).count());
     assertEquals(
-        65, fixtures.stream().filter(f -> !f.initialState().proposals().isEmpty()).count());
+        67, fixtures.stream().filter(f -> !f.initialState().proposals().isEmpty()).count());
     assertEquals(5, fixtures.stream().filter(f -> !f.initialState().roots().isEmpty()).count());
-    assertEquals(7, fixtures.stream().filter(f -> f.initialState().guardrail() != null).count());
+    assertEquals(41, fixtures.stream().filter(f -> f.initialState().guardrail() != null).count());
     assertEquals(
-        2,
+        4,
         fixtures.stream()
             .filter(f -> f.initialState().treasury() + f.initialState().reserves() > 0)
             .count());

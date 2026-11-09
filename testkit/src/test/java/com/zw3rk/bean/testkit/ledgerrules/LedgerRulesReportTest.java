@@ -104,6 +104,48 @@ class LedgerRulesReportTest {
   }
 
   @Test
+  void datasetCommitIsRecordedWhenGiven() throws IOException {
+    Path dir = tmp.resolve("dataset/out");
+    var w =
+        LedgerRulesReport.write(
+            dir,
+            Instant.parse("2026-11-07T09:16:32Z"),
+            "40ba995081b2b066cab497eade9abfbc0e350970",
+            "c",
+            Map.of("name", "cardano-bean"),
+            Map.of(),
+            List.of(row("00001", true, "Accepted", "Accepted")));
+    Map<String, Object> r = obj(Json.parse(Files.readString(w.report())));
+    assertEquals("40ba995081b2b066cab497eade9abfbc0e350970", r.get("dataset_commit"));
+    assertEquals(
+        List.of(
+            "version",
+            "scenario",
+            "generated_at",
+            "dataset_commit",
+            "implementation",
+            "corpus",
+            "totals",
+            "scenarios"),
+        List.copyOf(r.keySet()));
+  }
+
+  @Test
+  void datasetCommitMustBeFortyHex() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            LedgerRulesReport.write(
+                tmp.resolve("dataset/bad"),
+                Instant.now(),
+                "not-a-commit",
+                "c",
+                Map.of("name", "cardano-bean"),
+                Map.of(),
+                List.of(row("00001", true, "Accepted", "Accepted"))));
+  }
+
+  @Test
   void detailsKeepEverythingOutsideTheValidatedDirectory() throws IOException {
     Path dir = tmp.resolve("build/reports/ndc");
     var w =

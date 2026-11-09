@@ -102,7 +102,10 @@ public final class FixtureLoader {
     return parse(id, text, root);
   }
 
-  /** Parse fixture JSON {@code text} as fixture {@code id}; {@code $ref}s resolve against root. */
+  /**
+   * Parse fixture JSON {@code text} as fixture {@code id}; {@code $ref}s resolve against {@code
+   * root} and, when present, the pinned Amaru checkout beside it ({@link FixtureRoot#refRoots}).
+   */
   public static LedgerFixture parse(String id, String text, Path root) {
     Object doc;
     try {
@@ -118,10 +121,11 @@ public final class FixtureLoader {
     if (!NETWORK.matcher(network).matches()) {
       throw top.fail("network", "not one of mainnet|preprod|preview|testnet_<n>: " + network);
     }
-    Refs.Resolved eh = Refs.resolve(id, "era_history", top.required("era_history"), root);
+    List<Path> roots = FixtureRoot.refRoots(root);
+    Refs.Resolved eh = Refs.resolve(id, "era_history", top.required("era_history"), roots);
     EraHistory eraHistory = eraHistory(Node.of(id, "era_history", eh.doc()));
     Refs.Resolved pp =
-        Refs.resolve(id, "protocol_parameters", top.required("protocol_parameters"), root);
+        Refs.resolve(id, "protocol_parameters", top.required("protocol_parameters"), roots);
     Params params = params(Node.of(id, "protocol_parameters", pp.doc()));
     InitialState state = initialState(top.obj("initial_state"));
     Point point = point(top.obj("point"));

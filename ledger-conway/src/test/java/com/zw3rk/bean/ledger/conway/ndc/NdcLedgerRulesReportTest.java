@@ -68,7 +68,7 @@ import org.junit.jupiter.api.Test;
 @Tag("ndc-ledger")
 final class NdcLedgerRulesReportTest {
 
-  private static final int FIXTURES = 290;
+  private static final int FIXTURES = 368;
   private static final String RATCHET_FILE = "ledger-rules.ratchet.json";
   private static final String BASELINE_PROPERTY = "ndc.ledger.writeBaseline";
 
@@ -139,6 +139,7 @@ final class NdcLedgerRulesReportTest {
         LedgerRulesReport.write(
             reportDir,
             Instant.now(),
+            datasetCommit(),
             corpus(root),
             implementation(carriers, affected),
             Map.of("elapsed_ms_total", observed.stream().mapToLong(Observed::elapsedMs).sum()),
@@ -249,6 +250,33 @@ final class NdcLedgerRulesReportTest {
 
   private static Path confDir() {
     return Path.of(System.getProperty("ndc.conformance"));
+  }
+
+  /**
+   * The Amaru commit that last changed the scenario corpus, recorded as {@code dataset_commit}
+   * (the suite marks a report without it Outdated). From {@code -Dndc.ledger.datasetCommit}, else
+   * {@code AMARU_SCENARIOS_PIN} in {@code conformance/ndc/pins.env}.
+   */
+  private static String datasetCommit() throws IOException {
+    String override = System.getProperty("ndc.ledger.datasetCommit", "").trim();
+    if (override.matches("[0-9a-f]{40}")) {
+      return override;
+    }
+    if (!override.isEmpty()) {
+      fail("ndc.ledger.datasetCommit must be 40 hex, got: " + override);
+    }
+    String pins = Files.readString(confDir().resolve("pins.env"), StandardCharsets.UTF_8);
+    for (String line : pins.split("\n")) {
+      if (line.startsWith("AMARU_SCENARIOS_PIN=")) {
+        String pin = line.substring("AMARU_SCENARIOS_PIN=".length()).trim();
+        if (pin.matches("[0-9a-f]{40}")) {
+          return pin;
+        }
+        fail("AMARU_SCENARIOS_PIN in conformance/ndc/pins.env must be 40 hex, got: " + pin);
+      }
+    }
+    fail("AMARU_SCENARIOS_PIN is missing from conformance/ndc/pins.env");
+    throw new IllegalStateException("unreachable");
   }
 
   private static Map<String, Object> implementation(

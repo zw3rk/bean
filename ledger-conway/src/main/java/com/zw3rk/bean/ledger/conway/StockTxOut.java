@@ -275,8 +275,26 @@ public final class StockTxOut {
       case 0, 1, 2, 3 -> crop(address, 57); // base: header, payment hash, stake hash
       case 6, 7 -> crop(address, 29); // enterprise: header, payment hash
       case 4, 5 -> pointer(address);
-      default -> address; // bootstrap (the decoder consumes all of it) and anything else
+      default -> bootstrap(address); // Byron: canonical; anything else is kept as held
     };
+  }
+
+  /**
+   * The canonical encoding of a Byron (bootstrap) address ({@code
+   * Addresses.canonicalBootstrapAddress}): the stock node's {@code CompactAddr} is the {@code
+   * serialize byronProtVer} bytes, not the bytes the transaction carried, so a wide payload head
+   * ({@code 9803}) re-encodes as {@code 83} with a recomputed CRC. An address that does not decode
+   * as Byron is kept as held — the output validators, not this encoder, refuse it.
+   */
+  private static byte[] bootstrap(byte[] address) {
+    if ((address[0] & 0xff) != 0x82) {
+      return address;
+    }
+    try {
+      return Addresses.canonicalBootstrapAddress(address);
+    } catch (RuntimeException notByron) {
+      return address;
+    }
   }
 
   private static byte[] crop(byte[] address, int length) {

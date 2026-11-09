@@ -62,6 +62,7 @@ verify_turbo() {
 verify_all() {
   "$repo/conformance/cbor-dataset/fetch.sh" --verify >/dev/null
   verify_git pragma "$cache/pragma" "$PRAGMA_PIN"
+  verify_git amaru-common "$cache/amaru-common" "$AMARU_SCENARIOS_PIN"
   verify_uplc
   if [ "${NDC_SKIP_TURBO:-0}" != 1 ]; then verify_turbo; fi
 }
@@ -133,7 +134,7 @@ fetch_turbo() {
 
 if [ "${1:-}" = "--verify" ]; then
   verify_all
-  echo "ndc-fetch: cache verified (pragma $PRAGMA_PIN, uplc ${UPLC_SHA256:0:12}, turbo ${TURBO_SHA256:0:12})"
+  echo "ndc-fetch: cache verified (pragma $PRAGMA_PIN, amaru-common $AMARU_SCENARIOS_PIN, uplc ${UPLC_SHA256:0:12}, turbo ${TURBO_SHA256:0:12})"
   exit 0
 fi
 
@@ -141,6 +142,9 @@ fi
 "$repo/conformance/cbor-dataset/fetch.sh" --verify >/dev/null 2>&1 || "$repo/conformance/cbor-dataset/fetch.sh"
 ( verify_git pragma "$cache/pragma" "$PRAGMA_PIN" ) 2>/dev/null \
   || fetch_git pragma "$cache/pragma" "$PRAGMA_URL" "$PRAGMA_PIN"
+( verify_git amaru-common "$cache/amaru-common" "$AMARU_SCENARIOS_PIN" ) 2>/dev/null \
+  || fetch_git amaru-common "$cache/amaru-common" "$AMARU_URL" "$AMARU_SCENARIOS_PIN" \
+    crates/amaru-ledger/tests/data/transaction/common/
 ( verify_uplc ) 2>/dev/null || fetch_uplc
 if [ "${NDC_SKIP_TURBO:-0}" != 1 ]; then fetch_turbo; fi
 verify_all

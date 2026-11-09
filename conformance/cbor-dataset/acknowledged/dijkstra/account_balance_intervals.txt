@@ -100,3 +100,5 @@ account_balance_intervals/valid/00097-a6abb1a1e185efb0	ACCEPT	REJECT	-	ACCEPTED
 account_balance_intervals/valid/00098-35653be5e0be4f8b	ACCEPT	REJECT	-	ACCEPTED
 account_balance_intervals/valid/00099-d39e62abeca039a2	ACCEPT	REJECT	-	ACCEPTED
 account_balance_intervals/valid/00100-8aab8f309ce9ed78	ACCEPT	REJECT	-	ACCEPTED
+account_balance_intervals/manual-valid/wide-heads-1	ACCEPT	REJECT	-	ACCEPTED
+account_balance_intervals/manual-valid/widest-heads-1	ACCEPT	REJECT	-	ACCEPTED

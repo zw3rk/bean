@@ -86,3 +86,9 @@ transaction_body/valid/00097-356ac10fdd0e71a7	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00098-745866284361b814	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00099-00e816690bb73230	ACCEPT	REJECT	-	UNTRIAGED
 transaction_body/valid/00100-50af24b8376cd60d	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/wide-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/wide-heads-2	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/widest-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/widest-heads-2	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/widest-heads-3	ACCEPT	REJECT	-	UNTRIAGED
+transaction_body/manual-valid/widest-heads-4	ACCEPT	REJECT	-	UNTRIAGED

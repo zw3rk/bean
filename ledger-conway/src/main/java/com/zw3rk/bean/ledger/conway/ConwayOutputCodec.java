@@ -368,7 +368,11 @@ final class ConwayOutputCodec {
     // The output's own wire size (TX-8) spans this whole item; the map and legacy arms fill it
     // from the same start.
     long start = r.position();
-    if (r.peekMajorType() == 5) { // post-alonzo map form
+    // The map arm is the Haskell token-type dispatch (decodeBabbageTxOut, Babbage/TxOut.hs:554-557
+    // at 6176e413): TypeMapLen and TypeMapLenIndef take it; an 8-byte definite head (cborg
+    // TypeMapLen64, 0xBB) is not listed and falls to the array arm, which refuses the major
+    // mismatch. A major-type check alone would take the map arm for 0xBB.
+    if (r.peekMajorType() == 5 && r.peekHeadByte() != 0xBB) { // post-alonzo map form
       boolean enforceDistinctKeys =
           !allowEmptyMultiAssetTop || StrictWireValidation.enforcementConfigured();
       forEachMapEntry(

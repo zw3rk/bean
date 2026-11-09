@@ -16,13 +16,16 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.bstr;
 import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.cat;
 import static com.zw3rk.bean.ledger.conway.ConwayCborDatasetWrappers.hex;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.testkit.cbordataset.EraContext;
 import com.zw3rk.bean.testkit.cbordataset.RuleMapping;
 import java.util.ArrayList;
@@ -30,6 +33,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.zip.CRC32;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -415,6 +419,83 @@ class ConwayCborDatasetRulesTest {
             .filter(r -> !r.equals("plutus_data") && !r.equals("value"))
             .toList();
     assertEquals(rules.stream().sorted().toList(), List.copyOf(cases().keySet()));
+  }
+
+  // ---- NDC step 4: Byron canonical framing and the 8-byte map head ---------------------
+
+  /** A CRC-valid Byron address sample (the content bytes) for the {@code payload} bytes. */
+  private static byte[] byronAddress(byte[] payload) {
+    CRC32 crc = new CRC32();
+    crc.update(payload);
+    return cat(hex("82d818"), bstr(payload), new CborWriter().writeUInt(crc.getValue()).toByteArray());
+  }
+
+  /** A Byron payload {@code [root, attributes, type]} with a definite 3-element head. */
+  private static byte[] byronPayload(byte[] attributes) {
+    return cat(hex("83"), bstr(fill(0x11, 28)), attributes, hex("00"));
+  }
+
+  @Test
+  void byronAddressRefusesNonCanonicalFraming() {
+    RuleMapping address = mapping("address");
+    // The corpus stores an address sample byte-string-wrapped; the mapping unwraps one layer.
+    byte[][] bad = {
+      // indefinite-length tag-24 payload: decodeNestedCborBytes reads decodeBytes (definite-only)
+      bstr(byronAddress(cat(hex("5f"), bstr(byronPayload(hex("a0"))), hex("ff")))),
+      // indefinite-length attribute map: decodeMapSkel reads decodeMapLen (definite-only)
+      bstr(byronAddress(byronPayload(cat(hex("bf01424101ff"))))),
+      // descending attribute keys: decodeMapSkel enforces strictly increasing keys
+      bstr(
+          byronAddress(
+              byronPayload(cat(hex("a202"), bstr(fill(0x09, 5)), hex("01"), bstr(fill(0x08, 2)))))),
+      // indefinite-length attribute value: decodeBytes is definite-only
+      bstr(byronAddress(byronPayload(cat(hex("a1035f4100ff")))))
+    };
+    for (byte[] sample : bad) {
+      assertDoesNotThrow(
+          () -> ConwayCborDatasetWrappers.requireSingleItem(sample),
+          "the (-) sample is exactly one well-formed item");
+      Throwable t = assertThrows(Throwable.class, () -> address.codec().run(sample));
+      assertTrue(address.isDeclaredRejection(t), "a declared rejection, got " + t);
+    }
+  }
+
+  @Test
+  void byronWidePayloadHeadReencodesCanonically() throws Throwable {
+    // The payload array with a 2-byte head (9803) decodes but re-encodes with the shortest head
+    // (83), and the CRC is recomputed over the canonical payload bytes.
+    byte[] payload = cat(hex("9803"), bstr(fill(0x11, 28)), hex("a000"));
+    byte[] actual = mapping("address").codec().run(bstr(byronAddress(payload)));
+    byte[] canonicalPayload = byronPayload(hex("a0"));
+    CRC32 crc = new CRC32();
+    crc.update(canonicalPayload);
+    byte[] expected =
+        bstr(
+            cat(
+                hex("82d818"),
+                bstr(canonicalPayload),
+                new CborWriter().writeUInt(crc.getValue()).toByteArray()));
+    assertArrayEquals(expected, actual);
+  }
+
+  @Test
+  void widestMapHeadIsNotAMapForm() {
+    // cborg reports an 8-byte head as TypeMapLen64, which the map-vs-list/array dispatch does not
+    // list: the output and the redeemers fall to the array/list arm and refuse the major mismatch.
+    byte[] output = cat(hex("bb0000000000000002"), hex("00"), bstr(fill(0x49, 29)), hex("0100"));
+    assertDoesNotThrow(() -> ConwayCborDatasetWrappers.requireSingleItem(output));
+    Throwable outputRefused =
+        assertThrows(Throwable.class, () -> mapping("babbage_transaction_output").codec().run(output));
+    assertTrue(
+        mapping("babbage_transaction_output").isDeclaredRejection(outputRefused),
+        "a declared rejection, got " + outputRefused);
+    byte[] redeemers = cat(hex("bb0000000000000001"), hex("820000"), hex("00"));
+    assertDoesNotThrow(() -> ConwayCborDatasetWrappers.requireSingleItem(redeemers));
+    Throwable redeemersRefused =
+        assertThrows(Throwable.class, () -> mapping("redeemers").codec().run(redeemers));
+    assertTrue(
+        mapping("redeemers").isDeclaredRejection(redeemersRefused),
+        "a declared rejection, got " + redeemersRefused);
   }
 
   @Test

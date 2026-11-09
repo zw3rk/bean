@@ -141,6 +141,22 @@ public final class CborReader {
   }
 
   /**
+   * The initial byte of the next item, without consuming it. This is the {@code TokenType} the
+   * Haskell {@code cborg} decoder reports ({@code Codec.CBOR.Read.decodeTokenTypeTable}): most
+   * additional infos share one token per major type, but an 8-byte definite length is its own token
+   * ({@code 0xBB} is {@code TypeMapLen64}, {@code 0xDB} is {@code TypeListLen64}, {@code 0x9B}/{@code
+   * 0x5B}/{@code 0x1B} stay {@code TypeListLen}/{@code TypeBytes}/{@code TypeUInt}). A decoder that
+   * picks its branch from the token type — rather than the major type — takes the non-map branch
+   * for {@code 0xBB}, even though major type 5 says "map".
+   */
+  public int peekHeadByte() {
+    if (pos >= limit) {
+      throw new CborUnderflowException("unexpected end of CBOR input");
+    }
+    return src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF;
+  }
+
+  /**
    * Read an unsigned integer (major type 0). Note that values &ge; 2<sup>63</sup> appear as
    * negative {@code long}s because Java's {@code long} is signed; use {@link #readBigInteger()} if
    * the full unsigned 64-bit range is needed.
@@ -421,6 +437,21 @@ public final class CborReader {
       throw new CborException("expected CBOR-in-CBOR tag 24 but found tag " + tag);
     }
     return readByteString();
+  }
+
+  /**
+   * {@link #readCborInCbor()}, refusing an indefinite-length byte string with a {@link
+   * CborException}: the read counterpart of {@link #readByteStringDefinite()}, for the Byron
+   * address payload, which upstream's {@code decodeNestedCborBytes} reads with {@code decodeBytes}
+   * — definite-only below decoder version 12, and Byron decodes at {@code byronProtVer} ({@code
+   * Cardano/Chain/Common/CBOR.hs:97-98}).
+   */
+  public MemorySegment readCborInCborDefinite() {
+    long tag = readTag();
+    if (tag != 24) {
+      throw new CborException("expected CBOR-in-CBOR tag 24 but found tag " + tag);
+    }
+    return readByteStringDefinite();
   }
 
   /*

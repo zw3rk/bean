@@ -2783,7 +2783,11 @@ public final class ConwayTx {
     // allocating per redeemer.
     StrictCborReader sr = new StrictCborReader(r);
     long[] units = new long[2];
-    if (r.peekMajorType() == 5) { // Conway map form
+    // The map arm is the Haskell token-type dispatch (RedeemersRaw, Alonzo/TxWits.hs:556-562 at
+    // 6176e413): TypeMapLen and TypeMapLenIndef take it; an 8-byte definite head (cborg
+    // TypeMapLen64, 0xBB) is not listed and falls to the list arm, which refuses the major
+    // mismatch. A major-type check alone would take the map arm for 0xBB.
+    if (r.peekMajorType() == 5 && r.peekHeadByte() != 0xBB) { // Conway map form
       long n = r.readMapHeader();
       boolean indef = n < 0;
       if (requireNonEmpty && emptyHeader(n, r)) {

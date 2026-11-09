@@ -23,6 +23,7 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -57,8 +58,18 @@ public final class Refs {
    *
    * @param id the fixture id, for error messages
    */
-  @SuppressWarnings("unchecked")
   public static Resolved resolve(String id, String field, Object node, Path root) {
+    return resolve(id, field, node, List.of(root));
+  }
+
+  /**
+   * Resolve {@code node} against {@code roots} in order: the first root holding the referenced
+   * document wins. Every root gets the same confinement checks (no escape, no scenario files).
+   *
+   * @param id the fixture id, for error messages
+   */
+  @SuppressWarnings("unchecked")
+  public static Resolved resolve(String id, String field, Object node, List<Path> roots) {
     if (!(node instanceof Map<?, ?> m)) {
       throw new FixtureFormatException(id, field + ": expected an object, got " + describe(node));
     }
@@ -84,14 +95,14 @@ public final class Refs {
       }
       override = (Map<String, Object>) o;
     }
-    Map<String, Object> base = load(id, field, ref, root);
+    Map<String, Object> base = load(id, field, ref, roots);
     Map<String, Object> merged = new LinkedHashMap<>(base);
     merged.putAll(override);
     return new Resolved(merged, ref, new LinkedHashSet<>(override.keySet()));
   }
 
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> load(String id, String field, String ref, Path root) {
+  private static Map<String, Object> load(String id, String field, String ref, List<Path> roots) {
     if (!ref.startsWith(PREFIX) || ref.length() == PREFIX.length()) {
       throw new FixtureFormatException(id, field + ".$ref: must start with " + PREFIX + ": " + ref);
     }
@@ -102,27 +113,36 @@ public final class Refs {
     if (rest.startsWith("scenarios/") || !rest.endsWith(".json")) {
       throw new FixtureFormatException(id, field + ".$ref: not a shared document: " + ref);
     }
-    Path file = root.resolve(rest).normalize();
-    try {
-      Path real = file.toRealPath();
-      if (!real.startsWith(root.toRealPath())) {
-        throw new FixtureFormatException(
-            id, field + ".$ref: resolves outside the data root: " + ref);
-      }
-      Object doc = Json.parse(Files.readString(real, StandardCharsets.UTF_8));
-      if (!(doc instanceof Map<?, ?> m)) {
-        throw new FixtureFormatException(
-            id, field + ".$ref " + ref + ": document is not an object");
-      }
-      if (m.containsKey("$ref")) {
-        throw new FixtureFormatException(id, field + ".$ref " + ref + ": nested $ref");
-      }
-      return (Map<String, Object>) m;
-    } catch (IOException e) {
-      throw new FixtureFormatException(id, field + ".$ref " + ref + ": cannot read " + file, e);
-    } catch (IllegalArgumentException e) {
-      throw new FixtureFormatException(id, field + ".$ref " + ref + ": " + e.getMessage(), e);
+    if (roots.isEmpty()) {
+      throw new FixtureFormatException(id, field + ".$ref " + ref + ": no data root to resolve from");
     }
+    FixtureFormatException missing = null;
+    for (Path root : roots) {
+      Path file = root.resolve(rest).normalize();
+      try {
+        Path real = file.toRealPath();
+        if (!real.startsWith(root.toRealPath())) {
+          throw new FixtureFormatException(
+              id, field + ".$ref: resolves outside the data root: " + ref);
+        }
+        Object doc = Json.parse(Files.readString(real, StandardCharsets.UTF_8));
+        if (!(doc instanceof Map<?, ?> m)) {
+          throw new FixtureFormatException(
+              id, field + ".$ref " + ref + ": document is not an object");
+        }
+        if (m.containsKey("$ref")) {
+          throw new FixtureFormatException(id, field + ".$ref " + ref + ": nested $ref");
+        }
+        return (Map<String, Object>) m;
+      } catch (IOException e) {
+        if (missing == null) {
+          missing = new FixtureFormatException(id, field + ".$ref " + ref + ": cannot read " + file, e);
+        }
+      } catch (IllegalArgumentException e) {
+        throw new FixtureFormatException(id, field + ".$ref " + ref + ": " + e.getMessage(), e);
+      }
+    }
+    throw missing;
   }
 
   private static String describe(Object o) {

@@ -57,6 +57,25 @@ public final class FixtureRoot {
     return root;
   }
 
+  /**
+   * The data roots a {@code common/...} reference resolves against, in order. First the pragma
+   * fixture root itself; then the pinned Amaru checkout ({@code make ndc-fetch}), which carries
+   * the shared protocol-parameter documents the pinned pragma suite references but does not
+   * vendor. A caller with its own layout passes its own roots to {@link Refs#resolve}.
+   */
+  public static List<Path> refRoots(Path root) {
+    Path cache = root.toAbsolutePath().normalize();
+    for (int i = 0; i < 4 && cache.getParent() != null; i++) {
+      cache = cache.getParent();
+    }
+    Path common =
+        cache.resolve("amaru-common/crates/amaru-ledger/tests/data/transaction/common");
+    if (Files.isDirectory(common)) {
+      return List.of(root, common);
+    }
+    return List.of(root);
+  }
+
   /** The scenario files under {@code root/scenarios}, sorted by file name. */
   public static List<Path> scenarioFiles(Path root) {
     try (Stream<Path> s = Files.list(root.resolve("scenarios"))) {

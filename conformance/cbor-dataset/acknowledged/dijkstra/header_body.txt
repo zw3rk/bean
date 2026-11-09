@@ -63,3 +63,5 @@ header_body/valid/00095-92a7ade89df2e561	ACCEPT	REJECT	-	UNTRIAGED
 header_body/valid/00096-54bb690e0d94d1a7	ACCEPT	REJECT	-	UNTRIAGED
 header_body/valid/00099-cf756a25c85428f9	ACCEPT	REJECT	-	UNTRIAGED
 header_body/valid/00100-df9c3a4faf374820	ACCEPT	REJECT	-	UNTRIAGED
+header_body/manual-valid/wide-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+header_body/manual-valid/widest-heads-1	ACCEPT	REJECT	-	UNTRIAGED

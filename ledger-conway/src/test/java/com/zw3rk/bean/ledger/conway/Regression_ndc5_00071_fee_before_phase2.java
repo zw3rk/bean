@@ -36,8 +36,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>A pure reorder: {@code Mempool.validate} used to evaluate the scripts first and report {@code
  * ValidationTagMismatch} for a tx that was also fee-short. Both outcomes are rejections; only the
- * first reported predicate moves. The execution-unit cap stays ahead of both (LED-1 / L-EXU: the
- * fee prices the declared units, so the cap must bound them first), which the last test pins.
+ * first reported predicate moves. The execution-unit cap instead follows the fee (NDC-12): UTXO
+ * checks the shortfall (:375) before the cap (:416), so a fee-short over-cap transaction is {@code
+ * FeeTooSmallUTxO}, which the last test pins (fixture 00285).
  */
 final class Regression_ndc5_00071_fee_before_phase2 {
 
@@ -176,8 +177,8 @@ final class Regression_ndc5_00071_fee_before_phase2 {
   }
 
   @Test
-  @DisplayName("(-) declared units over maxTxExUnits and a short fee: the cap is still first")
-  void exUnitsCapStillPrecedesTheFee() {
+  @DisplayName("(+) declared units over maxTxExUnits and a short fee: the fee is first")
+  void feeShortfallPrecedesTheExUnitsCap() {
     WitnessSet.PlutusScript script = Phase2AdmitFixture.v3(FAILING);
     Transaction.Input in = Phase2AdmitFixture.input(0x74, 0);
     Mempool mempool = mempool(script, in);
@@ -186,6 +187,6 @@ final class Regression_ndc5_00071_fee_before_phase2 {
             Mempool.Rejected.class,
             mempool.admit(plutusTx(in, script, MIN_FEE - 1, MAX_MEM + 1, 1_000_000L)));
     assertInstanceOf(
-        ConwayApplyTxErr.ExecutionUnitsTooLarge.class, rejected.structured().orElseThrow());
+        ConwayApplyTxErr.FeeTooSmall.class, rejected.structured().orElseThrow());
   }
 }

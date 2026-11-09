@@ -1,3 +1,5 @@
 # Acknowledged divergences of dijkstra/transaction_witness_set.
 # sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
 transaction_witness_set/manual-valid/bootstrap-witnesses-empty	ACCEPT	REJECT	-	UNTRIAGED
+transaction_witness_set/manual-valid/widest-heads-2	ACCEPT	REJECT	-	UNTRIAGED
+transaction_witness_set/manual-valid/widest-heads-3	ACCEPT	REJECT	-	UNTRIAGED

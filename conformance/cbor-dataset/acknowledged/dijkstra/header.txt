@@ -91,3 +91,5 @@ header/valid/00097-be65a142bfcf67ff	ACCEPT	REJECT	-	UNTRIAGED
 header/valid/00098-671330a40b5258f0	ACCEPT	REJECT	-	UNTRIAGED
 header/valid/00099-3cc161cd6d298928	ACCEPT	REJECT	-	UNTRIAGED
 header/valid/00100-bcebdb3442a5d58f	ACCEPT	REJECT	-	UNTRIAGED
+header/manual-valid/wide-heads-1	ACCEPT	REJECT	-	UNTRIAGED
+header/manual-valid/widest-heads-1	ACCEPT	REJECT	-	UNTRIAGED
