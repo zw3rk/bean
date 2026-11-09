@@ -603,6 +603,11 @@ public final class ReorgCoordinator {
    * wedging; the branch apply below still proceeds.
    */
   private void healUnappliedLocalBlocks(LedgerPoint commonAncestorPoint) {
+    healUnappliedLocalBlocks(commonAncestorPoint, MAX_HEAL_BLOCKS);
+  }
+
+  /** As above with an explicit walk cap (package-private so the cap exit is testable). */
+  void healUnappliedLocalBlocks(LedgerPoint commonAncestorPoint, int maxHealBlocks) {
     if (commonAncestorPoint == null) {
       return; // bootstrap extend — the sinks sit at the snapshot/seed, nothing local above them
     }
@@ -612,7 +617,8 @@ public final class ReorgCoordinator {
     }
     byte[] at = applied.hash();
     int healed = 0;
-    while (healed < MAX_HEAL_BLOCKS) {
+    boolean capped = false;
+    while (true) {
       var next = chainDb.next(at);
       if (next.isEmpty()) {
         break; // applied point not on this chain (seed/base) — leave the residue to realign
@@ -621,11 +627,23 @@ public final class ReorgCoordinator {
       if (b.slotNo() > commonAncestorPoint.slot()) {
         break; // past the ancestor — the branch apply covers everything above it
       }
+      if (healed >= maxHealBlocks) {
+        capped = true; // blocks at/below the ancestor remain unapplied: bannered below
+        break;
+      }
       sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
       healed++;
       at = b.hash();
     }
-    if (healed > 0) {
+    if (capped) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠️ [reorg] heal walk hit its %d-block safety cap (sink slot %d → ancestor slot %d)"
+                  + " with local blocks still unapplied below the ancestor — NOT healed; the derived"
+                  + " views lag until a resume realign (WP11)",
+              maxHealBlocks, applied.slot(), commonAncestorPoint.slot()));
+    } else if (healed > 0) {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
