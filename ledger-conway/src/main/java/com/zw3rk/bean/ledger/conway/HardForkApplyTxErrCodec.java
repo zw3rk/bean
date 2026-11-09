@@ -1543,7 +1543,6 @@ public final class HardForkApplyTxErrCodec {
     }
   }
 
-  /** Write a {@code StrictMaybe} byte string: {@code []} (null) or {@code [bytes]}. */
   /** A well-formed reward account (header {@code 0xe0}, zero key hash) for a dropped field. */
   private static final byte[] PLACEHOLDER_REWARD_ACCOUNT = placeholderRewardAccount();
 
@@ -1587,6 +1586,7 @@ public final class HardForkApplyTxErrCodec {
     }
   }
 
+  /** Write a {@code StrictMaybe} byte string: {@code []} (null) or {@code [bytes]}. */
   private static void writeStrictMaybeBytes(CborWriter w, byte[] bytes) {
     if (bytes != null) {
       w.writeArrayHeader(1).writeBytes(bytes);
