@@ -144,10 +144,11 @@ public final class SnapshotUtxoStores {
    * Build a fresh overlay in {@code dbDir} while retaining the immutable raw-base cache at an
    * independently owned location.
    *
-   * <p>This package-local seam lets bounded diagnostic runs discard all per-run overlay and
-   * checkpoint state without rebuilding a multi-gigabyte snapshot base on every invocation.
+   * <p>This seam lets bounded diagnostic runs (the monitored soak, the gate-latency harness)
+   * discard all per-run overlay and checkpoint state without rebuilding a multi-gigabyte snapshot
+   * base on every invocation.
    */
-  static Stores build(
+  public static Stores build(
       Path dbDir,
       Path rawBaseDirectory,
       Path tablesFile,

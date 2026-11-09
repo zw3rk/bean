@@ -104,6 +104,7 @@ public final class MonitoredRuleSoakMain {
     Path csdVector = null;
     String csdRoot = null;
     String network = "preview";
+    CliArgs.requirePairs(args);
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
         case "--snapshot" -> snapshot = Path.of(args[i + 1]);
@@ -355,8 +356,27 @@ public final class MonitoredRuleSoakMain {
       LedgerPoint point,
       SnapshotUtxoStores.RawBaseFactory factory)
       throws IOException {
-    return new TablesBase(
-        SnapshotUtxoStores.build(workDir, tables, networkId, null, point, point, factory));
+    // The raw base is the reusable cache (workDir/utxo); the LSM overlay and its resume checkpoint
+    // are per-run state, so they live in a fresh directory that TablesBase deletes on close. A
+    // later run against the same --work must never resume the UTxO at this run's flushed frontier
+    // while replaying the snapshot's blocks again (ZD13).
+    Path overlayDir = Files.createTempDirectory(workDir, "overlay-");
+    try {
+      return new TablesBase(
+          SnapshotUtxoStores.build(
+              overlayDir,
+              workDir.resolve("utxo"),
+              tables,
+              networkId,
+              null,
+              point,
+              point,
+              factory),
+          overlayDir);
+    } catch (IOException | RuntimeException e) {
+      deleteRecursively(overlayDir);
+      throw e;
+    }
   }
 
   private static SnapshotUtxoStores.RawBaseFactory tablesFactory() {
@@ -376,9 +396,11 @@ public final class MonitoredRuleSoakMain {
   /** The production raw base and its live overlay. */
   static final class TablesBase implements AutoCloseable {
     private final SnapshotUtxoStores.Stores stores;
+    private final Path overlayDir;
 
-    private TablesBase(SnapshotUtxoStores.Stores stores) {
+    private TablesBase(SnapshotUtxoStores.Stores stores, Path overlayDir) {
       this.stores = stores;
+      this.overlayDir = overlayDir;
     }
 
     RawUtxoStore raw() {
@@ -391,7 +413,11 @@ public final class MonitoredRuleSoakMain {
 
     @Override
     public void close() {
-      stores.close();
+      try {
+        stores.close();
+      } finally {
+        deleteRecursively(overlayDir);
+      }
     }
   }
 
