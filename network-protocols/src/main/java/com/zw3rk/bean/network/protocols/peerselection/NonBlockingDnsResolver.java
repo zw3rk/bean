@@ -302,6 +302,14 @@ public final class NonBlockingDnsResolver implements DnsResolver {
       if ((flags & 0x0200) != 0) {
         return Answer.TRUNCATED; // TC — caller delegates (no TCP retry)
       }
+      // ZD154: RCODE (RFC 1035 §4.1.1). Only NOERROR (0) and NXDOMAIN (3) are answers; SERVFAIL,
+      // REFUSED, FORMERR, NOTIMP say nothing about the name, so they are an ERROR and the caller
+      // moves on to the next nameserver instead of taking the first server's failure as a
+      // conclusive empty result (which then sent every such lookup to the blocking resolver).
+      int rcode = flags & 0x000F;
+      if (rcode != 0 && rcode != 3) {
+        return Answer.ERROR;
+      }
       int qdcount = u16(msg, 4);
       int ancount = u16(msg, 6);
 
