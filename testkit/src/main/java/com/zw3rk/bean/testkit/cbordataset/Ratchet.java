@@ -147,15 +147,12 @@ final class Ratchet {
     Path eraDir = dir.resolve(era);
     List<String> ignored = new ArrayList<>();
     Map<String, Map<String, Status>> previous = load(eraDir, ignored);
+    // Stage every replacement as a ".tmp" sibling first and only then swap: a failure while
+    // writing must not have deleted the triaged (BUG/ACCEPTED) entries it was about to carry
+    // over (ZD236).
+    Map<Path, Path> staged = new java.util.LinkedHashMap<>();
     try {
       Files.createDirectories(eraDir);
-      List<Path> old;
-      try (Stream<Path> files = Files.list(eraDir)) {
-        old = files.filter(p -> p.toString().endsWith(".txt")).toList();
-      }
-      for (Path f : old) {
-        Files.delete(f);
-      }
       for (Map.Entry<String, RuleResult> e : result.rules().entrySet()) {
         Map<String, Divergence> byKey = new TreeMap<>();
         e.getValue().divergences().forEach(d -> byKey.put(d.key(), d));
@@ -176,10 +173,35 @@ final class Ratchet {
               .append(before.getOrDefault(key, Status.UNTRIAGED))
               .append('\n');
         }
-        Files.writeString(
-            eraDir.resolve(e.getKey() + ".txt"), b.toString(), StandardCharsets.UTF_8);
+        Path target = eraDir.resolve(e.getKey() + ".txt");
+        Path tmp = eraDir.resolve(e.getKey() + ".txt.tmp");
+        staged.put(tmp, target);
+        Files.writeString(tmp, b.toString(), StandardCharsets.UTF_8);
+      }
+      List<Path> old;
+      try (Stream<Path> files = Files.list(eraDir)) {
+        old = files.filter(p -> p.toString().endsWith(".txt")).toList();
+      }
+      for (Path f : old) {
+        if (!staged.containsValue(f)) {
+          Files.delete(f); // a rule that no longer diverges has no file
+        }
+      }
+      for (Map.Entry<Path, Path> m : staged.entrySet()) {
+        Files.move(
+            m.getKey(),
+            m.getValue(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
       }
     } catch (IOException ex) {
+      for (Path tmp : staged.keySet()) {
+        try {
+          Files.deleteIfExists(tmp);
+        } catch (IOException ignoredCleanup) {
+          // best effort; the acknowledged files themselves were not touched yet
+        }
+      }
       throw new UncheckedIOException(ex);
     }
   }

@@ -89,16 +89,35 @@ public final class CddlSupport {
       cmd.add(spec.toString());
       cmd.add("validate");
       cmd.add(data.toString());
-      Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-      String out = new String(p.getInputStream().readAllBytes());
-      if (!p.waitFor(180, TimeUnit.SECONDS)) {
-        p.destroyForcibly();
-        throw new IOException("cddl validate timed out");
-      }
-      return new Result(p.exitValue(), out);
+      return runBounded(cmd, 180, TimeUnit.SECONDS);
     } finally {
       Files.deleteIfExists(data);
     }
+  }
+
+  /**
+   * Run {@code cmd} and collect its merged output, bounded by {@code timeout}. The output is drained
+   * on its own thread: reading it on the caller before {@code waitFor} would block forever on a
+   * hung tool, which is exactly the case the timeout exists for (ZD233).
+   */
+  static Result runBounded(List<String> cmd, long timeout, TimeUnit unit) throws Exception {
+    Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+    java.util.concurrent.CompletableFuture<String> out =
+        java.util.concurrent.CompletableFuture.supplyAsync(
+            () -> {
+              try {
+                return new String(p.getInputStream().readAllBytes());
+              } catch (IOException e) {
+                throw new java.io.UncheckedIOException(e);
+              }
+            });
+    if (!p.waitFor(timeout, unit)) {
+      p.descendants().forEach(ProcessHandle::destroyForcibly);
+      p.destroyForcibly();
+      out.cancel(true);
+      throw new IOException("cddl validate timed out");
+    }
+    return new Result(p.exitValue(), out.get(30, TimeUnit.SECONDS));
   }
 
   /**
