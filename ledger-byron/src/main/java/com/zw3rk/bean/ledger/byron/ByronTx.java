@@ -92,10 +92,23 @@ public record ByronTx(
       throw new CborException("not a Byron block: era tag " + Long.toUnsignedString(tag));
     }
     CborReader ir = new CborReader(r.readRawItem());
-    ir.readArrayHeader(); // [header, body, extra]
+    // ZD31: the arities and the end of each item are the node's. Block is `enforceSize "Block" 3`
+    // and Body `enforceSize "Body" 4`, and a block is read whole (cardano-ledger 9df9f98c,
+    // Byron/Chain/Block/Block.hs decCBORABlock; Chain/Block/Body.hs:81-88).
+    long innerLen = ir.readArrayHeader(); // [header, body, extra]
+    if (innerLen != 3) {
+      throw new CborException("Byron block must be a 3-element array, was " + innerLen);
+    }
     ir.readRawItem(); // header
     CborReader br = new CborReader(ir.readRawItem());
-    br.readArrayHeader(); // body = [txPayload, ssc, dlg, upd]
+    ir.skipValue(); // extra
+    if (ir.hasRemaining()) {
+      throw new CborException("trailing bytes after a Byron block's extra field");
+    }
+    long bodyLen = br.readArrayHeader(); // body = [txPayload, ssc, dlg, upd]
+    if (bodyLen != 4) {
+      throw new CborException("Byron block body must be a 4-element array, was " + bodyLen);
+    }
 
     List<ByronTx> txs = new ArrayList<>();
     StrictCborReader.forEachItem(
@@ -108,6 +121,14 @@ public record ByronTx(
           List<ByronWitness> witnesses = decodeWitnesses(br.readRawItem());
           txs.add(decodeTx(txBytes, witnesses));
         });
+    // The ssc, delegation and update payloads are not folded into the UTxO, but they must be
+    // well-formed CBOR items and nothing may follow them (their inner grammar is not checked here).
+    for (int i = 0; i < 3; i++) {
+      br.skipValue();
+    }
+    if (br.hasRemaining()) {
+      throw new CborException("trailing bytes after a Byron block body");
+    }
     return txs;
   }
 
