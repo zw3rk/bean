@@ -168,6 +168,11 @@ public final class HistoryBackfillRunner {
    * saved hash — exactly as strict a check as a from-scratch run's genesis-hash check.
    */
   public Result run(long fromChunk, long toChunkInclusive) throws IOException {
+    if (toChunkInclusive < fromChunk) {
+      // ZD201: an inverted span processes nothing; a zero-chunk "success" would hide the typo.
+      throw new IOException(
+          "inverted span: --from-chunk " + fromChunk + " > --to-chunk " + toChunkInclusive);
+    }
     Instant started = Instant.now();
     Optional<BackfillCursor> cursor = BackfillCursor.load(cursorPath);
     byte[] expectedPrevHash = configuredGenesisHash;
@@ -192,7 +197,7 @@ public final class HistoryBackfillRunner {
       ImmutableFileReconstructor.Trio downloaded = source.fetch(chunkNo); // one archive at a time
       timers.stop(BackfillTimers.Phase.FETCH_WAIT, mark);
 
-      String padded = "%05d".formatted(chunkNo);
+      String padded = String.format(java.util.Locale.ROOT, "%05d", chunkNo);
       byte[] chunkBytes = downloaded.chunk(); // each accessor clones: read once
       byte[] primaryBytes = downloaded.primary();
       byte[] secondaryBytes = downloaded.secondary();
@@ -272,13 +277,18 @@ public final class HistoryBackfillRunner {
       // Last: a crash before this line leaves the cursor one chunk behind the stores, which the
       // idempotent steps above absorb on the next run.
       mark = timers.start();
-      new BackfillCursor(
-              chunkNo,
-              lastBlockNo,
-              lastHash,
-              accumulator.openRangeStart(),
-              accumulator.pendingSnapshot())
-          .save(cursorPath);
+      // ZD92: no block has been seen yet (the leading chunks were all skipped/empty), so there is
+      // no block number or hash to persist; the cursor stays absent and a resume re-walks the
+      // empty chunks, which the idempotent digest-append step absorbs.
+      if (lastBlockNo >= 0) {
+        new BackfillCursor(
+                chunkNo,
+                lastBlockNo,
+                lastHash,
+                accumulator.openRangeStart(),
+                accumulator.pendingSnapshot())
+            .save(cursorPath);
+      }
       timers.stop(BackfillTimers.Phase.CURSOR_SAVE, mark);
       timers.progress(
           progressSink,
@@ -327,7 +337,19 @@ public final class HistoryBackfillRunner {
    * between this append and the cursor save). An existing entry must equal the computed trio.
    */
   private void appendDigestsOnce(long chunkNo, ImmutableDigestCache.Trio trio) throws IOException {
-    if (digestCache.contiguousFrom0() <= chunkNo) {
+    long held = digestCache.contiguousFrom0();
+    if (held < chunkNo) {
+      // ZD93: the cache is behind the run; append would refuse with an IllegalArgumentException
+      // that escapes the CLI's IOException handling.
+      throw new IOException(
+          "digest cache holds chunks [0, "
+              + held
+              + ") but the run reached chunk "
+              + chunkNo
+              + ": the cache is behind the cursor/start chunk - rebuild it or start from chunk "
+              + held);
+    }
+    if (held == chunkNo) {
       digestCache.append(chunkNo, trio);
       return;
     }

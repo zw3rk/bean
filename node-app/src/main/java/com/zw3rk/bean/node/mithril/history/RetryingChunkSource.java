@@ -54,7 +54,7 @@ final class RetryingChunkSource implements ImmutableChunkSource {
   }
 
   /** A server error as {@link MithrilCdnClient} words it: "chunk N (url) -> HTTP 5xx". */
-  private static final Pattern SERVER_ERROR = Pattern.compile("-> HTTP 5\\d\\d");
+  private static final Pattern SERVER_ERROR = Pattern.compile("-> HTTP (?:5\\d\\d|408|425|429)\\b");
 
   /**
    * A body stream that the JDK HTTP client ended under the reader, mid-download. The body {@code
@@ -115,13 +115,19 @@ final class RetryingChunkSource implements ImmutableChunkSource {
 
   @Override
   public ImmutableFileReconstructor.Trio fetch(long chunkNo) throws IOException {
-    long start = nanoClock.getAsLong();
+    // ZD207: the window runs from the FIRST FAILURE, not from the first attempt, so a slow first
+    // failure (a long download that then resets) cannot use the whole window up with no retry.
+    Long firstFailure = null;
     Duration backoff = initialBackoff;
     for (int attempt = 1; ; attempt++) {
       try {
         return delegate.fetch(chunkNo);
       } catch (IOException e) {
-        Duration elapsed = Duration.ofNanos(nanoClock.getAsLong() - start);
+        long now = nanoClock.getAsLong();
+        if (firstFailure == null) {
+          firstFailure = now;
+        }
+        Duration elapsed = Duration.ofNanos(now - firstFailure);
         if (!isNetworkClass(e) || elapsed.compareTo(window) >= 0) {
           throw e;
         }

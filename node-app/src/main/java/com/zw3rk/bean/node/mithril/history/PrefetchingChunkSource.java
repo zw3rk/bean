@@ -131,7 +131,10 @@ public final class PrefetchingChunkSource implements ImmutableChunkSource, AutoC
         started = true;
         next = chunkNo;
         claim = chunkNo;
-        int n = (int) Math.min(threads, lastChunk - chunkNo + 1);
+        // ZD206: lastChunk - chunkNo + 1 overflows (to 0 threads, a silent hang) for a span that
+        // reaches Long.MAX_VALUE; compare before adding one.
+        long remaining = lastChunk - chunkNo; // chunks after this one; >= 0 (checked above)
+        int n = remaining >= threads - 1L ? threads : (int) remaining + 1;
         for (int i = 0; i < n; i++) {
           Thread t =
               Thread.ofPlatform()

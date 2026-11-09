@@ -369,13 +369,20 @@ public final class MithrilHistoryBackfillMain {
             .build();
     HttpRequest request =
         HttpRequest.newBuilder(URI.create(url)).timeout(DIGEST_FETCH_TIMEOUT).GET().build();
-    HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
-    if (response.statusCode() != 200) {
-      throw new IOException("digests URL " + url + " -> HTTP " + response.statusCode());
+    HttpResponse<java.io.InputStream> response =
+        http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    try (java.io.InputStream in = response.body()) {
+      if (response.statusCode() != 200) {
+        throw new IOException("digests URL " + url + " -> HTTP " + response.statusCode());
+      }
+      // ZD96: read at most the cap plus one byte, so a hostile host cannot make the tool buffer
+      // more than the cap before the size check fires.
+      byte[] body = in.readNBytes((int) MAX_DIGESTS_BYTES + 1);
+      if (body.length > MAX_DIGESTS_BYTES) {
+        throw new IOException(
+            "digests response exceeds " + MAX_DIGESTS_BYTES + " bytes — refusing");
+      }
+      return body;
     }
-    if (response.body().length > MAX_DIGESTS_BYTES) {
-      throw new IOException("digests response exceeds " + MAX_DIGESTS_BYTES + " bytes — refusing");
-    }
-    return response.body();
   }
 }

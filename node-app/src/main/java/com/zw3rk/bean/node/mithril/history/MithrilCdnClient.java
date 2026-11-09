@@ -24,11 +24,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 /**
@@ -74,6 +79,22 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
    */
   public static final long CDN_MAX_ENTRY_BYTES = 256L * 1024 * 1024;
 
+  /**
+   * ZD94: the longest the response body may go without delivering a byte. {@code
+   * HttpRequest.timeout} covers only the wait for the response headers, so a body that stalls
+   * afterwards would otherwise block the reader (and the whole backfill) forever.
+   */
+  static final Duration BODY_IDLE_TIMEOUT = Duration.ofMinutes(2);
+
+  private static final ScheduledExecutorService WATCHDOG =
+      Executors.newSingleThreadScheduledExecutor(
+          r -> {
+            Thread t = new Thread(r, "mithril-cdn-body-watchdog");
+            t.setDaemon(true);
+            return t;
+          });
+
+  private final Duration bodyIdleTimeout;
   private final Duration retryBackoff;
   private final String urlTemplate;
   private final HttpClient http;
@@ -107,6 +128,15 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
 
   /** {@code retryBackoff} is the first wait; each further attempt doubles it. */
   MithrilCdnClient(String urlTemplate, MithrilArchive.ExtractLimits limits, Duration retryBackoff) {
+    this(urlTemplate, limits, retryBackoff, BODY_IDLE_TIMEOUT);
+  }
+
+  MithrilCdnClient(
+      String urlTemplate,
+      MithrilArchive.ExtractLimits limits,
+      Duration retryBackoff,
+      Duration bodyIdleTimeout) {
+    this.bodyIdleTimeout = bodyIdleTimeout;
     this.retryBackoff = retryBackoff;
     this.urlTemplate = urlTemplate;
     this.limits = limits;
@@ -124,7 +154,8 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
     if (chunkNo < 0) {
       throw new IllegalArgumentException("chunkNo must be non-negative: " + chunkNo);
     }
-    return template.replace("{immutable_file_number}", String.format("%05d", chunkNo));
+    return template.replace(
+        "{immutable_file_number}", String.format(java.util.Locale.ROOT, "%05d", chunkNo));
   }
 
   @Override
@@ -134,22 +165,81 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
         HttpRequest.newBuilder(URI.create(url)).timeout(REQUEST_TIMEOUT).GET().build();
     HttpResponse<InputStream> response = sendWithRetry(request, chunkNo, url);
     Path scratch = Files.createTempDirectory("mithril-backfill-chunk-" + chunkNo + "-");
-    try (InputStream body = response.body()) {
-      List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
-      return new ImmutableFileReconstructor.Trio(
-          readBySuffix(scratch, entries, ".chunk"),
-          readBySuffix(scratch, entries, ".primary"),
-          readBySuffix(scratch, entries, ".secondary"));
+    try (InputStream raw = response.body()) {
+      IdleGuardInputStream body = new IdleGuardInputStream(raw, bodyIdleTimeout);
+      long tickMillis = Math.max(5L, Math.min(5_000L, bodyIdleTimeout.toMillis() / 4));
+      ScheduledFuture<?> watch =
+          WATCHDOG.scheduleAtFixedRate(body::check, tickMillis, tickMillis, TimeUnit.MILLISECONDS);
+      try {
+        List<String> entries = MithrilArchive.extractTarZst(body, scratch, limits);
+        return new ImmutableFileReconstructor.Trio(
+            readBySuffix(scratch, entries, ".chunk"),
+            readBySuffix(scratch, entries, ".primary"),
+            readBySuffix(scratch, entries, ".secondary"));
+      } catch (IOException e) {
+        if (body.timedOut) {
+          // A network-class failure: RetryingChunkSource retries it inside its window.
+          HttpTimeoutException timeout =
+              new HttpTimeoutException(
+                  "chunk " + chunkNo + " (" + url + ") body stalled: no bytes for "
+                      + bodyIdleTimeout.toSeconds() + " s");
+          timeout.addSuppressed(e);
+          throw timeout;
+        }
+        throw e;
+      } finally {
+        watch.cancel(false);
+      }
     } finally {
       deleteRecursively(scratch);
     }
   }
 
   /**
+   * Passes reads through and lets {@link #check} abort a read that has been blocked for longer than
+   * {@code idle} by closing the underlying body (ZD94).
+   */
+  private static final class IdleGuardInputStream extends java.io.FilterInputStream {
+    private final long idleNanos;
+    private volatile long lastActivity = System.nanoTime();
+    volatile boolean timedOut;
+
+    IdleGuardInputStream(InputStream in, Duration idle) {
+      super(in);
+      this.idleNanos = idle.toNanos();
+    }
+
+    void check() {
+      if (!timedOut && System.nanoTime() - lastActivity > idleNanos) {
+        timedOut = true;
+        try {
+          in.close();
+        } catch (IOException ignored) {
+          // the blocked read fails either way
+        }
+      }
+    }
+
+    @Override
+    public int read() throws IOException {
+      int b = super.read();
+      lastActivity = System.nanoTime();
+      return b;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws IOException {
+      int n = super.read(b, off, len);
+      lastActivity = System.nanoTime();
+      return n;
+    }
+  }
+
+  /**
    * Sends {@code request}, retrying a transient failure (HTTP 5xx, or an I/O error such as a
-   * timeout) up to {@link #MAX_ATTEMPTS} times with doubling backoff. Never retried: a 4xx, an
-   * interruption, or anything after the response started to stream (a digest mismatch is raised
-   * later by the runner). Every non-200 body is closed.
+   * timeout) up to {@link #MAX_ATTEMPTS} times with doubling backoff. Never retried: a 4xx other
+   * than 408/425/429, an interruption, or anything after the response started to stream (a digest
+   * mismatch is raised later by the runner). Every non-200 body is closed.
    */
   private HttpResponse<InputStream> sendWithRetry(HttpRequest request, long chunkNo, String url)
       throws IOException {
@@ -174,7 +264,7 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
         }
         failure =
             new IOException("chunk " + chunkNo + " (" + url + ") -> HTTP " + response.statusCode());
-        if (response.statusCode() < 500) {
+        if (!isTransientStatus(response.statusCode())) {
           throw failure; // a 4xx is the CDN's answer, not a transient fault
         }
       }
@@ -184,6 +274,14 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
       sleep(wait, chunkNo);
       wait = wait.multipliedBy(2);
     }
+  }
+
+  /**
+   * A status worth retrying: any 5xx, plus the 4xx statuses that name a transient condition (ZD95):
+   * 408 Request Timeout, 425 Too Early and 429 Too Many Requests.
+   */
+  static boolean isTransientStatus(int status) {
+    return status >= 500 || status == 408 || status == 425 || status == 429;
   }
 
   private static void sleep(Duration wait, long chunkNo) throws IOException {
