@@ -149,4 +149,20 @@ final class Regression_zd158_hole_redelivery_is_not_an_equivocation {
 
     assertEquals(1L, e.divergentBlocks());
   }
+
+  @Test
+  void aDifferentBlockAtTheHoleSlotIsStillCountedAsAnEquivocation() {
+    FromGenesisEpochNonce e = engine();
+    fold(e, 10, null, vrf64(0x01));
+    foldUnreadableShelley(e, 20); // hole block (hash 0x5A..) at slot 20
+    fold(e, 30, null, vrf64(0x02));
+
+    // A DIFFERENT unreadable block at the same slot: not the recorded hole block.
+    byte[] other =
+        new CborWriter().writeArrayHeader(2).writeUInt(2).writeArrayHeader(0).toByteArray();
+    e.applyBlock(new LedgerPoint(20, filled32(0x5B)), other);
+
+    assertEquals(1L, e.divergentBlocks(), "a different block at a hole slot is an equivocation");
+    assertEquals(1, e.unfoldedBlocks());
+  }
 }
