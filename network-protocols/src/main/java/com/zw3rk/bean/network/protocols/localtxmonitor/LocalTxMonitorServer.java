@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.localtxmonitor;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.Responders;
 import java.nio.ByteBuffer;
 import java.util.HashSet;
 import java.util.Set;
@@ -50,13 +51,22 @@ public final class LocalTxMonitorServer {
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
       return;
-    } catch (RuntimeException badMessage) {
+    } catch (RuntimeException failure) {
       // N2C-A1: a malformed message, or a server-only message a client illegally sent, ends only
       // THIS protocol — not the whole N2C connection (which would kill an in-flight submit/query on
       // the same connection). Mirrors the LocalStateQuery hardening (STOR-15).
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "n2c tx-monitor: ending protocol on a bad client message: " + badMessage);
+      if (Responders.isPeerFault(failure)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "n2c tx-monitor: ending protocol on a bad client message: " + failure);
+      } else {
+        // ZD153: not the client's doing — our own mempool handler failed. Still ends the protocol,
+        // but must not be reported as the client's fault.
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "n2c tx-monitor: ending protocol on an internal handler fault: " + failure,
+            failure);
+      }
     }
   }
 
