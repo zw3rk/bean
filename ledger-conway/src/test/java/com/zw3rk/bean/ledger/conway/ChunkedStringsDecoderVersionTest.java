@@ -102,8 +102,11 @@ final class ChunkedStringsDecoderVersionTest {
                         chunkedBytes(H32, 16))))),
         new Position(
             "conway:credential/invalid-zap-0/00001-4b52ba691fc956ed",
-            txWithBody(bodyWith(4, list1(cat(hex("82008200"), bstr(H28))))),
-            txWithBody(bodyWith(4, list1(cat(hex("82008200"), chunkedBytes(H28, 14)))))),
+            // Tag 2 (stake_delegation): tag 0 is refused at Dijkstra (no deposit-less certificates)
+            txWithBody(bodyWith(4, list1(cat(hex("83028200"), bstr(H28), bstr(H28))))),
+            txWithBody(
+                bodyWith(
+                    4, list1(cat(hex("83028200"), chunkedBytes(H28, 14), bstr(H28)))))),
         new Position(
             "conway:native_script/invalid-zap-0/00002-83fbca364f9940d6",
             tx(MIN_BODY, cat(hex("a101818200"), bstr(H28)), hex("f6")),
