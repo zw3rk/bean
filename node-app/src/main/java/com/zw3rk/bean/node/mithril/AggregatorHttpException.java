@@ -39,8 +39,17 @@ final class AggregatorHttpException extends IOException {
     return statusCode;
   }
 
-  /** {@code 4xx} — a definitive client-side rejection, never fixed by an identical retry. */
+  /**
+   * {@code 4xx} — a definitive client-side rejection, never fixed by an identical retry. The
+   * three 4xx statuses that name a transient condition (ZD87) are NOT definitive: 408 Request
+   * Timeout, 425 Too Early and 429 Too Many Requests are retried like a 5xx, so a throttled POST
+   * does not durably drop the beacon's signature.
+   */
   boolean isClientError() {
-    return statusCode >= 400 && statusCode < 500;
+    return statusCode >= 400
+        && statusCode < 500
+        && statusCode != 408
+        && statusCode != 425
+        && statusCode != 429;
   }
 }
