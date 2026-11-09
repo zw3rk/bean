@@ -211,7 +211,9 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
     Object json = DiagnosticsJson.parse(r.body());
     return java.util.Optional.of(
         new SignerAggregatorClient.CertificateEntry(
-            MithrilCertificate.fromJson(json), beaconOf(json)));
+            MithrilCertificate.fromJson(json),
+            beaconOf(json),
+            r.body().getBytes(StandardCharsets.UTF_8).length));
   }
 
   /**
