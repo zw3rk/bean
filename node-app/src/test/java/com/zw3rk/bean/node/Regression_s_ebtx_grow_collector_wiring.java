@@ -84,17 +84,30 @@ final class Regression_s_ebtx_grow_collector_wiring {
     }
     store.markCertifiedSetComplete();
     AtomicBoolean announced = new AtomicBoolean();
-
-    assertEquals(
-        40,
-        HistoryRetention.collectUncertifiedEbTxs(store, () -> 90, () -> 40, announced),
-        "the fold point (40) bounds it, not the settled tip (90)");
-    assertTrue(store.contains(40, eb(40)), "at the frontier: kept");
-    assertEquals(
-        10,
-        HistoryRetention.collectUncertifiedEbTxs(store, () -> 50, () -> Long.MAX_VALUE, announced),
-        "no overlay: the settled tip bounds it");
-    store.close();
+    // The test is about the frontier, not the rewrite threshold: the second tick drops 10 of 60
+    // records, under the default garbage ratio, so let any garbage trigger the rewrite.
+    String ratio = "cardano.bean.ebTxs.compactGarbageRatio";
+    String saved = System.getProperty(ratio);
+    System.setProperty(ratio, "0.01");
+    try {
+      assertEquals(
+          40,
+          HistoryRetention.collectUncertifiedEbTxs(store, () -> 90, () -> 40, announced),
+          "the fold point (40) bounds it, not the settled tip (90)");
+      assertTrue(store.contains(40, eb(40)), "at the frontier: kept");
+      assertEquals(
+          10,
+          HistoryRetention.collectUncertifiedEbTxs(
+              store, () -> 50, () -> Long.MAX_VALUE, announced),
+          "no overlay: the settled tip bounds it");
+    } finally {
+      if (saved == null) {
+        System.clearProperty(ratio);
+      } else {
+        System.setProperty(ratio, saved);
+      }
+      store.close();
+    }
   }
 
   /** (-) Unarmed (no boot re-fold yet, or a snapshot boot): the tick collects nothing. */
