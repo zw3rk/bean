@@ -363,8 +363,24 @@ public final class SnapshotLoader {
     return decodePParamsArray(new CborReader(MemorySegment.ofArray(pparamsArrayCbor)));
   }
 
-  private static ProtocolParams decodePParamsArray(CborReader r) {
+  private static ProtocolParams decodePParamsArray(CborReader outer) {
+    // ZD135: the positional gates below (`fieldCount > 30`, ...) need the element count, and an
+    // indefinite header carries none (readArrayHeader returns -1), which silently decoded as a
+    // 15-entry array with no caps or cost models. Upstream decodes the list with
+    // decodeListLenOrIndef (cardano-ledger 9df9f98c, Binary/Decoding/Decoder.hs:691-699), so an
+    // indefinite PParams is legal: take the item whole and count its elements.
+    MemorySegment raw = outer.readRawItem();
+    CborReader r = new CborReader(raw);
     long fieldCount = r.readArrayHeader(); // PParams positional array
+    if (fieldCount < 0) {
+      CborReader counter = new CborReader(raw);
+      counter.readArrayHeader();
+      fieldCount = 0;
+      while (!counter.tryReadBreak()) {
+        counter.skipValue();
+        fieldCount++;
+      }
+    }
     long minFeeA = r.readUInt(); // idx 0
     long minFeeB = r.readUInt(); // idx 1
     long maxBlockBodySize = r.readUInt(); // 2 maxBlockBodySize
@@ -1008,7 +1024,7 @@ public final class SnapshotLoader {
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       Credential cred = readCredential(r);
       if (r.peekMajorType() == 6) {
-        r.readTag(); // set tag 258
+        ConwayCbor.requireSetTag258(r); // a present set tag must be 258 (T107/ZD132)
       }
       long count = r.readArrayHeader();
       long total = 0;
@@ -1408,9 +1424,7 @@ public final class SnapshotLoader {
   static byte[] stakePoolStateVrf(CborReader r) {
     long len = r.readArrayHeader();
     byte[] vrf = CborSegments.bytes(r.readByteString()); // index 0 spsVrf
-    for (long i = 1; i < len; i++) {
-      r.skipValue();
-    }
+    skipRowTail(r, len, 1);
     return vrf;
   }
 
@@ -1461,9 +1475,7 @@ public final class SnapshotLoader {
       r.skipValue(); // pledge, cost, margin, accountId, owners, relays
     }
     Cert.PoolRegister.MetadataRef m = readStrictMaybePoolMetadata(r); // 7 spsMetadata (8 w/ bls)
-    for (long i = bls ? 9 : 8; i < len; i++) {
-      r.skipValue();
-    }
+    skipRowTail(r, len, bls ? 9 : 8);
     return m;
   }
 
@@ -1513,9 +1525,7 @@ public final class SnapshotLoader {
       r.skipValue(); // pledge, cost, margin, accountId, owners
     }
     List<Relay> relays = Relay.decodeList(r); // 6 spsRelays = [* relay] (7 w/ bls)
-    for (long i = bls ? 8 : 7; i < len; i++) {
-      r.skipValue(); // metadata (+ any future fields)
-    }
+    skipRowTail(r, len, bls ? 8 : 7); // metadata (+ any future fields)
     return relays;
   }
 
@@ -1570,9 +1580,7 @@ public final class SnapshotLoader {
     }
     byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // 6 spsRelays (7 w/ bls)
     byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata (8 w/ bls) → wire
-    for (long i = bls ? 9 : 8; i < len; i++) {
-      r.skipValue();
-    }
+    skipRowTail(r, len, bls ? 9 : 8);
     return new byte[][] {rawRelays, rawMetadata};
   }
 
@@ -1923,6 +1931,24 @@ public final class SnapshotLoader {
   }
 
   /**
+   * ZD133: skip the remaining fields of a {@code StakePoolState} row whose first {@code consumed}
+   * fields were read. A definite row skips up to its declared {@code len}; an indefinite one
+   * ({@code len < 0}, the array-header sentinel) runs to its break. A definite-only loop left the
+   * reader inside the row, so the caller's map walk read the next field as the next pool id.
+   */
+  private static void skipRowTail(CborReader r, long len, long consumed) {
+    if (len < 0) {
+      while (!r.tryReadBreak()) {
+        r.skipValue();
+      }
+      return;
+    }
+    for (long i = consumed; i < len; i++) {
+      r.skipValue();
+    }
+  }
+
+  /**
    * SNAP38-1: skip the {@code spsBlsKey} slot ({@code StrictMaybe BlsKeyState}, {@code []} or
    * {@code [blsKeyState]}, major type 4) at index 1 when the 11-field {@code StakePoolState}
    * encoding carries it. The pinned {@code cardano-ledger} {@code StakePoolState} is {@code
@@ -1958,9 +1984,7 @@ public final class SnapshotLoader {
     byte[] rawMetadata = readStrictMaybePoolMetadataWire(r); // 7 spsMetadata → wire form
     // SNAP38-1: the trailing loop counts from the 10-field deposit index; with spsBlsKey every
     // index shifts by one, so it starts one later (the array bound `len` is unchanged).
-    for (long i = bls ? 9 : 8; i < len; i++) {
-      r.skipValue(); // trailing deposit / future-params set
-    }
+    skipRowTail(r, len, bls ? 9 : 8); // trailing deposit / future-params set
     return new PoolParameters(pledge, cost, margin, rewardAccount, owners, List.of())
         .withRawWire(java.util.Optional.of(rawRelays), java.util.Optional.of(rawMetadata));
   }
@@ -2120,7 +2144,7 @@ public final class SnapshotLoader {
   /** Owners: a set (tag 258 or a plain array) of 28-byte stake key hashes. */
   private static List<Credential> readOwners(CborReader r) {
     if (r.peekMajorType() == 6) {
-      r.readTag(); // 258 (set)
+      ConwayCbor.requireSetTag258(r); // a present set tag must be 258 (T107/ZD132)
     }
     List<Credential> owners = new ArrayList<>();
     long n = r.readArrayHeader();
@@ -2155,6 +2179,15 @@ public final class SnapshotLoader {
     long denominator = r.readUInt();
     if (denominator == 0) {
       throw new IllegalStateException("pool stake rational has zero denominator");
+    }
+    // ZD134: readUInt returns a uint64 at or above 2^63 as a NEGATIVE long. Ratio would then negate
+    // both terms and flip the sigma's sign, so a pool would be false-rejected by the leader check.
+    // Lovelace tops out near 2^55, so no real snapshot gets here: refuse, never wrap.
+    if (numerator < 0 || denominator < 0) {
+      throw new IllegalStateException(
+          "pool stake rational term "
+              + Long.toUnsignedString(numerator < 0 ? numerator : denominator)
+              + " exceeds the signed 64-bit range");
     }
     long totalStake = r.readUInt();
     byte[] vrf = CborSegments.bytes(r.readByteString());

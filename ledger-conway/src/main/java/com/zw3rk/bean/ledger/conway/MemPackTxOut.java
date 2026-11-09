@@ -210,7 +210,13 @@ public final class MemPackTxOut {
         yield new CborWriter().writeTag(24).writeBytes(script).toByteArray();
       }
       case 1 -> {
-        int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3
+        int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3, 3 = PlutusV4
+        // Language derives Enum/Bounded over PlutusV1..PlutusV4 (cardano-ledger 9df9f98c,
+        // libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:270-277); any other byte
+        // is not a Language and the reference unpack fails (ZD127).
+        if (language > 3) {
+          throw new IllegalStateException("unknown MemPack Plutus Language tag " + language);
+        }
         byte[] body = readBinaryData(v, pos); // plutus_vN bytes (verbatim into a byte string)
         byte[] script =
             new CborWriter()

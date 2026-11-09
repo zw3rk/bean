@@ -427,6 +427,9 @@ final class LedgerAccountingProviderCheckpointCodec {
     if (count > Integer.MAX_VALUE) {
       throw new IllegalStateException("checkpoint collection is too large: " + count);
     }
-    return Math.max(16, Math.toIntExact(count * 2));
+    // ZD136: the declared count is attacker-controlled (the checksum does not authenticate), so it
+    // may not size the table: 10^9 entries meant a multi-GiB allocation before the first put. A
+    // clamped table grows on demand and a short body still fails at its first missing item.
+    return (int) Math.max(16L, Math.min(count, 32_768L) * 2L);
   }
 }

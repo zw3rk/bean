@@ -402,7 +402,9 @@ public final class LedgerDryRun {
       } catch (ValidationException phaseOne) {
         return rejected(
             transactionId,
-            ordinaryInputsResolved ? Rejection.PHASE_ONE : Rejection.UNRESOLVED_INPUT,
+            ordinaryInputsResolved || isInputIndependent(phaseOne)
+                ? Rejection.PHASE_ONE
+                : Rejection.UNRESOLVED_INPUT,
             messageOf(phaseOne),
             phaseOne.structuredError(),
             wireMajor);
@@ -476,6 +478,28 @@ public final class LedgerDryRun {
     } catch (RuntimeException refused) {
       return false;
     }
+  }
+
+  /**
+   * ZD138: whether {@code failure} is a verdict on the transaction alone: it reads the body, the
+   * validation slot or the parameters, never a spent input's value. Such a failure is permanent, so
+   * an unresolved ordinary input (UTxO lag) must not relabel it as the transient {@link
+   * Rejection#UNRESOLVED_INPUT}; the contract on {@link Rejection} reserves that for failures the
+   * missing input may explain.
+   */
+  private static boolean isInputIndependent(ValidationException failure) {
+    return failure
+        .structuredError()
+        .map(
+            e ->
+                e instanceof ConwayApplyTxErr.OutsideValidityInterval
+                    || e instanceof ConwayApplyTxErr.WrongNetwork
+                    || e instanceof ConwayApplyTxErr.WrongNetworkWithdrawal
+                    || e instanceof ConwayApplyTxErr.WrongNetworkInTxBody
+                    || e instanceof ConwayApplyTxErr.WrongNetworkPool
+                    || e instanceof ConwayApplyTxErr.MaxTxSize
+                    || e instanceof ConwayApplyTxErr.InputSetEmpty)
+        .orElse(false);
   }
 
   private static boolean resolveAll(

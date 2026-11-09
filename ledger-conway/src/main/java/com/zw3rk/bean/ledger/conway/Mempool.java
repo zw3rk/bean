@@ -2132,6 +2132,9 @@ public final class Mempool {
     updateForgeValidationSources();
     List<Tx> previous = List.copyOf(accepted.values());
     Set<String> priorLocal = Set.copyOf(localOriginIds); // LF-7 (#186): survive the upgrade
+    // ZD128: keep the first-admission slots across the upgrade, as revalidate(Map) does, so the
+    // #135 TTL does not restart for every survivor.
+    Map<String, Long> priorSlots = Map.copyOf(admittedAtSlot);
     clearAccepted();
     localOriginIds.clear();
     diffusedIds.clear(); // conservative: a rebuild resets diffusion status (tier 2 -> tier 3 only)
@@ -2159,6 +2162,14 @@ public final class Mempool {
     } finally {
       rebuilding = false;
       endAccountsPass();
+    }
+    // readd() -> store() re-stamped each survivor at `now`; restore the original first admission.
+    for (Tx tx : previous) {
+      String idHex = HEX.formatHex(tx.transaction().txId());
+      Long orig = priorSlots.get(idHex);
+      if (orig != null && admittedAtSlot.containsKey(idHex)) {
+        stampAdmitted(idHex, orig);
+      }
     }
     refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
     // The forge gate is opened by endFullRebuildPass, and only by the last owed pass.
@@ -4007,7 +4018,15 @@ public final class Mempool {
         }
       }
     }
-    evictToFit(tx.size());
+    // ZD129: the eviction cap can leave the pool over budget; storing then would commit the
+    // overflow. Refuse, exactly as admitWithEviction does for the same condition.
+    if (!evictToFit(tx.size())) {
+      return observed(
+          standaloneTxCbor,
+          txId,
+          new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+          TxObserver.Verdict.RESOURCE);
+    }
     store(tx, txId, localOrigin);
     return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
   }

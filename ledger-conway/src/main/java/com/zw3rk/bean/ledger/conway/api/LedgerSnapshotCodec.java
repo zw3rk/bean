@@ -1354,21 +1354,26 @@ final class LedgerSnapshotCodec {
       return value;
     }
 
+    /** RFC 8259 {@code DIGIT} is ASCII 0-9; {@code Character.isDigit} also admits Unicode Nd. */
+    private static boolean isAsciiDigit(char value) {
+      return value >= '0' && value <= '9';
+    }
+
     private BigInteger number() {
       int start = position;
       if (take('-')) {
         // handled by BigInteger below
       }
-      if (position >= source.length() || !Character.isDigit(source.charAt(position))) {
+      if (position >= source.length() || !isAsciiDigit(source.charAt(position))) {
         fail("invalid JSON number");
       }
       if (source.charAt(position) == '0') {
         position++;
-        if (position < source.length() && Character.isDigit(source.charAt(position))) {
+        if (position < source.length() && isAsciiDigit(source.charAt(position))) {
           fail("JSON number has a leading zero");
         }
       } else {
-        while (position < source.length() && Character.isDigit(source.charAt(position))) {
+        while (position < source.length() && isAsciiDigit(source.charAt(position))) {
           position++;
         }
       }
