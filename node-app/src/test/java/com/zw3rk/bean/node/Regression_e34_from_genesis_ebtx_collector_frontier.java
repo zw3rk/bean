@@ -18,6 +18,8 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
@@ -134,6 +136,44 @@ final class Regression_e34_from_genesis_ebtx_collector_frontier {
         HistoryRetention.collectUncertifiedEbTxs(store, () -> 40, frontier, new AtomicBoolean()),
         "slots 0..39 less the 3 certified");
     assertTrue(store.contains(40, eb(40)), "at the settled tip: kept");
+    store.close();
+  }
+
+  /**
+   * E34 review F7: pin the stage wiring. The stage starts the collector through {@code
+   * startEbTxCollector(store, chainDb, overlay, ...)}, so the frontier the collector receives is
+   * the overlay's live fold point, tracking it as it moves — never the pruner's from-genesis floor
+   * (0), which would make the collector inert again.
+   */
+  @Test
+  void theStageHandsTheCollectorTheLiveOverlayFoldPoint(@TempDir Path dir) {
+    EbTxStore store = armedStore(dir);
+    AtomicReference<LongSupplier> handed = new AtomicReference<>();
+    AtomicReference<EbTxStore> handedStore = new AtomicReference<>();
+    AtomicReference<LedgerPoint> point = new AtomicReference<>(new LedgerPoint(60, eb(60)));
+
+    Thread started =
+        LocalServicesStage.startEbTxCollector(
+            store,
+            null,
+            overlayAt(point),
+            () -> true,
+            (s, chainDb, frontier, running) -> {
+              handedStore.set(s);
+              handed.set(frontier);
+              return null;
+            });
+
+    assertNull(started);
+    assertSame(store, handedStore.get(), "the collector gets the sidecar store");
+    assertEquals(60L, handed.get().getAsLong(), "the overlay's fold point, not the floor 0");
+    assertEquals(
+        57,
+        HistoryRetention.collectUncertifiedEbTxs(
+            store, () -> 90, handed.get(), new AtomicBoolean()),
+        "the handed frontier collects slots 0..59 less the 3 certified");
+    point.set(new LedgerPoint(75, eb(75)));
+    assertEquals(75L, handed.get().getAsLong(), "and it follows the overlay");
     store.close();
   }
 

@@ -243,8 +243,8 @@ final class LocalServicesStage {
     // without bound (54 GB on darwin-2). The collector keeps certified closures itself, so the
     // genesis-prefix floor has no business here.
     if (ebTxStore != null) {
-      HistoryRetention.startEbTxCollector(
-          ebTxStore, chainDb, ebCollectorFoldFrontier(overlayForPrune), running::get);
+      startEbTxCollector(
+          ebTxStore, chainDb, overlayForPrune, running::get, HistoryRetention::startEbTxCollector);
     }
     // The shared ConsumerRegistry + DiffusionTracker are constructed EARLIER (before
     // startRelayClients, A2) so the relay-egress serve path is instrumented too — the serve paths
@@ -279,6 +279,31 @@ final class LocalServicesStage {
         snapshotQueryState,
         new java.util.concurrent.atomic.AtomicReference<>(),
         new CertRbFoldProgress());
+  }
+
+  /** Starts the uncertified-EB collector thread; {@link HistoryRetention#startEbTxCollector}. */
+  @FunctionalInterface
+  interface EbCollectorStarter {
+    Thread start(
+        EbTxStore ebTxStore,
+        ChainDb chainDb,
+        java.util.function.LongSupplier foldFrontierSlot,
+        java.util.function.BooleanSupplier running);
+  }
+
+  /**
+   * Wires the uncertified-EB collector (E34): its fold frontier is {@link #ebCollectorFoldFrontier}
+   * of the live overlay and nothing else. Taking the overlay (not a supplier) means the pruner's
+   * checkpoint floor, pinned at 0 for a from-genesis node, cannot be passed here by mistake. The
+   * {@code starter} is a seam so a test sees which frontier the collector gets. Package-visible.
+   */
+  static Thread startEbTxCollector(
+      EbTxStore ebTxStore,
+      ChainDb chainDb,
+      LiveUtxo overlay,
+      java.util.function.BooleanSupplier running,
+      EbCollectorStarter starter) {
+    return starter.start(ebTxStore, chainDb, ebCollectorFoldFrontier(overlay), running);
   }
 
   /**
