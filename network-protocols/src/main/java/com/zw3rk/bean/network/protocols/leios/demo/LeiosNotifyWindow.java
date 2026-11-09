@@ -40,8 +40,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p><b>The rule.</b> Before each receive the window is topped up to {@link #depth()} requests;
  * each reply received frees one slot. On a fresh connection the first receive therefore sends the
  * whole window, and every later receive sends exactly one request to replace the reply just taken.
- * Depth 1 is today's loop exactly — request, receive, request, receive — byte for byte and in the
- * same order.
+ * Depth 1 is the pre-pipelining loop exactly — request, receive, request, receive — byte for byte
+ * and in the same order.
  *
  * <p><b>Counting.</b> {@link #outstanding()} is requests sent minus replies received on this
  * connection, so it includes replies already in flight; that is an upper bound on the credits the
@@ -56,9 +56,10 @@ public final class LeiosNotifyWindow {
   private static final System.Logger LOG = System.getLogger(LeiosNotifyWindow.class.getName());
 
   /**
-   * The request depth, per connection. Absent, blank, {@code 0} or {@code 1} = one outstanding
-   * request, today's behaviour exactly. {@code N} in 2..100 = N outstanding. Values above {@link
-   * #MAX_DEPTH} are clamped to it; {@code true}/{@code on} = {@link #ENABLED_DEFAULT_DEPTH}.
+   * The request depth, per connection. Absent, blank, {@code true}/{@code on} or unparsable =
+   * {@link #DEFAULT_DEPTH}. {@code 0}, {@code 1}, {@code false}/{@code off} or a negative number =
+   * one outstanding request, the pre-pipelining loop. {@code N} in 2..100 = N outstanding. Values
+   * above {@link #MAX_DEPTH} are clamped to it.
    */
   public static final String DEPTH_PROPERTY = "cardano.bean.leios.notifyPipelineDepth";
 
@@ -68,8 +69,13 @@ public final class LeiosNotifyWindow {
    */
   public static final int MAX_DEPTH = 100;
 
-  /** The depth {@code true}/{@code on} selects: well inside upstream's bound. */
-  public static final int ENABLED_DEFAULT_DEPTH = 64;
+  /**
+   * The default depth, 64. It sits well inside upstream's bound, so a credit counted differently by
+   * the producer (a reply in flight, a reconnect race) cannot reach {@code ExcessiveRequests},
+   * which ends the connection. This depth ran on magic-164 from 2026-11-04 with 0 {@code
+   * ExcessiveRequests}; no other depth was measured there.
+   */
+  public static final int DEFAULT_DEPTH = 64;
 
   private static final AtomicBoolean BOOT_LOGGED = new AtomicBoolean();
 
@@ -99,7 +105,7 @@ public final class LeiosNotifyWindow {
   /**
    * The window for a new connection: the {@link #DEPTH_PROPERTY} depth; at depth above 1 it reports
    * into {@link LeiosNotifyPipelineStats#shared()} under {@code role:peer}. Depth 1 registers
-   * nothing, so the unarmed node keeps no new state.
+   * nothing.
    */
   public static LeiosNotifyWindow forConnection(String role, String peer) {
     int depth = configuredDepth();
@@ -115,14 +121,17 @@ public final class LeiosNotifyWindow {
   /** {@link #DEPTH_PROPERTY}'s value as a depth in 1..{@link #MAX_DEPTH}; see the property. */
   static int resolveDepth(String value) {
     if (value == null || value.isBlank()) {
-      return 1;
+      return DEFAULT_DEPTH;
     }
     String v = value.trim();
     if (v.equalsIgnoreCase("true") || v.equalsIgnoreCase("on")) {
-      return ENABLED_DEFAULT_DEPTH;
+      return DEFAULT_DEPTH;
+    }
+    if (v.equalsIgnoreCase("false") || v.equalsIgnoreCase("off")) {
+      return 1;
     }
     if (!v.matches("[+-]?\\d+")) {
-      return 1;
+      return DEFAULT_DEPTH;
     }
     if (v.startsWith("-")) {
       return 1;

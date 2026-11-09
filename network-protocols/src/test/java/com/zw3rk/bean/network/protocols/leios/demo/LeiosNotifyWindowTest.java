@@ -78,14 +78,23 @@ final class LeiosNotifyWindowTest {
   }
 
   @Test
-  @DisplayName("depth property: absent/0/1/garbage = 1, N kept, >100 clamped to 100, true = 64")
+  @DisplayName(
+      "depth property: absent/true/garbage = 64, 0/1/false/negative = 1, N kept, >100 clamped")
   void resolveDepth() {
-    assertEquals(1, LeiosNotifyWindow.resolveDepth(null));
-    assertEquals(1, LeiosNotifyWindow.resolveDepth(""));
+    int d = LeiosNotifyWindow.DEFAULT_DEPTH;
+    assertEquals(64, d);
+    assertEquals(d, LeiosNotifyWindow.resolveDepth(null));
+    assertEquals(d, LeiosNotifyWindow.resolveDepth(""));
+    assertEquals(d, LeiosNotifyWindow.resolveDepth("  "));
+    assertEquals(d, LeiosNotifyWindow.resolveDepth("true"));
+    assertEquals(d, LeiosNotifyWindow.resolveDepth("ON"));
+    assertEquals(d, LeiosNotifyWindow.resolveDepth("lots"));
     assertEquals(1, LeiosNotifyWindow.resolveDepth("0"));
     assertEquals(1, LeiosNotifyWindow.resolveDepth("1"));
+    assertEquals(1, LeiosNotifyWindow.resolveDepth("false"));
+    assertEquals(1, LeiosNotifyWindow.resolveDepth(" off "));
     assertEquals(1, LeiosNotifyWindow.resolveDepth("-5"));
-    assertEquals(1, LeiosNotifyWindow.resolveDepth("lots"));
+    assertEquals(1, LeiosNotifyWindow.resolveDepth("-99999999999999999999"));
     assertEquals(2, LeiosNotifyWindow.resolveDepth("2"));
     assertEquals(64, LeiosNotifyWindow.resolveDepth(" 64 "));
     assertEquals(100, LeiosNotifyWindow.resolveDepth("100"));
@@ -93,8 +102,6 @@ final class LeiosNotifyWindowTest {
     assertEquals(100, LeiosNotifyWindow.resolveDepth("100000"));
     assertEquals(100, LeiosNotifyWindow.resolveDepth("99999999999999999999"), "past int range");
     assertEquals(100, LeiosNotifyWindow.resolveDepth("+0128"));
-    assertEquals(1, LeiosNotifyWindow.resolveDepth("-99999999999999999999"));
-    assertEquals(LeiosNotifyWindow.ENABLED_DEFAULT_DEPTH, LeiosNotifyWindow.resolveDepth("true"));
     assertThrows(IllegalArgumentException.class, () -> new LeiosNotifyWindow(0, null));
     assertThrows(
         IllegalArgumentException.class,
@@ -102,18 +109,38 @@ final class LeiosNotifyWindowTest {
   }
 
   @Test
-  @DisplayName("unset property: forConnection is depth 1 and registers no counters")
-  void unsetPropertyIsDepthOne() {
+  @DisplayName("unset property: forConnection is the default depth and registers its counters")
+  void unsetPropertyIsTheDefaultDepth() {
     String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
     System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
     try {
       LeiosNotifyWindow w = LeiosNotifyWindow.forConnection("t", "unset-test");
-      assertEquals(1, w.depth());
-      assertEquals(null, w.stats());
-      assertEquals(null, LeiosNotifyPipelineStats.shared().link("t:unset-test"));
+      assertEquals(LeiosNotifyWindow.DEFAULT_DEPTH, w.depth());
+      assertNotNull(w.stats());
+      assertEquals(w.stats(), LeiosNotifyPipelineStats.shared().link("t:unset-test"));
+      w.close();
     } finally {
       if (before != null) {
         System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("depth 1 opt-out: forConnection is depth 1 and registers no counters")
+  void depthOneOptOutRegistersNothing() {
+    String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+    System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, "1");
+    try {
+      LeiosNotifyWindow w = LeiosNotifyWindow.forConnection("t", "optout-test");
+      assertEquals(1, w.depth());
+      assertEquals(null, w.stats());
+      assertEquals(null, LeiosNotifyPipelineStats.shared().link("t:optout-test"));
+    } finally {
+      if (before != null) {
+        System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      } else {
+        System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
       }
     }
   }

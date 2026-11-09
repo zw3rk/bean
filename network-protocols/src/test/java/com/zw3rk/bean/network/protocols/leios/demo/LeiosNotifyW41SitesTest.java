@@ -91,6 +91,10 @@ final class LeiosNotifyW41SitesTest {
   @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   @DisplayName("(+) LeiosVoteCarry under W41 ends with MsgQuit and returns on MsgDone")
   void voteCarryQuitsWhenStopped() throws Exception {
+    // The one-request sequence (RequestNext, Votes, Quit, Done): pin depth 1, since the default
+    // window sends 64 requests first. LeiosFollowMainNotifyW41Test pins the pipelined quit.
+    String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+    System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, "1");
     try (LeiosNotifyLoopback wire = new LeiosNotifyLoopback()) {
       AtomicBoolean running = new AtomicBoolean(true);
       List<DemoLeiosNotify.Vote> carried = new CopyOnWriteArrayList<>();
@@ -115,6 +119,12 @@ final class LeiosNotifyW41SitesTest {
 
       assertTrue(consumer.join(Duration.ofSeconds(10)), "MsgDone ends the drain");
       assertEquals(List.of(vote(4)), carried);
+    } finally {
+      if (before == null) {
+        System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+      } else {
+        System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      }
     }
   }
 

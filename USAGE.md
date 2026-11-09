@@ -430,6 +430,13 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   `bean_leios_closure_validation_micros` (the vote-time closure check),
   `bean_leios_vote_deadline_margin_slots` (cast to deadline slot) and
   `bean_leios_closure_txs` / `bean_leios_closure_bytes`. Off, nothing is recorded or registered.
+- **LeiosNotify pipelining (default 64).** `-Dcardano.bean.leios.notifyPipelineDepth=<N>` sets how
+  many `MsgLeiosNotificationRequestNext` each notify link keeps outstanding (default 64, at most
+  100, upstream's `leiosNotifyPipelineDepth`; above 100 is clamped). An upstream producer drops a
+  vote it pushes to a peer holding no outstanding request, so depth 1 loses most of each vote
+  burst. `1`, `0` or `false` restores the pre-pipelining loop (one request per round trip). The
+  boot logs the depth (`🌿 LeiosNotify pipelining: …`); above 1 a once-a-minute `notify-pipe` line
+  reports each link.
 
 ### Closure-pull timers (`-Dcardano.bean.leios.closurePullTimers=true`, rc-2026w44)
 

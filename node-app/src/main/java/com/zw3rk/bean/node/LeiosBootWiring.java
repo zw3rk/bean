@@ -396,9 +396,10 @@ final class LeiosBootWiring {
       // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
       // The shared loop reconnects with backoff and stops with the node (running::get).
       //
-      // LeiosNotify pipelining (default OFF = one outstanding request per peer, as before): the
-      // depth every notify consumer below keeps outstanding, logged once; armed, a once-a-minute
-      // per-link line reports outstanding requests, replies, votes and receive-loop busy share.
+      // LeiosNotify pipelining (default 64 outstanding requests per peer; 1 = the pre-pipelining
+      // loop): the depth every notify consumer below keeps outstanding, logged once; above 1, a
+      // once-a-minute per-link line reports outstanding requests, replies, votes and receive-loop
+      // busy share.
       // This covers the offer-intake links as well as the standing fetch, so it stays outside the
       // peerless guard.
       com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyWindow.logEffectiveDepthOnce();

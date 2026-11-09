@@ -129,19 +129,31 @@ final class LeiosFollowMainNotifyW41Test {
         new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(rb, 1, sig)));
     AtomicBoolean running = new AtomicBoolean(true);
     List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
-    withPair(
-        (consumer, producer) -> {
-          producer(
-              producer,
-              p -> {
-                seen.add(read(p)); // RequestNext [3]
-                running.set(false); // the consumer stops after this reply
-                p.send(votes.encode(WireGeneration.W41));
-                seen.add(read(p)); // MsgQuit [1]
-                p.send(HEX.parseHex("8100"));
-              });
-          consume(consumer, WireGeneration.W41, running);
-        });
+    // The one-request sequence: pin depth 1 (the default window sends 64 requests first); the
+    // pipelined quit is the next test.
+    String before = System.getProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+    System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, "1");
+    try {
+      withPair(
+          (consumer, producer) -> {
+            producer(
+                producer,
+                p -> {
+                  seen.add(read(p)); // RequestNext [3]
+                  running.set(false); // the consumer stops after this reply
+                  p.send(votes.encode(WireGeneration.W41));
+                  seen.add(read(p)); // MsgQuit [1]
+                  p.send(HEX.parseHex("8100"));
+                });
+            consume(consumer, WireGeneration.W41, running);
+          });
+    } finally {
+      if (before == null) {
+        System.clearProperty(LeiosNotifyWindow.DEPTH_PROPERTY);
+      } else {
+        System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, before);
+      }
+    }
     assertEquals(List.of("8103", "8101"), seen);
   }
 
