@@ -76,7 +76,8 @@ public final class ParityBlocks {
   /**
    * The Conway blocks after the snapshot point, in chain order, read from the {@code NNNNN.chunk}
    * files of {@code dir} (the file number orders them). A block is taken once one links onto {@code
-   * snapshotHash}; non-Conway blocks before that are skipped. {@code limit} 0 means all.
+   * snapshotHash}; non-Conway blocks before that are skipped. {@code limit} 0 means all. Throws
+   * {@link IllegalStateException} when no block links onto the snapshot.
    */
   public static List<byte[]> fromChunks(Path dir, byte[] snapshotHash, int limit)
       throws IOException {
@@ -114,6 +115,11 @@ public final class ParityBlocks {
           return out;
         }
       }
+    }
+    if (!started) {
+      // An empty list would let the parity gate pass vacuously with zero blocks replayed (ZD67).
+      throw new IllegalStateException(
+          "no Conway block in " + dir + " links onto the snapshot point; wrong chunk directory?");
     }
     return out;
   }
