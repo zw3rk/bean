@@ -400,6 +400,15 @@ public final class ImmutableDb implements AutoCloseable {
     // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
     // segment stays open for reads; only the tail moves.
     if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
+      // Force the segment being sealed BEFORE the new one is published. createSegmentDurably makes
+      // the new file's directory entry durable; reopen scans every segment but the highest with
+      // scanComplete, which throws on a torn tail. A crash between the directory fsync and a later
+      // force of the old segment would leave it a torn non-tail and the store unopenable. This runs
+      // for a deferred (fsync=false) append too — that is the production settlement path; the cost
+      // is one fsync per seal (512 MiB of chain by default), not per block.
+      if (active.sync()) {
+        fsyncs.incrementAndGet();
+      }
       active = createSegmentDurably(active.id() + 1);
     }
     if (fsync) {

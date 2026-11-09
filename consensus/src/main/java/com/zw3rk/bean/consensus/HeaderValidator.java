@@ -81,6 +81,17 @@ public final class HeaderValidator {
    */
   private static final boolean DIAG = Boolean.getBoolean("cardano.bean.header.diag");
 
+  /** Switch for {@link #kesSignatureValid}: refuse a KES signature over only the wire body. */
+  static final String KES_CANONICAL_ONLY_PROPERTY = "cardano.bean.kesCanonicalOnly";
+
+  private static final java.util.concurrent.atomic.AtomicLong KES_WIRE_ONLY =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Headers whose KES signature verified over a non-canonical wire body only, since start. */
+  public static long kesWireOnlyCount() {
+    return KES_WIRE_ONLY.get();
+  }
+
   /**
    * Verify a Conway header ({@code [header_body, kes_signature]}). Returns {@code false} on any
    * failed check.
@@ -463,6 +474,21 @@ public final class HeaderValidator {
    */
   private static boolean kesSignatureValid(PraosHeaderCodec.Header d, int keyPeriod) {
     if (Sum6Kes.verify(d.hotVkey(), keyPeriod, d.bodyBytes(), d.kesSignature())) {
+      if (!d.signedOverReceivedBody() && !Arrays.equals(d.canonicalBody(), d.bodyBytes())) {
+        // M5: signed over a non-canonical wire slice. Upstream verifies the canonical re-encoding
+        // only, so a stock node refuses this header. Count-first: counted and logged always,
+        // refused only with -Dcardano.bean.kesCanonicalOnly=true (waiting on the Haskell oracle).
+        long n = KES_WIRE_ONLY.incrementAndGet();
+        if (Boolean.getBoolean(KES_CANONICAL_ONLY_PROPERTY)) {
+          return false;
+        }
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "KES signature verifies over a non-canonical header body only (upstream refuses it;"
+                + " counted, not enforced) slot {0} count={1}",
+            d.slot(),
+            n);
+      }
       return true;
     }
     if (d.signedOverReceivedBody()) {
