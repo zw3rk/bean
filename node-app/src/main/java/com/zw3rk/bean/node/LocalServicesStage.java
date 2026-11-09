@@ -219,9 +219,7 @@ final class LocalServicesStage {
           if (replaysFromGenesis) {
             return 0L;
           }
-          return overlayForPrune != null && overlayForPrune.currentPoint() != null
-              ? overlayForPrune.currentPoint().slot()
-              : Long.MAX_VALUE;
+          return pruneCheckpointFloor(overlayForPrune);
         };
     HistoryRetention.startPruner(
         HistoryRetention.policy(cfg.historyRetention(), target),
@@ -304,6 +302,30 @@ final class LocalServicesStage {
       java.util.function.BooleanSupplier running,
       EbCollectorStarter starter) {
     return starter.start(ebTxStore, chainDb, ebCollectorFoldFrontier(overlay), running);
+  }
+
+  /**
+   * The chain pruner's checkpoint floor: the slot of the overlay's DURABLE resume point, so a
+   * restart's resume point is never pruned (ZD59). The live applied point advances on every block,
+   * ahead of the durable checkpoint, and would let the pruner cut into history the restart still
+   * needs. {@link Long#MAX_VALUE} when there is no overlay; {@code 0} (retain everything) when an
+   * LSM overlay has no resume point yet. Another {@link LiveUtxo} has no separate durable point, so
+   * its applied point is the floor, as before. Package-visible for tests.
+   */
+  static long pruneCheckpointFloor(LiveUtxo overlay) {
+    if (overlay == null) {
+      return Long.MAX_VALUE;
+    }
+    com.zw3rk.bean.ledger.conway.LedgerPoint point =
+        overlay instanceof com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm lsm
+            ? lsm.resumePoint()
+            : overlay.currentPoint();
+    if (point == null) {
+      return overlay instanceof com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm
+          ? 0L
+          : Long.MAX_VALUE;
+    }
+    return point.slot();
   }
 
   /**
