@@ -64,7 +64,7 @@ final class Regression_relay4_stale_cert_no_crash {
 
   @Test
   void garbageCertSkipsEgressWithoutCrashing(@TempDir Path tmp) throws IOException {
-    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[64]); // any valid hex secret
+    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[32]); // Ed25519 secret is 32 bytes
     // A truncated 5-element array header: the decoder reads arity 5 then underflows.
     byte[] garbage = {(byte) 0x85};
     Path cert = writeHex(tmp.resolve("relay.cert"), garbage);
@@ -80,7 +80,7 @@ final class Regression_relay4_stale_cert_no_crash {
 
   @Test
   void legacyV1CertSkipsEgressWithoutCrashing(@TempDir Path tmp) throws IOException {
-    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[64]);
+    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[32]); // Ed25519 secret is 32 bytes
     // The retired v1 wire form: a 3-element array [authVKey, counter, sig] with no network/expiry.
     byte[] v1 =
         new CborWriter()
@@ -101,7 +101,7 @@ final class Regression_relay4_stale_cert_no_crash {
 
   @Test
   void missingCertFileSkipsEgressWithoutCrashing(@TempDir Path tmp) throws IOException {
-    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[64]);
+    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[32]); // Ed25519 secret is 32 bytes
     Path cert = tmp.resolve("does-not-exist.cert");
 
     Optional<RelayEgressAuth> auth =
@@ -122,7 +122,7 @@ final class Regression_relay4_stale_cert_no_crash {
     // the relay's job against the on-chain cold vkey), so any well-formed v2 cert loads here.
     RelayAuthCert good =
         new RelayAuthCert(new byte[32], 7L, PREVIEW_MAGIC, 4_102_444_800L, new byte[64]);
-    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[64]);
+    Path skey = writeHex(tmp.resolve("relay.skey"), new byte[32]); // Ed25519 secret is 32 bytes
     Path cert = writeHex(tmp.resolve("relay.cert"), good.encode());
 
     Optional<RelayEgressAuth> auth = RelayEgressAuth.load(skey, cert, PREVIEW_MAGIC);
