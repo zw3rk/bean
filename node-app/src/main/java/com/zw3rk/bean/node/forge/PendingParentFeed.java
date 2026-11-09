@@ -94,14 +94,16 @@ public final class PendingParentFeed {
     }
   }
 
-  /** H's body was fetched and hash-verified; never throws into the fetch path. */
+  /** H's body was fetched and hash-verified; a subscriber's RuntimeException never escapes. */
   public void offer(PendingParent parent) {
     latest.set(parent);
     for (Consumer<PendingParent> s : subscribers) {
       try {
         s.accept(parent);
-      } catch (Throwable e) {
-        // a speculative consumer must never disturb the fetch path
+      } catch (RuntimeException e) {
+        // a speculative consumer's bug must never disturb the fetch path. An Error (OOM, stack
+        // overflow) is NOT contained here (ZD179, WS78): it propagates to the calling thread's
+        // handler instead of being swallowed.
       }
     }
   }

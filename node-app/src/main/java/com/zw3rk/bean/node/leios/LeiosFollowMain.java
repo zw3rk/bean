@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
+import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage.IntersectFound;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
@@ -284,14 +285,7 @@ public final class LeiosFollowMain {
 
     Point resume = chainDb.tip().map(b -> Point.at(b.slotNo(), b.hash())).orElse(null);
     Tip tip = ((ChainSyncMessage.IntersectFound) cs.findIntersect(List.of(Point.ORIGIN))).tip();
-    Point start = resume;
-    if (start == null
-        || !(cs.findIntersect(List.of(start)) instanceof ChainSyncMessage.IntersectFound)) {
-      // Cold start (or our tip was pruned): follow forward from the relay's current tip — we do not
-      // replay pre-Dijkstra history (those eras are not decodable here).
-      start = tip.point();
-      cs.findIntersect(List.of(start));
-    }
+    Point start = establishStart(cs::findIntersect, resume, tip);
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -362,8 +356,80 @@ public final class LeiosFollowMain {
         }
       } else if (msg instanceof ChainSyncMessage.RollBackward rb) {
         LOG.log(System.Logger.Level.INFO, "  ⟲ rollback to " + rb.point());
+        applyRollback(chainDb, rb.point());
       }
     }
+  }
+
+  /**
+   * Choose where chain-sync is anchored: our stored tip when the relay still knows it, else the
+   * relay's current tip. Every accepted anchor is confirmed by an {@code IntersectFound}; a relay
+   * that cannot serve the tip it just reported would otherwise leave chain-sync anchored at ORIGIN
+   * and replay the whole chain from genesis (ZD181), so that case throws and the outer loop
+   * reconnects.
+   */
+  static Point establishStart(
+      java.util.function.Function<List<Point>, ChainSyncMessage> findIntersect,
+      Point resume,
+      Tip tip) {
+    if (resume != null && findIntersect.apply(List.of(resume)) instanceof IntersectFound) {
+      return resume;
+    }
+    // Cold start (or our tip was pruned): follow forward from the relay's current tip — we do not
+    // replay pre-Dijkstra history (those eras are not decodable here).
+    Point start = tip.point();
+    if (!(findIntersect.apply(List.of(start)) instanceof IntersectFound)) {
+      throw new ProtocolException("relay cannot intersect at the tip it reported: " + start);
+    }
+    return start;
+  }
+
+  /**
+   * Apply a ChainSync {@code RollBackward} to the stored chain (ZD17): without it every later
+   * ranking block fails to link after a relay fork switch and the follower stalls across
+   * restarts. A rollback to our own tip (or to the origin on an empty store) is a no-op; a
+   * target we cannot roll to (unknown or deeper than k) throws so the outer loop reconnects and
+   * re-intersects from the stored tip instead of silently diverging.
+   */
+  static void applyRollback(ChainDb chainDb, Point target) {
+    if (target.isOrigin()) {
+      if (chainDb.tip().isPresent()) {
+        throw new ProtocolException("relay rolled back to origin; stored chain is non-empty");
+      }
+      return;
+    }
+    if (chainDb.tip().filter(t -> java.util.Arrays.equals(t.hash(), target.hash())).isPresent()) {
+      return;
+    }
+    if (!chainDb.rollbackTo(target.hash())) {
+      throw new ProtocolException("cannot roll the stored chain back to " + target);
+    }
+  }
+
+  /** Cap on distinct announcing-RB keys in the vote tally of this diagnostic follower (ZD182). */
+  static final int MAX_VOTE_TALLY_KEYS = 4096;
+
+  /** Count a vote for {@code rbKey}; a new key beyond the cap is not tracked (remote-fed map). */
+  static void tallyVote(
+      java.util.concurrent.ConcurrentHashMap<String, Integer> tally, String rbKey) {
+    if (tally.size() < MAX_VOTE_TALLY_KEYS || tally.containsKey(rbKey)) {
+      tally.merge(rbKey, 1, Integer::sum);
+    }
+  }
+
+  /**
+   * Number of {@code txs} whose Blake2b-256 equals the EB reference at the same index. A reply
+   * with more bodies than the EB has references counts the surplus as unverified rather than
+   * throwing (ZD183).
+   */
+  static int countVerified(List<byte[]> txs, List<byte[]> refHashes) {
+    int verified = 0;
+    for (int i = 0; i < txs.size() && i < refHashes.size(); i++) {
+      if (java.util.Arrays.equals(Blake2b.hash256(txs.get(i)), refHashes.get(i))) {
+        verified++;
+      }
+    }
+    return verified;
   }
 
   /**
@@ -477,13 +543,12 @@ public final class LeiosFollowMain {
                       // Verify-before-apply: each tx hashes (Blake2b256 of its full bytes — IOG's
                       // tx_hash convention) to its EB reference (selectFirst preserves index
                       // order).
-                      int verified = 0;
-                      for (int i = 0; i < txs.txs().size(); i++) {
-                        if (java.util.Arrays.equals(
-                            Blake2b.hash256(txs.txs().get(i)), eb.references().get(i).txHash())) {
-                          verified++;
-                        }
-                      }
+                      int verified =
+                          countVerified(
+                              txs.txs(),
+                              eb.references().stream()
+                                  .map(DemoLeiosFetch.TxRef::txHash)
+                                  .toList());
                       // Store-and-forward (relay): only re-serve a tx set that fully hash-verifies
                       // against the (byte-exact) EB's references, so the indices we serve
                       // downstream
@@ -603,7 +668,7 @@ public final class LeiosFollowMain {
         }
         case DemoLeiosNotify.Votes v -> {
           for (DemoLeiosNotify.Vote vote : v.votes()) {
-            votesByRb.merge(hex(vote.rbHash()), 1, Integer::sum);
+            tallyVote(votesByRb, hex(vote.rbHash()));
             // (a) Confirm the scheme against the live wire: a candidate pool whose DERIVED voting
             // key verifies this vote (over the respin 34-byte 0x5820‖rbHash preimage) proves bean
             // signs exactly as the network does (and reveals which pool owns this voter_id).

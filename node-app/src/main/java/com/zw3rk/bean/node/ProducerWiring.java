@@ -658,6 +658,26 @@ final class ProducerWiring {
   }
 
   /**
+   * ZD73: a factory of pending-wait gates, one fresh wrap per call. The wait's once-per-slot latch
+   * lives in each {@code wrap} instance, so every pool's ForgeLoop must take its own gate from this
+   * factory; one instance shared by two pools lets the second elected pool's only consult for a
+   * slot skip the wait and forge a sibling on the pre-adoption tip.
+   */
+  static java.util.function.Supplier<ForgeLoop.ForgeableGate> pendingWaitGatePerPool(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      java.util.function.LongUnaryOperator slotRemainingNanos,
+      java.util.function.LongSupplier buildNanos,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Readiness readiness,
+      long waitMs,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats) {
+    return () ->
+        com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
+            inner, chainDb, candidate, slotRemainingNanos, buildNanos, readiness, waitMs, stats);
+  }
+
+  /**
    * The readiness {@link #composeMempoolReadiness} demands of a tip, as the pending-block wait's
    * view of it: the mempool reconciled at exactly that tip, woken by the mempool's publish signal.
    * Null (nothing to wait for) without a mempool; a mempool without full validation is always
@@ -4684,13 +4704,18 @@ final class ProducerWiring {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-reconcile-wait", RECONCILE_WAIT_STATS::prometheus);
     }
-    ForgeLoop.ForgeableGate forgeableGate =
-        com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
-            composeMempoolReadiness(
-                composePartitionVeto(composedGate, partitionVetoMode, partitionState),
-                mempool,
-                emptyOnUnreconciled,
-                reconcileWait),
+    // ZD73: the pending wait's once-per-slot latch lives in each wrap() instance, so every pool gets
+    // its own wrap of the one shared inner gate; a shared instance let a second elected pool's
+    // only consult for a slot skip the wait and forge a sibling on the pre-adoption tip.
+    final ForgeLoop.ForgeableGate innerForgeableGate =
+        composeMempoolReadiness(
+            composePartitionVeto(composedGate, partitionVetoMode, partitionState),
+            mempool,
+            emptyOnUnreconciled,
+            reconcileWait);
+    final java.util.function.Supplier<ForgeLoop.ForgeableGate> forgeableGateFactory =
+        pendingWaitGatePerPool(
+            innerForgeableGate,
             chainDb,
             bestCandidateView,
             s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
@@ -5111,7 +5136,7 @@ final class ProducerWiring {
                     onForged,
                     sigmaForEpoch,
                     followEpochNonce,
-                    forgeableGate,
+                    forgeableGateFactory.get(),
                     leiosCertSource,
                     protocolMajorForForge,
                     () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),

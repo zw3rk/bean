@@ -1307,6 +1307,7 @@ public final class ProducerService {
                 // loop ⇒ a plain map is fine. expiring-soon re-logs once per KES period
                 // (escalating);
                 // expired re-logs every check (forging is broken until rotated).
+                long producedSlot = -1; // REVIEW fix: watermark only once the pass ran
                 long nextKesCheck = 0;
                 java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
                 while (running.getAsBoolean()) {
@@ -1335,7 +1336,18 @@ public final class ProducerService {
                                   + " #104)",
                               lastSlot, slot, leaped, lastSlot + 1, slot - 1));
                     }
-                    lastSlot = slot;
+                    // ZD75: the boundary wake can land a sub-millisecond INSIDE the slot just produced
+                    // (the non-spin sleep floors its millisecond count). Re-running the pass then
+                    // would re-count the slot's led/adoption bookkeeping; the slot was handled, so
+                    // only wait out the boundary.
+                    boolean alreadyProduced = slotAlreadyProduced(producedSlot, slot);
+                    lastSlot = Math.max(lastSlot, slot);
+                    if (alreadyProduced) {
+                      Instant handledBoundary = slotClock.startOf(slot + 1);
+                      waitForBoundary(
+                          spinToBoundary, spinPreBoundaryMillis, handledBoundary, loopClock);
+                      continue;
+                    }
                     // KE-1 (#179): warm every pool's KES key to THIS slot's period BEFORE the
                     // produce pass, so the forge path's evolveTo is always a no-op (kes_evolve ~0).
                     // The per-period evolved-key cache lives in ForgeLoop, but the one-time
@@ -1377,6 +1389,7 @@ public final class ProducerService {
                             ? Optional.empty()
                             : scheduleProvider.leadersAt(slot);
                     produceAttempted = true;
+                    producedSlot = Math.max(producedSlot, slot);
                     List<PoolForge> outcomes =
                         scheduled.isPresent()
                             ? produceScheduledForLocalSlot(pools, scheduled.get(), clock, mayForge)
@@ -1485,6 +1498,14 @@ public final class ProducerService {
                 telemetry.close();
               }
             });
+  }
+
+  /**
+   * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past the
+   * last slot it handled. A non-advancing clock read inside a handled slot must not re-run the pass.
+   */
+  static boolean slotAlreadyProduced(long lastSlot, long slot) {
+    return lastSlot >= 0 && slot <= lastSlot;
   }
 
   /**

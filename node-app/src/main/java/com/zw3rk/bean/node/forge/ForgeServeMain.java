@@ -177,8 +177,10 @@ public final class ForgeServeMain {
     loop.setAnnounceBuffer(announceBuffer);
 
     // Wall-clock slot timing from the chain's genesis (a fresh relay peer derives the same nonce
-    // and timing), 1-second slots (Shelley onward).
-    SlotClock slotClock = new SlotClock(readSystemStart(poolDir), Duration.ofSeconds(1));
+    // and timing). ZD74: the slot length is the genesis's own (a devnet need not use 1 s slots).
+    SlotClock slotClock =
+        new SlotClock(
+            readSystemStart(poolDir), slotLengthFromGenesis(siblingGenesis(poolDir)));
     // The forge draws block transactions from the mempool; remember exactly what each forge took so
     // those — and only those — are drained once the block is built (a tx that arrives mid-forge
     // stays for the next block).
@@ -243,9 +245,7 @@ public final class ForgeServeMain {
                       "forged block %d at slot %d (%d tx), hash %s%n",
                       b.blockNo(), b.slot(), included.size(), HexFormat.of().formatHex(b.hash()));
                 });
-        long slot = slotClock.currentSlot(clock);
-        long sleepMs = Math.max(1, Duration.between(now, slotClock.startOf(slot + 1)).toMillis());
-        Thread.sleep(sleepMs);
+        Thread.sleep(sleepMillisToNextSlot(slotClock, slotClock.currentSlot(clock), Instant.now()));
       }
     }
   }
@@ -303,6 +303,21 @@ public final class ForgeServeMain {
           Ratio.of(1, fDenominatorArg.getAsLong()), "the ForgeServeMain [f-den] argument");
     }
     return praos;
+  }
+
+  /** The slot length from {@code genesis} (ZD74); no fallback, as for the other constants. */
+  static Duration slotLengthFromGenesis(Path genesis) throws java.io.IOException {
+    return Duration.ofMillis(ShelleyGenesis.parse(Files.readString(genesis)).slotLengthMillis());
+  }
+
+  /**
+   * Milliseconds to sleep, measured from {@code after} (the instant the forge tick FINISHED), until
+   * the start of the slot after {@code slot} (ZD177). Measuring from the iteration's start instead
+   * slept a whole slot from before the tick, so every slot was entered one tick late and a tick of
+   * a slot or more skipped the next slot. At least 1 ms.
+   */
+  static long sleepMillisToNextSlot(SlotClock slotClock, long slot, Instant after) {
+    return Math.max(1, Duration.between(after, slotClock.startOf(slot + 1)).toMillis());
   }
 
   /** The chain's system start (UTC) from the sibling {@code shelley-genesis.json}. */

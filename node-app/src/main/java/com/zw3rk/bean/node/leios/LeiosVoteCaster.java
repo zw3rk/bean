@@ -22,10 +22,12 @@ import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Casts this node's <b>Leios committee votes</b> on the live magic-164 respin wire (participation
@@ -73,8 +75,24 @@ public final class LeiosVoteCaster {
   private final BigInteger secretKey;
   private final int voterId;
 
+  /**
+   * Most recent announcing-RB hashes retained for the at-most-once dedup (ZD185). Old RBs never
+   * announce again, and a BLS vote is deterministic (same key, same message, same signature), so
+   * an evicted RB re-voted would be a byte-identical duplicate, not an equivocation.
+   */
+  static final int MAX_VOTED = 65_536;
+
+  private final int maxVoted;
+
   /** Announcing-RB hashes this caster has already voted for — at most one vote per RB. */
-  private final Set<BytesKey> voted = ConcurrentHashMap.newKeySet();
+  private final Set<BytesKey> voted =
+      Collections.newSetFromMap(
+          new LinkedHashMap<BytesKey, Boolean>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<BytesKey, Boolean> eldest) {
+              return size() > LeiosVoteCaster.this.maxVoted;
+            }
+          });
 
   /**
    * @param secretKey this pool's demo-wire BLS voting secret key — normally {@link
@@ -82,12 +100,18 @@ public final class LeiosVoteCaster {
    * @param voterId this pool's index in the epoch's weight-ascending committee (word16).
    */
   public LeiosVoteCaster(BigInteger secretKey, int voterId) {
+    this(secretKey, voterId, MAX_VOTED);
+  }
+
+  /** As above with an explicit dedup window (test seam). */
+  LeiosVoteCaster(BigInteger secretKey, int voterId, int maxVoted) {
     Objects.requireNonNull(secretKey, "secretKey must not be null");
     if (voterId < 0 || voterId > MAX_VOTER_ID) {
       throw new IllegalArgumentException("voter_id must be a word16 (0.." + MAX_VOTER_ID + ")");
     }
     this.secretKey = secretKey;
     this.voterId = voterId;
+    this.maxVoted = Math.max(1, maxVoted);
   }
 
   /** Whether {@code networkMagic} is a public network (mainnet, preprod, or preview). */
@@ -136,11 +160,24 @@ public final class LeiosVoteCaster {
       throw new IllegalArgumentException(
           "announcing_rb_hash must be " + RB_HASH_SIZE + " bytes, got " + rbHash.length);
     }
-    if (!voted.add(BytesKey.of(rbHash))) {
+    if (!markVoted(BytesKey.of(rbHash))) {
       return Optional.empty(); // already voted for this announcing RB — do not equivocate
     }
     byte[] signature = BlsVote.signDemoVote(secretKey, signableMessage(rbHash));
     return Optional.of(new DemoLeiosNotify.Vote(rbHash, voterId, signature));
+  }
+
+  /** Number of RBs currently held in the dedup window (test seam). */
+  int votedCount() {
+    synchronized (voted) {
+      return voted.size();
+    }
+  }
+
+  private boolean markVoted(BytesKey key) {
+    synchronized (voted) {
+      return voted.add(key);
+    }
   }
 
   /**
