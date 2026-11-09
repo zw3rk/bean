@@ -772,7 +772,7 @@ public final class LeiosEbFollower {
                     standingOfferWorker(puller, store, activity.peerLabel, mux, window.stats());
               }
               boolean w41 = wire.atLeast(WireGeneration.W41);
-              while (running.getAsBoolean()) {
+              while (running.getAsBoolean() && !activity.peerDone.get()) {
                 followIntoImpl(
                     notify,
                     fetch,
@@ -937,6 +937,14 @@ public final class LeiosEbFollower {
         new java.util.concurrent.atomic.AtomicBoolean();
     final java.util.concurrent.atomic.AtomicBoolean halfQuiet =
         new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * The peer ended the notify stream with {@code MsgDone} (W36). The protocol is then in {@code
+     * StDone}: the standing loop must end this connection, not request into it (ZD47).
+     */
+    final java.util.concurrent.atomic.AtomicBoolean peerDone =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     final String peerLabel;
 
     /** Taken just before the dial: the connection's age for {@link ClosurePullTimers}. */
@@ -2211,6 +2219,9 @@ public final class LeiosEbFollower {
         }
         case DemoLeiosNotify.Done ignored -> {
           // W36 only: under W41 a Done without our MsgQuit does not reach here.
+          if (activity != null) {
+            activity.peerDone.set(true);
+          }
           return new Stats(tally.ebs, tally.txBatches, votes, tally.verifiedTxs);
         }
         case DemoLeiosNotify.BlockAnnouncement announcement -> {
@@ -2233,7 +2244,7 @@ public final class LeiosEbFollower {
   }
 
   /** What the offers of one batch (or one off-loop offer) stored, for {@link Stats}. */
-  private static final class OfferTally {
+  static final class OfferTally {
     int ebs;
     int txBatches;
     int verifiedTxs;
@@ -2284,7 +2295,7 @@ public final class LeiosEbFollower {
   }
 
   /** One {@code BlockOffer}: fetch the body on {@code fetch}, store it, hand the closure on. */
-  private static void onBlockOffer(
+  static void onBlockOffer(
       DemoLeiosNotify.BlockOffer offer,
       MuxChannel fetch,
       LeiosRelayStore store,
@@ -2323,7 +2334,11 @@ public final class LeiosEbFollower {
         // (missingEbTxs offers early); pulling it here can hit the upstream error-kill and
         // reset THIS standing link. Hand it to the puller: defer for the BlockTxsOffer,
         // then ladder on throwaway connections.
-        if (!store.hasTxs(offer.point())) {
+        if (eb.references().isEmpty()) {
+          // ZD48: nothing to wait for — an empty closure is complete (pullClosure records it).
+          pullClosure(
+              fetch, offer.point(), eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS, wire);
+        } else if (!store.hasTxs(offer.point())) {
           puller.ebOffered(offer.point());
         }
       } else {
@@ -2338,11 +2353,22 @@ public final class LeiosEbFollower {
           tally.txBatches++;
         }
       }
+    } else {
+      // ZD6: a body that does not hash to the offered point is the routine "not yet" answer (the
+      // empty-body sentinel) or a lying peer. Either way it is not this point's body, so treat
+      // it exactly like no reply at all: hand the point to the ladder, which fetches a body
+      // itself, instead of dropping it for the lifetime of the offer.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosFetch: EB-body reply does not hash to offered " + offer.point() + " — skipping");
+      if (puller != null && !store.hasTxs(offer.point())) {
+        puller.ebOffered(offer.point());
+      }
     }
   }
 
   /** One {@code BlockTxsOffer}: the body (stored or fetched), then the closure pull. */
-  private static void onBlockTxsOffer(
+  static void onBlockTxsOffer(
       DemoLeiosNotify.BlockTxsOffer txOffer,
       MuxChannel fetch,
       LeiosRelayStore store,
@@ -2397,6 +2423,11 @@ public final class LeiosEbFollower {
       store.putEb(txOffer.point(), eb);
     }
     if (!ebHashMatches) {
+      // ZD6 (sibling arm): the peer declared the closure complete but sent a body that is not the
+      // offered one. As for no reply, engage the ladder at once rather than dropping the point.
+      if (puller != null && !store.hasTxs(txOffer.point())) {
+        puller.escalate(txOffer.point());
+      }
       return;
     }
     if (puller != null) {
@@ -2562,6 +2593,13 @@ public final class LeiosEbFollower {
       WireGeneration wire,
       PullControl control) {
     int n = eb.references().size();
+    if (n == 0 && !store.hasTxs(point)) {
+      // ZD48: a zero-reference EB (W36 admits it; the caller has hash-verified the body) has a
+      // trivially complete closure. Record it as held, as the forging side does for its own EB —
+      // otherwise hasTxs stays false and every re-offer re-arms the full ladder for nothing.
+      store.putTxs(point, java.util.List.of());
+      return 0;
+    }
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
     }
