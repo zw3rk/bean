@@ -256,4 +256,29 @@ final class Regression_ndc2_hierarchy_well_formedness_is_counted {
       }
     }
   }
+
+  // ---- the shipped default: with the switch unset the rule refuses -----------------------------
+
+  /** (+) 44aaf87ec's default: SCRIPT_WELL_FORMED is enforced, so unset means refuse, not count. */
+  @Test
+  void byDefaultAMalformedSubLevelScriptRefRefusesTheBlock() {
+    System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    // The validator snapshots the setting at construction, so build it after clearing.
+    ConwayBlockBody body = blockBody(hierarchy(malformedV3(), null));
+    BlockValidator validator = new BlockValidator(seededView(), null, -1, true);
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> validator.check(SLOT, body));
+    assertTrue(refused.getMessage().contains("MalformedReferenceScripts"), refused.getMessage());
+  }
+
+  /** (+) The parent level of the same hierarchy refuses under the default too. */
+  @Test
+  void byDefaultAMalformedParentLevelScriptRefRefusesTheBlock() {
+    System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    ConwayBlockBody body = blockBody(hierarchy(wellFormedV3(), malformedV3()));
+    BlockValidator validator = new BlockValidator(seededView(), null, -1, true);
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> validator.check(SLOT, body));
+    assertTrue(refused.getMessage().contains("MalformedReferenceScripts"), refused.getMessage());
+  }
 }
