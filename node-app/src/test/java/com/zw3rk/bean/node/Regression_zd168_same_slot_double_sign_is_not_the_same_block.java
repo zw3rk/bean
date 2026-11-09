@@ -16,11 +16,15 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.zw3rk.bean.consensus.CandidateFragment;
 import com.zw3rk.bean.consensus.SelectView;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -95,5 +99,61 @@ final class Regression_zd168_same_slot_double_sign_is_not_the_same_block {
         TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
             UNTRUSTED, equalViews(), Set.of(SEED), peer -> null, true);
     assertEquals(UNTRUSTED, chosen);
+  }
+
+  private static SelectView viewWithIssueNo(long issueNo) {
+    byte[] vrf = new byte[64];
+    vrf[0] = 0x22;
+    return new SelectView(17_240L, 345_505L, new byte[28], issueNo, vrf);
+  }
+
+  @Test
+  void aHigherIssueNoUntrustedTipIsNotRedirectedEvenEnforcedAndIsNotCounted() {
+    // comparePraos prefers the higher opcert counter for a same-slot same-issuer pair, so the
+    // untrusted winner (issueNo 5) is the better block than the seed's (issueNo 4).
+    Map<String, SelectView> tips = new LinkedHashMap<>();
+    tips.put(UNTRUSTED, viewWithIssueNo(5));
+    tips.put(SEED, viewWithIssueNo(4));
+    long before = TrustedPeerReanchorPolicy.hashOnlyDivergences();
+    String chosen =
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
+            UNTRUSTED, tips, Set.of(SEED), peer -> peer.equals(SEED) ? hash(1) : hash(2), true);
+    assertEquals(UNTRUSTED, chosen);
+    assertEquals(before, TrustedPeerReanchorPolicy.hashOnlyDivergences());
+  }
+
+  @Test
+  void anEqualOrLowerIssueNoUntrustedTipIsStillRedirectedWhenEnforced() {
+    Map<String, SelectView> tips = new LinkedHashMap<>();
+    tips.put(UNTRUSTED, viewWithIssueNo(4));
+    tips.put(SEED, viewWithIssueNo(5));
+    String chosen =
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
+            UNTRUSTED, tips, Set.of(SEED), peer -> peer.equals(SEED) ? hash(1) : hash(2), true);
+    assertEquals(SEED, chosen);
+  }
+
+  @Test
+  void aTipThatMovedSinceTheSnapshotYieldsNoHashSoNoCountCanBeInflated() {
+    SelectView snapshot = view();
+    byte[] h = hash(9);
+    // current: the hash read together with the identical view
+    assertArrayEquals(
+        h,
+        TrustedPeerReanchorPolicy.hashIfSnapshotCurrent(
+            snapshot, Optional.of(new CandidateFragment.TipAndHash(view(), h))));
+    // moved: the live tip is a different block (height 17241) than the snapshot's
+    SelectView moved = new SelectView(17_241L, 345_520L, new byte[28], 0L, new byte[64]);
+    assertNull(
+        TrustedPeerReanchorPolicy.hashIfSnapshotCurrent(
+            snapshot, Optional.of(new CandidateFragment.TipAndHash(moved, hash(3)))));
+    assertNull(TrustedPeerReanchorPolicy.hashIfSnapshotCurrent(snapshot, Optional.empty()));
+    // and with the hash unknown the policy never counts or redirects
+    long before = TrustedPeerReanchorPolicy.hashOnlyDivergences();
+    String chosen =
+        TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(
+            UNTRUSTED, equalViews(), Set.of(SEED), peer -> null, true);
+    assertEquals(UNTRUSTED, chosen);
+    assertEquals(before, TrustedPeerReanchorPolicy.hashOnlyDivergences());
   }
 }

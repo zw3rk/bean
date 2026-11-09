@@ -5380,7 +5380,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             winner,
             tips,
             seedPeers,
-            peer -> registry.fragment(peer).flatMap(CandidateFragment::tipHash).orElse(null),
+            // ZD168: view+hash from ONE header (tipWithHash), used only while it is the snapshot's.
+            peer ->
+                TrustedPeerReanchorPolicy.hashIfSnapshotCurrent(
+                    tips.get(peer),
+                    registry.fragment(peer).flatMap(CandidateFragment::tipWithHash)),
             TrustedPeerReanchorPolicy.hashTieEnforced());
     if (!chosen.equals(winner)) {
       LOG.log(

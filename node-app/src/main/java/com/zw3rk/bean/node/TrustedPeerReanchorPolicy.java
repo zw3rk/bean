@@ -158,6 +158,11 @@ public final class TrustedPeerReanchorPolicy {
       if (!sameBlock(view, winnerView)) {
         return e.getKey();
       }
+      if (view.issueNo() < winnerView.issueNo()) {
+        // Upstream comparePraos prefers the higher opcert issue number for a same-slot,
+        // same-issuer pair: the winner is the better block, so the seed must not displace it.
+        continue;
+      }
       byte[] seedHash = tipHashOf.apply(e.getKey());
       byte[] winnerHash = tipHashOf.apply(winner);
       if (seedHash != null && winnerHash != null && !Arrays.equals(seedHash, winnerHash)) {
@@ -183,9 +188,28 @@ public final class TrustedPeerReanchorPolicy {
   }
 
   /**
-   * Whether two {@link SelectView}s are the same block (not a competing fork) — equal height, slot,
-   * issuer and certified VRF output. A genuine equal-height fork differs in the VRF (a different
-   * leader / a self-issued double-forge), so this excludes only identity.
+   * The tip hash to use for {@code snapshot}'s peer: {@code live}'s hash, but only when {@code
+   * live}'s view (read together with the hash under one lock) still equals the snapshot's selection
+   * fields. A tip that moved since the snapshot yields {@code null} (unknown), so a concurrent
+   * extend cannot pair a stale view with a newer header's hash (ZD168).
+   */
+  static byte[] hashIfSnapshotCurrent(
+      SelectView snapshot,
+      java.util.Optional<com.zw3rk.bean.consensus.CandidateFragment.TipAndHash> live) {
+    if (snapshot == null || live.isEmpty()) {
+      return null;
+    }
+    SelectView v = live.get().view();
+    boolean same = sameBlock(snapshot, v) && snapshot.issueNo() == v.issueNo();
+    return same ? live.get().hash() : null;
+  }
+
+  /**
+   * Whether two {@link SelectView}s agree on height, slot, issuer and certified VRF output. This is
+   * NOT block identity: the VRF output is a deterministic function of (slot, epoch nonce, VRF key),
+   * so a self-issued double-forge at one slot has the same VRF and is told apart only by the header
+   * hash (see the hash-tie handling in {@code preferTrustedSeedAtEqualHeight}). A genuine
+   * equal-height fork by a different leader differs in issuer and VRF, which is what this excludes.
    */
   private static boolean sameBlock(SelectView a, SelectView b) {
     return a.blockNo() == b.blockNo()
