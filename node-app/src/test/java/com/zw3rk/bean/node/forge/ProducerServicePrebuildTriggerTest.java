@@ -44,6 +44,14 @@ final class ProducerServicePrebuildTriggerTest {
       new com.zw3rk.bean.consensus.runtime.EpochSchedule(50, 0, 0, 50);
 
   private static LeadershipScheduleProvider provider(Ratio sigma) {
+    return provider(sigma, true);
+  }
+
+  /**
+   * {@code member} is whether the pool is in the epoch's stake distribution. At f=1 a present
+   * zero-stake member still leads (a832fe4a2); only an absent pool leads nothing.
+   */
+  private static LeadershipScheduleProvider provider(Ratio sigma, boolean member) {
     Map<Long, byte[]> eta = new HashMap<>();
     byte[] n = new byte[32];
     Arrays.fill(n, (byte) 7);
@@ -57,7 +65,9 @@ final class ProducerServicePrebuildTriggerTest {
             10,
             eta::get,
             List.of(Vrf.keypairFromSeed(new byte[Vrf.SEED_SIZE]).secretKey()),
-            List.of(s::get));
+            List.of(s::get),
+            null,
+            List.of(e -> member));
     p.install(3, p.buildFor(3, 155).orElseThrow());
     return p;
   }
@@ -107,8 +117,10 @@ final class ProducerServicePrebuildTriggerTest {
     ForgeBodyPrebuild off = recording(0L, slot, ran);
     Instant start = Instant.now().plusMillis(500);
 
-    // sigma 0: the pool leads nothing, so there is nothing to pre-build for.
-    ProducerService.prebuildNextLeaderSlot(List.of(pool(on)), provider(Ratio.ZERO), 160L, start);
+    // sigma 0 and absent from the distribution: the pool leads nothing, so there is nothing to
+    // pre-build for.
+    ProducerService.prebuildNextLeaderSlot(
+        List.of(pool(on)), provider(Ratio.ZERO, false), 160L, start);
     // pre-building off for the elected pool.
     ProducerService.prebuildNextLeaderSlot(
         List.of(pool(off)), provider(Ratio.of(1, 1)), 160L, start);

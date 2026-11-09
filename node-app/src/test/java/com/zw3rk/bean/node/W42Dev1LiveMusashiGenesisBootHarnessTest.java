@@ -208,7 +208,7 @@ final class W42Dev1LiveMusashiGenesisBootHarnessTest {
   private String[] liveArgs() throws IOException {
     Path shelley =
         copy("/genesis/leios-164-shelley-genesis-2026-09-07.json", "shelley-genesis.json");
-    copy("/genesis/synthetic-dijkstra-genesis-w36.json", "dijkstra-genesis.json");
+    copy("/genesis/synthetic-dijkstra-genesis-w41.json", "dijkstra-genesis.json"); // 24-key W42
     return new String[] {
       "--network",
       "leios",

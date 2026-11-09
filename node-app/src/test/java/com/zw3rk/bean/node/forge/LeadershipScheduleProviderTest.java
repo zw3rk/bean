@@ -172,7 +172,10 @@ final class LeadershipScheduleProviderTest {
     s0.put(3L, Ratio.of(1, 1));
     s1.put(3L, Ratio.of(1, 1)); // epoch 3: both staked
     s0.put(4L, Ratio.of(1, 1));
-    s1.put(4L, Ratio.ZERO); // epoch 4: pool 1 unstaked
+    s1.put(4L, Ratio.ZERO); // epoch 4: pool 1 unstaked, absent from the distribution
+    // At f=1 a present zero-stake member still leads (a832fe4a2); an unstaked pool is absent.
+    LongFunction<Boolean> member0 = e -> true;
+    LongFunction<Boolean> member1 = e -> e != 4L;
     LeadershipScheduleProvider p =
         new LeadershipScheduleProvider(
             EPOCHS,
@@ -182,7 +185,9 @@ final class LeadershipScheduleProviderTest {
             List.of(
                 Vrf.keypairFromSeed(seed(10)).secretKey(),
                 Vrf.keypairFromSeed(seed(20)).secretKey()),
-            List.of(fromMap(s0), fromMap(s1)));
+            List.of(fromMap(s0), fromMap(s1)),
+            null,
+            List.of(member0, member1));
     LeadershipSchedule e3 = p.buildFor(3, 155).orElseThrow();
     LeadershipSchedule e4 = p.buildFor(4, 195).orElseThrow();
     assertArrayEquals(new int[] {0, 1}, e3.leadersAt(150), "epoch 3: both pools lead");

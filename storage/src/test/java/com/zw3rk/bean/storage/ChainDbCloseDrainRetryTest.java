@@ -127,10 +127,14 @@ final class ChainDbCloseDrainRetryTest {
       assertFalse(closer.isAlive(), "close returned");
       assertNull(closeFailure.get(), "close must not throw: the drain retries the failure");
 
-      // Every beyond-k block settled; the last k stayed volatile.
-      assertEquals(n - 1 - k, immutable.tip().orElseThrow().blockNo(), "0..n-1-k settled on close");
-      for (int i = 0; i <= n - 1 - k; i++) {
-        assertTrue(immutable.get(hash(i)).isPresent(), "block " + i + " is durable after close");
+      // Every beyond-k block settled; the last k stayed volatile. db.close() closed the store, so
+      // the durable result is read back through a fresh ImmutableDb on the same directory.
+      try (ImmutableDb reopened = new ImmutableDb(dir.resolve("immutable"))) {
+        assertEquals(
+            n - 1 - k, reopened.tip().orElseThrow().blockNo(), "0..n-1-k settled on close");
+        for (int i = 0; i <= n - 1 - k; i++) {
+          assertTrue(reopened.get(hash(i)).isPresent(), "block " + i + " is durable after close");
+        }
       }
       assertEquals(4, attempts.get(), "block 0, failed block 1, retried block 1, block 2");
       assertFalse(db.isSettlerAlive(), "the settler thread must be stopped after close (no leak)");

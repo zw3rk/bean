@@ -376,7 +376,7 @@ final class Regression_ws30_freeze_liveness {
     w.writeUInt(0); // 0 minFeeA
     w.writeUInt(0); // 1 minFeeB
     w.writeUInt(0); // 2 maxBlockBodySize
-    w.writeUInt(0); // 3 maxTxSize
+    w.writeUInt(16_384); // 3 maxTxSize: a governed 0 binds (T25; upstream MaxTxSizeUTxO)
     w.writeUInt(0); // 4 maxBlockHeaderSize
     w.writeUInt(0); // 5 keyDeposit
     w.writeUInt(0); // 6 poolDeposit

@@ -54,9 +54,9 @@ import org.junit.jupiter.api.Test;
 /**
  * J4, Plutus V4 step L6: on the block path a rc-2026w41 Dijkstra transaction the Conway decoder
  * keeps as raw parts — a {@code sub_transactions} hierarchy, or a witness set with a guarding
- * redeemer — gets phase 2, and its hierarchy is judged by phase 1 instead of deferred. Under the
- * w36 line both stay as they were: the phase-2 pass skips it and phase 1 defers a guarding
- * redeemer.
+ * redeemer — gets phase 2, and its hierarchy is judged by phase 1 instead of deferred. Below W42
+ * the phase-2 pass skips it, and the witness decoder refuses a guarding redeemer (tag 6), so
+ * phase 1 does not judge it.
  *
  * <p><b>The rule.</b> UTXOS collects the top-level transaction's Plutus scripts and runs them: a
  * collection failure is {@code CollectErrors} whatever {@code is_valid}; a script failing under
@@ -256,7 +256,7 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
     assertEquals(List.of(), phase2(LeiosPrototype.W42, block(List.of(tx, spend), List.of())));
   }
 
-  // ---- the w36 line: unchanged ----------------------------------------------------------------
+  // ---- below W42 ------------------------------------------------------------------------------
 
   /** (+) Below W42 the phase-2 pass skips the raw-parts transaction, as before. */
   @Test
@@ -270,10 +270,10 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
 
   /**
    * (−) Under rc-2026w41 the hierarchy judge types the guarding redeemer and judges the hierarchy
-   * (no divergence); below W42 it stays unjudged, a divergence naming that.
+   * (no divergence); below W42 the decoder refuses redeemer tag 6, a NOT JUDGED divergence.
    */
   @Test
-  void theHierarchyJudgeJudgesTheGuardUnderW41AndDefersItBelowW42() {
+  void theHierarchyJudgeJudgesTheGuardUnderW41AndRefusesItBelowW42() {
     ConwayBlockBody body = block(List.of(hierarchy(WELLFORMED, true, null)), List.of());
     BlockValidator w41 = new BlockValidator(seededView(), null, -1, true);
     w41.setLeiosPrototype(LeiosPrototype.W42);
@@ -281,10 +281,12 @@ final class Regression_j4_w41_block_path_runs_dijkstra_phase2 {
 
     BlockValidator preW42 = new BlockValidator(seededView(), null, -1, true);
     preW42.setLeiosPrototype(LeiosPrototype.NONE);
-    List<String> deferred = preW42.divergences(SLOT, body);
-    assertEquals(1, deferred.size(), deferred.toString());
-    assertTrue(deferred.get(0).contains("deferred"), deferred.get(0));
-    assertFalse(deferred.get(0).contains("NOT JUDGED"), deferred.get(0));
+    List<String> refused = preW42.divergences(SLOT, body);
+    assertEquals(1, refused.size(), refused.toString());
+    // Below W42 the witness decoder refuses redeemer tag 6 (a933aca5f, as the ledger-dijkstra
+    // Regression_j4_w41_guarding_redeemer_is_judged pins), so the block is not judged.
+    assertTrue(refused.get(0).contains("NOT JUDGED"), refused.get(0));
+    assertTrue(refused.get(0).contains("unknown redeemer tag 6"), refused.get(0));
   }
 
   // ---- fixtures -------------------------------------------------------------------------------

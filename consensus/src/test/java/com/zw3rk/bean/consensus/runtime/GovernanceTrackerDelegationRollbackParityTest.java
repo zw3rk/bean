@@ -303,7 +303,11 @@ final class GovernanceTrackerDelegationRollbackParityTest {
     return pool.get(random.nextInt(pool.size()));
   }
 
-  /** A block of zero to three transactions with zero to three certificates each. */
+  /**
+   * A block of zero to three transactions with zero to three certificates each. A transaction's
+   * certificates are distinct: Conway decodes them as an OSet and refuses a duplicate
+   * (decodeSetLikeEnforceNoDuplicates), so a duplicate is redrawn.
+   */
   private static byte[] block(Random random) {
     int txs = random.nextInt(4);
     byte[][] bodies = new byte[txs][];
@@ -311,11 +315,24 @@ final class GovernanceTrackerDelegationRollbackParityTest {
       int certs = random.nextInt(4);
       byte[][] certificates = new byte[certs][];
       for (int c = 0; c < certs; c++) {
-        certificates[c] = certificate(random);
+        byte[] drawn;
+        do {
+          drawn = certificate(random);
+        } while (containsCertificate(certificates, c, drawn));
+        certificates[c] = drawn;
       }
       bodies[t] = body(certificates);
     }
     return conwayBlock(bodies);
+  }
+
+  private static boolean containsCertificate(byte[][] certificates, int count, byte[] drawn) {
+    for (int i = 0; i < count; i++) {
+      if (Arrays.equals(certificates[i], drawn)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static byte[] certificate(Random random) {
