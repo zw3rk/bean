@@ -155,7 +155,9 @@ public final class DeployGateCheckMain {
     System.out.println("SNAPSHOT-DATAHASH32: " + datumStatus.label());
     for (DeployGateCheck.DatumSample sample : data) {
       String note = "differ";
-      if (sample.nodeHash() != null
+      if (sample.nodeHash() == null && sample.koiosHash() == null) {
+        note = "no datum hash on either side";
+      } else if (sample.nodeHash() != null
           && sample.koiosHash() != null
           && sample.nodeHash().equalsIgnoreCase(sample.koiosHash())) {
         note = "match";
@@ -355,21 +357,24 @@ public final class DeployGateCheckMain {
     String key = "\"" + field + "\":";
     int at = json.indexOf(key);
     if (at < 0) {
-      return 0;
+      // A missing figure is not zero: 0 would clear a node that was never compared, or flag a
+      // healthy one (ZD72).
+      throw new IllegalStateException("Koios reply has no \"" + field + "\" figure: " + json);
     }
     int i = at + key.length();
     while (i < json.length() && Character.isWhitespace(json.charAt(i))) {
       i++;
     }
-    if (json.charAt(i) == '"') {
-      int end = json.indexOf('"', i + 1);
-      return Long.parseLong(json.substring(i + 1, end));
-    }
-    int end = i;
+    int start = i < json.length() && json.charAt(i) == '"' ? i + 1 : i;
+    int end = start;
     while (end < json.length() && Character.isDigit(json.charAt(end))) {
       end++;
     }
-    return Long.parseLong(json.substring(i, end));
+    if (end == start) {
+      throw new IllegalStateException(
+          "Koios \"" + field + "\" is not a number (null or malformed): " + json);
+    }
+    return Long.parseLong(json.substring(start, end));
   }
 
   private static String post(String url, String json) throws Exception {
