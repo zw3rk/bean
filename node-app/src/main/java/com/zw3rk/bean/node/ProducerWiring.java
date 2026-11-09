@@ -4684,20 +4684,26 @@ final class ProducerWiring {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-reconcile-wait", RECONCILE_WAIT_STATS::prometheus);
     }
-    ForgeLoop.ForgeableGate forgeableGate =
-        com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
-            composeMempoolReadiness(
-                composePartitionVeto(composedGate, partitionVetoMode, partitionState),
-                mempool,
-                emptyOnUnreconciled,
-                reconcileWait),
-            chainDb,
-            bestCandidateView,
-            s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
-            lastBuildNanos::get,
-            mempoolReadiness(mempool),
-            pendingWaitMs,
-            PENDING_WAIT_STATS);
+    // ZD73: the pending wait's once-per-slot latch lives in each wrap() instance, so every pool gets
+    // its own wrap of the one shared inner gate; a shared instance let a second elected pool's
+    // only consult for a slot skip the wait and forge a sibling on the pre-adoption tip.
+    final ForgeLoop.ForgeableGate innerForgeableGate =
+        composeMempoolReadiness(
+            composePartitionVeto(composedGate, partitionVetoMode, partitionState),
+            mempool,
+            emptyOnUnreconciled,
+            reconcileWait);
+    final java.util.function.Supplier<ForgeLoop.ForgeableGate> forgeableGateFactory =
+        () ->
+            com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
+                innerForgeableGate,
+                chainDb,
+                bestCandidateView,
+                s -> Duration.between(Instant.now(), forgeSlotClock.startOf(s + 1)).toNanos(),
+                lastBuildNanos::get,
+                mempoolReadiness(mempool),
+                pendingWaitMs,
+                PENDING_WAIT_STATS);
     if (pendingWaitMs > 0 && PENDING_WAIT_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-pending-wait", PENDING_WAIT_STATS::prometheus);
@@ -5110,7 +5116,7 @@ final class ProducerWiring {
                     onForged,
                     sigmaForEpoch,
                     followEpochNonce,
-                    forgeableGate,
+                    forgeableGateFactory.get(),
                     leiosCertSource,
                     protocolMajorForForge,
                     () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),
