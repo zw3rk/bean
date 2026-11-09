@@ -1117,9 +1117,14 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
         w.writeArrayHeader(2).writeUInt(8); // InvalidPrevGovActionId [8, ProposalProcedure]
         w.writeArrayHeader(4); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
-        w.writeUInt(0); // deposit (dropped on decode)
-        w.writeBytes(new byte[29]); // returnAddr — minimal RewardAccount (dropped on decode)
-        w.writeArrayHeader(1).writeUInt(ip.govActionType()); // govAction [tag] (body dropped)
+        // ZD33: deposit, returnAddr and the govAction body are not kept (bean's decoder skips them),
+        // but stock decoders read them, so they are written as a value that decodes: a reward
+        // account whose header is 0xe0 (key credential, network 0; Address.hs checks the header's
+        // account bits), and a govAction of the kept type whose body is the empty/null form of each
+        // field (Governance/Procedures.hs:935-985 at 9df9f98c).
+        w.writeUInt(0); // deposit
+        w.writeBytes(PLACEHOLDER_REWARD_ACCOUNT); // returnAddr
+        writePlaceholderGovAction(w, ip.govActionType()); // govAction
         w.writeArrayHeader(2).writeText(ip.anchorUrl()).writeBytes(ip.anchorHash()); // anchor
       }
       case ConwayApplyTxErr.ZeroTreasuryWithdrawals() ->
@@ -1539,6 +1544,49 @@ public final class HardForkApplyTxErrCodec {
   }
 
   /** Write a {@code StrictMaybe} byte string: {@code []} (null) or {@code [bytes]}. */
+  /** A well-formed reward account (header {@code 0xe0}, zero key hash) for a dropped field. */
+  private static final byte[] PLACEHOLDER_REWARD_ACCOUNT = placeholderRewardAccount();
+
+  private static byte[] placeholderRewardAccount() {
+    byte[] account = new byte[29];
+    account[0] = (byte) 0xE0;
+    return account;
+  }
+
+  /**
+   * ZD33: a {@code GovAction} of {@code type} (0..6) with every body field in its empty form, so a
+   * stock decoder reads it: the previous action id is null, a set or map is empty, a ratio is 0/1,
+   * a protocol version is 0.0, the constitution is an empty anchor with no guardrail script.
+   */
+  static void writePlaceholderGovAction(CborWriter w, int type) {
+    switch (type) {
+      case 0 -> // ParameterChange prev pparamsUpdate guardrail
+          w.writeArrayHeader(4).writeUInt(0).writeNull().writeMapHeader(0).writeNull();
+      case 1 -> // HardForkInitiation prev protVer
+          w.writeArrayHeader(3)
+              .writeUInt(1)
+              .writeNull()
+              .writeArrayHeader(2)
+              .writeUInt(0)
+              .writeUInt(0);
+      case 2 -> // TreasuryWithdrawals withdrawals guardrail
+          w.writeArrayHeader(3).writeUInt(2).writeMapHeader(0).writeNull();
+      case 3 -> w.writeArrayHeader(2).writeUInt(3).writeNull(); // NoConfidence prev
+      case 4 -> { // UpdateCommittee prev removed added quorum
+        w.writeArrayHeader(5).writeUInt(4).writeNull();
+        w.writeTag(SET_TAG).writeArrayHeader(0);
+        w.writeMapHeader(0);
+        w.writeTag(30).writeArrayHeader(2).writeUInt(0).writeUInt(1);
+      }
+      case 5 -> { // NewConstitution prev [anchor, guardrail]
+        w.writeArrayHeader(3).writeUInt(5).writeNull();
+        w.writeArrayHeader(2).writeArrayHeader(2).writeText("").writeBytes(new byte[32]);
+        w.writeNull();
+      }
+      default -> w.writeArrayHeader(1).writeUInt(6); // InfoAction
+    }
+  }
+
   private static void writeStrictMaybeBytes(CborWriter w, byte[] bytes) {
     if (bytes != null) {
       w.writeArrayHeader(1).writeBytes(bytes);
