@@ -34,6 +34,8 @@ import com.zw3rk.bean.storage.LsmUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Arrays;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,8 +48,30 @@ import org.junit.jupiter.api.io.TempDir;
  * (UTXOW Sum 17, {@code Babbage/Rules/Utxow.hs:249-290}) threw out of {@code apply}, and the gate
  * parked or body-only'd a closure while {@code cardano.bean.scriptWellFormed.blockEnforce} said
  * off.
+ *
+ * <p>44aaf87ec graduated the rule to enforced by default, so the counting cases select its
+ * kill-switch {@code -Dcardano.bean.scriptWellFormed.blockEnforce=false} explicitly; the enforced
+ * case sets {@code =true} itself.
  */
 final class Regression_ndc2_gate_b_counts_script_well_formedness {
+
+  /** The test's intent is the count-only route: select SCRIPT_WELL_FORMED's kill-switch. */
+  private String wellFormedSwitch;
+
+  @BeforeEach
+  void selectTheCountOnlyRoute() {
+    wellFormedSwitch = System.getProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), "false");
+  }
+
+  @AfterEach
+  void restoreTheKillSwitch() {
+    if (wellFormedSwitch == null) {
+      System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    } else {
+      System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), wellFormedSwitch);
+    }
+  }
 
   private static final byte[] SEED = filled(32, 0x42);
   private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;

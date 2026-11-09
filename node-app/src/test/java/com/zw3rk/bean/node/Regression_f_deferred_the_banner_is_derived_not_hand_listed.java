@@ -104,10 +104,11 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
    * so {@code DeferredRules.CATALOGUE} no longer carries it at all (CLOSED unconditionally, like
    * the HE-C6 phase-2 precedent), independently of this posture's switches.
    *
-   * <p>NDC-2: "script well-formedness (block path)" is a count-only {@code MonitoredRule}; no
-   * posture switch arms it (only {@code -Dcardano.bean.scriptWellFormed.blockEnforce}, or the flip
-   * into {@code DEFAULT_ENFORCED}), so it remains under the fully armed posture like the other
-   * switchless rows.
+   * <p>NDC-2: "script well-formedness (block path)" is no longer in the expected list either.
+   * 44aaf87ec flipped {@code MonitoredRule.SCRIPT_WELL_FORMED} into {@code DEFAULT_ENFORCED}, so
+   * the row is listed only under its kill-switch {@code
+   * -Dcardano.bean.scriptWellFormed.blockEnforce=false}, which this test does not set ({@code
+   * Regression_ndc2_deferred_rules_lists_script_well_formedness} pins both postures).
    */
   @Test
   void theStrictWireRulesDropOutWhenThatBoundaryIsEnforced() {
@@ -117,7 +118,6 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
         List.of(
             "block_body_size declared-equals-actual",
             "validCommitteeTerm",
-            "script well-formedness (block path)",
             "DELEG delegatee/delegator membership, POOL minPoolCost and retire membership"
                 + " (block path)",
             // NDC-4 committee: count-only until the monitored soak flips COMMITTEE_CERTS and

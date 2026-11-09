@@ -52,6 +52,10 @@ import org.junit.jupiter.api.Test;
  * the delegates were dropped with their counters: the soak read zero for hierarchies whatever they
  * carried, and after a flip a rejection left no count. Now {@link BlockHierarchyJudge} folds them
  * into the leg's validator, which {@link BlockValidator} reads.
+ *
+ * <p>44aaf87ec graduated the rule to enforced by default, so the count-first cases select its
+ * kill-switch {@code -Dcardano.bean.scriptWellFormed.blockEnforce=false} explicitly; the enforced
+ * case sets {@code =true} itself.
  */
 final class Regression_ndc2_hierarchy_well_formedness_is_counted {
 
@@ -74,6 +78,24 @@ final class Regression_ndc2_hierarchy_well_formedness_is_counted {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
     Era.enableDijkstra(true);
+  }
+
+  /** The test's intent is the count-only route: select SCRIPT_WELL_FORMED's kill-switch. */
+  private String wellFormedSwitch;
+
+  @BeforeEach
+  void selectTheCountOnlyRoute() {
+    wellFormedSwitch = System.getProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), "false");
+  }
+
+  @AfterEach
+  void restoreTheKillSwitch() {
+    if (wellFormedSwitch == null) {
+      System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    } else {
+      System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), wellFormedSwitch);
+    }
   }
 
   private static byte[] malformedV3() {

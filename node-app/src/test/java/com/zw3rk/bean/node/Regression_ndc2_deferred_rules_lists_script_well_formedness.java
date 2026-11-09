@@ -26,10 +26,10 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * NDC-2: the block-path half of script well-formedness is count-only ({@link
- * MonitoredRule#SCRIPT_WELL_FORMED}) until a monitored soak shows zero divergences, so the startup
- * banner must say so while it is, and stop saying so the day the rule is enforced (by its property
- * here; by {@code DEFAULT_ENFORCED} at the flip).
+ * NDC-2: the block-path half of script well-formedness ({@link MonitoredRule#SCRIPT_WELL_FORMED})
+ * was count-only until the monitored soak showed zero divergences; 44aaf87ec flipped it into
+ * {@code DEFAULT_ENFORCED}. The startup banner must list it exactly while it is count-only: under
+ * the explicit kill-switch {@code =false}, and no longer by default.
  */
 final class Regression_ndc2_deferred_rules_lists_script_well_formedness {
 
@@ -40,11 +40,12 @@ final class Regression_ndc2_deferred_rules_lists_script_well_formedness {
   }
 
   @Test
-  void theRowIsListedWhileTheRuleIsCountOnly() {
+  void theRowIsNotListedByDefaultSinceTheFlip() {
     String saved = System.getProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
     try {
       System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
-      assertTrue(names().contains(ROW), "count-only by default: " + names());
+      assertTrue(MonitoredRule.SCRIPT_WELL_FORMED.isEnforced(), "enforced by default (44aaf87ec)");
+      assertFalse(names().contains(ROW), "enforced by default: not deferred: " + names());
     } finally {
       restore(saved);
     }

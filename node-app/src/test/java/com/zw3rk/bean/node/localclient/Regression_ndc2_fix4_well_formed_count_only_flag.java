@@ -32,6 +32,8 @@ import com.zw3rk.bean.storage.BloomFilter;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -42,8 +44,31 @@ import org.junit.jupiter.api.Test;
  * meaning (the sub-transaction rules that stay enforced at Gate B); two fields of one name would
  * merge into one flag and either count a rule that must be enforced or enforce one that must be
  * counted.
+ *
+ * <p>The flag routes the rule through its block-path posture. 44aaf87ec graduated that posture to
+ * enforced by default, so this test selects the count-only route explicitly with the kill-switch
+ * {@code -Dcardano.bean.scriptWellFormed.blockEnforce=false}; the admission cases (flag off) still
+ * refuse, because admission enforces whatever the switch says.
  */
 final class Regression_ndc2_fix4_well_formed_count_only_flag {
+
+  /** The test's intent is the count-only route: select SCRIPT_WELL_FORMED's kill-switch. */
+  private String wellFormedSwitch;
+
+  @BeforeEach
+  void selectTheCountOnlyRoute() {
+    wellFormedSwitch = System.getProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), "false");
+  }
+
+  @AfterEach
+  void restoreTheKillSwitch() {
+    if (wellFormedSwitch == null) {
+      System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
+    } else {
+      System.setProperty(MonitoredRule.SCRIPT_WELL_FORMED.property(), wellFormedSwitch);
+    }
+  }
 
   private static final byte[] SEED = filled(32, 0x42);
   private static final long SLOT = 100;
@@ -147,6 +172,8 @@ final class Regression_ndc2_fix4_well_formed_count_only_flag {
   /** (-) Default: admission semantics, the malformed script ref is refused outright. */
   @Test
   void byDefaultAMalformedScriptRefIsRefused() {
+    // The shipped default, not the class's count-only route: clear the switch for this case.
+    System.clearProperty(MonitoredRule.SCRIPT_WELL_FORMED.property());
     Closure c = closureWith(malformedV3());
     DijkstraLedgerValidator validator = validator(c);
 
