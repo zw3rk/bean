@@ -776,13 +776,25 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * A {@code HardForkInitiation} whose protocol version does not follow the previous one.
+   *
+   * @param prevAction the previous hard-fork action ({@code StrictMaybe GovPurposeId}); <b>{@code
+   *     null}</b> when there is none, so read it through {@link #previousAction()}
+   */
   public record ProposalCantFollow(
       LedgerTransactionProjection.Input prevAction,
       long proposedMajor,
       long proposedMinor,
       long currentMajor,
       long currentMinor)
-      implements Failure {}
+      implements Failure {
+
+    /** {@link #prevAction()} without the null: empty when the proposal names no previous action. */
+    public Optional<LedgerTransactionProjection.Input> previousAction() {
+      return Optional.ofNullable(prevAction);
+    }
+  }
 
   public record InvalidGuardrailsScriptHash(byte[] provided, byte[] expected) implements Failure {
     public InvalidGuardrailsScriptHash {
