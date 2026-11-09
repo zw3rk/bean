@@ -44,6 +44,9 @@ public final class LeiosEquivocationGuard {
    */
   public static final int MAX_RETAINED_SLOTS = 4096;
 
+  /** Distinct EB hashes remembered per slot; two already mean equivocation (ZD151). */
+  public static final int MAX_HASHES_PER_SLOT = 16;
+
   /** slot → distinct EB hashes seen for that slot, oldest slot first. */
   private final NavigableMap<Long, Set<ByteBuffer>> seenBySlot = new TreeMap<>();
 
@@ -74,9 +77,19 @@ public final class LeiosEquivocationGuard {
    */
   public boolean observe(long slot, byte[] ebHash) {
     Set<ByteBuffer> hashes = seenBySlot.computeIfAbsent(slot, k -> new HashSet<>());
-    hashes.add(ByteBuffer.wrap(ebHash.clone()));
+    // ZD151: past this many the slot is long since equivocated; storing more only lets a peer
+    // grow one entry without bound.
+    if (hashes.size() < MAX_HASHES_PER_SLOT) {
+      hashes.add(ByteBuffer.wrap(ebHash.clone()));
+    }
     while (seenBySlot.size() > maxRetainedSlots) {
-      seenBySlot.pollFirstEntry();
+      // Evict the oldest slot OTHER than the one just recorded: slot-ordered eviction used to
+      // drop an old slot's evidence inside the very call that recorded it.
+      Long oldest = seenBySlot.firstKey();
+      if (oldest == slot) {
+        oldest = seenBySlot.higherKey(slot);
+      }
+      seenBySlot.remove(oldest);
     }
     return hashes.size() >= 2;
   }
