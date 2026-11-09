@@ -137,7 +137,15 @@ final class LedgerStateEventProjectionPoolDRepTest {
 
   @Test
   void invalidAndMalformedBodiesStayFailClosedForEveryBodyFormat() {
-    byte[] valid =
+    byte[] poolOnly =
+        body(
+            poolRegistration(
+                filled(28, 0x71),
+                filled(32, 0x72),
+                "https://pool.example/invalid",
+                filled(32, 0x73),
+                1));
+    byte[] conwayBody =
         body(
             poolRegistration(
                 filled(28, 0x71),
@@ -150,6 +158,10 @@ final class LedgerStateEventProjectionPoolDRepTest {
 
     for (LedgerStateEventProjection.BodyFormat format :
         LedgerStateEventProjection.BodyFormat.values()) {
+      // ZD32: certificate tag 16 (reg_drep) is Conway's; a pre-Conway body that carries it does
+      // not decode (Shelley/TxCert.hs:524-536), so the pre-Conway format reads the pool only.
+      byte[] valid =
+          format == LedgerStateEventProjection.BodyFormat.PRE_CONWAY ? poolOnly : conwayBody;
       LedgerStateEventProjection.Events invalid =
           LedgerStateEventProjection.fromBody(valid, false, format);
       assertEquals(List.of(), invalid.stake());
@@ -168,7 +180,8 @@ final class LedgerStateEventProjectionPoolDRepTest {
           () -> LedgerStateEventProjection.fromBody(new byte[] {(byte) 0xa1}, false, format));
     }
     assertThrows(
-        NullPointerException.class, () -> LedgerStateEventProjection.fromBody(valid, true, null));
+        NullPointerException.class,
+        () -> LedgerStateEventProjection.fromBody(conwayBody, true, null));
   }
 
   @Test
