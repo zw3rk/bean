@@ -261,7 +261,7 @@ public final class EpochCostModelTable {
         throw new IllegalArgumentException(
             "cost-model table: '" + name + "' has a non-integer at " + i);
       }
-      flat[i] = n.longValue();
+      flat[i] = CostModelNumbers.exactLong(n, "cost-model table: '" + name + "' entry " + i);
     }
     models.put(langId, flat);
   }
@@ -270,7 +270,7 @@ public final class EpochCostModelTable {
     if (!(m.get(key) instanceof Number n)) {
       throw new IllegalArgumentException("cost-model table: missing integer field '" + key + "'");
     }
-    return n.longValue();
+    return CostModelNumbers.exactLong(n, "cost-model table field '" + key + "'");
   }
 
   /**

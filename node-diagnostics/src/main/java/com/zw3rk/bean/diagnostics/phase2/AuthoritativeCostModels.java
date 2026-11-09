@@ -297,7 +297,7 @@ public final class AuthoritativeCostModels {
         throw new IllegalStateException(
             "SECP fixture " + fixture + " " + langKey + ": more matched params than entries");
       }
-      out[n++] = num.longValue();
+      out[n++] = CostModelNumbers.exactLong(num, "SECP fixture " + fixture + " '" + name + "'");
     }
     if (n != out.length) {
       throw new IllegalStateException(
@@ -380,7 +380,7 @@ public final class AuthoritativeCostModels {
       if (!(v.get(i) instanceof Number n)) {
         throw new IllegalStateException("plutusV3CostModel: non-integer entry at " + i);
       }
-      out[i] = n.longValue();
+      out[i] = CostModelNumbers.exactLong(n, "plutusV3CostModel entry " + i);
     }
     return out;
   }

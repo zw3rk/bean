@@ -105,7 +105,8 @@ public final class AlonzoGenesisCostModels {
         throw new IllegalArgumentException(
             "alonzo-genesis costModels.PlutusV1: more matched params than entries");
       }
-      out[n++] = num.longValue();
+      out[n++] =
+          CostModelNumbers.exactLong(num, "alonzo-genesis costModels.PlutusV1 '" + name + "'");
     }
     if (n != out.length) {
       throw new IllegalArgumentException(
@@ -137,7 +138,7 @@ public final class AlonzoGenesisCostModels {
       if (!(list.get(i) instanceof Number num)) {
         throw new IllegalArgumentException("alonzo-genesis costModels.PlutusV1: non-integer entry");
       }
-      out[i] = num.longValue();
+      out[i] = CostModelNumbers.exactLong(num, "alonzo-genesis costModels.PlutusV1 entry " + i);
     }
     return out;
   }
