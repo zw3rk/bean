@@ -24,12 +24,19 @@ import java.time.Duration;
  */
 public record NetworkTarget(String host, int port, long magic) {
 
+  /** Network magic of the Leios testnet. */
+  private static final long LEIOS_TESTNET_MAGIC = 164L;
+
   /**
    * Slots per epoch (the Shelley genesis {@code epochLength}) — used to resolve epoch-unit
    * retention / chunk specs (ADR-0020). Preview runs 1-day epochs (86 400 × 1 s slots); Preprod and
-   * Mainnet run 5-day epochs (432 000 slots).
+   * Mainnet run 5-day epochs (432 000 slots); the Leios testnet (magic 164) runs 6-hour epochs
+   * (21 600 slots).
    */
   public long epochLengthSlots() {
+    if (magic == LEIOS_TESTNET_MAGIC) {
+      return 21_600L;
+    }
     return magic == 764824073L || magic == 1L ? 432_000L : 86_400L;
   }
 
