@@ -128,7 +128,20 @@ public final class RawUtxoBootstrap {
   // SnapshotUtxo; Stage 4 collapses the two onto one store so this lives in a single place.
 
   private static byte[] txIdOf(byte[] key) {
+    requireTxInShape(key);
     return Arrays.copyOf(key, 32);
+  }
+
+  /**
+   * ZD187: a TxIn key is a 32-byte tx id plus at most 8 index bytes. A shorter key used to be
+   * zero-padded into a fabricated tx id (a UTxO entry under an id no transaction has); a longer
+   * one shifted its index out of a long. Either is a corrupt table, so the bootstrap fails.
+   */
+  static void requireTxInShape(byte[] key) {
+    if (key.length < 32 || key.length > 40) {
+      throw new IllegalArgumentException(
+          "corrupt UTxO table: a MemPack TxIn key is 32 to 40 bytes, got " + key.length);
+    }
   }
 
   private static long ixOf(byte[] key) {
