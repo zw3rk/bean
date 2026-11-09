@@ -2202,8 +2202,16 @@ public final class LedgerValidator implements AdmissionRules {
         // babbageMissingScripts ahead of validateScriptsWellFormed (Dijkstra Utxow.hs:277 before
         // :301, pin d93c6546; the admission path spells the same order out), so an unneeded
         // malformed script reports ExtraneousScripts first and the block path agrees with
-        // admission. Both witness checks are read-only, like every continuation.
+        // admission. The script-purpose plan preempts it too: missingRequiredDatums and
+        // hasExactSetOfRedeemers run ahead of validateScriptsWellFormed (Babbage Utxow.hs:372, :376
+        // before :394, a8202cd7f3), and admission judges the plan before well-formedness, so a
+        // datum-less V2 spend of a malformed script reports UnspendableUTxONoDatumHash on both
+        // paths. Only an enforcing plan preempts; a count-mode plan refuses nothing. The order is
+        // admission's (witnesses, plan, TX-10), and every check here is read-only.
         witnesses.requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+        if (scriptPlanEnforce) {
+          followScriptPlan(tx, blockTx.witnessSet());
+        }
         witnesses.requireScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs());
         lastEnforcedCause = MonitoredRule.SCRIPT_WELL_FORMED.name();
         throw wellformed;
