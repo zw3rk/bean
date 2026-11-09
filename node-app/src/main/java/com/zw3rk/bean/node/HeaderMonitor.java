@@ -789,7 +789,22 @@ public final class HeaderMonitor {
                 enforce ? "refusing without examining it" : "monitor mode, still processing it"));
       }
       if (enforce) {
-        return false;
+        // Throw, like every other enforce refusal: the follow discards this method's boolean, so a
+        // bare `false` still adopted the block while its VRF output was never folded, leaving η
+        // behind bean's own chain (ZD12). Nothing has been mutated yet, so nothing to unwind.
+        // Upstream disconnects a peer for a header past the clock skew (ouroboros-consensus
+        // MiniProtocol/ChainSync/Client/InFutureCheck.hs:115-168, FarFutureHeaderException;
+        // defaultClockSkew = 2 s, :206-207); this bound is 300 slots, strictly looser.
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "header slot "
+                + slot
+                + " is beyond the wall-clock ceiling (wall-clock slot "
+                + wallClockSlot()
+                + " + "
+                + HeaderSlotBound.MAX_FUTURE_SLOT_SKEW
+                + ") (CON-2)");
       }
     }
     // BEAN-AR-20260818-01: refuse an implausibly-far-future slot BEFORE the epoch evolution below.
