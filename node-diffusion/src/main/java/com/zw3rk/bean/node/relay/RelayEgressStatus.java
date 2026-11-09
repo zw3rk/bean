@@ -127,7 +127,10 @@ public final class RelayEgressStatus {
     return lastServedBlockNo;
   }
 
-  /** Milliseconds since the served tip last advanced, or {@code -1} if nothing has been served. */
+  /**
+   * Milliseconds since the served tip last advanced or the egress last (re)connected (the age
+   * re-anchors on every {@link #markUp}), or {@code -1} if nothing has been served.
+   */
   public long lastServedAgeMillis(long nowNanos) {
     return lastServedNanos == UNSET ? -1 : (nowNanos - lastServedNanos) / 1_000_000L;
   }

@@ -603,7 +603,7 @@ public final class RelayUpstreamClient {
   }
 
   /** P3.2 (6.3): mark the egress UP and seed the served tip (no-op when no status is wired). */
-  private static void markUp(RelayEgressStatus status, ChainReader chainToServe) {
+  static void markUp(RelayEgressStatus status, ChainReader chainToServe) {
     if (status == null) {
       return;
     }
@@ -613,7 +613,7 @@ public final class RelayUpstreamClient {
   }
 
   /** P3.2 (6.3): refresh the served tip block number from the chain we are serving the relay. */
-  private static void markServed(RelayEgressStatus status, ChainReader chainToServe) {
+  static void markServed(RelayEgressStatus status, ChainReader chainToServe) {
     if (status != null) {
       long now = System.nanoTime();
       status.markServed(servedTipBlockNo(chainToServe, status, now), now);

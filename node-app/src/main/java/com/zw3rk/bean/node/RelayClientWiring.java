@@ -66,6 +66,49 @@ final class RelayClientWiring {
     startRelayClients(cfg, target, chainDb, mempool, diffusion, announceBuffer, pushSource, null);
   }
 
+  /**
+   * The serve spec of one relay-egress link. Split out of {@link #startRelayClients} so the wiring
+   * (notably ZD106: pushed txs are tagged with the live tip era) is observable without dialing.
+   */
+  static RelayUpstreamClient.ServeSpec egressServeSpec(
+      String dialHost,
+      int port,
+      long magic,
+      byte[] authSecret,
+      RelayAuthCert cert,
+      ChainDbChainReader backfillReader,
+      Mempool mempool,
+      DiffusionObserver diffusion,
+      RelayEgressStatus egressStatus,
+      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource,
+      Supplier<LeiosServable> leiosVotes,
+      ChainDb chainDb) {
+    return new RelayUpstreamClient.ServeSpec(
+        dialHost,
+        port,
+        magic,
+        authSecret,
+        cert,
+        backfillReader,
+        new N2nDuplex.TxSide(new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
+        () -> true,
+        // Short base (jittered, doubling only over dials that never came up, see
+        // RelayUpstreamClient.backoffMillis): the producer's only egress path is this link, so
+        // every second down is a late block.
+        500,
+        // A2: instrument the relay egress so a relay pulling our forged block records
+        // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
+        diffusion,
+        // P3.2 (6.3): the egress-health status this serve loop keeps current.
+        egressStatus,
+        // SW-2 (#172): push each forged block over this authenticated duplex (flag-gated).
+        pushSource,
+        // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer (flag-gated).
+        leiosVotes,
+        // ZD106: tag pushed txs with the live tip era, not a fixed Conway.
+        NodeFollower.cachedEraIndexSupplier(chainDb));
+  }
+
   static void startRelayClients(
       NodeConfig cfg,
       NetworkTarget target,
@@ -138,34 +181,19 @@ final class RelayClientWiring {
             .start(
                 () ->
                     RelayUpstreamClient.serve(
-                        new RelayUpstreamClient.ServeSpec(
+                        egressServeSpec(
                             dialHost,
                             port,
                             magic,
                             authSecret,
                             cert,
                             backfillReader,
-                            new N2nDuplex.TxSide(
-                                new MempoolTxProvider(mempool), new MempoolTxConsumer(mempool)),
-                            () -> true,
-                            // Short base (jittered, doubling only over dials that never came up,
-                            // see RelayUpstreamClient.backoffMillis): the producer's only egress
-                            // path is this link, so every second down is a late block.
-                            500,
-                            // A2: instrument the relay egress so a relay pulling our forged block
-                            // records
-                            // RELAY_EGRESS announce/pull timings (forge-diffusion relay_* columns).
+                            mempool,
                             diffusion,
-                            // P3.2 (6.3): the egress-health status this serve loop keeps current.
                             egressStatus,
-                            // SW-2 (#172): push each forged block over this authenticated duplex
-                            // (flag-gated).
                             pushSource,
-                            // PLAN-RELAY-leios-carriage.md §A8: votes-only Leios layer
-                            // (flag-gated).
                             leiosVotes,
-                            // ZD106: tag pushed txs with the live tip era, not a fixed Conway.
-                            NodeFollower.cachedEraIndexSupplier(chainDb)),
+                            chainDb),
                         LeiosBootWiring.wireOf(
                             com.zw3rk.bean.ledger.conway.LeiosPrototype.active())));
         LOG.log(
