@@ -205,7 +205,6 @@ public final class RatifyLoop {
               && validCommitteeTerm(action, pp, currentEpoch)
               && withdrawalCanWithdraw(action, treasury)
               && updateReadable(action)
-              && thresholdsReadable(pp, dvtOf, pvtOf)
               && Ratify.acceptedByEveryone(
                   action,
                   p.dRepRatio(),
@@ -217,8 +216,9 @@ public final class RatifyLoop {
                   committee.elected(),
                   committeeHealthy(committee, pparams, pp),
                   bootstrapOf.test(pp));
-      if (accept) {
-        pp = enactInto(pp, action);
+      byte[] enactedPp = accept ? enactedReadable(pp, action, dvtOf, pvtOf) : null;
+      if (enactedPp != null) {
+        pp = enactedPp;
         if (action instanceof GovAction.TreasuryWithdrawals tw) {
           BigInteger total = tw.totalWithdrawal();
           if (total.signum() > 0 && total.bitLength() <= 63) {
@@ -255,15 +255,33 @@ public final class RatifyLoop {
   }
 
   /**
-   * ZD36: whether the voting thresholds can be read from the evolving pparams {@code pp}. Upstream
-   * holds a decoded {@code PParams}, so its thresholds are always readable and RATIFY cannot fail
-   * ({@code PredicateFailure (RATIFY era) = Void}, {@code Conway/Rules/Ratify.hs:101} at {@code
-   * a8202cd7f3}). Here {@code pp} is a positional array into which an enacted update writes raw
-   * item bytes, so a group that does not read would throw out of {@link #ratify} and wedge all
-   * governance enactment and expiry from then on. As for {@link #updateReadable}, the action is
-   * <b>not</b> ratified, it stays tabled until it expires, and the proposals around it are judged
-   * as before.
+   * ZD36: the parameters after enacting {@code action} into {@code pp}, or {@code null} when they
+   * would not read. Upstream holds a decoded {@code PParams} and RATIFY cannot fail ({@code
+   * PredicateFailure (RATIFY era) = Void}, {@code Conway/Rules/Ratify.hs:101} at {@code
+   * a8202cd7f3}); a {@code ParameterChange} whose voting-threshold group is malformed cannot exist
+   * there, because the {@code PParamsUpdate} decoder refuses it at body decode. Here {@code pp} is
+   * a positional array into which an enacted update writes raw item bytes, so such an update would
+   * poison every later judgement. As {@link #updateReadable} does for other fields, the action is
+   * <b>not</b> ratified: it stays tabled until it expires and never reaches the parameters.
+   *
+   * <p>Consequently the evolving parameters always read once judged, and unreadable INCOMING
+   * parameters are bean state corruption: {@code dvtOf}/{@code pvtOf} throw out of {@link #ratify}
+   * when the first proposal reaches the threshold test (loud, never silently tabled; the callable
+   * is evaluated before any enactment, so {@code enactedReadable} never masks it).
    */
+  private static byte[] enactedReadable(
+      byte[] pp,
+      GovAction action,
+      Function<byte[], DRepVotingThresholds> dvtOf,
+      Function<byte[], PoolVotingThresholds> pvtOf) {
+    try {
+      byte[] next = enactInto(pp, action);
+      return thresholdsReadable(next, dvtOf, pvtOf) ? next : null;
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
+  }
+
   static boolean thresholdsReadable(
       byte[] pp,
       Function<byte[], DRepVotingThresholds> dvtOf,

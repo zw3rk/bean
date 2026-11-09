@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborException;
@@ -41,11 +42,12 @@ import org.junit.jupiter.api.Test;
 /**
  * ZD36: RATIFY cannot fail ({@code PredicateFailure (RATIFY era) = Void}, cardano-ledger {@code
  * a8202cd7f3}, {@code Conway/Rules/Ratify.hs:101}); the PParams it reads are a decoded value, so
- * their voting thresholds always read. Here the evolving parameters are a positional array into
- * which an enacted update writes raw item bytes, and a threshold group that does not read threw out
- * of {@link RatifyLoop#ratify}, which wedged every later enactment and expiry. As for an
- * unreadable update ({@code RatifyUnreadableParameterChangeTest}), the action is not ratified: it
- * stays tabled until it expires and the proposals around it are judged as before.
+ * their voting thresholds always read, and a ParameterChange that would write a malformed group
+ * cannot exist (the PParamsUpdate decoder refuses it at body decode). Here the evolving parameters
+ * are a positional array into which an enacted update writes raw item bytes. The parameters AFTER
+ * the action are judged: an update that would leave unreadable thresholds is never ratified (it
+ * stays tabled until it expires, as for {@code RatifyUnreadableParameterChangeTest}); unreadable
+ * INCOMING parameters are corrupt state and the pass throws.
  */
 final class Regression_zd36_unreadable_thresholds_do_not_wedge_ratify {
 
@@ -114,8 +116,8 @@ final class Regression_zd36_unreadable_thresholds_do_not_wedge_ratify {
     return RatifyLoop.ratify(ordered, pparams(), parent, 100, HEALTHY, dvtOf, x -> pvtHalf());
   }
 
-  /** The thresholds of the parameters as the first enactment leaves them do not read. */
-  private static final Function<byte[], DRepVotingThresholds> UNREADABLE_AFTER_FIRST =
+  /** The thresholds of any parameters whose minPoolCost (index 13) is 600 do not read. */
+  private static final Function<byte[], DRepVotingThresholds> UNREADABLE_AT_600 =
       pp -> {
         if (uintAt(pp, 13) == 600) {
           throw new CborException("voting-threshold group is not an array");
@@ -123,25 +125,39 @@ final class Regression_zd36_unreadable_thresholds_do_not_wedge_ratify {
         return dvtHalf();
       };
 
-  /** (−) The first action is enacted; the second, judged on unreadable thresholds, is kept. */
+  /**
+   * (-) The first action would leave unreadable thresholds: it is never enacted (it stays tabled);
+   * the later good action, chained on the enacted root, ratifies normally.
+   */
   @Test
-  void anUnreadableThresholdGroupKeepsTheActionTabledAndTheTallyFinishes() {
-    Proposal first = supported(id(0x01), 200, change(id(0x09), MIN_POOL_COST_600));
-    Proposal second = supported(id(0x02), 200, change(id(0x01), MIN_POOL_COST_601));
-    Outcome o = ratify(List.of(first, second), UNREADABLE_AFTER_FIRST);
-    assertEquals(List.of(id(0x01)), o.enactedIds());
+  void anActionThatWritesAnUnreadableThresholdGroupIsNeverEnacted() {
+    Proposal bad = supported(id(0x01), 200, change(id(0x09), MIN_POOL_COST_600));
+    Proposal good = supported(id(0x02), 200, change(id(0x09), MIN_POOL_COST_601));
+    Outcome o = ratify(List.of(bad, good), UNREADABLE_AT_600);
+    assertEquals(List.of(id(0x02)), o.enactedIds());
     assertTrue(o.expiredIds().isEmpty());
-    assertEquals(600, uintAt(o.pparams(), 13));
+    assertEquals(601, uintAt(o.pparams(), 13));
   }
 
-  /** (−) And it expires like any action that is not ratified. */
+  /** (-) And the refused action expires like any action that is not ratified. */
   @Test
-  void anActionOnUnreadableThresholdsStillExpires() {
-    Proposal first = supported(id(0x01), 200, change(id(0x09), MIN_POOL_COST_600));
-    Proposal second = supported(id(0x02), 99, change(id(0x01), MIN_POOL_COST_601));
-    Outcome o = ratify(List.of(first, second), UNREADABLE_AFTER_FIRST);
-    assertEquals(List.of(id(0x01)), o.enactedIds());
-    assertEquals(List.of(id(0x02)), o.expiredIds());
+  void theRefusedActionStillExpires() {
+    Proposal bad = supported(id(0x01), 99, change(id(0x09), MIN_POOL_COST_600));
+    Outcome o = ratify(List.of(bad), UNREADABLE_AT_600);
+    assertTrue(o.enactedIds().isEmpty());
+    assertEquals(List.of(id(0x01)), o.expiredIds());
+    assertEquals(13, uintAt(o.pparams(), 13));
+  }
+
+  /** (-) Corrupt incoming state is loud: the pass throws instead of tabling every action. */
+  @Test
+  void unreadableIncomingThresholdsFailLoudly() {
+    Proposal p = supported(id(0x01), 200, change(id(0x09), MIN_POOL_COST_601));
+    Function<byte[], DRepVotingThresholds> corrupt =
+        pp -> {
+          throw new CborException("voting-threshold group is not an array");
+        };
+    assertThrows(CborException.class, () -> ratify(List.of(p), corrupt));
   }
 
   /** (+) With readable thresholds both are enacted, as before. */
