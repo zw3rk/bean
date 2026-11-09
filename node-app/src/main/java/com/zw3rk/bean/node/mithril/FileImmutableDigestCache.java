@@ -269,6 +269,18 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
         deleteTree(scratch);
         opened = open(scratch, networkMagic);
       }
+      // A resumed scratch must belong to THIS store (a respin keeps the network magic): re-hash
+      // its first and last chunk from the db and refuse the scratch on any mismatch.
+      long resumed = opened.contiguousFrom0();
+      if (resumed > 0
+          && !(digester.matches(db, opened, 0) && digester.matches(db, opened, resumed - 1))) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "mithril: leftover rebuild scratch does not match the chain store; discarding it");
+        opened.close();
+        deleteTree(scratch);
+        opened = open(scratch, networkMagic);
+      }
       try (FileImmutableDigestCache fresh = opened) {
         digester.extend(db, fresh);
         built = fresh.contiguousFrom0();
@@ -294,6 +306,11 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
           scratch.resolve(BIN_FILE_NAME), binNew, StandardCopyOption.REPLACE_EXISTING);
       Files.copy(
           scratch.resolve(SIDECAR_FILE_NAME), sidecarNew, StandardCopyOption.REPLACE_EXISTING);
+      // Durable BEFORE the rename and before the scratch goes: a power loss must never leave a
+      // torn published file with the only good copy already deleted.
+      forceFile(binNew);
+      forceFile(sidecarNew);
+      TxRangeRootStoreFile.fsyncDirectory(mithrilDir.toAbsolutePath());
       Files.move(
           binNew,
           mithrilDir.resolve(BIN_FILE_NAME),
@@ -304,6 +321,7 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
           mithrilDir.resolve(SIDECAR_FILE_NAME),
           StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
+      TxRangeRootStoreFile.fsyncDirectory(mithrilDir.toAbsolutePath());
       keepScratch = false;
     } finally {
       // Keep a finished scratch when publishing was interrupted; drop it once published or when
@@ -313,6 +331,12 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
       }
     }
     return open(mithrilDir, networkMagic);
+  }
+
+  private static void forceFile(Path file) throws IOException {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      ch.force(true);
+    }
   }
 
   private static void deleteTree(Path dir) throws IOException {

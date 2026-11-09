@@ -214,24 +214,68 @@ public final class IncrementalTrioDigester {
         break;
       }
       long start = System.nanoTime();
-      List<ImmutableBlock> blocks = collectChunkBlocks(db, next);
-      if (!isSealedAndReconstructable(db, next)) {
+      Optional<ImmutableDigestCache.Trio> trio = reconstructTrio(db, next);
+      if (trio.isEmpty()) {
         break; // a prune landed during the read: append nothing for this chunk
       }
-      // An empty chunk (no block landed in it) is an empty-file trio, not a gap — see
-      // collectChunkBlocks. reconstructChunk rejects an empty list, so build that trio directly.
-      ImmutableFileReconstructor.Trio raw =
-          blocks.isEmpty()
-              ? new ImmutableFileReconstructor.Trio(
-                  new byte[0],
-                  ImmutableFileReconstructor.primaryBytes(List.of(), info, true),
-                  new byte[0])
-              : digester.reconstructChunk(next, blocks, true);
-      cache.append(next, toCacheTrio(raw));
+      cache.append(next, trio.get());
       lastExtendNanos = System.nanoTime() - start;
       appended++;
     }
     return appended;
+  }
+
+  /**
+   * Reconstruct {@code chunkNo}'s trio from {@code db}, or empty when the M6 gate is closed for it
+   * (before or after the read: a prune may land during it). Reads only that chunk's blocks.
+   */
+  Optional<ImmutableDigestCache.Trio> reconstructTrio(ImmutableDb db, long chunkNo) {
+    if (!isSealedAndReconstructable(db, chunkNo)) {
+      return Optional.empty();
+    }
+    List<ImmutableBlock> blocks = collectChunkBlocks(db, chunkNo);
+    if (!isSealedAndReconstructable(db, chunkNo)) {
+      return Optional.empty();
+    }
+    // An empty chunk (no block landed in it) is an empty-file trio, not a gap — see
+    // collectChunkBlocks. reconstructChunk rejects an empty list, so build that trio directly.
+    ImmutableFileReconstructor.Trio raw =
+        blocks.isEmpty()
+            ? new ImmutableFileReconstructor.Trio(
+                new byte[0],
+                ImmutableFileReconstructor.primaryBytes(List.of(), info, true),
+                new byte[0])
+            : digester.reconstructChunk(chunkNo, blocks, true);
+    return Optional.of(toCacheTrio(raw));
+  }
+
+  /**
+   * True iff {@code db} can reconstruct {@code chunkNo} right now and its trio equals the one
+   * {@code cache} holds. Any reconstruction failure counts as a mismatch (the caller then drops
+   * whatever it was about to trust).
+   */
+  boolean matches(ImmutableDb db, ImmutableDigestCache cache, long chunkNo) {
+    try {
+      Optional<ImmutableDigestCache.Trio> have = reconstructTrio(db, chunkNo);
+      if (have.isEmpty()) {
+        return false;
+      }
+      for (ImmutableDigestCache.DigestKind kind : ImmutableDigestCache.DigestKind.values()) {
+        byte[] cached = cache.digest(chunkNo, kind).orElse(null);
+        byte[] fresh =
+            switch (kind) {
+              case CHUNK -> have.get().chunk();
+              case PRIMARY -> have.get().primary();
+              case SECONDARY -> have.get().secondary();
+            };
+        if (cached == null || !java.util.Arrays.equals(cached, fresh)) {
+          return false;
+        }
+      }
+      return true;
+    } catch (RuntimeException e) {
+      return false;
+    }
   }
 
   /**

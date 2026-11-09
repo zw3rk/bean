@@ -116,12 +116,16 @@ final class Regression_zd191_zd200_misc {
   private static final ImmutableChunkInfo TINY = new ImmutableChunkInfo(10, true);
 
   private static ImmutableDb store(Path dir, long... slots) {
+    return store(dir, (byte) 0x12, slots);
+  }
+
+  private static ImmutableDb store(Path dir, byte payload, long... slots) {
     ImmutableDb db = new ImmutableDb(dir);
     for (int i = 0; i < slots.length; i++) {
       byte[] h = new byte[32];
       Arrays.fill(h, (byte) (0x40 + i));
       byte[] body = {
-        (byte) 0x82, 0x06, (byte) 0x82, 0x43, 0x10, 0x11, 0x12, 0x40
+        (byte) 0x82, 0x06, (byte) 0x82, 0x43, 0x10, 0x11, payload, 0x40
       };
       db.append(i, slots[i], h, new byte[] {0}, body);
     }
@@ -138,14 +142,53 @@ final class Regression_zd191_zd200_misc {
         FileImmutableDigestCache.open(mithril.resolve("rebuild.tmp"), 1)) {
       assertEquals(2, digester.extend(db, scratch));
     }
-    // ...while the store can no longer supply any chunk (an EMPTY db): only the scratch can
-    // satisfy the rebuild. Before the fix the scratch was deleted and this failed.
-    ImmutableDb empty = new ImmutableDb(dir.resolve("empty"));
+    // ...and the same store: the scratch validates against it and is published.
     try (FileImmutableDigestCache rebuilt =
-        FileImmutableDigestCache.rebuild(mithril, 1, empty, digester, 2)) {
+        FileImmutableDigestCache.rebuild(mithril, 1, db, digester, 2)) {
       assertEquals(2L, rebuilt.contiguousFrom0());
     }
     assertFalse(Files.exists(mithril.resolve("rebuild.tmp")), "scratch dropped once published");
+  }
+
+  @Test
+  void zd193_aScratchFromADifferentStoreIsNotReused(@TempDir Path dir) throws IOException {
+    Path mithril = dir.resolve("mithril");
+    IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+    ImmutableDb storeA = store(dir.resolve("a"), (byte) 0x12, 0, 5, 12, 15, 22);
+    ImmutableDb storeB = store(dir.resolve("b"), (byte) 0x13, 0, 5, 12, 15, 22);
+    try (FileImmutableDigestCache scratch =
+        FileImmutableDigestCache.open(mithril.resolve("rebuild.tmp"), 1)) {
+      assertEquals(2, digester.extend(storeA, scratch));
+    }
+    try (FileImmutableDigestCache expectedB =
+            FileImmutableDigestCache.open(dir.resolve("expectedB"), 1);
+        FileImmutableDigestCache rebuilt =
+            FileImmutableDigestCache.rebuild(mithril, 1, storeB, digester, 2)) {
+      digester.extend(storeB, expectedB);
+      assertEquals(2L, rebuilt.contiguousFrom0());
+      for (long i = 0; i < 2; i++) {
+        for (ImmutableDigestCache.DigestKind k : ImmutableDigestCache.DigestKind.values()) {
+          assertTrue(
+              Arrays.equals(expectedB.digest(i, k).get(), rebuilt.digest(i, k).get()),
+              "chunk " + i + " " + k + " must be store B's, not the stale scratch's");
+        }
+      }
+    }
+  }
+
+  @Test
+  void zd193_publishedFilesSurviveAndNoNewFilesRemain(@TempDir Path dir) throws IOException {
+    Path mithril = dir.resolve("mithril");
+    IncrementalTrioDigester digester = new IncrementalTrioDigester(TINY);
+    ImmutableDb db = store(dir.resolve("db"), 0, 5, 12, 15, 22);
+    try (FileImmutableDigestCache rebuilt =
+        FileImmutableDigestCache.rebuild(mithril, 1, db, digester, 2)) {
+      assertEquals(2L, rebuilt.contiguousFrom0());
+    }
+    assertFalse(Files.exists(mithril.resolve("cdb-digests.bin.new")));
+    try (FileImmutableDigestCache reopened = FileImmutableDigestCache.open(mithril, 1)) {
+      assertEquals(2L, reopened.contiguousFrom0());
+    }
   }
 
   @Test
