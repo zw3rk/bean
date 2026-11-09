@@ -423,10 +423,11 @@ final class LocalStateQueryDispatcherTest {
 
   @Test
   void poolStateEmptyForUnsyncedNodeIsWrappedFourEmptyMaps() {
-    // GetCBOR [9, [19, null]] → tag 19 GetPoolState; unsynced → bytestring .cbor [{},{},{},{}].
-    // Outer envelope [1, <bytestring>]; the bytestring (0x45 = bstr len 5) holds 84 a0 a0 a0 a0.
+    // GetCBOR [9, [19, null]] → tag 19 GetPoolState; unsynced → #6.24(bstr .cbor [{},{},{},{}]),
+    // the same Serialised framing as a populated reply (ZD19). Outer envelope [1, <tag 24>];
+    // the bytestring (0x45 = bstr len 5) holds 84 a0 a0 a0 a0.
     byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 82 13 f6"));
-    assertArrayEquals(hex("81 45 84 a0 a0 a0 a0"), out);
+    assertArrayEquals(hex("81 d8 18 45 84 a0 a0 a0 a0"), out);
   }
 
   @Test
@@ -450,8 +451,8 @@ final class LocalStateQueryDispatcherTest {
   void stakeSnapshotsEmptyForUnsyncedNodeIsWrappedEmpty() {
     // GetCBOR [9, [20, null]] → tag 20 GetStakeSnapshots; unsynced → bstr .cbor [{},0,0,0].
     byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 82 14 f6"));
-    // bstr(5) = 0x45 holding 84 a0 00 00 00.
-    assertArrayEquals(hex("81 45 84 a0 00 00 00"), out);
+    // #6.24(bstr(5)) = d8 18 45 holding 84 a0 00 00 00 (ZD19: same framing as a populated reply).
+    assertArrayEquals(hex("81 d8 18 45 84 a0 00 00 00"), out);
   }
 
   @Test
