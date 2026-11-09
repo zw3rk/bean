@@ -207,6 +207,16 @@ public record ShelleyGenesisInjection(
     } else {
       return Optional.empty();
     }
+    // ZD79: upstream refuses the genesis for these (Coin is a Natural, margin a UnitInterval);
+    // seeding them would put an impossible pool into the from-genesis reward state.
+    if (pledge < 0 || cost < 0) {
+      throw new IllegalArgumentException(
+          "shelley-genesis pool has a negative pledge or cost: pledge=" + pledge + " cost=" + cost);
+    }
+    if (margin.numerator().signum() < 0 || margin.compareTo(Ratio.ONE) > 0) {
+      throw new IllegalArgumentException(
+          "shelley-genesis pool margin outside [0, 1]: " + params.get("margin"));
+    }
     Object account = params.get("accountAddress");
     if (account == null) {
       account = params.get("rewardAccount");
