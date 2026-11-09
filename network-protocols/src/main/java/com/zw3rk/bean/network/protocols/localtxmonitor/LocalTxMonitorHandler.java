@@ -35,10 +35,23 @@ public interface LocalTxMonitorHandler {
    * the unchanged one.
    */
   default Snapshot awaitSnapshot(Snapshot previous) throws InterruptedException {
+    return awaitSnapshot(previous, () -> false);
+  }
+
+  /**
+   * As {@link #awaitSnapshot(Snapshot)}, but gives up by throwing {@code cancelled}'s exception
+   * once it reports true (ZD83): the server passes "the client's channel is closed", so a client
+   * that disconnects while awaiting a change no longer leaves this thread polling for ever.
+   */
+  default Snapshot awaitSnapshot(Snapshot previous, java.util.function.BooleanSupplier cancelled)
+      throws InterruptedException {
     while (true) {
       Snapshot current = snapshot();
       if (previous == null || !Snapshot.isSameSnapshot(previous, current)) {
         return current;
+      }
+      if (cancelled.getAsBoolean()) {
+        throw new InterruptedException("LocalTxMonitor client went away while awaiting a change");
       }
       Thread.sleep(10);
     }

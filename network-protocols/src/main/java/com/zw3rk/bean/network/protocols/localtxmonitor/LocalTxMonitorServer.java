@@ -74,7 +74,7 @@ public final class LocalTxMonitorServer {
         case LocalTxMonitorMessage.Acquire ignored -> {
           snapshot =
               acquired
-                  ? handler.awaitSnapshot(snapshot) // MsgAwaitAcquire: wait for a new snapshot
+                  ? handler.awaitSnapshot(snapshot, channel::isClosed) // MsgAwaitAcquire: wait for a new snapshot
                   : handler.snapshot(); // (re)acquire a fresh snapshot, reset the cursor
           txIdIndex = indexTxIds(snapshot, handler);
           cursor = 0;
