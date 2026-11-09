@@ -17,9 +17,12 @@
 package com.zw3rk.bean.node.sync;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
@@ -73,5 +76,28 @@ final class Regression_zd24_header_open_is_bounded {
               return null;
             }));
     assertEquals(3, tries.get());
+  }
+
+  @Test
+  void anExternalStopEndsTheInitialWalkThoughTheLocalFlagIsStillFalse() {
+    AtomicBoolean local = new AtomicBoolean(false);
+    AtomicBoolean external = new AtomicBoolean(false);
+    AtomicInteger tries = new AtomicInteger();
+    String got =
+        FromGenesisSync.firstOpened(
+            POOL,
+            100,
+            FromGenesisSync.stopOrRequested(local, external::get),
+            p -> {
+              if (tries.incrementAndGet() == 2) {
+                external.set(true); // the operator asks to stop during the second dial
+              }
+              return null;
+            });
+    assertNull(got);
+    assertEquals(2, tries.get(), "no dial after the external stop");
+    assertFalse(local.get());
+    local.set(true);
+    assertTrue(FromGenesisSync.stopOrRequested(local, () -> false).getAsBoolean());
   }
 }

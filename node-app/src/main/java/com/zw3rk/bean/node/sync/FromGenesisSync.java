@@ -335,7 +335,12 @@ public final class FromGenesisSync {
       // grades peers, the header MIGRATES to a fast one (the single header peer paces the sync —
       // M8-net #31, the 21-vs-38 MB/s gap).
       HeaderConn hc0 =
-          openHeader(startIntersect, headerCursor, scoreboard, stop::get, Integer.MAX_VALUE);
+          openHeader(
+              startIntersect,
+              headerCursor,
+              scoreboard,
+              stopOrRequested(stop, stopRequested),
+              Integer.MAX_VALUE);
       if (hc0 == null) {
         throw new ProtocolException(
             "no peer accepted the resume/origin intersection " + startIntersect);
@@ -1139,6 +1144,16 @@ public final class FromGenesisSync {
         maxAttempts,
         stop,
         cand -> openHeaderOn(cand, intersect));
+  }
+
+  /**
+   * ZD24: the stop signal for the header walk — the run's own flag or the external request, so an
+   * external stop also ends the initial walk (the local flag alone is still false then).
+   */
+  static java.util.function.BooleanSupplier stopOrRequested(
+      java.util.concurrent.atomic.AtomicBoolean stop,
+      java.util.function.BooleanSupplier external) {
+    return () -> stop.get() || external.getAsBoolean();
   }
 
   /**
