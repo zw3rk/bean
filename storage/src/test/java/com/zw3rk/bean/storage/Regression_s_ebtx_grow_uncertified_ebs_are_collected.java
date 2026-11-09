@@ -176,16 +176,28 @@ final class Regression_s_ebtx_grow_uncertified_ebs_are_collected {
   /** (-) A horizon prune drops certified history below it too, and forgets those marks. */
   @Test
   void aHorizonPruneDropsCertifiedHistoryAndItsMarks(@TempDir Path dir) {
-    EbTxStore store = populated(dir);
-    store.markCertifiedSetComplete();
-    assertEquals(15, store.pruneBelow(15), "a horizon prune ignores certification");
-    assertFalse(store.contains(10, eb(10)));
-    // Re-put the pruned certified key: its old mark must not protect it any more.
-    store.put(10, eb(10), txs(10));
-    store.pruneUncertifiedBelow(80);
-    assertFalse(store.contains(10, eb(10)), "the mark went with the horizon");
-    assertHeld(store, 20);
-    store.close();
+    // This test is about the marks, not the threshold: let any garbage trigger a rewrite (the
+    // default ratio would defer these 15-record drops).
+    String saved = System.getProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY);
+    System.setProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY, "0.001");
+    try {
+      EbTxStore store = populated(dir);
+      store.markCertifiedSetComplete();
+      assertEquals(15, store.pruneBelow(15), "a horizon prune ignores certification");
+      assertFalse(store.contains(10, eb(10)));
+      // Re-put the pruned certified key: its old mark must not protect it any more.
+      store.put(10, eb(10), txs(10));
+      store.pruneUncertifiedBelow(80);
+      assertFalse(store.contains(10, eb(10)), "the mark went with the horizon");
+      assertHeld(store, 20);
+      store.close();
+    } finally {
+      if (saved == null) {
+        System.clearProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY);
+      } else {
+        System.setProperty(EbTxStore.COMPACT_GARBAGE_RATIO_PROPERTY, saved);
+      }
+    }
   }
 
   /** (+) A legacy slot-only record is never collected: its certification cannot be told. */

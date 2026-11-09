@@ -272,12 +272,15 @@ public final class EbTxStore implements AutoCloseable {
 
   /**
    * A collection rewrites the store only once the records it would drop are at least this fraction
-   * of the file, so a 5-minute tick does not rewrite tens of GB to drop a few records.
+   * of the file's bytes, so a 5-minute tick does not rewrite tens of GB to drop a few records. A
+   * rewrite moves every survivor, so a ratio r costs about (1 - r) / r bytes written per dropped
+   * byte (r = 0.10 is ~9x, r = 0.25 is ~3x). A system property, like the others; a value that is
+   * not a number in the open interval (0, 1) is ignored and the default applies.
    */
   static final String COMPACT_GARBAGE_RATIO_PROPERTY = "cardano.bean.ebTxs.compactGarbageRatio";
 
-  /** Default for {@link #COMPACT_GARBAGE_RATIO_PROPERTY}: 10 %. */
-  static final double DEFAULT_COMPACT_GARBAGE_RATIO = 0.10;
+  /** Default for {@link #COMPACT_GARBAGE_RATIO_PROPERTY}: 25 % (about 3x write amplification). */
+  static final double DEFAULT_COMPACT_GARBAGE_RATIO = 0.25;
 
   /** A rewrite that moved at least this many bytes logs its size and timings. */
   static final long LOG_COMPACTION_ABOVE_BYTES = 64L << 20;
@@ -1044,7 +1047,7 @@ public final class EbTxStore implements AutoCloseable {
       if (dropping == 0) {
         return 0;
       }
-      double ratio = doubleProperty(COMPACT_GARBAGE_RATIO_PROPERTY, DEFAULT_COMPACT_GARBAGE_RATIO);
+      double ratio = garbageRatio();
       if (droppingBytes < ratio * cut) {
         return 0; // not worth rewriting the file yet; a later tick drops these with more
       }
@@ -1501,6 +1504,12 @@ public final class EbTxStore implements AutoCloseable {
 
   private static long drainChunkBytes() {
     return Math.max(1, longProperty(DRAIN_CHUNK_PROPERTY, DEFAULT_DRAIN_CHUNK_BYTES));
+  }
+
+  /** The configured garbage ratio; the default unless the property is a number in (0, 1). */
+  static double garbageRatio() {
+    double ratio = doubleProperty(COMPACT_GARBAGE_RATIO_PROPERTY, DEFAULT_COMPACT_GARBAGE_RATIO);
+    return ratio > 0 && ratio < 1 ? ratio : DEFAULT_COMPACT_GARBAGE_RATIO; // false for NaN too
   }
 
   private static double doubleProperty(String name, double fallback) {
