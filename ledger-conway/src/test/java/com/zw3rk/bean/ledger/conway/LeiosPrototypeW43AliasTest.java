@@ -68,7 +68,10 @@ final class LeiosPrototypeW43AliasTest {
 
   @Test
   void w44NamesResolveToTheW42Line() {
-    for (String name : new String[] {"w44", "2026w44", "rc-2026w44", " W44 ", "RC-2026W44"}) {
+    for (String name :
+        new String[] {
+          "w44", "2026w44", "rc-2026w44", " W44 ", "RC-2026W44", "w45", "2026w45", "rc-2026w45"
+        }) {
       assertEquals(LeiosPrototype.W42, LeiosPrototype.resolveOverride(name).orElseThrow(), name);
     }
   }
@@ -87,7 +90,7 @@ final class LeiosPrototypeW43AliasTest {
   void unknownNamesStillThrow() {
     for (String name :
         new String[] {
-          "w45", "w43x", "w44x", "2026w45", "rc-2026w45", "rc-2026w44-1", "w41", "w36"
+          "w43x", "w44x", "w46", "rc-2026w44-1", "w41", "w36"
         }) {
       assertThrows(
           IllegalArgumentException.class, () -> LeiosPrototype.resolveOverride(name), name);
