@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
@@ -60,6 +61,19 @@ final class Regression_closure_stall_unbudgeted_composite_budget {
     public void applyCertifiedBlock(
         LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
       folded++;
+    }
+
+    /**
+     * An announcing RB reaches the fold delegate pre-decoded (S7-R5-C1, 38f730205). Count it by
+     * what it folds: an empty endorser list is a body-only apply, not a closure fold.
+     */
+    @Override
+    public void applyDecoded(PreDecodedBlock pre) {
+      if (pre.endorserBlockTxBodies().isEmpty()) {
+        bodyOnly++;
+      } else {
+        folded++;
+      }
     }
 
     @Override

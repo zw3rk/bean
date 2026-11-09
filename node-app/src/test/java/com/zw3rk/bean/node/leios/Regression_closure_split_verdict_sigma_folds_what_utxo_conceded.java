@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
@@ -70,6 +71,19 @@ final class Regression_closure_split_verdict_sigma_folds_what_utxo_conceded {
     public void applyCertifiedBlock(
         LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
       folded++;
+    }
+
+    /**
+     * An announcing RB reaches the fold delegate pre-decoded (S7-R5-C1, 38f730205). Count it by
+     * what it folds: an empty endorser list is a body-only apply, not a closure fold.
+     */
+    @Override
+    public void applyDecoded(PreDecodedBlock pre) {
+      if (pre.endorserBlockTxBodies().isEmpty()) {
+        bodyOnly++;
+      } else {
+        folded++;
+      }
     }
 
     @Override

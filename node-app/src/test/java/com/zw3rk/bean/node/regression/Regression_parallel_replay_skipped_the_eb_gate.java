@@ -75,10 +75,19 @@ final class Regression_parallel_replay_skipped_the_eb_gate {
       ebSeen = endorserBlockTxBodies;
     }
 
+    /**
+     * Counted on its own, not re-dispatched through {@link BlockSink}'s default to the 3-arg
+     * overload: an announcing RB reaches the delegate pre-decoded with an EMPTY endorser list
+     * (S7-R5-C1, 38f730205), which is a body-only apply, not a closure-carrying fold. A carrier
+     * that does carry a closure still counts as one.
+     */
     @Override
     public void applyDecoded(PreDecodedBlock pre) {
       decoded++;
-      BlockSink.super.applyDecoded(pre);
+      if (!pre.endorserBlockTxBodies().isEmpty()) {
+        calls3++;
+        ebSeen = pre.endorserBlockTxBodies();
+      }
     }
 
     @Override
