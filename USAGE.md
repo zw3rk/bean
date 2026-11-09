@@ -62,7 +62,8 @@ java -Xmx6g -XX:-OmitStackTraceInFastThrow --enable-native-access=ALL-UNNAMED \
 ```
 
 Output in `<dir>`: `scan-findings.tsv`, `scan-chunks.tsv`, `scan-summary.json`, `scan.cursor`;
-run the same command again to resume. Run it with the same `-Dcardano.bean.strict-wire.enforce`
+run the same command again to resume (a cursor from before the ZD203/ZD204 cursor checks is
+refused, exit 2: use a fresh `--work-dir`). Run it with the same `-Dcardano.bean.strict-wire.enforce`
 as the deployed producer (the startup line prints `strictWireEnforce=`). Keep
 `-XX:-OmitStackTraceInFastThrow`: without it HotSpot drops the message and frame of a repeated
 implicit exception. A finding line names the root cause (class, wrapper message and root message,
@@ -124,7 +125,8 @@ every listed certificate is above it. Use the `certificate_hash` of an older row
 `lode/runbooks/mithril-full-signer.md` section 5.
 
 `--to-chunk` is inclusive and must reach `chunkNoOfSlot(db.firstSlot())` of the producer. Run the
-same command again to resume. Output: `ctx-ranges.bin/.ckpt`, `cdb-digests.bin/.crc`,
+same command again to resume (a cursor from before the ZD203/ZD204 checks is refused, exit 2:
+use a fresh `--work-dir`). Output: `ctx-ranges.bin/.ckpt`, `cdb-digests.bin/.crc`,
 `backfill.cursor` (do not copy the cursor to the producer).
 
 Metrics on `/metrics` (`--metrics-bind <addr>` for an off-box scrape): `bean_mithril_shadow_total`,

@@ -229,7 +229,8 @@ stores and the idempotent steps absorb it.
 
 Resume: run the same command again (same `--work-dir`). `backfill.cursor` carries the last chunk,
 its last block hash and number, and the open 15-block range, so a resumed run commits the same roots
-as an unbroken one. A cursor ahead of the range store fails closed
+as an unbroken one. A cursor written before the ZD203/ZD204 cursor checks is refused (exit 2):
+use a fresh `--work-dir` for it. A cursor ahead of the range store fails closed
 (`backfill.cursor is ahead of the range store`): rebuild the work directory.
 
 Output files in `--work-dir`: `ctx-ranges.bin`, `ctx-ranges.ckpt`, `cdb-digests.bin`,
@@ -343,7 +344,9 @@ on any unexpected crash (the stack trace goes to stderr). Exit 1 is only ever "f
 Resume: run the same command again. The cursor holds the last finished chunk, its last block hash and
 the lengths of the two `.tsv` files; a resumed run cuts both files back to those lengths first, so a
 crash cannot duplicate or lose a chunk's lines. A cursor of another network or another
-`--from-chunk` is refused: use a fresh work directory for a different span.
+`--from-chunk` is refused: use a fresh work directory for a different span. A cursor written
+before the ZD203/ZD204 cursor checks (a missing network line, or fields that no longer agree) is
+also refused (exit 2): start those runs again with a fresh `--work-dir`.
 
 Pre-flight before a long scan: run chunks 207 to 208 (the Byron-to-Shelley boundary) and one chunk at
 each era start (768, 1068, 1848, 3348, 6188) with a fresh `--work-dir` each; every one must exit 0.
