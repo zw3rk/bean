@@ -16,14 +16,12 @@
  */
 package com.zw3rk.bean.ledger.dijkstra.regression;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
-import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import java.util.HexFormat;
 import java.util.List;
@@ -85,15 +83,19 @@ final class Regression_zd_m4_dijkstra_block_refuses_removed_certificate_tags {
 
   @Test
   void aRemovedCertificateTagRefusesTheDijkstraBlock() {
-    assertThrows(RuntimeException.class, () -> dijkstraBlockTx(body(1, TAG0_CERT)));
-    assertThrows(RuntimeException.class, () -> dijkstraBlockTx(body(1, TAG1_CERT)));
+    for (String cert : List.of(TAG0_CERT, TAG1_CERT)) {
+      RuntimeException refused =
+          assertThrows(RuntimeException.class, () -> dijkstraBlockTx(body(1, cert)));
+      assertTrue(
+          refused.getMessage().contains("no longer supported"),
+          "the removed-certificate refusal, not another decode failure: " + refused);
+    }
   }
 
   @Test
   void aSurvivingCertificateTagStaysAnOrdinaryDecodedTransaction() {
     ConwayBlockBody.BlockTransaction bt = dijkstraBlockTx(body(1, TAG7_CERT));
     assertTrue(bt.decoded());
-    assertFalse(DijkstraTx.carriesRemovedCertificateTag(hex(body(1, TAG7_CERT))));
   }
 
   @Test
@@ -106,18 +108,5 @@ final class Regression_zd_m4_dijkstra_block_refuses_removed_certificate_tags {
             9,
             DIJKSTRA);
     assertTrue(conway.transactions().get(0).decoded());
-  }
-
-  @Test
-  void theScanNeverThrowsOnAMalformedBody() {
-    assertFalse(DijkstraTx.carriesRemovedCertificateTag(new byte[] {(byte) 0xa1, 0x04}));
-    assertFalse(DijkstraTx.carriesRemovedCertificateTag(new byte[] {(byte) 0xff}));
-  }
-
-  @Test
-  void theScanSeesTagsZeroAndOneOnly() {
-    assertTrue(DijkstraTx.carriesRemovedCertificateTag(hex(body(1, TAG0_CERT))));
-    assertTrue(DijkstraTx.carriesRemovedCertificateTag(hex(body(1, TAG1_CERT))));
-    assertFalse(DijkstraTx.carriesRemovedCertificateTag(hex(body(1, TAG7_CERT))));
   }
 }

@@ -363,43 +363,6 @@ public final class DijkstraTx {
   }
 
   /**
-   * Does {@code body}, which the Conway decoder reads, carry a certificate of the removed tag 0 or
-   * 1 (key 4)? The Dijkstra decoder refuses it (cardano-ledger {@code 9df9f98c}, {@code
-   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:241}: {@code fail "Certificates
-   * without deposits are no longer supported"}), so a Dijkstra block that carries one is refused;
-   * the Conway read would register or retire a stake credential. A Conway-era body may carry such a
-   * certificate, so the predicate is for a caller that already knows the block is a Dijkstra one.
-   *
-   * <p>Never throws: a body that is not a well-formed map answers {@code false}.
-   */
-  public static boolean carriesRemovedCertificateTag(byte[] body) {
-    try {
-      CborReader r =
-          new CborReader(
-              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
-      long n = r.readMapHeader();
-      boolean indef = n < 0;
-      long i = 0;
-      while (indef ? !r.tryReadBreak() : i < n) {
-        i++;
-        long key = r.readUInt();
-        if (key == KEY_CERTIFICATES) {
-          try {
-            requireNoRemovedCertificateTags(CborSegments.bytes(r.readRawItem()));
-          } catch (IllegalStateException removed) {
-            return true;
-          }
-        } else {
-          r.skipValue();
-        }
-      }
-      return false;
-    } catch (RuntimeException notAWellFormedBody) {
-      return false;
-    }
-  }
-
-  /**
    * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the
@@ -578,7 +541,6 @@ public final class DijkstraTx {
             accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_CERTIFICATES -> {
           byte[] certs = CborSegments.bytes(r.readRawItem());
-          requireNoRemovedCertificateTags(certs);
           sharedPairs.writeUInt(key).writeEncoded(certs);
           sharedCount++;
         }
@@ -627,48 +589,5 @@ public final class DijkstraTx {
         accountBalanceIntervals,
         startingAccountBalanceIntervals,
         prototype);
-  }
-
-  /**
-   * Reject the certificate tags Dijkstra removed: 0 ({@code stake_registration}) and 1 ({@code
-   * stake_deregistration}), the deposit-free reg/dereg. Conway still accepts them, so this is the
-   * decode-time enforcement of the Dijkstra cert delta — a focused scan of the {@code certificates}
-   * set that reads only each cert's leading tag. The surviving tags (2-4, 7-18) are left for the
-   * reused Conway cert decoder to handle (their wire shape is unchanged), and so is the Dijkstra
-   * <em>addition</em> <b>19</b> ({@code bls_key_registration_cert}, cardano-ledger#6048) — a tag
-   * this scan must pass through, not reject.
-   */
-  private static void requireNoRemovedCertificateTags(byte[] certs) {
-    CborReader r = new CborReader(MemorySegment.ofArray(certs));
-    if (r.peekMajorType() == 6) {
-      r.readTag(); // optional set tag (258) — value not asserted here (the Conway decode does that)
-    }
-    long count = r.readArrayHeader();
-    boolean indef = count < 0;
-    long i = 0;
-    while (indef ? !r.tryReadBreak() : i < count) {
-      i++;
-      long arity = r.readArrayHeader(); // certificate = [tag, field...]
-      long tag = r.readUInt();
-      if (tag == 0 || tag == 1) {
-        throw new IllegalStateException(
-            "certificate tag "
-                + tag
-                + " (stake_registration/deregistration) is removed in Dijkstra");
-      }
-      // Only the leading tag is inspected here; the reused Conway cert decoder fully decodes the
-      // surviving tags. Skip the rest of this certificate's fields (arity - 1, the tag consumed) so
-      // the reader is positioned at the next certificate. An indefinite cert array is not a real
-      // wire shape (sets are definite), but tolerate it by reading to its break.
-      if (arity < 0) {
-        while (!r.tryReadBreak()) {
-          r.skipValue();
-        }
-      } else {
-        for (long f = 1; f < arity; f++) {
-          r.skipValue();
-        }
-      }
-    }
   }
 }

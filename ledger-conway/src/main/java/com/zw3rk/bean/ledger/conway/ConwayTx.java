@@ -179,7 +179,10 @@ public final class ConwayTx {
             false,
             BodyLevel.TOP_LEVEL,
             Governance.Rules.verdict(rulesVersion),
-            word64RatioTerms(rulesVersion)),
+            word64RatioTerms(rulesVersion),
+            // The era-neutral entries pass 9: the era is unknown there (a Conway transaction may
+            // carry tag 0/1), so only a caller that knows it is Dijkstra gets the refusal.
+            protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -605,7 +608,7 @@ public final class ConwayTx {
    * bodies) pass the decoder version to the overload below.
    */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
-    return decodeBody(body, preConway, level, Governance.Rules.LENIENT, false);
+    return decodeBody(body, preConway, level, Governance.Rules.LENIENT, false, false);
   }
 
   /**
@@ -623,7 +626,10 @@ public final class ConwayTx {
         preConway,
         level,
         Governance.Rules.verdict(decoderVersion),
-        word64RatioTerms(decoderVersion));
+        word64RatioTerms(decoderVersion),
+        // This entry is called with the version of a known era (the block arm, the tip's major):
+        // 12 is Dijkstra, whose certificate decoder refuses tags 0 and 1.
+        decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
   /**
@@ -643,10 +649,11 @@ public final class ConwayTx {
       boolean preConway,
       BodyLevel level,
       Governance.Rules rules,
-      boolean word64RatioTerms) {
+      boolean word64RatioTerms,
+      boolean dijkstraEra) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level, rules, word64RatioTerms);
+        return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -669,7 +676,7 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level, rules, word64RatioTerms);
+    return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
   }
 
   /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
@@ -726,7 +733,8 @@ public final class ConwayTx {
       boolean preConway,
       BodyLevel level,
       Governance.Rules rules,
-      boolean word64RatioTerms) {
+      boolean word64RatioTerms,
+      boolean dijkstraEra) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -803,7 +811,8 @@ public final class ConwayTx {
                         requiredScriptWitnesses,
                         preConway,
                         word64RatioTerms,
-                        rules.verdict());
+                        rules.verdict(),
+                        dijkstraEra);
             case 5 -> // {reward_account => coin}
                 state.withdrawals =
                     sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
@@ -1257,7 +1266,8 @@ public final class ConwayTx {
       List<byte[]> scriptWitnesses,
       boolean preConway,
       boolean word64RatioTerms,
-      boolean exactSize) {
+      boolean exactSize,
+      boolean dijkstraEra) {
     int[] keyRegs = {0};
     int[] keyDeregs = {0};
     boolean[] poolReg = {false};
@@ -1274,6 +1284,16 @@ public final class ConwayTx {
           // valid certificate the node rejects. Validate the full 64-bit argument before
           // narrowing (C-CRIT-01); CborException is the reject the decode paths already propagate.
           int tag = new StrictCborReader(r).readSmallTag(MAX_CERTIFICATE_TAG);
+          if (dijkstraEra && (tag == 0 || tag == 1)) {
+            // The Dijkstra certificate decoder fails the deposit-free registration and
+            // deregistration (cardano-ledger 9df9f98c, eras/dijkstra/impl/src/Cardano/Ledger/
+            // Dijkstra/TxCert.hs:241). One check here covers block and mempool.
+            throw new IllegalStateException(
+                "certificate tag "
+                    + tag
+                    + " (stake_registration/deregistration): Certificates without deposits are no"
+                    + " longer supported (removed in Dijkstra)");
+          }
           long rest = fields - 1;
           if (exactSize && certificateSize(tag) >= 0) {
             requireCertificateSize(tag, fields, certificateSize(tag));
