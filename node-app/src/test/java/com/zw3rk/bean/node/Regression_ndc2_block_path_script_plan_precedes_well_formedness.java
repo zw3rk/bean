@@ -140,6 +140,10 @@ final class Regression_ndc2_block_path_script_plan_precedes_well_formedness {
             ValidationException.class,
             () -> enforcing.check(10, body(spending(LOCKED_V2), redeemed(MALFORMED_V2))));
     assertTrue(refused.getMessage().contains("missing spending datum"), refused.getMessage());
+    assertEquals(
+        1,
+        enforcing.monitoredDivergenceCount(MonitoredRule.SCRIPT_WELL_FORMED),
+        "the kill-switch counts the malformed script");
   }
 
   // ---- fixtures --------------------------------------------------------------------------------
