@@ -124,8 +124,11 @@ public final class N2nDuplex {
                 try {
                   client.run();
                 } catch (RuntimeException ended) {
-                  // Connection dropped / peer misbehaved — the follow loop reconnects and restarts
-                  // this bundle. Isolated here so it is not an uncaught "tx-diffuse died".
+                  // Peer misbehaved or the provider threw — the follow loop reconnects and restarts
+                  // this bundle. Report it like every other connection failure (counted, logged,
+                  // connection closed): swallowing it left tx diffusion to this peer silently dead
+                  // on a live bearer (ZD224). A peer that simply went away ends run() quietly.
+                  PeerThreadFailures.connectionFailed("tx-diffuse", mux.peerLabel(), ended, mux);
                 }
               });
     }

@@ -131,6 +131,8 @@ final class SnapshotGeneration {
     }
   }
 
+  private static final System.Logger LOG = System.getLogger(SnapshotGeneration.class.getName());
+
   private SnapshotGeneration() {}
 
   static Opened openOrBuild(
@@ -153,8 +155,23 @@ final class SnapshotGeneration {
     String selected = readSelection(root);
     if (selected != null) {
       Path selectedDir = generations.resolve(selected);
-      Manifest manifest = readAndVerifyGeneration(selectedDir, selected);
-      if (manifest.matches(source)) {
+      Manifest manifest = null;
+      try {
+        manifest = readAndVerifyGeneration(selectedDir, selected);
+      } catch (IOException damaged) {
+        // The raw base is a content-addressed cache derived from the source file: a deleted,
+        // linked or corrupt selected generation is stale like a source mismatch, so rebuild a
+        // verified one instead of failing the boot (ZD103). Nothing from the damaged directory is
+        // used, and the rebuild publishes under a fresh identity.
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "raw UTxO base generation "
+                + selected
+                + " is damaged ("
+                + damaged.getMessage()
+                + "); rebuilding it from the source");
+      }
+      if (manifest != null && manifest.matches(source)) {
         return new Opened(RawUtxoStore.open(selectedDir), selected, true);
       }
     }
@@ -193,8 +210,18 @@ final class SnapshotGeneration {
       forceDirectory(staging);
 
       Path published = generations.resolve(identity);
+      boolean reuse = false;
       if (Files.exists(published, LinkOption.NOFOLLOW_LINKS)) {
-        readAndVerifyGeneration(published, identity);
+        try {
+          readAndVerifyGeneration(published, identity);
+          reuse = true;
+        } catch (IOException damaged) {
+          // The same content-addressed identity, but the published copy is damaged (ZD103): it is
+          // the very generation a rebuild replaces. Drop it and publish the verified staging copy.
+          deleteTree(published);
+        }
+      }
+      if (reuse) {
         deleteTree(staging);
       } else {
         Files.move(staging, published, StandardCopyOption.ATOMIC_MOVE);

@@ -184,7 +184,7 @@ public record MithrilCertificate(
         new Parameters(
             intOf(params.get("k"), "k"),
             intOf(params.get("m"), "m"),
-            ((Number) params.get("phi_f")).doubleValue());
+            doubleOf(params.get("phi_f"), "phi_f"));
     String hash = str(c.get("hash"), "hash");
     String previousHash = str(c.get("previous_hash"), "previous_hash");
     long epoch = longOf(c.get("epoch"), "epoch");
@@ -448,6 +448,17 @@ public record MithrilCertificate(
           "certificate parameter " + name + " is not an integral number");
     }
     return Math.toIntExact(l);
+  }
+
+  /**
+   * ZD218: {@code phi_f} is the one fractional parameter. A missing or non-numeric value is an
+   * {@link IllegalArgumentException}, like every sibling, never a raw NPE/ClassCastException.
+   */
+  private static double doubleOf(Object v, String name) {
+    if (!(v instanceof Number n)) {
+      throw new IllegalArgumentException("certificate parameter " + name + " is not a number");
+    }
+    return n.doubleValue();
   }
 
   /** CON8-1: as {@link #intOf}, for 64-bit fields (epoch, immutable file number). */

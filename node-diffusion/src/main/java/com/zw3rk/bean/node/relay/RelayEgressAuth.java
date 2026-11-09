@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.relay;
 
+import com.zw3rk.bean.crypto.Ed25519;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -91,6 +92,15 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
     final RelayAuthCert cert;
     try {
       authSecret = HexFormat.of().parseHex(Files.readString(skeyPath).trim());
+      // A wrong-length secret would load "successfully" and then fail inside Ed25519.sign on every
+      // dial forever: refuse it here, loudly, as part of the fail-open contract (ZD25).
+      if (authSecret.length != Ed25519.SECRET_KEY_SIZE) {
+        throw new IllegalArgumentException(
+            "relay-auth secret must be "
+                + Ed25519.SECRET_KEY_SIZE
+                + " bytes, got "
+                + authSecret.length);
+      }
       cert = RelayAuthCert.decode(HexFormat.of().parseHex(Files.readString(certPath).trim()));
     } catch (Exception failed) {
       // Broad by design: an unreadable/mis-hex file (checked IOException) or a stale/garbage/v1
@@ -113,7 +123,7 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
         System.Logger.Level.INFO,
         String.format(
             "🔐 [relay-auth] cert v2 (arity-5) magic=%d expiresAt=%s counter=%d",
-            cert.networkMagic(), Instant.ofEpochSecond(cert.expiresAtEpochSecond()), cert.counter()));
+            cert.networkMagic(), expiryText(cert.expiresAtEpochSecond()), cert.counter()));
     if (cert.networkMagic() != networkMagic) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -132,7 +142,7 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
     // NOT fatal, by the same RELAY-4 contract that makes this whole loader fail-open: a cert
     // problem must never take down forging, follow or N2C. Refusing to boot would convert degraded
     // egress into a dead producer.
-    long secondsLeft = cert.expiresAtEpochSecond() - Instant.now().getEpochSecond();
+    long secondsLeft = secondsUntil(cert.expiresAtEpochSecond(), Instant.now().getEpochSecond());
     if (secondsLeft <= 0) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -140,7 +150,7 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
               "🔐 [relay-auth] ⚠ cert EXPIRED %s (%d day(s) ago) — the relay will REJECT this cert"
                   + " and relay egress is DEAD; re-mint with counter > %d (see the"
                   + " relay-auth-keygen runbook)",
-              Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+              expiryText(cert.expiresAtEpochSecond()),
               Duration.ofSeconds(-secondsLeft).toDays(),
               cert.counter()));
     } else if (secondsLeft <= EXPIRY_WARNING_WINDOW.toSeconds()) {
@@ -150,9 +160,30 @@ public record RelayEgressAuth(byte[] authSecret, RelayAuthCert cert) {
               "🔐 [relay-auth] ⚠ cert expires in %d day(s) (%s) — rotate BEFORE then or relay"
                   + " egress stops silently; re-mint with counter > %d",
               Duration.ofSeconds(secondsLeft).toDays(),
-              Instant.ofEpochSecond(cert.expiresAtEpochSecond()),
+              expiryText(cert.expiresAtEpochSecond()),
               cert.counter()));
     }
     return Optional.of(new RelayEgressAuth(authSecret, cert));
+  }
+
+  /**
+   * The expiry as an {@link Instant} string, or the raw number when it is outside the range
+   * {@link Instant} can hold (the cert field is an unvalidated uint64; ZD105). Never throws.
+   */
+  static String expiryText(long expiresAtEpochSecond) {
+    try {
+      return Instant.ofEpochSecond(expiresAtEpochSecond).toString();
+    } catch (java.time.DateTimeException outOfRange) {
+      return "epochSecond=" + expiresAtEpochSecond;
+    }
+  }
+
+  /** {@code expires - now}, saturating instead of overflowing on a garbage expiry. */
+  private static long secondsUntil(long expiresAtEpochSecond, long nowEpochSecond) {
+    try {
+      return Math.subtractExact(expiresAtEpochSecond, nowEpochSecond);
+    } catch (ArithmeticException overflow) {
+      return expiresAtEpochSecond < 0 ? Long.MIN_VALUE + 1 : Long.MAX_VALUE;
+    }
   }
 }

@@ -199,10 +199,17 @@ public record UtxoDiagnostics(
    * rather than folding into "absent" (task #27).
    */
   private static OptionalLong readOverlayPointSlot(Path pointFile) {
-    if (!Files.isRegularFile(pointFile)) {
+    if (!Files.exists(pointFile, LinkOption.NOFOLLOW_LINKS)) {
       return OptionalLong.empty();
     }
-    try (InputStream in = Files.newInputStream(pointFile)) {
+    // A symlink (or any non-regular entry) is refused, not followed (ZD216), as the immutable-dir
+    // read below does: it exists, so it is corrupt-or-hostile, never "absent".
+    if (!Files.isRegularFile(pointFile, LinkOption.NOFOLLOW_LINKS)) {
+      throw new Unreadable(
+          "overlay point file " + pointFile + " is not a plain regular file — refusing to follow",
+          null);
+    }
+    try (InputStream in = Files.newInputStream(pointFile, LinkOption.NOFOLLOW_LINKS)) {
       byte[] encoded = in.readNBytes(MAX_POINT_FILE_BYTES + 1);
       if (encoded.length == 0 || encoded.length > MAX_POINT_FILE_BYTES) {
         throw new Unreadable(
@@ -217,7 +224,15 @@ public record UtxoDiagnostics(
       r.readArrayHeader(); // [version, point]
       r.readUInt(); // version
       r.readArrayHeader(); // [slot, hash]
-      return OptionalLong.of(r.readUInt());
+      long slot = r.readUInt();
+      // A truncated file that still parses to a slot must not pass as valid (ZD216): the hash and
+      // the end of the file are part of the point.
+      int hashBytes = (int) r.readByteString().byteSize();
+      if (hashBytes != POINT_HASH_BYTES || r.hasRemaining()) {
+        throw new Unreadable(
+            "overlay point file " + pointFile + " is truncated or has trailing bytes", null);
+      }
+      return OptionalLong.of(slot);
     } catch (RuntimeException e) {
       throw new Unreadable(
           "overlay point file " + pointFile + " exists but could not be decoded: " + e, e);
@@ -232,6 +247,9 @@ public record UtxoDiagnostics(
       throw new IllegalArgumentException(name + " must be non-negative");
     }
   }
+
+  /** Size of the block hash in a persisted overlay point. */
+  private static final int POINT_HASH_BYTES = 32;
 
   /** Upper bound on blocks the read-only tip open will index. */
   private static final long MAX_TIP_BLOCKS = 1_000_000_000L;
