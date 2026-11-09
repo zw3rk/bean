@@ -236,12 +236,13 @@ public final class TurboResidueCatchUp {
                       config.peers(),
                       config.networkMagic(),
                       config.guards().probeDeadlineMillis(),
-                      deadlinePool);
+                      deadlinePool,
+                      () -> config.guards().stopReason().get() != null);
               if (lastProbe.size() < config.guards().minPeers()) {
                 // D9: too few distinct peers answered for a majority to mean anything. Plan
                 // nothing.
                 if (endReason == null) {
-                  endReason = SettledCatchUpMetrics.Reason.TOO_FEW_PEERS;
+                  endReason = stopOr(SettledCatchUpMetrics.Reason.TOO_FEW_PEERS);
                 }
                 LOG.log(
                     System.Logger.Level.WARNING,
@@ -515,8 +516,25 @@ public final class TurboResidueCatchUp {
       long networkMagic,
       long deadlineMillis,
       java.util.concurrent.ExecutorService pool) {
+    return probeTipsByPeer(peers, networkMagic, deadlineMillis, pool, () -> false);
+  }
+
+  /**
+   * As above, polling {@code stop} before each peer (ZD215): a shutdown or budget stop used to wait
+   * out every remaining peer's probe deadline, up to peers x 15 s per pass. The peers probed so
+   * far are returned; the caller's stop handling decides what a short list means.
+   */
+  static List<PeerTip> probeTipsByPeer(
+      List<FromGenesisSync.Peer> peers,
+      long networkMagic,
+      long deadlineMillis,
+      java.util.concurrent.ExecutorService pool,
+      java.util.function.BooleanSupplier stop) {
     List<PeerTip> tips = new ArrayList<>();
     for (FromGenesisSync.Peer peer : peers.stream().distinct().toList()) {
+      if (stop.getAsBoolean()) {
+        break;
+      }
       try {
         Tip tip =
             withPeer(
@@ -681,16 +699,14 @@ public final class TurboResidueCatchUp {
    * now, so a peer that goes silent cannot lower the bar.
    */
   public boolean confirmBoundary(Point boundary) {
-    List<PeerTip> probed = lastProbe;
-    if (probed.isEmpty()) {
-      return false;
-    }
-    int held = 0;
-    for (PeerTip pt : probed) {
-      try {
-        Boolean found =
-            withPeer(
-                pt.peer(),
+    List<FromGenesisSync.Peer> probed = lastProbe.stream().map(PeerTip::peer).toList();
+    return confirmMajority(
+        probed,
+        () -> config.guards().stopReason().get() != null,
+        peer -> {
+          try {
+            return withPeer(
+                peer,
                 config.networkMagic(),
                 config.guards().probeDeadlineMillis(),
                 deadlinePool,
@@ -699,11 +715,32 @@ public final class TurboResidueCatchUp {
                     new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC))
                             .findIntersect(List.of(boundary))
                         instanceof ChainSyncMessage.IntersectFound);
-        if (found) {
-          held++;
-        }
-      } catch (RuntimeException silent) {
-        // counts as not held
+          } catch (RuntimeException silent) {
+            return false; // counts as not held
+          }
+        });
+  }
+
+  /**
+   * The majority rule of {@link #confirmBoundary}: {@code holds} is asked of each probed peer in
+   * turn, and a strict majority of {@code probed} must say yes. {@code stop} is polled before each
+   * dial (ZD102): a shutdown or budget stop answers false at once instead of dialling the rest of
+   * the list, each dial costing up to a probe deadline. A stop never confirms.
+   */
+  static boolean confirmMajority(
+      List<FromGenesisSync.Peer> probed,
+      java.util.function.BooleanSupplier stop,
+      java.util.function.Predicate<FromGenesisSync.Peer> holds) {
+    if (probed.isEmpty()) {
+      return false;
+    }
+    int held = 0;
+    for (FromGenesisSync.Peer peer : probed) {
+      if (stop.getAsBoolean()) {
+        return false;
+      }
+      if (holds.test(peer)) {
+        held++;
       }
       if (held * 2 > probed.size()) {
         return true;
