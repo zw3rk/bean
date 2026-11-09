@@ -201,6 +201,26 @@ final class Regression_zd191_zd200_misc {
                 dir.resolve("mithril"), 1, empty, new IncrementalTrioDigester(TINY), 2));
   }
 
+  @Test
+  void zd196_transient4xxStatusesDoNotResetTheConsecutive500Counter(@TempDir Path dir) {
+    for (int transientStatus : new int[] {408, 425, 429}) {
+      EntityPolicy p =
+          new EntityPolicy(
+              new FileBeaconLedger(dir.resolve("l" + transientStatus)),
+              dir.resolve("p" + transientStatus));
+      SignedEntityKind k = SignedEntityKind.CARDANO_DATABASE;
+      p.onHttpStatus(k, 500);
+      p.onHttpStatus(k, transientStatus);
+      p.onHttpStatus(k, 500);
+      assertFalse(p.isEnabled(k), transientStatus + " must not reset the 500 counter");
+    }
+    EntityPolicy q = new EntityPolicy(new FileBeaconLedger(dir.resolve("lq")), dir.resolve("pq"));
+    q.onHttpStatus(SignedEntityKind.CARDANO_DATABASE, 500);
+    q.onHttpStatus(SignedEntityKind.CARDANO_DATABASE, 404);
+    q.onHttpStatus(SignedEntityKind.CARDANO_DATABASE, 500);
+    assertTrue(q.isEnabled(SignedEntityKind.CARDANO_DATABASE), "a real 4xx still resets");
+  }
+
   // ---- ZD195: the in-flight timers survive, the oldest are evicted -----------------------
 
   @Test
