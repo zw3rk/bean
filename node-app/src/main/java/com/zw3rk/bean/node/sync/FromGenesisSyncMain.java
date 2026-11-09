@@ -150,6 +150,14 @@ public final class FromGenesisSyncMain {
           default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
         }
       }
+      // ZD101: a non-positive unit spins the header stage forever and non-positive fetch
+      // connections leave the store stage waiting for blocks nobody fetches. Refuse up front.
+      if (unit <= 0) {
+        throw new IllegalArgumentException("--unit must be positive, got " + unit);
+      }
+      if (fetchConns <= 0) {
+        throw new IllegalArgumentException("--fetch-conns must be positive, got " + fetchConns);
+      }
       if (genesisHash != null && genesisHash.length != 32) {
         throw new IllegalArgumentException("--genesis-hash is 32 bytes (64 hex characters)");
       }
@@ -186,6 +194,31 @@ public final class FromGenesisSyncMain {
   private static final long MAINNET_MAGIC = 764824073L;
 
   /** The default fold checkpoint of a store: the file {@code <db>.fold} beside it. */
+  /**
+   * ZD213: parse the comma-separated {@code --peers} list with the codebase's own {@code
+   * host:port} parser (bracketed IPv6 literals included). Blank entries (a trailing comma) are
+   * skipped; an entry that does not parse is refused by name rather than crashing with an index or
+   * number-format exception.
+   */
+  static List<FromGenesisSync.Peer> parsePeerList(String peersArg) {
+    List<FromGenesisSync.Peer> peers = new ArrayList<>();
+    for (String raw : peersArg.split(",")) {
+      String entry = raw.trim();
+      if (entry.isEmpty()) {
+        continue;
+      }
+      List<FromGenesisSync.Peer> one = SettledCatchUpBoot.parsePeers(List.of(entry));
+      if (one.isEmpty()) {
+        throw new IllegalArgumentException("--peers: not a host:port entry: " + entry);
+      }
+      peers.addAll(one);
+    }
+    if (peers.isEmpty()) {
+      throw new IllegalArgumentException("--peers names no peer");
+    }
+    return peers;
+  }
+
   static Path foldCheckpointBeside(Path db) {
     return db.resolveSibling(db.getFileName() + ".fold");
   }
@@ -308,11 +341,7 @@ public final class FromGenesisSyncMain {
             ? RetentionPolicy.none()
             : RetentionPolicy.parse(
                 historyRetention, retentionEpochLen, java.time.Duration.ofSeconds(1));
-    List<FromGenesisSync.Peer> peers = new ArrayList<>();
-    for (String p : o.peers().split(",")) {
-      String[] hp = p.trim().split(":");
-      peers.add(new FromGenesisSync.Peer(hp[0], Integer.parseInt(hp[1])));
-    }
+    List<FromGenesisSync.Peer> peers = parsePeerList(o.peers());
     if (discover > 0) {
       // Grow the peer pool to ~`discover` relays via transitive PeerSharing BFS (the fan-out
       // source).
