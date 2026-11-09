@@ -81,6 +81,9 @@ final class TxAuxDataGrammar {
   private TxAuxDataGrammar() {}
 
   private static final int MAX_METADATUM_BYTES = 64;
+
+  /** The Shelley decoder version: the last one that reads a metadatum string of any length. */
+  private static final int SHELLEY_DECODER_VERSION = 2;
   private static final int HASH_BYTES = 28;
   private static final int TAG_ALONZO_AUX_DATA = 259;
   private static final BigInteger INT_MIN = BigInteger.valueOf(Long.MIN_VALUE);
@@ -196,7 +199,7 @@ final class TxAuxDataGrammar {
       if (labels != null && !labels.add(label)) {
         throw new CborException("duplicate metadata label " + Long.toUnsignedString(label));
       }
-      metadatum(r, src);
+      metadatum(r, src, version > SHELLEY_DECODER_VERSION);
     }
   }
 
@@ -204,8 +207,13 @@ final class TxAuxDataGrammar {
    * One metadatum, nested lists and maps walked with an explicit stack. A frame is {@code
    * {remaining, isMap, itemsRead}}; {@code remaining < 0} is indefinite. In an indefinite map the
    * break may only stand where a key would ({@code decodeMapIndefLen}).
+   *
+   * <p>{@code checkSizes} is upstream's {@code dv > natVersion @2} (cardano-ledger {@code
+   * 9df9f98c}, {@code cardano-ledger-core/.../Metadata.hs:154-185}, ZD111): the 64-byte bound on a
+   * byte string or text is enforced from decoder version 3 (Allegra); the Shelley decoder (2)
+   * reads any length.
    */
-  private static void metadatum(CborReader r, byte[] src) {
+  private static void metadatum(CborReader r, byte[] src, boolean checkSizes) {
     Deque<long[]> frames = null;
     while (true) {
       switch (r.peekMajorType()) {
@@ -214,13 +222,13 @@ final class TxAuxDataGrammar {
           // Walk definite or indefinite chunks without materialising a concatenated copy;
           // fail as soon as the total exceeds 64 (readByteStringLength never allocates).
           long size = r.readByteStringLength();
-          if (size > MAX_METADATUM_BYTES) {
+          if (checkSizes && size > MAX_METADATUM_BYTES) {
             // The TX-21 wording (ConwayTx.requireValidMetadata), now raised at decode as upstream.
             throw new CborException(
                 "metadatum byte string " + size + " > " + MAX_METADATUM_BYTES + " bytes");
           }
         }
-        case 3 -> text(r, src);
+        case 3 -> text(r, src, checkSizes);
         case 4 -> {
           if (frames == null) {
             frames = new ArrayDeque<>();
@@ -274,7 +282,7 @@ final class TxAuxDataGrammar {
    * UTF-8 on its own ({@code decodeStringIndefLen} decodes every chunk with {@code
    * decodeStringDefinite}); the total is at most 64 bytes.
    */
-  private static void text(CborReader r, byte[] src) {
+  private static void text(CborReader r, byte[] src, boolean checkSizes) {
     long start = r.position();
     long total;
     if ((src[(int) start] & 0xFF) == 0x7F) {
@@ -289,7 +297,7 @@ final class TxAuxDataGrammar {
     } else {
       total = utf8Chunk(r, src);
     }
-    if (total > MAX_METADATUM_BYTES) {
+    if (checkSizes && total > MAX_METADATUM_BYTES) {
       throw new CborException(
           "metadatum text string " + total + " > " + MAX_METADATUM_BYTES + " bytes");
     }
