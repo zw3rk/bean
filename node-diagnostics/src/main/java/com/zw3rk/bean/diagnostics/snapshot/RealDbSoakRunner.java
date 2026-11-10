@@ -76,8 +76,21 @@ public final class RealDbSoakRunner {
 
   private RealDbSoakRunner() {}
 
-  private record SettledWriterResult(
-      boolean match, long blocksScanned, long immutableBytesScanned) {}
+  /**
+   * {@code compared} is false when the arm could not compare (no budget, no checkpoint written, no
+   * trackers); {@code match} is meaningful only when it is true (ZD220/ZD221).
+   */
+  record SettledWriterResult(
+      boolean compared, boolean match, long blocksScanned, long immutableBytesScanned) {
+    /** The arm was not asked for: nothing to cross-check, nothing missing. */
+    static SettledWriterResult notRequested() {
+      return new SettledWriterResult(true, true, 0, 0);
+    }
+
+    static SettledWriterResult couldNotCompare(long blocks, long bytes) {
+      return new SettledWriterResult(false, false, blocks, bytes);
+    }
+  }
 
   /** Run without throwing setup/decode failures across the public diagnostics boundary. */
   public static RealDbSoakResult run(
@@ -291,18 +304,23 @@ public final class RealDbSoakRunner {
                     request.maxImmutableBytes() - report.immutableBytesScanned(),
                     progress,
                     observer)
-                : new SettledWriterResult(true, 0, 0);
+                : SettledWriterResult.notRequested();
         long blocksScanned = Math.addExact(report.blocksScanned(), settledWriter.blocksScanned());
         long immutableBytesScanned =
             Math.addExact(report.immutableBytesScanned(), settledWriter.immutableBytesScanned());
-        boolean settledWriterMatch = settledWriter.match();
-        boolean clean = report.clean() && settledWriterMatch;
+        boolean settledWriterMatch = settledWriter.compared() && settledWriter.match();
+        RealDbSoakStatus status = classify(report.clean(), settledWriter);
         String detail =
-            clean
-                ? "clean: zero checkpoint divergence"
-                : "diverged: checkpoint or settled-writer mismatch";
+            switch (status) {
+              case CLEAN -> "clean: zero checkpoint divergence";
+              case INCONCLUSIVE ->
+                  "inconclusive: the checkpoint arm is clean but the settled-writer arm could not"
+                      + " compare (scan budget exhausted or no checkpoint written); rerun with a"
+                      + " larger budget";
+              default -> "diverged: checkpoint or settled-writer mismatch";
+            };
         return new RealDbSoakResult(
-            clean ? RealDbSoakStatus.CLEAN : RealDbSoakStatus.DIVERGED,
+            status,
             detail,
             report.snapshotBaseSlot(),
             report.immutableTipSlot(),
@@ -320,6 +338,18 @@ public final class RealDbSoakRunner {
     } finally {
       deleteScratch(runDirectory);
     }
+  }
+
+  /**
+   * A checkpoint-arm divergence or a compared settled-writer mismatch is DIVERGED; otherwise an
+   * arm that could not compare is INCONCLUSIVE rather than a pass (it used to book "nothing
+   * written" as clean and "no budget" as diverged); otherwise CLEAN.
+   */
+  static RealDbSoakStatus classify(boolean checkpointArmClean, SettledWriterResult settledWriter) {
+    if (!checkpointArmClean || (settledWriter.compared() && !settledWriter.match())) {
+      return RealDbSoakStatus.DIVERGED;
+    }
+    return settledWriter.compared() ? RealDbSoakStatus.CLEAN : RealDbSoakStatus.INCONCLUSIVE;
   }
 
   private static void requireRealPathSeparation(RealDbSoakRequest request) throws IOException {
@@ -521,11 +551,11 @@ public final class RealDbSoakRunner {
       RealDbSoakObserver observer)
       throws Exception {
     if (settledSigma == null || settledGovernance == null) {
-      return new SettledWriterResult(false, 0, 0);
+      return SettledWriterResult.couldNotCompare(0, 0);
     }
     if (maxBlocksScanned < 1 || maxImmutableBytesScanned < 1) {
       progress.println("settled writer has no remaining aggregate immutable scan budget");
-      return new SettledWriterResult(false, 0, 0);
+      return SettledWriterResult.couldNotCompare(0, 0);
     }
     Path settledDirectory = workDirectory.resolve("settled-writer");
     Files.createDirectories(settledDirectory);
@@ -544,8 +574,8 @@ public final class RealDbSoakRunner {
         writer.advanceBounded(chainDb, maxBlocksScanned, maxImmutableBytesScanned);
     if (advance.writtenSlot().isEmpty()) {
       observer.onEvent(new SettledWriter(OptionalLong.empty(), true, true, "", ""));
-      return new SettledWriterResult(
-          true, advance.blocksScanned(), advance.immutableBytesScanned());
+      return SettledWriterResult.couldNotCompare(
+          advance.blocksScanned(), advance.immutableBytesScanned());
     }
     LedgerCheckpoint loaded = LedgerCheckpointStore.load(settledDirectory).orElseThrow();
     byte[] expectedSigma = LedgerStateCheckpointCodec.encode(freshSigma.ledgerState().snapshot());
@@ -567,7 +597,10 @@ public final class RealDbSoakRunner {
                 : LedgerCheckpointSoakEngine.describeDiff(
                     expectedGovernance, loaded.governance())));
     return new SettledWriterResult(
-        sigmaMatch && governanceMatch, advance.blocksScanned(), advance.immutableBytesScanned());
+        true,
+        sigmaMatch && governanceMatch,
+        advance.blocksScanned(),
+        advance.immutableBytesScanned());
   }
 
   static OptionalLong toOptionalLong(Optional<Long> slot) {
