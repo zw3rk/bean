@@ -106,11 +106,16 @@ final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
   }
 
   private static LedgerValidator validator(Transaction.Input spent, ProtocolParams pp) {
-    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(spent, UtxoEntry.ofCoin(1_000_000_000L));
-    LedgerValidator v = new LedgerValidator(utxo, pp);
+    LedgerValidator v = validatorWithoutCerts(spent, pp);
     v.setCertState(CertState.EMPTY);
     return v;
+  }
+
+  /** No cert state: the proposal's return account is not judged, only the deposit. */
+  private static LedgerValidator validatorWithoutCerts(Transaction.Input spent, ProtocolParams pp) {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(spent, UtxoEntry.ofCoin(1_000_000_000L));
+    return new LedgerValidator(utxo, pp);
   }
 
   private static Certificates regDRep(long deposit) {
@@ -177,7 +182,7 @@ final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
         assertThrows(
             ValidationException.class,
             () ->
-                validator(input(), zeroDeposits(true))
+                validatorWithoutCerts(input(), zeroDeposits(true))
                     .applyBlockTransaction(
                         blockTx(
                             input(),
@@ -192,12 +197,12 @@ final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
   void aZeroProposalDepositIsAcceptedAndAnUnsetParameterIsNotJudged() {
     assertDoesNotThrow(
         () ->
-            validator(input(), zeroDeposits(true))
+            validatorWithoutCerts(input(), zeroDeposits(true))
                 .applyBlockTransaction(
                     blockTx(input(), spend(0), Certificates.NONE, proposal(0))));
     assertDoesNotThrow(
         () ->
-            validator(input(), zeroDeposits(false))
+            validatorWithoutCerts(input(), zeroDeposits(false))
                 .applyBlockTransaction(
                     blockTx(
                         input(), spend(100), Certificates.NONE, proposal(100))));

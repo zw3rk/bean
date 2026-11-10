@@ -6697,7 +6697,7 @@ public final class Mempool {
     }
     // ZD130: the shadow's honest full pass runs here, off the monitor, like the full pass below —
     // run inside it, the re-entrant monitor would pin the off-monitor phase-2 evaluation of
-    // revalidate() (M-GOD2) to the caller's section on exactly the ops posture that arms the shadow.
+    // revalidate() (M-GOD2) to the caller's section, on the ops posture that arms the shadow.
     if (shadow != null) {
       runShadowVerify(shadow);
       return;
@@ -6710,7 +6710,7 @@ public final class Mempool {
   private enum FastResult {
     /** The fast path finished the call; the caller must not revalidate. */
     DONE,
-    /** The fast path judged the call; the shadow verify still owes its full pass, off the monitor. */
+    /** The fast path judged the call; the shadow verify still owes its pass, off the monitor. */
     DONE_SHADOW,
     /** The fast path declined: drain and run the full pass. */
     FULL
@@ -7081,8 +7081,6 @@ public final class Mempool {
             + pairs);
   }
 
-  }
-
   /**
    * R1: whether this reconciliation can touch NOTHING held — every check is the exact index twin of
    * a drop reason in {@code incrementalDropReason}, evaluated at the slot the full pass would use.
@@ -7162,7 +7160,6 @@ public final class Mempool {
             detail);
       }
     }
-  }
   }
 
   /** Arm/disarm the R1 no-op detector at runtime (tests/ops) — see {@link #revalNoopDetector}. */

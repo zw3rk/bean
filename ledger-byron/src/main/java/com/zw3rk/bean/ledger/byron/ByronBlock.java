@@ -153,6 +153,11 @@ public record ByronBlock(
     // it). Upstream reads the main header's as BlockVersions, `enforceSize "BlockVersions" 4`
     // (cardano-ledger 9df9f98c, Byron/Chain/Block/Header.hs:362, :377, :392-395); bean's own
     // ByronObft reads the field too. The boundary header's is skipped as an item.
+    // consensusData was read only up to the fields bean needs; step over what follows them.
+    int consensusRest = ebb ? 1 : 2; // EBB: difficulty. Main: difficulty, blockSignature.
+    for (int i = 0; i < consensusRest; i++) {
+      hr.skipValue();
+    }
     if (ebb) {
       hr.skipValue();
     } else if (hr.readArrayHeader() != 4) {
@@ -172,7 +177,7 @@ public record ByronBlock(
    * 10k mainnet value is smaller), so {@link #absoluteSlot} cannot overflow. The real chain ends
    * at epoch 207 (ZD30).
    */
-  static final long MAX_EPOCH = Long.MAX_VALUE / 21_600 - 1;
+  public static final long MAX_EPOCH = Long.MAX_VALUE / 21_600 - 1;
 
   /**
    * ZD30: refuse an epoch whose flattened slot would overflow, at decode, as a typed decode error
