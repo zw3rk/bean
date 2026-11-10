@@ -1,0 +1,100 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * A single-thread, bounded-queue worker for the MONITOR-mode vote-time closure checks (ZD81).
+ *
+ * <p>The MONITOR check measures what ENFORCE would have refused, strictly after the vote has left,
+ * so the contract on {@code LeiosProducerService} is that it must be provably unable to reduce
+ * participation. Run inline on the single {@code leios-vote-pulse} thread, one slow check delayed
+ * the next ranking block's vote. Here the pulse only {@link #submit enqueues}: it never blocks. A
+ * full queue drops the check and counts it ({@link #dropped()}); MONITOR is a measurement, so a
+ * dropped check loses a sample, never a vote. ENFORCE does not use this worker: it must decide
+ * before the vote.
+ */
+public final class MonitorCheckWorker implements AutoCloseable {
+
+  /** Checks that may wait behind the running one before further submissions are dropped. */
+  public static final int DEFAULT_QUEUE = 32;
+
+  private final ThreadPoolExecutor executor;
+  private final AtomicLong submitted = new AtomicLong();
+  private final AtomicLong dropped = new AtomicLong();
+  private final AtomicLong completed = new AtomicLong();
+
+  public MonitorCheckWorker(int queueCapacity) {
+    if (queueCapacity <= 0) {
+      throw new IllegalArgumentException("queueCapacity must be positive: " + queueCapacity);
+    }
+    this.executor =
+        new ThreadPoolExecutor(
+            1,
+            1,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(queueCapacity),
+            Thread.ofVirtual().name("leios-monitor-closure-check").factory(),
+            new ThreadPoolExecutor.AbortPolicy());
+  }
+
+  /**
+   * Queue {@code check}; never blocks and never throws.
+   *
+   * @return {@code true} when queued, {@code false} when dropped (queue full or worker closed)
+   */
+  public boolean submit(Runnable check) {
+    try {
+      executor.execute(
+          () -> {
+            try {
+              check.run();
+            } finally {
+              completed.incrementAndGet();
+            }
+          });
+      submitted.incrementAndGet();
+      return true;
+    } catch (RejectedExecutionException full) {
+      dropped.incrementAndGet();
+      return false;
+    }
+  }
+
+  public long submitted() {
+    return submitted.get();
+  }
+
+  public long dropped() {
+    return dropped.get();
+  }
+
+  public long completed() {
+    return completed.get();
+  }
+
+  @Override
+  public void close() {
+    executor.shutdownNow();
+  }
+}
