@@ -42,8 +42,8 @@ import java.util.Comparator;
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
  * preserved for every form — a datum hash (tags 1/3) and an inline datum (tags 4/5) — as is the
  * tag-5 <b>reference script</b> (key 3): Plutus (V1/V2/V3) and native (timelock) alike. The {@code
- * networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3,
- * whose compact form drops it.
+ * networkId} argument is retained for API compatibility only: the reconstructed base-address
+ * header of tags 2/3 takes its network from the Addr28Extra itself (ZD140), as upstream does.
  */
 public final class MemPackTxOut {
 
@@ -277,7 +277,8 @@ public final class MemPackTxOut {
    * Reconstruct the 57-byte CIP-19 base address from a tag-2/3 compact form, advancing {@code pos}
    * past the staking credential (tag + 28-byte hash) and the 32-byte {@code Addr28Extra}. The
    * payment credential (hash + key/script bit) comes from the Addr28Extra; the staking credential's
-   * key/script bit from its leading tag; the network id is supplied (the compact form omits it).
+   * key/script bit from its leading tag; the network id is the one packed in the Addr28Extra
+   * (ZD140).
    *
    * <p>A staking credential tag other than 0 or 1 throws {@link IllegalStateException}, as the
    * reference unpacker fails it: cardano-ledger {@code a8202cd7f3}, {@code
@@ -302,8 +303,11 @@ public final class MemPackTxOut {
     byte[] stakeHash = slice(v, pos[0], 28);
     pos[0] += 28;
     Credential payment = Addresses.fromAddr28Extra(v, pos[0]);
+    // ZD140: the network is carried by the Addr28Extra itself (bit 1 of its last word); the
+    // caller's networkId is no longer stamped over it, as the reference unpacker never reads one.
+    int network = Addresses.networkIdOfAddr28Extra(v, pos[0]);
     pos[0] += 32;
-    int header = (stakeIsScript ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | (networkId & 0x0F);
+    int header = (stakeIsScript ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | network;
     byte[] addr = new byte[BASE_ADDRESS_LEN];
     addr[0] = (byte) header;
     System.arraycopy(payment.hash(), 0, addr, 1, 28);
