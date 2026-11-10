@@ -134,10 +134,10 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
 
   /**
    * As above, with the adoption coordinator whose ordering lock is held across the whole re-derive
-   * (ZD10 review): {@code ForgeLoop} links a forged block into the chain store outside that lock,
-   * and {@code adoptLocal} applies it to the same sinks under it, so without the lock a forge
-   * between the replay's last read and the shortfall check made a correct UTxO look short of the
-   * tip (a false exit 70). Null (any other sink, a test) takes no lock.
+   * (ZD10 review): it keeps {@code adoptLocal}'s and every reorg's sink apply from interleaving
+   * with the rebuild's feed. It does NOT stop {@code ForgeLoop} appending to the chain store (that
+   * needs only the chainDb monitor), so the shortfall check compares against the tip read before
+   * the rebuild, not the live tip. Null (any other sink, a test) takes no lock.
    */
   public DeepReanchorRederive(
       SnapshotUtxoLsm overlay,
@@ -210,8 +210,7 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     // gapped suffix onto the base (a silently wrong UTxO). Same sole call path as the shortfall
     // below: a trusted deep re-anchor under the settled frontier, never a boot.
     // ZD10 review: hold the adoption lock from the gap check through the shortfall check, so a
-    // concurrent self-adopt of a forged block (chain store tip moves, then the sinks) cannot land
-    // between the replay's last read and the comparison, nor interleave with the rebuild's feed.
+    // concurrent adoptLocal/reorg sink apply cannot interleave with the rebuild's feed.
     try (BlockSink.AdoptionScope ordered = ordering()) {
       Optional<String> gap = baseGap(chainDb, base);
       if (gap.isPresent()) {
@@ -225,10 +224,16 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
             new IllegalStateException("deep re-anchor re-derive impossible: " + gap.get()));
         return false;
       }
+      // ZD10 review: the tip the rebuild targets, read under the lock BEFORE the rebuild. The lock
+      // does not stop ForgeLoop appending to the chain store (only adoptLocal's sink apply waits
+      // for it), so a later live tip may be a forged block the sinks have not applied yet; that is
+      // a canonical extension its own adoptLocal applies after the lock, not a shortfall.
+      Optional<LedgerPoint> target =
+          chainDb.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash()));
       utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
       overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
       long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
-      Optional<String> shortfall = foldShortfall(coreSink, chainDb);
+      Optional<String> shortfall = foldShortfall(coreSink, target);
       if (shortfall.isPresent()) {
         // SettledSinkReplay degrades to a partial fold (it stops at the first block that fails to
         // re-fold and returns normally), and the runs were already truncated above: the live UTxO
@@ -343,12 +348,17 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
    * tip tells a complete fold from a truncated one.
    */
   static Optional<String> foldShortfall(BlockSink sink, ChainDb chainDb) {
+    return foldShortfall(
+        sink, chainDb.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash())));
+  }
+
+  /** As above, against the tip the rebuild targeted rather than the (possibly later) live tip. */
+  static Optional<String> foldShortfall(BlockSink sink, Optional<LedgerPoint> tip) {
     Optional<LedgerPoint> applied = sink.appliedPoint();
-    Optional<StoredBlock> tip = chainDb.tip();
     if (applied.isEmpty() || tip.isEmpty()) {
       return Optional.empty();
     }
-    if (applied.get().slot() == tip.get().slotNo()) {
+    if (applied.get().slot() == tip.get().slot()) {
       // Same slot: it must be the same block. A slot-only check passed a sink that folded a
       // different (orphaned) block at the tip's slot (ZD10).
       if (java.util.Arrays.equals(applied.get().hash(), tip.get().hash())) {
@@ -361,12 +371,12 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
               java.util.HexFormat.of().formatHex(applied.get().hash()),
               java.util.HexFormat.of().formatHex(tip.get().hash())));
     }
-    if (applied.get().slot() > tip.get().slotNo()) {
+    if (applied.get().slot() > tip.get().slot()) {
       return Optional.empty();
     }
     return Optional.of(
         String.format(
             "the sink stopped at slot %d, below the chain tip slot %d",
-            applied.get().slot(), tip.get().slotNo()));
+            applied.get().slot(), tip.get().slot()));
   }
 }

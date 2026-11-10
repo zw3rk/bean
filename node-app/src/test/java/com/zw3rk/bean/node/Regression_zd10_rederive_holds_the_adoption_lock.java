@@ -52,6 +52,8 @@ final class Regression_zd10_rederive_holds_the_adoption_lock {
     final AtomicBoolean heldAtApply = new AtomicBoolean();
     AdoptionSinkCoordinator coordinator;
     LedgerPoint tip;
+    /** Run once, on the first appliedPoint call: a forge appending to the chain store. */
+    Runnable onFirstApplied;
 
     @Override
     public void applyBlock(LedgerPoint p, byte[] raw) {
@@ -65,6 +67,11 @@ final class Regression_zd10_rederive_holds_the_adoption_lock {
 
     @Override
     public Optional<LedgerPoint> appliedPoint() {
+      if (onFirstApplied != null) {
+        Runnable r = onFirstApplied;
+        onFirstApplied = null;
+        r.run();
+      }
       heldAtApplied.set(coordinator.isOrderingHeldByCurrentThread());
       return Optional.of(tip);
     }
@@ -88,6 +95,12 @@ final class Regression_zd10_rederive_holds_the_adoption_lock {
   }
 
   private static Probe run(Path dir, boolean withCoordinator) throws Exception {
+    return run(dir, withCoordinator, false);
+  }
+
+  /** @param forgeDuringReplay append a block to the chain store at the first appliedPoint read */
+  private static Probe run(Path dir, boolean withCoordinator, boolean forgeDuringReplay)
+      throws Exception {
     LedgerPoint base = base();
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100);
         RawUtxoStore raw =
@@ -101,6 +114,10 @@ final class Regression_zd10_rederive_holds_the_adoption_lock {
       db.addBlock(b2);
       Probe probe = new Probe();
       probe.tip = new LedgerPoint(102, b2.hash());
+      if (forgeDuringReplay) {
+        probe.onFirstApplied =
+            () -> db.addBlock(block(3, 103, b2.hash()));
+      }
       AdoptionSinkCoordinator coordinator = new AdoptionSinkCoordinator(probe);
       probe.coordinator = coordinator;
       SnapshotUtxoLsm live = new SnapshotUtxoLsm(null, 0, raw, overlay, base, 3, 1, null);
@@ -133,5 +150,15 @@ final class Regression_zd10_rederive_holds_the_adoption_lock {
   void withoutACoordinatorNoLockIsTaken(@TempDir Path dir) throws Exception {
     Probe probe = run(dir, false);
     assertEquals(false, probe.heldAtApplied.get());
+  }
+
+  /**
+   * (+) A block ForgeLoop appends after the rebuild's target was read (the lock does not stop it)
+   * is a canonical extension, not a shortfall: the re-derive still succeeds and is not fatal.
+   */
+  @Test
+  void aForgeAppendedAfterTheTargetWasReadIsNotAShortfall(@TempDir Path dir) throws Exception {
+    Probe probe = run(dir, true, true);
+    assertTrue(probe.heldAtApplied.get());
   }
 }
