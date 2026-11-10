@@ -55,6 +55,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class FoldSinkStage {
 
+  /** The previous boot's cert-metrics section, so a second boot in one JVM does not double it. */
+  private static com.zw3rk.bean.node.perf.MetricsSections.Registration certMetrics;
+
+  /** Register the cert counters once per boot; the previous boot's section is released first. */
+  private static void registerCertMetrics(LeiosCertObservation observation) {
+    synchronized (FoldSinkStage.class) {
+      if (certMetrics != null) {
+        certMetrics.close();
+      }
+      certMetrics =
+          com.zw3rk.bean.node.perf.MetricsSections.shared()
+              .register("leios-cert", observation::prometheus);
+    }
+  }
+
   // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
@@ -504,8 +519,7 @@ final class FoldSinkStage {
       // F5: upstream blockMatchesHeader — header bit == body certificate, certificate XOR txs.
       utxoFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
       // F5: the five verdict counters as bean_leios_cert_*_total (they were status-line only).
-      com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register("leios-cert", certObservation::prometheus);
+      registerCertMetrics(certObservation);
       utxoFoldSink.setClosureDivergence(closureDivergence);
       // Armed by FinishStage once the boot replays are done: the replay drives this very sink and
       // must never stall on a historical CertRB (ZD54).
