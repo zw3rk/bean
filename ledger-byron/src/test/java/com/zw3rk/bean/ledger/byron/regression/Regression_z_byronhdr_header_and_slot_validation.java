@@ -63,7 +63,11 @@ class Regression_z_byronhdr_header_and_slot_validation {
     w.writeArrayHeader(1);
     w.writeUInt(1); // difficulty
     w.writeBytes(new byte[64]); // blocksig stub
-    w.writeArrayHeader(0); // extraData
+    w.writeArrayHeader(4); // extraData: BlockVersions (ZD121)
+    w.writeArrayHeader(3).writeUInt(0).writeUInt(0).writeUInt(0);
+    w.writeArrayHeader(2).writeText("x").writeUInt(0);
+    w.writeMapHeader(0);
+    w.writeBytes(new byte[32]);
     for (int i = 1; i < innerArity; i++) {
       w.writeArrayHeader(0); // body, extra
     }
