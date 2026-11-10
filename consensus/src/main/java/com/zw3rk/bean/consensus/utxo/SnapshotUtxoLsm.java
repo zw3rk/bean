@@ -255,12 +255,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private volatile long restoreEpoch;
 
   /**
-   * ZD119: the (orphaned) head a failed below-frontier restore left published over a partially
-   * restored settled backing, or null. While {@link #head} is still that object a lock-free reader
-   * would resolve the orphan chain against a half-restored backing, so {@link
-   * #awaitRestoreQuiescent} refuses it until a retried rollback (or a reset) replaces the head.
+   * ZD119/ZD28: true once a below-frontier restore (or a reset's truncate) has begun mutating the
+   * settled backing and then failed. The backing is then half-restored and the published head no
+   * longer matches it, so {@link #awaitRestoreQuiescent} refuses lock-free readers. Cleared only by
+   * a successful below-frontier restore or a successful {@link #reset}; never by a later apply, and
+   * never set by a failure before the first mutation (e.g. the restore-intent marker write).
    */
-  private volatile LedgerHandle failedRestoreHead;
+  private volatile boolean restoreIncomplete;
 
   /**
    * Test seam (DEF-2 window (a)): invoked once per staged key inside {@link
@@ -1043,8 +1044,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
       epoch = restoreEpoch;
     }
-    LedgerHandle failed = failedRestoreHead;
-    if (failed != null && failed == head) {
+    if (restoreIncomplete) {
       throw new IllegalStateException(
           "UTxO view unavailable: a below-frontier restore failed part-way; retry rollbackTo");
     }
@@ -1279,10 +1279,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       } finally {
         if (restored) {
           head = truncated;
-          failedRestoreHead = null;
-        } else {
-          failedRestoreHead = head; // ZD119: keep readers off the half-restored backing
+          restoreIncomplete = false;
         }
+        // On a throw the gate was already raised by restoreSettledBelowFrontier iff the backing was
+        // mutated (ZD119); a pre-mutation failure leaves the view intact and ungated.
         restoreEpoch++;
       }
     } else {
@@ -1344,6 +1344,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (pointFile != null) {
       writeRestoreMarker(target);
     }
+    // From here on the backing is mutated: a throw leaves it half-restored (ZD119).
+    restoreIncomplete = true;
     // Apply: restoreSettled's three cases are decided AT APPLY TIME (the Absent branch consults
     // the live memtable), on the precomputed MAP — never re-derived per fold.
     for (Map.Entry<UtxoKey, UtxoLookup> e : staged.entrySet()) {
@@ -1810,13 +1812,18 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       try {
         overlay.truncate();
       } catch (IOException e) {
+        restoreIncomplete = true; // ZD28: a failed truncate may have left the backing part-wiped
         throw new UncheckedIOException("resetting the UTxO overlay failed", e);
+      } catch (RuntimeException e) {
+        restoreIncomplete = true;
+        throw e;
       }
       Runnable hook = resetTruncatedHookForTest;
       if (hook != null) {
         hook.run();
       }
       head = LedgerHandle.base(settled);
+      restoreIncomplete = false;
     } finally {
       restoreEpoch++;
     }
