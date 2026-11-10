@@ -91,6 +91,16 @@ final class ProductionStage {
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
    * threads they start and the lines they log are unchanged.
    */
+  /**
+   * The forge's per-slot epoch rules: the block validator's, except that a from-genesis boot gets
+   * null (review of B5: there the validator is a MONITOR whose enacted major is not the chain's,
+   * and feeding it to the forge changes the body the producer writes).
+   */
+  static java.util.function.LongFunction<BlockValidator.Rules> forgeRulesSource(
+      BlockValidator validator, Object fromGenesisMempoolBase) {
+    return validator == null || fromGenesisMempoolBase != null ? null : validator::rulesForSlot;
+  }
+
   static Production start(
       BootConfigStage.BootConfig bootConfig,
       StorageStage.BootStorage bootStorage,
@@ -561,11 +571,11 @@ final class ProductionStage {
               // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
               blockPushFeed,
               running::get,
-              // WS76 F5: the forging slot's epoch rules; null without a block validator (from
-              // genesis).
-              bootStorage.blockValidator() == null
-                  ? null
-                  : bootStorage.blockValidator()::rulesForSlot));
+              // WS76 F5: the forging slot's epoch rules; null without a block validator and on a
+              // from-genesis boot, where the validator is a MONITOR and must never feed the forge
+              // (review of B5: it would re-judge the held mempool and size the body at a default
+              // major).
+              forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase())));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }

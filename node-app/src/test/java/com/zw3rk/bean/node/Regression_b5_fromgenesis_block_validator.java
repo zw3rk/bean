@@ -102,4 +102,33 @@ final class Regression_b5_fromgenesis_block_validator {
         bv.protocolParamsForEpoch(5).orElseThrow().coinsPerUtxoByte(),
         "the shelley-genesis scalars carry no coinsPerUTxOByte");
   }
+
+  /** (+) Review of B5: the MONITOR validator judges at the enacted major (12), not the default. */
+  @Test
+  void theValidatorJudgesAtTheEnactedMajor() throws Exception {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    Mempool mempool = B4Rig.armed(utxo, 1 << 20);
+    GenesisParamState state = B4Rig.b1State();
+    BlockValidator bv =
+        SnapshotBoot.buildFromGenesisValidator(
+            utxo, null, B4Rig.shelley().protocolParams(), 0, B4Rig.shelley());
+    assertEquals(11, bv.rulesForSlot(0).major(), "unattached: the compiled-in default");
+    FromGenesisParamFollower.armForTesting(state, mempool).attachBlockValidator(bv);
+    long enacted = com.zw3rk.bean.ledger.conway.Enact
+        .protocolVersionOf(state.enactedArrayFor(0)).major();
+    assertEquals(12L, enacted, "the magic-164 genesis files enact major 12");
+    assertEquals(12, bv.rulesForSlot(0).major());
+  }
+
+  /** (-) Review of B5: a from-genesis boot hands the forge no rules; any other boot does. */
+  @Test
+  void theFromGenesisValidatorNeverFeedsTheForge() throws Exception {
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    BlockValidator bv =
+        SnapshotBoot.buildFromGenesisValidator(
+            utxo, null, B4Rig.shelley().protocolParams(), 0, B4Rig.shelley());
+    assertEquals(null, ProductionStage.forgeRulesSource(bv, B4Rig.g()));
+    assertNotNull(ProductionStage.forgeRulesSource(bv, null), "a snapshot boot keeps F5");
+    assertEquals(null, ProductionStage.forgeRulesSource(null, null));
+  }
 }

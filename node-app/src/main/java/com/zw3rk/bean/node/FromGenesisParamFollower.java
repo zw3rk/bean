@@ -242,6 +242,19 @@ public final class FromGenesisParamFollower {
   synchronized void attachBlockValidator(BlockValidator validator) {
     this.blockValidator = validator;
     this.validatorParams = null;
+    if (validator != null) {
+      // Review of B5: the MONITOR validator judges at the ENACTED major (12 on magic-164), not
+      // at DEFAULT_PROTOCOL_MAJOR; an unreadable array reads as unknown (the validator's default).
+      final java.util.function.LongSupplier major = enactedProtocolMajor();
+      validator.setEnactedProtocolMajor(
+          () -> {
+            try {
+              return Math.toIntExact(major.getAsLong());
+            } catch (RuntimeException unreadable) {
+              return null;
+            }
+          });
+    }
     if (validator != null && lastArray != null) {
       pushToValidator(lastArrayEpoch, lastArray, SnapshotLoader.protocolParamsFromArray(lastArray));
     }
