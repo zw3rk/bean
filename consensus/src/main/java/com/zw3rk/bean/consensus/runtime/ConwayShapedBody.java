@@ -114,8 +114,11 @@ public final class ConwayShapedBody {
       boolean allowLegacyDijkstraShapes) {
     List<byte[]> segments = view.bodySegments();
     if (view.isNonSegregatedDijkstra()) {
-      return ConwayBlockBody.decodeNonSegregated(
-          segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra, allowLegacyDijkstraShapes);
+      return allowLegacyDijkstraShapes
+          ? ConwayBlockBody.decodeNonSegregated(
+              segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra)
+          : ConwayBlockBody.decodeNonSegregated(
+              segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra, false);
     }
     if (view.isDijkstra() && !allowLegacyDijkstraShapes) {
       // The Leios consensus reads the certificate from the body field (Shelley/Eras.hs:285,
