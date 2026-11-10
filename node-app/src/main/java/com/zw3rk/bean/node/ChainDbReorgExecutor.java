@@ -847,6 +847,26 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       BranchLedgerValidator.Verdict verdict =
           ledgerGate.validate(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      if (verdict.refuse()
+          && forwardExtend
+          && chainDb
+              .tip()
+              .filter(t -> !Arrays.equals(t.hash(), commitGateAncestorHash))
+              .isPresent()) {
+        // ZD53 residual: a forge landed on the tip during the judge, which then ran against the
+        // (now wrong) live view. Its refusal is not evidence about the branch: keep our chain and
+        // let the next round re-judge it on the reconstruct path. Nothing was mutated.
+        return new ExecReport(
+            ChainSelection.Outcome.KEPT,
+            tipBlockNo,
+            ancestorBlockNo,
+            !bootstrap,
+            rollbackDepth,
+            suffixBlocks,
+            chunkBlocks,
+            chunkBytes,
+            true);
+      }
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.
