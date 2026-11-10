@@ -150,7 +150,7 @@ final class DeferredBigInteger {
     Slot slot = REGISTRY.get(idOf(x));
     DeferredBigInteger d = slot != null && slot.get() == x ? slot.value : null;
     if (PROFILE) {
-      UplcProfile.deferRingSearch(d != null);
+      UplcProfile.deferRegistryLookup(d != null);
     }
     return d;
   }
