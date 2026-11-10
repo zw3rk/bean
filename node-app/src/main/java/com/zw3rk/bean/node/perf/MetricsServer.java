@@ -780,6 +780,12 @@ public final class MetricsServer implements AutoCloseable {
         "bean_multipeer_gate_monitor_worker_faults_total",
         "Async MONITOR worker faults (caught, never propagated; cumulative)",
         g.monitorWorkerFaults());
+    counter(
+        b,
+        "bean_multipeer_hash_only_anchor_total",
+        "Peer fragments refused because the anchor had no authoritative block number/slot (M3;"
+            + " cumulative; the peer is not blamed)",
+        com.zw3rk.bean.node.MultiPeerFollower.hashOnlyAnchorRefusals());
     gauge(
         b,
         "bean_multipeer_gate_monitor_disabled",

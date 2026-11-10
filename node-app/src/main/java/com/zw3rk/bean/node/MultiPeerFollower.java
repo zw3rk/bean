@@ -102,6 +102,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   private static final System.Logger LOG = System.getLogger(MultiPeerFollower.class.getName());
 
+  /** M3: fragments refused because their anchor had no authoritative block number and slot. */
+  private static final AtomicLong HASH_ONLY_ANCHORS = new AtomicLong();
+
+  /**
+   * M3: peers whose fragment was refused because the anchor was only a hash (cumulative; the peer
+   * is not blamed). Upstream has no such anchor: every header is checked against an annotated tip,
+   * {@code actualBlockNo == expectedBlockNo} (ouroboros-consensus {@code
+   * Ouroboros/Consensus/HeaderValidation.hs:365-426, :309-321}).
+   */
+  public static long hashOnlyAnchorRefusals() {
+    return HASH_ONLY_ANCHORS.get();
+  }
+
   /**
    * A1: the ledger gate installed on EVERY reorg executor this follower builds — the legacy
    * select-and-switch path, the eager stale-fork re-anchor, and the trusted deep re-anchor all
@@ -4377,6 +4390,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // fragment→chainDb order here is deadlock-free.
     ChainExtension.Parent anchorParent =
         chainDb.extensionParent(anchor).orElseGet(() -> ChainExtension.Parent.hashOnly(anchor));
+    if (!anchorParent.positioned() && !isOriginAnchor(anchor)) {
+      // M3: a hash-only anchor admits any first block number (and slot), which preferCandidate
+      // would then prefer. Upstream always checks the first header against an annotated tip, so
+      // refuse until the anchor is positioned (a snapshot tip, a stored block, or a settled one).
+      HASH_ONLY_ANCHORS.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s held — anchor %s has no authoritative block number/slot (hash-"
+                  + "only anchor refused, M3); peer is not blamed",
+              peer, anchorPoint));
+      return null;
+    }
     if (chainDb.enforcesExactChainExtensions() && !anchorParent.positioned()) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4403,6 +4429,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             "[multipeer] peer %s connected; following from %s",
             peer, anchorPoint != null ? anchorPoint : "origin"));
     return new PeerState(fragment, validator);
+  }
+
+  /** The empty (origin) anchor: the chain's start, which the store positions as block -1. */
+  private static boolean isOriginAnchor(byte[] anchor) {
+    return anchor.length == 0;
   }
 
   /**
