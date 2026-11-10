@@ -208,6 +208,40 @@ final class MultiPeerFollowBoot {
       SnapshotNodeQueryState snapshotQueryStateForOcert,
       com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
       LongFunction<LeiosParams> leiosParamsForEpoch) {
+    return validatorFactory(
+        seedNonces,
+        seedEpoch,
+        seedOcert,
+        leadershipGateEpoch,
+        poolDistr,
+        epochs,
+        praos,
+        liveDistribution,
+        snapshotQueryStateForOcert,
+        null,
+        vrfKeyBinding,
+        leiosParamsForEpoch);
+  }
+
+  /**
+   * As above, with the snapshot-less boot's header-envelope sources (ZD58): when there is no
+   * snapshot query state, K-OBSOLETE and HDR27-1 are armed from the sources the from-genesis
+   * parameter follower bound into {@code chainQueryState} ({@link
+   * LedgerStage#armHeaderEnvelope}); unbound, they stay unarmed, as before.
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
+      PraosNonces seedNonces,
+      long seedEpoch,
+      Map<String, Long> seedOcert,
+      long leadershipGateEpoch,
+      PoolDistribution poolDistr,
+      EpochSchedule epochs,
+      PraosParams praos,
+      PoolDistributionSource liveDistribution,
+      SnapshotNodeQueryState snapshotQueryStateForOcert,
+      ChainNodeQueryState chainQueryStateForEnvelope,
+      com.zw3rk.bean.consensus.VrfKeyBinding vrfKeyBinding,
+      LongFunction<LeiosParams> leiosParamsForEpoch) {
     return () -> {
       PeerHeaderValidator v =
           PeerHeaderValidator.forSnapshot(
@@ -224,6 +258,11 @@ final class MultiPeerFollowBoot {
         v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
         // HDR27-1: upstream's HeaderSizeTooLarge envelope check.
         v.setMaxBlockHeaderSize(maxBlockHeaderSize(snapshotQueryStateForOcert));
+      } else if (chainQueryStateForEnvelope != null
+          && chainQueryStateForEnvelope.enactedProtocolMajorSource() != null) {
+        // ZD58: the snapshot-less boot reads both from the from-genesis parameter follower.
+        v.setEnactedProtocolMajor(chainQueryStateForEnvelope.enactedProtocolMajorSource());
+        v.setMaxBlockHeaderSize(chainQueryStateForEnvelope.maxBlockHeaderSizeSource());
       }
       if (leiosParamsForEpoch != null) {
         v.setLeiosParams(leiosParamsForEpoch);
@@ -804,6 +843,7 @@ final class MultiPeerFollowBoot {
             praos,
             liveDistribution,
             snapshotQueryStateForOcert,
+            chainQueryStateForOcert,
             vrfKeyBinding,
             leiosParamsForEpoch);
     if (nonceCheckpointer != null) {
