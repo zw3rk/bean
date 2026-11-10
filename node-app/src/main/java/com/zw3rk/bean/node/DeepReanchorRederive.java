@@ -109,6 +109,7 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
    * The snapshot/genesis anchor the overlay extends — where the re-derive resets to and folds from.
    */
   private final LedgerPoint base;
+  private final BlockSink orderingSink;
 
   public DeepReanchorRederive(
       SnapshotUtxoLsm overlay,
@@ -128,12 +129,44 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
       BlockSink coreSink,
       ChainDb chainDb,
       LedgerPoint base) {
+    this(overlay, utxoSink, utxoReset, coreSink, chainDb, base, null);
+  }
+
+  /**
+   * As above, with the adoption coordinator whose ordering lock is held across the whole re-derive
+   * (ZD10 review): {@code ForgeLoop} links a forged block into the chain store outside that lock,
+   * and {@code adoptLocal} applies it to the same sinks under it, so without the lock a forge
+   * between the replay's last read and the shortfall check made a correct UTxO look short of the
+   * tip (a false exit 70). Null (any other sink, a test) takes no lock.
+   */
+  public DeepReanchorRederive(
+      SnapshotUtxoLsm overlay,
+      BlockSink utxoSink,
+      java.util.function.Consumer<LedgerPoint> utxoReset,
+      BlockSink coreSink,
+      ChainDb chainDb,
+      LedgerPoint base,
+      BlockSink orderingSink) {
+    this.orderingSink = orderingSink;
     this.overlay = overlay;
     this.utxoSink = utxoSink;
     this.utxoReset = utxoReset;
     this.coreSink = coreSink;
     this.chainDb = chainDb;
     this.base = base;
+  }
+
+  /**
+   * The ordering lock for the re-derive: the coordinator's adoption lock (the one {@code
+   * adoptLocal} and every reorg's sink phase take) or a no-op. Lock order (E21): this monitor, then
+   * the adoption lock, then the chainDb monitor briefly. The adoption lock is never held while
+   * calling here: the reorg's scope closes before the executor calls the guard, and nothing that
+   * holds the adoption lock takes this monitor, so there is no cycle.
+   */
+  private BlockSink.AdoptionScope ordering() {
+    return orderingSink instanceof AdoptionSinkCoordinator c
+        ? c.orderingLock()
+        : BlockSink.AdoptionScope.NONE;
   }
 
   @Override
@@ -176,56 +209,66 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     // longer holds it. Detect that BEFORE truncating anything and fail loudly instead of folding a
     // gapped suffix onto the base (a silently wrong UTxO). Same sole call path as the shortfall
     // below: a trusted deep re-anchor under the settled frontier, never a boot.
-    Optional<String> gap = baseGap(chainDb, base);
-    if (gap.isPresent()) {
+    // ZD10 review: hold the adoption lock from the gap check through the shortfall check, so a
+    // concurrent self-adopt of a forged block (chain store tip moves, then the sinks) cannot land
+    // between the replay's last read and the comparison, nor interleave with the rebuild's feed.
+    try (BlockSink.AdoptionScope ordered = ordering()) {
+      Optional<String> gap = baseGap(chainDb, base);
+      if (gap.isPresent()) {
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "✗ [deep-reanchor] cannot re-derive the live UTxO: "
+                + gap.get()
+                + " — a resync from the snapshot is needed (ZD59)");
+        NodeFatal.fail(
+            Thread.currentThread().getName() + " (deep re-anchor re-derive)",
+            new IllegalStateException("deep re-anchor re-derive impossible: " + gap.get()));
+        return false;
+      }
+      utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
+      overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
+      long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
+      Optional<String> shortfall = foldShortfall(coreSink, chainDb);
+      if (shortfall.isPresent()) {
+        // SettledSinkReplay degrades to a partial fold (it stops at the first block that fails to
+        // re-fold and returns normally), and the runs were already truncated above: the live UTxO
+        // now ends short of the chain. Say so, and do not report a heal that did not happen.
+        LOG.log(
+            System.Logger.Level.ERROR,
+            String.format(
+                "✗ [deep-reanchor] PARTIAL re-derive: folded %d local block(s) but %s — the live"
+                    + " UTxO"
+                    + " is missing the tail of the canonical chain; a resync from the snapshot is"
+                    + " needed to restore it",
+                folded, shortfall.get()));
+        // ZD10: node-fatal (exit 70), as upstream's LedgerDB that cannot replay to the tip. A node,
+        // and above all a producer, must not keep running on a UTxO known to end short of its
+        // chain:
+        // it forges invalid blocks and diverges silently. The runs were already truncated above, so
+        // there is no state to fall back to; the restart resumes from the on-disk state and the
+        // ERROR above names the resync. Reached ONLY from a trusted deep re-anchor whose target is
+        // below the settled frontier (MultiPeerFollower.reAnchorToTrustedPeer, the sole
+        // allowDeepRollback caller, then the `ancestor.slot() < frontierBefore` guard above) and
+        // only when the replay stopped short — never on a normal boot or an in-window reorg.
+        // Unarmed
+        // (a test JVM, a tool) NodeFatal.fail only logs and returns.
+        NodeFatal.fail(
+            Thread.currentThread().getName() + " (deep re-anchor re-derive)",
+            new IllegalStateException(
+                "deep re-anchor re-derive left the live UTxO short of the chain: "
+                    + shortfall.get()));
+        return false;
+      }
       LOG.log(
-          System.Logger.Level.ERROR,
-          "✗ [deep-reanchor] cannot re-derive the live UTxO: "
-              + gap.get()
-              + " — a resync from the snapshot is needed (ZD59)");
-      NodeFatal.fail(
-          Thread.currentThread().getName() + " (deep re-anchor re-derive)",
-          new IllegalStateException("deep re-anchor re-derive impossible: " + gap.get()));
-      return false;
-    }
-    utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
-    overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
-    long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
-    Optional<String> shortfall = foldShortfall(coreSink, chainDb);
-    if (shortfall.isPresent()) {
-      // SettledSinkReplay degrades to a partial fold (it stops at the first block that fails to
-      // re-fold and returns normally), and the runs were already truncated above: the live UTxO
-      // now ends short of the chain. Say so, and do not report a heal that did not happen.
-      LOG.log(
-          System.Logger.Level.ERROR,
+          System.Logger.Level.WARNING,
           String.format(
-              "✗ [deep-reanchor] PARTIAL re-derive: folded %d local block(s) but %s — the live UTxO"
-                  + " is missing the tail of the canonical chain; a resync from the snapshot is"
-                  + " needed to restore it",
-              folded, shortfall.get()));
-      // ZD10: node-fatal (exit 70), as upstream's LedgerDB that cannot replay to the tip. A node,
-      // and above all a producer, must not keep running on a UTxO known to end short of its chain:
-      // it forges invalid blocks and diverges silently. The runs were already truncated above, so
-      // there is no state to fall back to; the restart resumes from the on-disk state and the
-      // ERROR above names the resync. Reached ONLY from a trusted deep re-anchor whose target is
-      // below the settled frontier (MultiPeerFollower.reAnchorToTrustedPeer, the sole
-      // allowDeepRollback caller, then the `ancestor.slot() < frontierBefore` guard above) and
-      // only when the replay stopped short — never on a normal boot or an in-window reorg. Unarmed
-      // (a test JVM, a tool) NodeFatal.fail only logs and returns.
-      NodeFatal.fail(
-          Thread.currentThread().getName() + " (deep re-anchor re-derive)",
-          new IllegalStateException(
-              "deep re-anchor re-derive left the live UTxO short of the chain: " + shortfall.get()));
-      return false;
+              "✓ [deep-reanchor] re-derived the live UTxO from %d local block(s) — the funded"
+                  + " outputs"
+                  + " the"
+                  + " orphaned fold had dropped are restored on the canonical chain",
+              folded));
+      return true;
     }
-    LOG.log(
-        System.Logger.Level.WARNING,
-        String.format(
-            "✓ [deep-reanchor] re-derived the live UTxO from %d local block(s) — the funded outputs"
-                + " the"
-                + " orphaned fold had dropped are restored on the canonical chain",
-            folded));
-    return true;
   }
 
   /**

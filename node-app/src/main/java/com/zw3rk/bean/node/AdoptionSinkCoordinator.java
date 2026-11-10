@@ -152,6 +152,17 @@ final class AdoptionSinkCoordinator implements BlockSink {
     };
   }
 
+  /**
+   * The ordering lock alone, without opening the delegate's reorg scope (so the mempool sink does
+   * not publish reorg-in-flight). For a caller that must keep local adoption and followed applies
+   * out of a multi-step read or rebuild of the same sinks (the deep re-anchor re-derive, ZD10).
+   * Reentrant; the same lock {@link #adoptLocal} takes.
+   */
+  AdoptionScope orderingLock() {
+    lock.lock();
+    return lock::unlock;
+  }
+
   /** Test seam: whether the calling thread holds the ordering lock. */
   boolean isOrderingHeldByCurrentThread() {
     return lock.isHeldByCurrentThread();
