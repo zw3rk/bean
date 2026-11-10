@@ -283,6 +283,12 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     try {
       first = chainDb.next(null);
     } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[deep-reanchor] pruned-prefix check skipped: the chain store's first block is"
+              + " unreadable ("
+              + unreadable
+              + "); relying on the post-fold shortfall check (ZD59)");
       return Optional.empty();
     }
     if (first.isEmpty()) {
@@ -306,6 +312,17 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
           com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(first.get().header())
               .prevHash();
     } catch (RuntimeException undecodable) {
+      // Not fatal, deliberately: a stored header of an era or shape BlockHeader cannot decode is
+      // possible on a healthy store, and the gap check is advisory in that case. A truncated fold
+      // is still caught afterwards by foldShortfall (exit 70). But never silent: say that the
+      // check was skipped and why.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[deep-reanchor] pruned-prefix check skipped: the oldest retained block's header (slot "
+              + first.get().slotNo()
+              + ") does not decode ("
+              + undecodable
+              + "); relying on the post-fold shortfall check (ZD59)");
       return Optional.empty();
     }
     if (parent == null || parent.length == 0 || java.util.Arrays.equals(parent, base.hash())) {
