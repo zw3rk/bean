@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -379,14 +380,21 @@ final class NodeFollowerTest {
     }
     BlockView view = BlockView.decode(raw);
     byte[] expectedHeaderHash = view.headerHash();
-    NodeFollower.DecodedBlock decoded =
-        NodeFollower.validateFetchedBlock(
-            raw, expectedHeaderHash, Point.at(view.header().slot(), expectedHeaderHash));
-    assertTrue(decoded.view().isDijkstra(), "decoded as a Dijkstra ranking block");
-    assertEquals(
-        81117L, decoded.view().header().blockNo(), "block_number from the Dijkstra header");
-    assertTrue(
-        decoded.body() != null, "the Conway-shaped body (4 segments) is decoded for the UTxO");
+    // F-series decision (security-b follow-up 1): bean's retired 6-segment form is read by replay
+    // and offline tools but refused at the fetch boundary, as upstream's Dijkstra block is exactly
+    // [header, block_body] (cardano-ledger 9df9f98c Dijkstra/Block.hs:29,:39).
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                NodeFollower.validateFetchedBlock(
+                    raw,
+                    expectedHeaderHash,
+                    Point.at(view.header().slot(), expectedHeaderHash)));
+    assertTrue(refused.getMessage().contains("[header, block_body]"), refused.getMessage());
+    assertTrue(view.isDijkstra(), "still parsed as a Dijkstra ranking block");
+    assertEquals(81117L, view.header().blockNo());
+    assertTrue(ConwayShapedBody.of(view) != null, "replay still reads the legacy 6-segment body");
   }
 
   // ---- T1.1: decode-once seam — adoptDecodedBlock drives adoption from a pre-decoded block ------
