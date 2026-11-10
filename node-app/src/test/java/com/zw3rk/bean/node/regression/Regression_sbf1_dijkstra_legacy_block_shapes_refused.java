@@ -36,8 +36,8 @@ import org.junit.jupiter.api.Test;
  * Security-b follow-up (1): on the block path a Dijkstra block is exactly {@code [header, body]}
  * with a 3-field body {@code [txs, leios_cert?, peras_cert?]} (cardano-ledger {@code 9df9f98c},
  * {@code Dijkstra/Block.hs:29,:39}, {@code Dijkstra/BlockBody/Internal.hs:184-208}). bean's own
- * retired 7-element (six segment) block and 4-field w35 body are refused by {@link
- * ConwayShapedBody}; the legacy readers stay available for offline tools.
+ * retired 7-element (six segment) block and 4-field w35 body are refused at the fetch boundary by {@link
+ * ConwayShapedBody#ofFetched}; the legacy readers stay available for offline tools.
  */
 final class Regression_sbf1_dijkstra_legacy_block_shapes_refused {
 
@@ -64,7 +64,7 @@ final class Regression_sbf1_dijkstra_legacy_block_shapes_refused {
     byte[] body = NonSegregatedBlockBody.assembleW36(List.of(), Optional.empty(), Optional.empty());
     BlockView view = BlockView.decode(block(header(), body));
     assertTrue(view.isNonSegregatedDijkstra());
-    assertEquals(0, ConwayShapedBody.of(view).transactions().size());
+    assertEquals(0, ConwayShapedBody.ofFetched(view, false).transactions().size());
   }
 
   @Test
@@ -74,8 +74,10 @@ final class Regression_sbf1_dijkstra_legacy_block_shapes_refused {
             Optional.empty(), List.of(), Optional.empty(), Optional.empty());
     BlockView view = BlockView.decode(block(header(), body));
     IllegalStateException refused =
-        assertThrows(IllegalStateException.class, () -> ConwayShapedBody.of(view));
+        assertThrows(IllegalStateException.class, () -> ConwayShapedBody.ofFetched(view, false));
     assertTrue(refused.getMessage().contains("4-field"), refused.getMessage());
+    // Replay and offline readers stay lenient: the same bytes decode through of(view).
+    assertEquals(0, ConwayShapedBody.of(view).transactions().size());
     // The legacy reader stays for offline tools and captures.
     assertEquals(0, ConwayBlockBody.decodeNonSegregated(body, 12).transactions().size());
   }
@@ -96,7 +98,9 @@ final class Regression_sbf1_dijkstra_legacy_block_shapes_refused {
     assertTrue(view.isDijkstra());
     assertEquals(6, view.bodySegments().size());
     IllegalStateException refused =
-        assertThrows(IllegalStateException.class, () -> ConwayShapedBody.of(view));
+        assertThrows(IllegalStateException.class, () -> ConwayShapedBody.ofFetched(view, false));
     assertTrue(refused.getMessage().contains("[header, block_body]"), refused.getMessage());
+    // Replay of stored history keeps reading the legacy segregated form.
+    assertEquals(0, ConwayShapedBody.of(view).transactions().size());
   }
 }

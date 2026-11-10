@@ -54,7 +54,11 @@ public final class MonitorCheckWorker implements AutoCloseable {
             0L,
             TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(queueCapacity),
-            Thread.ofVirtual().name("leios-monitor-closure-check").factory(),
+            Thread.ofVirtual()
+                .name("leios-monitor-closure-check")
+                // WS78: a check's exception is logged and the worker goes on; an Error halts.
+                .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
+                .factory(),
             new ThreadPoolExecutor.AbortPolicy());
   }
 
@@ -79,6 +83,23 @@ public final class MonitorCheckWorker implements AutoCloseable {
       dropped.incrementAndGet();
       return false;
     }
+  }
+
+  /**
+   * Wait until every accepted check has finished, for at most {@code timeoutMillis}. A seam for
+   * tests and shutdown; the vote pulse never calls it.
+   *
+   * @return {@code true} when idle on return
+   */
+  public boolean awaitIdle(long timeoutMillis) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+    while (completed.get() < submitted.get()) {
+      if (System.nanoTime() >= deadline) {
+        return false;
+      }
+      Thread.sleep(2);
+    }
+    return true;
   }
 
   public long submitted() {

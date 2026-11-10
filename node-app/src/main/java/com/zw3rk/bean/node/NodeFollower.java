@@ -1958,7 +1958,8 @@ public final class NodeFollower {
     // (first four segwit segments), or a CIP-176 non-segregated Dijkstra body (a single block_body
     // element). ConwayShapedBody dispatches on the shape so a non-segregated body no longer throws
     // IndexOutOfBounds here (task #184).
-    ConwayBlockBody body = ConwayShapedBody.of(view, strictWireEnforce);
+    // Fetch boundary: a Dijkstra block must have the upstream shape (ofFetched).
+    ConwayBlockBody body = ConwayShapedBody.ofFetched(view, strictWireEnforce);
     // bean.block.Fetched (bytes received + integrity-checked)
     emitFetched(networkMagic, view, fetchedBytes);
     com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(view.header()); // off by default

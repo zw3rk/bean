@@ -32,15 +32,15 @@ import java.util.List;
  *
  * <ul>
  *   <li><b>Conway</b> (arm 7, four segregated-witness segments) → {@link ConwayBlockBody#decode}.
- *   <li><b>Legacy segregated Leios ranking block</b> (arm 8, six segments) → <b>refused</b>
- *       (security-b follow-up (1)): upstream's Dijkstra block is {@code [header, block_body]}, so
- *       the network refuses this shape and adopting it would fork bean off. {@code
- *       DijkstraBlock.decode} keeps reading it for offline tools.
+ *   <li><b>Legacy segregated Leios ranking block</b> (arm 8, six segments) → read for replay and
+ *       offline tools, but <b>refused at the fetch boundary</b> ({@link #ofFetched}, security-b
+ *       follow-up (1)): upstream's Dijkstra block is {@code [header, block_body]}, so the network
+ *       refuses this shape.
  *   <li><b>CIP-176 non-segregated Dijkstra body</b> (arm 8, a single {@code block_body} element) →
  *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 net forges
  *       after the fork, with exactly the three upstream fields (the retired 4-field w35 body is
- *       refused). Decoding it as segregated segments {@code subList(0, 4)} threw {@code
- *       IndexOutOfBounds} (one element), which — once the fork-boundary block finally verified —
+ *       refused at the fetch boundary, {@link #ofFetched}). Decoding it as segregated segments
+ *       {@code subList(0, 4)} threw {@code IndexOutOfBounds} (one element), which — once the fork-boundary block finally verified —
  *       would have re-wedged catch-up in the (rethrowing) reorg sink. Decoded at {@link
  *       LeiosSpecPin#ERA_PROTOCOL_MAJOR} (WS51 L1): a non-segregated body only exists on a Dijkstra
  *       tip, which IS enacted major 12 by era, so the PV 12 list-redeemer refusal applies on this
@@ -86,24 +86,44 @@ public final class ConwayShapedBody {
    */
   public static ConwayBlockBody of(
       BlockView view, boolean strictWireEnforce, TxLevelProjection dijkstra) {
+    return of(view, strictWireEnforce, dijkstra, true);
+  }
+
+  /**
+   * The decode at the <b>fetch / admission boundary</b> (the block a peer just sent, and the
+   * branch gate that judges it): as {@link #of(BlockView, boolean)} but a Dijkstra block must have
+   * the upstream shape, {@code [header, block_body]} with a 3-field body {@code [txs, leios_cert?,
+   * peras_cert?]} (cardano-ledger {@code 9df9f98c}, {@code Dijkstra/Block.hs:29,:39}, {@code
+   * Dijkstra/BlockBody/Internal.hs:184-208}). bean's own retired 6-segment segregated block and
+   * 4-field w35 body are refused: the network refuses them (upstream refuses at BlockFetch,
+   * {@code BlockFetch/ClientInterface.hs:179-181}), so adopting one would fork bean off. Replay of
+   * stored history, fold sinks and offline tools keep the lenient {@link #of} readers.
+   */
+  public static ConwayBlockBody ofFetched(BlockView view, boolean strictWireEnforce) {
+    return of(view, strictWireEnforce, TxLevelProjection.active(), false);
+  }
+
+  /**
+   * As above with an explicit era judge and {@code allowLegacyDijkstraShapes}: {@code false} is the
+   * fetch/admission posture of {@link #ofFetched}; {@code true} reads bean's retired shapes too.
+   */
+  public static ConwayBlockBody of(
+      BlockView view,
+      boolean strictWireEnforce,
+      TxLevelProjection dijkstra,
+      boolean allowLegacyDijkstraShapes) {
     List<byte[]> segments = view.bodySegments();
     if (view.isNonSegregatedDijkstra()) {
-      // Upstream's body is exactly [txs, leios_cert?, peras_cert?] (3 fields): the retired
-      // 4-field w35 body is refused on the block path (cardano-ledger 9df9f98c
-      // Dijkstra/BlockBody/Internal.hs:184-208).
       return ConwayBlockBody.decodeNonSegregated(
-          segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra, false);
+          segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR, dijkstra, allowLegacyDijkstraShapes);
     }
-    if (view.isDijkstra()) {
-      // Upstream's Dijkstra block is [header, body] (Dijkstra/Block.hs:29, :39) and the Leios
-      // consensus reads the certificate from the body field (Shelley/Eras.hs:285,
-      // Ledger/Leios.hs:264), never from a 7th segment. bean's own retired 6-segment form is
-      // refused here: the network refuses it, so adopting it would fork off. Offline tools keep
-      // DijkstraBlock.decode.
+    if (view.isDijkstra() && !allowLegacyDijkstraShapes) {
+      // The Leios consensus reads the certificate from the body field (Shelley/Eras.hs:285,
+      // Ledger/Leios.hs:264), never from a 7th segment.
       throw new IllegalStateException(
           "Dijkstra block must be [header, block_body]; refusing the legacy "
               + segments.size()
-              + "-segment segregated form on the block path");
+              + "-segment segregated form at the fetch boundary");
     }
     // Conway keeps exactly four segments; a legacy segregated ranking block has six — take the
     // Conway-shaped prefix in that case, and the whole list otherwise.

@@ -1094,7 +1094,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         if (!view.isConway() && !view.isDijkstra()) {
           throw new UndecodableBranch("branch carries a block this gate cannot shape-decode");
         }
-        body = ConwayShapedBody.of(view, strictWireEnforce);
+        body = ConwayShapedBody.ofFetched(view, strictWireEnforce);
       } catch (UndecodableBranch rethrow) {
         throw rethrow;
       } catch (RuntimeException undecodable) {

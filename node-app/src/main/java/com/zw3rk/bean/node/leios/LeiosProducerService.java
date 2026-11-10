@@ -5918,6 +5918,15 @@ public final class LeiosProducerService {
     }
   }
 
+  /**
+   * ZD81: wait (bounded) until the MONITOR closure checks queued so far have finished. The checks
+   * run off the vote pulse, so a caller that wants to read their effect (a test, a shutdown
+   * report) waits here; the pulse itself never does.
+   */
+  public boolean awaitMonitorChecks(long timeoutMillis) throws InterruptedException {
+    return monitorCheckWorker.awaitIdle(timeoutMillis);
+  }
+
   /** ZD81: MONITOR closure checks dropped because the worker queue was full. */
   public long monitorChecksDropped() {
     return monitorCheckWorker.dropped();
