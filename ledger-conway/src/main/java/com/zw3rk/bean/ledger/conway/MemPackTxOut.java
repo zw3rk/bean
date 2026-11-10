@@ -60,15 +60,16 @@ public final class MemPackTxOut {
    * the two production-proven decoders adds no new MemPack byte-offset parsing.
    */
   public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId) {
-    return toUtxoEntry(v, networkId, PlutusLanguageTag.Era.DIJKSTRA);
+    return toUtxoEntry(v, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA);
   }
 
   /**
    * As {@link #toUtxoEntry(MemorySegment, int)}, for a snapshot written in {@code era}. The
    * two-argument form names no era and accepts the widest Language range (Dijkstra's); a caller
-   * that knows its snapshot is Conway passes {@link PlutusLanguageTag.Era#CONWAY}.
+   * that knows its snapshot is Conway passes {@link PlutusLanguageTag.SnapshotEra#CONWAY}.
    */
-  public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId, PlutusLanguageTag.Era era) {
+  public static UtxoEntry toUtxoEntry(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
     return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId, era));
   }
 
@@ -106,14 +107,15 @@ public final class MemPackTxOut {
    * Re-encode a MemPack TxOut as a Conway CBOR {@code {0: address, 1: value, ? 2: datum_option}}.
    */
   public static byte[] toConwayTxOut(MemorySegment v, int networkId) {
-    return toConwayTxOut(v, networkId, PlutusLanguageTag.Era.DIJKSTRA);
+    return toConwayTxOut(v, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA);
   }
 
   /**
    * As {@link #toConwayTxOut(MemorySegment, int)}, for a snapshot written in {@code era}: the era
    * bounds the Plutus Language tag of a reference script ({@link PlutusLanguageTag}).
    */
-  public static byte[] toConwayTxOut(MemorySegment v, int networkId, PlutusLanguageTag.Era era) {
+  public static byte[] toConwayTxOut(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
     long[] pos = {0};
     int tag = u8(v, pos);
     byte[] address;
@@ -213,7 +215,7 @@ public final class MemPackTxOut {
    * </ul>
    */
   private static byte[] readReferenceScript(
-      MemorySegment v, long[] pos, PlutusLanguageTag.Era era) {
+      MemorySegment v, long[] pos, PlutusLanguageTag.SnapshotEra era) {
     int scriptTag = u8(v, pos);
     return switch (scriptTag) {
       case 0 -> {

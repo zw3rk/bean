@@ -671,10 +671,11 @@ final class LedgerSnapshotCodec {
    * The era of the snapshots this facade reads: {@code SnapshotLoader} refuses any non-Conway
    * AnnTip, so a reference script's Plutus Language tag is bounded as Conway's (0..2).
    */
-  private static final PlutusLanguageTag.Era SNAPSHOT_ERA = PlutusLanguageTag.Era.CONWAY;
+  private static final PlutusLanguageTag.SnapshotEra SNAPSHOT_ERA =
+      PlutusLanguageTag.SnapshotEra.CONWAY;
 
   private static LedgerSnapshotReader.ReferenceScript decodeReferenceScript(
-      PackReader reader, LedgerSnapshotReader.Limits limits, PlutusLanguageTag.Era era) {
+      PackReader reader, LedgerSnapshotReader.Limits limits, PlutusLanguageTag.SnapshotEra era) {
     int tag = reader.u8("AlonzoScript tag");
     return switch (tag) {
       case 0 -> {
@@ -708,7 +709,7 @@ final class LedgerSnapshotCodec {
   }
 
   /** The Plutus Language tag, bounded by the era's reference unpacker (ZD127). */
-  private static int languageTag(PackReader reader, PlutusLanguageTag.Era era) {
+  private static int languageTag(PackReader reader, PlutusLanguageTag.SnapshotEra era) {
     int tag = reader.u8("Plutus language");
     try {
       return PlutusLanguageTag.require(era, tag);

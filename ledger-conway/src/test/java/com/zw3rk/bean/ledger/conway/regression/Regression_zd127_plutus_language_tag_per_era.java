@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.PlutusLanguageTag;
-import com.zw3rk.bean.ledger.conway.PlutusLanguageTag.Era;
+import com.zw3rk.bean.ledger.conway.PlutusLanguageTag.SnapshotEra;
 import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
 import org.junit.jupiter.api.Test;
@@ -52,19 +52,22 @@ final class Regression_zd127_plutus_language_tag_per_era {
   @Test
   void theHelperAcceptsTheEraRange() {
     for (int tag = 0; tag <= 2; tag++) {
-      assertEquals(tag, PlutusLanguageTag.require(Era.CONWAY, tag));
+      assertEquals(tag, PlutusLanguageTag.require(SnapshotEra.CONWAY, tag));
     }
     for (int tag = 0; tag <= 3; tag++) {
-      assertEquals(tag, PlutusLanguageTag.require(Era.DIJKSTRA, tag));
+      assertEquals(tag, PlutusLanguageTag.require(SnapshotEra.DIJKSTRA, tag));
     }
   }
 
   /** (-) Conway refuses V4; Dijkstra refuses beyond V4. */
   @Test
   void theHelperRefusesOutsideTheEraRange() {
-    assertThrows(IllegalStateException.class, () -> PlutusLanguageTag.require(Era.CONWAY, 3));
-    assertThrows(IllegalStateException.class, () -> PlutusLanguageTag.require(Era.DIJKSTRA, 4));
-    assertThrows(IllegalStateException.class, () -> PlutusLanguageTag.require(Era.DIJKSTRA, -1));
+    assertThrows(
+        IllegalStateException.class, () -> PlutusLanguageTag.require(SnapshotEra.CONWAY, 3));
+    assertThrows(
+        IllegalStateException.class, () -> PlutusLanguageTag.require(SnapshotEra.DIJKSTRA, 4));
+    assertThrows(
+        IllegalStateException.class, () -> PlutusLanguageTag.require(SnapshotEra.DIJKSTRA, -1));
   }
 
   /** (-) A Conway snapshot's MemPack reference script with Language 3 is refused. */
@@ -73,15 +76,15 @@ final class Regression_zd127_plutus_language_tag_per_era {
     IllegalStateException refusal =
         assertThrows(
             IllegalStateException.class,
-            () -> MemPackTxOut.toUtxoEntry(output(3), 0, Era.CONWAY));
+            () -> MemPackTxOut.toUtxoEntry(output(3), 0, SnapshotEra.CONWAY));
     assertTrue(refusal.getMessage().contains("Language tag"), refusal.getMessage());
-    assertDoesNotThrow(() -> MemPackTxOut.toUtxoEntry(output(2), 0, Era.CONWAY));
+    assertDoesNotThrow(() -> MemPackTxOut.toUtxoEntry(output(2), 0, SnapshotEra.CONWAY));
   }
 
   /** (+) A Dijkstra snapshot's Language 3 decodes as script type 4 (PlutusV4). */
   @Test
   void aDijkstraSnapshotCarriesAV4ReferenceScript() {
-    byte[] cbor = MemPackTxOut.toConwayTxOut(output(3), 0, Era.DIJKSTRA);
+    byte[] cbor = MemPackTxOut.toConwayTxOut(output(3), 0, SnapshotEra.DIJKSTRA);
     assertTrue(HEX.formatHex(cbor).endsWith("820443aabbcc"), HEX.formatHex(cbor));
   }
 }

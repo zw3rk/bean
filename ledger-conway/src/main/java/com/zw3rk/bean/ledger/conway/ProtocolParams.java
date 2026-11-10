@@ -71,7 +71,8 @@ public record ProtocolParams(
     Ratio refScriptCostMultiplier,
     boolean maxTxSizePresent,
     boolean maxValSizePresent,
-    boolean depositsPresent) {
+    boolean depositsPresent,
+    boolean drepAndProposalDepositsPresent) {
 
   /**
    * LED36-1: whether the {@code maxTxExUnits} caps are governed (set) as opposed to defaulted.
@@ -174,6 +175,75 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSize > 0,
         maxValSize > 0,
+        false,
+        false);
+  }
+
+  /** The 32-component form: the Conway drep/proposal deposits are not marked present. */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long drepDeposit,
+      long eMax,
+      long maxRefScriptSizePerTx,
+      long maxRefScriptSizePerBlock,
+      long maxBlockHeaderSize,
+      long minPoolCost,
+      boolean maxTxExUnitsPresent,
+      long refScriptCostStride,
+      Ratio refScriptCostMultiplier,
+      boolean maxTxSizePresent,
+      boolean maxValSizePresent,
+      boolean depositsPresent) {
+    this(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent,
+        depositsPresent,
         false);
   }
 
@@ -448,7 +518,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -488,7 +559,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -528,7 +600,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -568,7 +641,8 @@ public record ProtocolParams(
         multiplier,
         maxTxSizePresent,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -629,7 +703,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -670,7 +745,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         true,
         maxValSizePresent,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -711,7 +787,8 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         true,
-        depositsPresent);
+        depositsPresent,
+        drepAndProposalDepositsPresent);
   }
 
   /**
@@ -752,6 +829,51 @@ public record ProtocolParams(
         refScriptCostMultiplier,
         maxTxSizePresent,
         maxValSizePresent,
+        true,
+        drepAndProposalDepositsPresent);
+  }
+
+  /**
+   * ZD34: this parameter set marked as carrying {@code drepDeposit} and {@code govActionDeposit}
+   * (the Conway-only fields of the served array, positional indices 27 and 28), so a governed
+   * {@code 0} of either is a real value to enforce, as upstream does ({@code
+   * Conway/Rules/GovCert.hs:214-218}, the GOV rule's {@code ProposalDepositIncorrect}). {@link
+   * SnapshotLoader} sets it when the array is wide enough to carry them; a set built from the
+   * Shelley genesis alone, which has no such fields, leaves them unset and unjudged.
+   */
+  public ProtocolParams withDrepAndProposalDepositsPresent() {
+    return new ProtocolParams(
+        minFeeA,
+        minFeeB,
+        keyDeposit,
+        poolDeposit,
+        maxTxSize,
+        coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte,
+        collateralPercentage,
+        maxValSize,
+        maxCollateralInputs,
+        maxTxExUnitsMem,
+        maxTxExUnitsSteps,
+        govActionDeposit,
+        costModels,
+        priceMem,
+        priceSteps,
+        maxBlockBodySize,
+        maxBlockExUnitsMem,
+        maxBlockExUnitsSteps,
+        drepDeposit,
+        eMax,
+        maxRefScriptSizePerTx,
+        maxRefScriptSizePerBlock,
+        maxBlockHeaderSize,
+        minPoolCost,
+        maxTxExUnitsPresent,
+        refScriptCostStride,
+        refScriptCostMultiplier,
+        maxTxSizePresent,
+        maxValSizePresent,
+        depositsPresent,
         true);
   }
 

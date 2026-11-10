@@ -27,13 +27,13 @@ package com.zw3rk.bean.ledger.conway;
 public final class PlutusLanguageTag {
 
   /** The ledger era a snapshot value was written in. */
-  public enum Era {
+  public enum SnapshotEra {
     CONWAY(2),
     DIJKSTRA(3);
 
     private final int maxTag;
 
-    Era(int maxTag) {
+    SnapshotEra(int maxTag) {
       this.maxTag = maxTag;
     }
 
@@ -50,7 +50,7 @@ public final class PlutusLanguageTag {
    *
    * @throws IllegalStateException if the era's unpacker would fail on it
    */
-  public static int require(Era era, int tag) {
+  public static int require(SnapshotEra era, int tag) {
     if (tag < 0 || tag > era.maxTag()) {
       throw new IllegalStateException(
           "unknown MemPack Plutus Language tag " + tag + " for " + era);

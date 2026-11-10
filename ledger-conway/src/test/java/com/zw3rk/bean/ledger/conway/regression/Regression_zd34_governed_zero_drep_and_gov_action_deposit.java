@@ -49,7 +49,8 @@ import org.junit.jupiter.api.Test;
  * governs a zero deposit (none live: all govern 500 ADA).
  *
  * <p>"Governed" is the pparams array carrying the deposits ({@link
- * ProtocolParams#withDepositsPresent()}); an all-zero set from a tool/test path stays unjudged.
+ * ProtocolParams#withDrepAndProposalDepositsPresent()}); a set that never carried the fields stays
+ * unjudged.
  */
 final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
 
@@ -66,7 +67,7 @@ final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
         new ProtocolParams(
             0, 0, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, 0, 0, 0, CostModels.EMPTY, Ratio.ZERO,
             Ratio.ZERO, 0, 0, 0, 0);
-    return governed ? pp.withDepositsPresent() : pp;
+    return governed ? pp.withDrepAndProposalDepositsPresent() : pp;
   }
 
   private static byte[] filled(int n, int b) {

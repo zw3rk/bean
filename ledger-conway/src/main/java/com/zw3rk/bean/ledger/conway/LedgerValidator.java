@@ -4560,7 +4560,7 @@ public final class LedgerValidator implements AdmissionRules {
     // the first failure stays the primary and no later check masks it.
     try {
       if (pparams != null
-          && pparams.depositsPresent() // ZD34: a governed 0 is a real value, not "unset"
+          && (pparams.govActionDeposit() > 0 || pparams.drepAndProposalDepositsPresent())
           && proposal.deposit() != pparams.govActionDeposit()) {
         // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
         // [provided, required] (#102).
@@ -6373,15 +6373,17 @@ public final class LedgerValidator implements AdmissionRules {
         pparams != null
             && (pparams.keyDeposit() > 0 || (pparams.keyDeposit() == 0 && certState != null));
     if (pparams == null
-        || (!keyDepositEnforced && !pparams.depositsPresent())
+        || (!keyDepositEnforced
+            && pparams.drepDeposit() <= 0
+            && !pparams.drepAndProposalDepositsPresent())
         || tx.certificates().certs().isEmpty()) {
       return;
     }
     long keyDeposit = pparams.keyDeposit();
     long drepDeposit = pparams.drepDeposit(); // AR4-01
-    // ZD34: the DRep deposit is governed when the pparams array carries the deposits (a served
-    // array wider than 30 fields, or any positive deposit); a governed 0 is then a real value.
-    boolean drepDepositGoverned = pparams.depositsPresent();
+    // ZD34: the DRep deposit is governed when the pparams array carries the field (a served array
+    // wider than 30 fields) or it is positive; a governed 0 is then a real value to enforce.
+    boolean drepDepositGoverned = drepDeposit > 0 || pparams.drepAndProposalDepositsPresent();
     // DRep credentials this tx registered so far, with the deposit each recorded — mirrors
     // registeredInTx for stake keys (a same-tx unreg refunds the same-tx reg's deposit).
     Map<Credential, Long> drepRegisteredInTx = new HashMap<>();
