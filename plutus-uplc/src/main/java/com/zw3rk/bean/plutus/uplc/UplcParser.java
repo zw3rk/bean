@@ -92,7 +92,11 @@ public final class UplcParser {
 
   static {
     for (UplcAst.BuiltinFunction b : UplcAst.BuiltinFunction.values()) {
-      BUILTIN_INDEX.put(builtinName(b), b.index());
+      // ZD230: the *_AGGREGATE helpers carry out-of-band sentinel tags (>= 200), are not upstream
+      // DefaultFun members and are stubs: refuse them by name in the text format.
+      if (b.index() < UplcAst.BuiltinFunction.FIRST_NON_CANONICAL_INDEX) {
+        BUILTIN_INDEX.put(builtinName(b), b.index());
+      }
     }
   }
 
