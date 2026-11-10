@@ -476,6 +476,29 @@ pulls=<link pulls> held=<served> busy=<busy misses> owed-skips=<not lent: a repl
 fallbacks=<link fell short, dialled fresh> unanswered=<reply timeouts> overdue=<owed past 120 s>
 retired=<links retired>`.
 
+### EB phase timers (`-Dcardano.bean.leios.ebPhaseTimers=true`)
+
+Instrumentation only. Off (the default), no timer is installed: each hook is one volatile read
+and the forge, LeiosNotify and LeiosFetch paths read no clock and allocate nothing extra. The boot
+log prints the setting (`leios EB phases: cardano.bean.leios.ebPhaseTimers=...`). On, one line is
+logged 60 s after bean publishes an EB it announced (serving goes on after the vote window); it
+covers only EBs announced by this node and never logs per transaction:
+
+```
+⏱ eb-phases: eb=0123456789ab txs=3000 bytes=1500000 build=40ms store=12ms firstOffer=8ms serve{peers=4, reqs=9, txs=12000, p50=3ms, max=61ms, perTxUs=18, lookupUs=9000, encodeUs=120000, writeUs=88000} lastServed=412ms
+```
+
+- `build`: tx selection, EB body build and hash (a pre-built EB adds its ahead-of-slot time).
+- `store`: producer-store publish plus demo-store mirror (the async eb-txs disk write is not in it).
+- `firstOffer`: median over peers of announcement hand-off to the first `BlockOffer` or
+  `BlockTxsOffer` written to that peer (0 when the offer went out first). `n/a` = not observed.
+- `serve`: LeiosFetch `BlockTxsRequest` replies for this EB: peers served, requests, txs, the
+  per-request (lookup + encode + write) p50 and max, `perTxUs` = all serve work per tx served, and
+  the three stages summed in microseconds.
+- `lastServed`: announcement hand-off to the last tx reply written, maximum over peers.
+
+The same numbers are exported as `bean_leios_eb_phase_*` histograms on `/metrics`.
+
 ### Closure pulls over long-lived links (`-Dcardano.bean.leios.closure.reuseLinks`, default on)
 
 With the offer intake on (`-Dcardano.bean.leios.offer.intake=true`), each intake connection to a
