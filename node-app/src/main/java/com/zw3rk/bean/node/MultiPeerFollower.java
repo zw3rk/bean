@@ -4432,8 +4432,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[multipeer] peer %s held — anchor %s has no authoritative block number/slot (hash-"
-                  + "only anchor refused, M3); peer is not blamed",
+              "[multipeer] peer %s stopped — anchor %s has no authoritative block number/slot"
+                  + " (hash-only anchor refused, M3); peer is not blamed",
               peer, anchorPoint));
       return null;
     }
@@ -4441,8 +4441,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[multipeer] peer %s held — exact chain-extension enforcement has no authoritative"
-                  + " local block number/slot for anchor %s; refusing to infer snapshot height"
+              "[multipeer] peer %s stopped — exact chain-extension enforcement has no"
+                  + " authoritative local block number/slot for anchor %s; refusing to infer"
+                  + " snapshot height"
                   + " (peer is not blamed)",
               peer, anchorPoint));
       return null;
