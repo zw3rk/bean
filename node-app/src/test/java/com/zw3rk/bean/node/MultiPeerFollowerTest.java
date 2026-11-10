@@ -728,8 +728,15 @@ final class MultiPeerFollowerTest {
   @Test
   @Timeout(10)
   void stillBootstrapsFromTheOfferedSnapshotStart(@TempDir java.nio.file.Path dir) {
-    ChainDb db = emptyChain(dir);
     Point snapshotStart = Point.at(1_000, filled(32, 0x11));
+    // M3: production positions the snapshot start (FullNodeMain.openChainDb: the snapshot tip is the
+    // bootstrap parent); a hash-only anchor is refused. Block 0 at slot 1000, so b1 is block 1.
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            2160,
+            new com.zw3rk.bean.storage.ChainExtension.Parent(0, 1_000, snapshotStart.hash()),
+            false);
     // The chain extends the snapshot point itself (its prevHash == the snapshot anchor hash).
     byte[] b1 = hdr(1, 1_001, snapshotStart.hash(), 0x40);
     byte[] b2 = hdr(2, 1_002, hashOf(b1), 0x40);

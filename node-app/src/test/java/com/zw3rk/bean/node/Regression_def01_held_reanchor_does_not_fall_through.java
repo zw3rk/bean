@@ -125,7 +125,14 @@ final class Regression_def01_held_reanchor_does_not_fall_through {
   void heldTrustedSeedReanchorEndsTheTickInsteadOfAdoptingTheUntrustedSibling(
       @TempDir java.nio.file.Path dir) throws Exception {
     // bean's own (minority-fork) chain: blocks 0..4, descending from the unstored snapshot anchor.
-    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    // M3: production positions the snapshot anchor (FullNodeMain.openChainDb: the snapshot tip is
+    // the bootstrap parent); a hash-only anchor is refused. Block -1 at slot 0, so block 0 follows.
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            2160,
+            new com.zw3rk.bean.storage.ChainExtension.Parent(-1, 0, SNAPSHOT_HASH),
+            false);
     byte[] prev = SNAPSHOT_HASH;
     for (int n = 0; n <= 4; n++) {
       byte[] h = hdr(n, 100L * (n + 1), prev, 0x40);

@@ -245,7 +245,39 @@ final class Regression_ws78_thread_error_policy {
 
   @Test
   @Timeout(30)
-  void anErrorOnTheMonitorWorkerHaltsTheNodeAndIsStillCounted() throws Exception {
+  void aVirtualMachineErrorOnTheMonitorWorkerHaltsTheNodeAndIsStillCounted() throws Exception {
+    BlockValidator validator = new BlockValidator(new HashMap<>(), null, -1);
+    // The worker reads the job's staleness supplier before each block (WS57 L2a).
+    validator.setParentPinClock(
+        p ->
+            () -> {
+              throw new OutOfMemoryError("injected on the MONITOR worker");
+            });
+    MultiPeerBranchLedgerGate gate =
+        MultiPeerBranchLedgerGate.configure(
+            validator, MultiPeerBranchLedgerGate.Mode.MONITOR, false);
+    try {
+      // A decodable (empty) Conway block, so the worker reaches the per-block staleness check.
+      byte[] raw = conwayBlock(bare(7, 700, new byte[32]));
+      byte[] hash = new byte[32];
+      hash[31] = 7;
+      ReorgCoordinator.ForkBlock block =
+          new ReorgCoordinator.ForkBlock(
+              new ChainDb.Block(7, 700, hash, new byte[32], new byte[0], raw),
+              new LedgerPoint(700, hash),
+              raw);
+      gate.enqueueMonitor(
+          gate.captureForMonitor(new LedgerPoint(600, new byte[32]), true, List.of(block)));
+      awaitHalt("the MONITOR worker's VirtualMachineError reaches NodeFatal");
+      assertEquals(1, gate.monitorWorkerFaults(), "the Error is counted before the halt");
+    } finally {
+      gate.close();
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void aNonVmErrorOnTheMonitorWorkerDisablesTheMonitorAndIsStillCounted() throws Exception {
     BlockValidator validator = new BlockValidator(new HashMap<>(), null, -1);
     // The worker reads the job's staleness supplier before each block (WS57 L2a).
     validator.setParentPinClock(
@@ -268,8 +300,9 @@ final class Regression_ws78_thread_error_policy {
               raw);
       gate.enqueueMonitor(
           gate.captureForMonitor(new LedgerPoint(600, new byte[32]), true, List.of(block)));
-      awaitHalt("the MONITOR worker's Error reaches NodeFatal");
-      assertEquals(1, gate.monitorWorkerFaults(), "the Error is counted before the halt");
+      await(gate::monitorDisabled, "T2: a non-VM Error disables the monitor");
+      assertEquals(1, gate.monitorWorkerFaults(), "the Error is still counted");
+      assertEquals(List.of(), halts, "T2: the node is not halted");
     } finally {
       gate.close();
     }
