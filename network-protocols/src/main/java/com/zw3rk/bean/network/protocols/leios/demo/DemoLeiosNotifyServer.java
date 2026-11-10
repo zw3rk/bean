@@ -158,6 +158,10 @@ public final class DemoLeiosNotifyServer {
 
   /** Emit one trace record per traced vote actually put on the wire, head THROUGH tail. */
   private void traceServed(DemoLeiosNotify served) {
+    EbPhaseTimers phaseTimers = EbPhaseTimers.active(); // default-off EB phase timers
+    if (phaseTimers != null) {
+      phaseTimers.notifySent(served, peer);
+    }
     if (!trace.enabled() || !(served instanceof DemoLeiosNotify.Votes votes)) {
       return;
     }

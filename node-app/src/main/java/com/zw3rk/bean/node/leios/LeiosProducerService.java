@@ -40,6 +40,7 @@ import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.EbPhaseTimers;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
@@ -2132,6 +2133,15 @@ public final class LeiosProducerService {
     if (VotePathTimers.propertyOn()) {
       setVotePathTimers(new VotePathTimers());
     }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios EB phases: {0}={1} (default false: one eb-phases line per announced EB splitting"
+            + " build, store, first offer, per-peer fetch serving and last tx served)",
+        EbPhaseTimers.PROPERTY,
+        EbPhaseTimers.propertyOn());
+    if (EbPhaseTimers.propertyOn()) {
+      EbPhaseMetrics.installAndRegister();
+    }
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
@@ -2919,6 +2929,10 @@ public final class LeiosProducerService {
               .writeTag(24)
               .writeBytes(header)
               .toByteArray();
+      EbPhaseTimers phaseTimers = EbPhaseTimers.active(); // default-off
+      if (phaseTimers != null) {
+        phaseTimers.announced(ebHash);
+      }
       return ds.putOwnAnnouncement(
           new DemoLeiosNotify.BlockAnnouncement(
               new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged),
@@ -4688,6 +4702,9 @@ public final class LeiosProducerService {
     private final long announcedSize;
     private final byte[] announcement;
 
+    /** Nanoseconds spent building this EB ahead (EB phase timers); 0 with the timers off. */
+    long buildNanos;
+
     private PreparedEb(
         List<Mempool.Tx> overflow,
         LeiosProducerNotifier.PreparedCore core,
@@ -4734,6 +4751,7 @@ public final class LeiosProducerService {
     if (overflow.isEmpty() || quorumUnreachableAt(slot)) {
       return Optional.empty(); // a held EB is counted at the slot-time decision, not here
     }
+    final long buildStart = EbPhaseTimers.active() == null ? 0 : System.nanoTime();
     try {
       EbParams p = ebParamsAt(slot);
       Optional<LeiosProducerNotifier.PreparedCore> core =
@@ -4752,9 +4770,13 @@ public final class LeiosProducerService {
       DemoLeiosFetch.Block demoBlock = toDemoBlock(core.get().eb());
       byte[] hash = demoBlock.computeEbHash();
       long size = DemoLeiosFetch.announcedEbSize(demoBlock.references());
-      return Optional.of(
+      PreparedEb built =
           new PreparedEb(
-              overflow, core.get(), p, demoBlock, hash, size, encodeAnnouncement(hash, size)));
+              overflow, core.get(), p, demoBlock, hash, size, encodeAnnouncement(hash, size));
+      if (buildStart != 0) {
+        built.buildNanos = System.nanoTime() - buildStart;
+      }
+      return Optional.of(built);
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4773,6 +4795,7 @@ public final class LeiosProducerService {
 
   private Optional<PreparedAnnouncement> prepareOverflowTimed(
       long slot, List<Mempool.Tx> overflow, PreparedEb prepared, ForgePhaseTimers.Phases ph) {
+    final long buildStart = EbPhaseTimers.active() == null ? 0 : System.nanoTime();
     final EbParams p = ebParamsAt(slot);
     ph.mark("ebPrep");
     if (prepared != null) {
@@ -4802,7 +4825,8 @@ public final class LeiosProducerService {
                     prepared.demoBlock,
                     prepared.announcedHash,
                     prepared.announcedSize,
-                    prepared.announcement));
+                    prepared.announcement,
+                    buildNanosSince(buildStart, prepared.buildNanos)));
           } catch (RuntimeException | Error failedAnnounce) {
             // As on the fresh path: no ForgeLoop finally owns the reservation yet, so release it.
             notifier.abort(reserved.eb().get().eb().id());
@@ -4843,7 +4867,14 @@ public final class LeiosProducerService {
       ph.mark("ebAnnouncedSize");
       byte[] announcement = encodeAnnouncement(announcedHash, announcedSize);
       return Optional.of(
-          announce(slot, unpublished, demoBlock, announcedHash, announcedSize, announcement));
+          announce(
+              slot,
+              unpublished,
+              demoBlock,
+              announcedHash,
+              announcedSize,
+              announcement,
+              buildNanosSince(buildStart, 0)));
     } catch (RuntimeException | Error failedPreparation) {
       // forgeUnpublished already reserved this exact EB. Before the transactional handle is
       // returned, no ForgeLoop finally block owns it yet, so every later construction failure must
@@ -4853,6 +4884,11 @@ public final class LeiosProducerService {
     }
   }
 
+  /** EB-phase build time: a prebuilt EB's ahead time plus this call's; 0 with the timers off. */
+  private static long buildNanosSince(long buildStart, long aheadNanos) {
+    return buildStart == 0 ? 0 : aheadNanos + (System.nanoTime() - buildStart);
+  }
+
   /** The announcement handle of a reserved EB: the log line and the publish-on-append callback. */
   private PreparedAnnouncement announce(
       long slot,
@@ -4860,7 +4896,8 @@ public final class LeiosProducerService {
       DemoLeiosFetch.Block demoBlock,
       byte[] announcedHash,
       long announcedSize,
-      byte[] announcement) {
+      byte[] announcement,
+      long buildNanos) {
     EndorserBlock eb = unpublished.eb();
     LOG.log(
         System.Logger.Level.INFO,
@@ -4870,7 +4907,10 @@ public final class LeiosProducerService {
     java.util.function.Consumer<PhaseMarks> publish =
         marks -> {
           // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
+          final EbPhaseTimers phaseTimers = EbPhaseTimers.active(); // default-off
+          final long storeStart = phaseTimers == null ? 0 : System.nanoTime();
           notifier.publish(slot, unpublished, marks);
+          final long publishNanos = phaseTimers == null ? 0 : System.nanoTime() - storeStart;
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(announcedHash, slot);
           com.zw3rk.bean.node.forge.ForgeEbSizeRange sizeRange =
@@ -4922,7 +4962,16 @@ public final class LeiosProducerService {
             adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes(), slot);
           }
           marks.mark("ebBookkeeping");
+          final long mirrorStart = phaseTimers == null ? 0 : System.nanoTime();
           mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
+          if (phaseTimers != null) {
+            phaseTimers.published(
+                announcedHash,
+                eb.referenceCount(),
+                eb.totalTxBytes(),
+                buildNanos,
+                publishNanos + (System.nanoTime() - mirrorStart));
+          }
         };
     return new PreparedAnnouncement(announcement, eb.id(), publish);
   }
