@@ -81,7 +81,7 @@ final class SinglePeerValidationWindowTest {
               new SinglePeerValidationWindow(
                   monitor,
                   sink,
-                  new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0),
+                  new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0, true),
                   null,
                   null));
 
@@ -252,7 +252,7 @@ final class SinglePeerValidationWindowTest {
               unpaidBody,
               vkeyWitness(poolVkey, Ed25519.sign(poolSeed, ConwayTx.txId(unpaidBody))));
       BlockValidator candidateValidator =
-          new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0);
+          new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0, 0, 100), 0, true);
       candidateValidator.requireValidationCertState();
       SinglePeerForkReorg reorg =
           new SinglePeerForkReorg(

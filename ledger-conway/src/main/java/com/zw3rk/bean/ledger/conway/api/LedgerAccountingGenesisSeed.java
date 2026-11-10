@@ -33,10 +33,14 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun.InputRef;
+import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -58,9 +62,17 @@ import java.util.zip.CRC32;
  */
 final class LedgerAccountingGenesisSeed {
 
+  private static final System.Logger LOG =
+      System.getLogger(LedgerAccountingGenesisSeed.class.getName());
+
   private static final String CHECKPOINT_MAGIC = "bean-accounting-genesis-seed";
-  private static final int CHECKPOINT_VERSION = 2;
-  private static final int CHECKPOINT_ARITY = 8;
+  /**
+   * 3: the ledger part carries the instant stake of the initial funds and the genesis staking
+   * blocks (X17 c), and a zero-lovelace output may be present (X17 d). A version 2 checkpoint of a
+   * genesis with funds or staking would resume without that stake, so it is refused and re-seeded.
+   */
+  private static final int CHECKPOINT_VERSION = 3;
+  private static final int CHECKPOINT_ARITY = 9;
 
   private static final String[] POOL_VOTING_ORDER = {
     "motionNoConfidence",
@@ -117,7 +129,9 @@ final class LedgerAccountingGenesisSeed {
    * <p>The ledger and pre-Conway fold are deliberately mutable continuation engines owned by this
    * immutable carrier. The raw protocol bytes are copied both at construction and access. {@code
    * liveUtxo} is the whole genesis UTxO: the Byron genesis outputs and, on a network without a
-   * Byron prefix, the Shelley initial funds ({@link #parseShelleyInitialFunds}). Conway
+   * Byron prefix, the Shelley initial funds ({@link #parseShelleyInitialFunds}). {@code
+   * fundAddresses} holds the address of each initial-fund output: the incremental stake is not in
+   * the ledger checkpoint and is derived again from them on decode (X17 c). Conway
    * constitutional-committee continuation is checkpointed separately by {@link
    * LedgerAccountingGovernanceState}; this carrier does not model the constitution.
    */
@@ -127,7 +141,8 @@ final class LedgerAccountingGenesisSeed {
       String initialEra,
       byte[] rawProtocol,
       Map<InputRef, Long> liveUtxo,
-      LedgerAccountingPreConwayState preConway) {
+      LedgerAccountingPreConwayState preConway,
+      Map<InputRef, byte[]> fundAddresses) {
 
     Seeded {
       Objects.requireNonNull(ledger, "ledger");
@@ -137,6 +152,18 @@ final class LedgerAccountingGenesisSeed {
       requireShelleyProtocol(rawProtocol);
       liveUtxo = immutableLiveUtxo(liveUtxo);
       Objects.requireNonNull(preConway, "preConway");
+      fundAddresses = copyFundAddresses(fundAddresses, liveUtxo);
+    }
+
+    /** A seed whose genesis UTxO carries no stake: no Shelley initial funds. */
+    Seeded(
+        LedgerState ledger,
+        LedgerAccountingProvider.Configuration configuration,
+        String initialEra,
+        byte[] rawProtocol,
+        Map<InputRef, Long> liveUtxo,
+        LedgerAccountingPreConwayState preConway) {
+      this(ledger, configuration, initialEra, rawProtocol, liveUtxo, preConway, Map.of());
     }
 
     @Override
@@ -376,20 +403,29 @@ final class LedgerAccountingGenesisSeed {
    * #networkMagic}).
    */
   static Map<InputRef, Long> parseByronGenesisUtxo(String json, OptionalLong networkMagic) {
+    return parseByronGenesisUtxo(json, networkMagic, false);
+  }
+
+  /**
+   * As {@link #parseByronGenesisUtxo(String, OptionalLong)}; with {@code keepZeroOutputs} a balance
+   * of zero lovelace is an output too, as it is in the genesis UTxO upstream (X17 (d)).
+   */
+  static Map<InputRef, Long> parseByronGenesisUtxo(
+      String json, OptionalLong networkMagic, boolean keepZeroOutputs) {
     Objects.requireNonNull(networkMagic, "networkMagic");
     Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
     Map<InputRef, Long> liveUtxo = new LinkedHashMap<>();
     for (Map.Entry<String, Object> balance :
         optionalObject(genesis, "nonAvvmBalances").entrySet()) {
       long coin = fundedCoin(balance.getValue(), "nonAvvmBalances", balance.getKey());
-      if (coin == 0L) {
+      if (coin == 0L && !keepZeroOutputs) {
         continue;
       }
       addGenesisEntry(liveUtxo, decodeByronAddress(balance.getKey()), coin);
     }
     for (Map.Entry<String, Object> balance : optionalObject(genesis, "avvmDistr").entrySet()) {
       long coin = fundedCoin(balance.getValue(), "avvmDistr", balance.getKey());
-      if (coin == 0L) {
+      if (coin == 0L && !keepZeroOutputs) {
         continue;
       }
       byte[] redeemPublicKey;
@@ -428,10 +464,10 @@ final class LedgerAccountingGenesisSeed {
    * revision reads. node-app reads the same two layouts by the same resolution ({@code
    * ShelleyGenesisInjection}); the two readers must stay in step.
    *
-   * <p><b>Refused.</b> An injection from a {@code "file"} over an empty top-level block: the seed
-   * is built from the text of the genesis and cannot read a file beside it, and skipping it would
-   * leave the funds in the reserves. A key that is not the hexadecimal of an address the strict
-   * decoder reads ({@code parseAddr}, {@code
+   * <p><b>Refused.</b> An injection from a {@code "file"} over an empty top-level block when no
+   * genesis directory is given (X17 b: with one, the file is read and checked against its hash;
+   * skipping it would leave the funds in the reserves). A key that is not the hexadecimal of an
+   * address the strict decoder reads ({@code parseAddr}, {@code
    * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:256-261, :589-602}; {@link
    * Addresses#outputAddressViolation} at the Conway rules is that decoder). A coin that is not a
    * whole, non-negative number. Any fund at all when the network id is {@code Mainnet} ({@code
@@ -440,32 +476,78 @@ final class LedgerAccountingGenesisSeed {
    * <p><b>Not modelled.</b> The pseudo input hashes the address as the genesis spells it. That is
    * {@code serialiseAddr} of the decoded address for every address written the way the ledger
    * writes it; a pointer address or a Byron address in another spelling of the same value would
-   * hash differently upstream. A fund of zero lovelace is an output upstream and is left out here,
-   * as a Byron balance of zero is: it holds nothing and takes nothing from the reserves. The stake
-   * of these outputs ({@code utxosInstantStake}, {@code Transition.hs:696}) and the genesis staking
-   * blocks are not seeded.
+   * hash differently upstream. A fund of zero lovelace is an output upstream; it is left out here
+   * unless the zero-output switch is on, as a Byron balance of zero is (X17 d): it holds nothing
+   * and takes nothing from the reserves. One address spelled twice is one output (the later pair)
+   * and both coins leave the reserves (X17 e). The stake of these outputs and the genesis staking
+   * blocks are seeded by {@link LedgerAccountingGenesisStaking} (X17 c).
    */
   static Map<InputRef, Long> parseShelleyInitialFunds(String shelleyJson) {
+    return parseShelleyInitialFunds(shelleyJson, null, false).outputs();
+  }
+
+  /**
+   * The Shelley initial funds as {@link #parseShelleyInitialFunds(String)} reads them, with what
+   * {@code registerInitialFunds} takes out of the reserves, and the two inputs that choice depends
+   * on.
+   *
+   * <p>X17 (e): one address spelled in two hex cases is two keys of the JSON object and one {@code
+   * Addr}. Upstream folds the pairs in key order, {@code Map.insert}s each output by its pseudo
+   * input, so the later pair replaces the earlier, and adds every coin to the total taken from the
+   * reserves ({@code Transition.hs:645-696}, {@code addInitialFund}). Keys are ordered as aeson's
+   * {@code KeyMap} orders them, by text; for hexadecimal that puts an upper-case spelling before
+   * the lower-case one. A pair read from a file is folded in file order.
+   *
+   * <p>X17 (b): {@code genesisDirectory} is the directory a {@code "file"} injection is read from
+   * ({@code InjectionFromFile}, {@code Genesis.hs:796-801, :833-846, :874-892}); with none, a file
+   * source is refused as before.
+   *
+   * <p>X17 (d): upstream keeps a fund of zero lovelace as an output. {@code keepZeroOutputs} keeps
+   * it; otherwise the output is dropped and counted in {@link InitialFunds#zeroOutputsDropped()}.
+   */
+  static InitialFunds parseShelleyInitialFunds(
+      String shelleyJson, Path genesisDirectory, boolean keepZeroOutputs) {
     Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
-    Map<String, Object> funds = initialFundsSource(genesis);
+    Map<String, Object> funds = initialFundsSource(genesis, genesisDirectory);
     if (!funds.isEmpty() && "Mainnet".equals(genesis.get("networkId"))) {
       throw new IllegalArgumentException(
           "shelley-genesis: initial funds cannot be registered on Mainnet");
     }
     Map<InputRef, Long> outputs = new LinkedHashMap<>();
+    Map<InputRef, byte[]> addresses = new LinkedHashMap<>();
+    long total = 0L;
     for (Map.Entry<String, Object> fund : funds.entrySet()) {
       byte[] address = initialFundAddress(fund.getKey());
       long coin = initialFundCoin(fund.getValue(), fund.getKey());
-      if (coin == 0L) {
-        continue;
-      }
-      if (outputs.putIfAbsent(new InputRef(Blake2b.hash256(address), 0L), coin) != null) {
-        throw new IllegalArgumentException(
-            "shelley-genesis: initialFunds names the address " + fund.getKey() + " twice");
+      total = Math.addExact(total, coin);
+      InputRef input = new InputRef(Blake2b.hash256(address), 0L);
+      outputs.put(input, coin);
+      addresses.put(input, address);
+    }
+    int dropped = 0;
+    if (!keepZeroOutputs) {
+      for (var it = outputs.entrySet().iterator(); it.hasNext(); ) {
+        Map.Entry<InputRef, Long> output = it.next();
+        if (output.getValue() == 0L) {
+          addresses.remove(output.getKey());
+          it.remove();
+          dropped++;
+        }
       }
     }
-    return outputs;
+    return new InitialFunds(outputs, addresses, total, dropped);
   }
+
+  /**
+   * What reading the initial funds gives: the outputs by pseudo input, the address of each, the sum
+   * of every coin read (what leaves the reserves, a repeated address counted each time), and the
+   * zero-coin outputs left out.
+   */
+  record InitialFunds(
+      Map<InputRef, Long> outputs,
+      Map<InputRef, byte[]> addresses,
+      long totalCoins,
+      int zeroOutputsDropped) {}
 
   /**
    * The block the initial funds are read from: see {@link #parseShelleyInitialFunds}.
@@ -477,36 +559,104 @@ final class LedgerAccountingGenesisSeed {
    * block ({@code Genesis.hs:391-409}; {@code Transition.hs:275-279, :482-523}); the owner ruled
    * that bean accepts what either revision accepts, so it takes what the release registers.
    */
-  private static Map<String, Object> initialFundsSource(Map<String, Object> genesis) {
+  private static Map<String, Object> initialFundsSource(
+      Map<String, Object> genesis, Path genesisDirectory) {
     Object topLevel = genesis.get("initialFunds");
     Map<String, Object> legacy =
         topLevel == null ? Map.of() : asObject(topLevel, "shelley-genesis field 'initialFunds'");
     Object extraConfig = genesis.get("extraConfig");
     if (extraConfig == null || !legacy.isEmpty()) {
-      return legacy;
+      return byKey(legacy);
     }
     Object injection =
         asObject(extraConfig, "shelley-genesis field 'extraConfig'").get("initialFunds");
     if (injection == null) {
-      return legacy;
+      return byKey(legacy);
     }
     Map<String, Object> source =
         asObject(injection, "shelley-genesis field 'extraConfig.initialFunds'");
     Object file = source.get("file");
     Object data = source.get("data");
     if (file == null && data == null) {
-      return legacy;
+      return byKey(legacy);
     }
     if (file != null && data != null) {
       throw new IllegalArgumentException(
           "shelley-genesis: extraConfig.initialFunds cannot specify both \"file\" and \"data\"");
     }
     if (file != null) {
-      throw new IllegalArgumentException(
-          "shelley-genesis: extraConfig.initialFunds names a file, which the accounting seed"
-              + " cannot read; put the funds under \"data\"");
+      return injectedFundsFile(source, file, genesisDirectory);
     }
-    return asObject(data, "shelley-genesis field 'extraConfig.initialFunds.data'");
+    return byKey(asObject(data, "shelley-genesis field 'extraConfig.initialFunds.data'"));
+  }
+
+  /** The pairs of a JSON object in the order aeson's {@code KeyMap} folds them: by key text. */
+  private static Map<String, Object> byKey(Map<String, Object> block) {
+    return new java.util.TreeMap<>(block);
+  }
+
+  /**
+   * X17 (b): the funds of an {@code InjectionFromFile} ({@code {"file": [segment, ...], "hash":
+   * "..."}}, {@code Genesis.hs:833-846}). The file is a JSON object of {@code address: coin}, read
+   * beside the genesis and checked against its Blake2b-256 hash ({@code foldInjectionData}, {@code
+   * Genesis.hs:885-892}; a mismatch is {@code InjectionHashMismatch}). A path that leaves the
+   * genesis directory is refused, which upstream's mount point does not do; no real genesis names
+   * one.
+   */
+  private static Map<String, Object> injectedFundsFile(
+      Map<String, Object> source, Object file, Path genesisDirectory) {
+    if (genesisDirectory == null) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: extraConfig.initialFunds names a file, which needs the genesis"
+              + " directory (GenesisInputs.genesisDirectory); or put the funds under \"data\"");
+    }
+    if (!(file instanceof List<?> segments) || segments.isEmpty()) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: extraConfig.initialFunds.file must be a list of path segments");
+    }
+    Path path = genesisDirectory;
+    for (Object segment : segments) {
+      if (!(segment instanceof String name)
+          || name.isEmpty()
+          || name.equals("..")
+          || name.equals(".")
+          || name.indexOf('/') >= 0
+          || name.indexOf('\\') >= 0) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: extraConfig.initialFunds.file has an unusable path segment: "
+                + segment);
+      }
+      path = path.resolve(name);
+    }
+    if (!(source.get("hash") instanceof String hashText)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: extraConfig.initialFunds.file needs a \"hash\"");
+    }
+    byte[] expected;
+    try {
+      expected = HEX.parseHex(hashText);
+    } catch (IllegalArgumentException notHex) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: extraConfig.initialFunds.hash is not hexadecimal: " + hashText, notHex);
+    }
+    if (expected.length != 32) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: extraConfig.initialFunds.hash is not 32 bytes: " + hashText);
+    }
+    byte[] content;
+    try {
+      content = Files.readAllBytes(path);
+    } catch (IOException unreadable) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: cannot read the initial funds file " + path, unreadable);
+    }
+    if (!Arrays.equals(expected, Blake2b.hash256(content))) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: hash mismatch for the initial funds file " + path);
+    }
+    return asObject(
+        JsonParser.parse(new String(content, StandardCharsets.UTF_8)),
+        "initial funds file " + path);
   }
 
   /**
@@ -634,6 +784,48 @@ final class LedgerAccountingGenesisSeed {
       LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic,
       LedgerAccountingProvider.Configuration configuration,
       LedgerAccountingPreConwayState.EpochSchedule epochSchedule) {
+    return seed(
+        initialEra,
+        byronJson,
+        shelleyJson,
+        alonzoJson,
+        conwayJson,
+        requiresNetworkMagic,
+        configuration,
+        epochSchedule,
+        null,
+        keepZeroOutputsByDefault());
+  }
+
+  /** System property: seed a zero-lovelace genesis output as an output, as upstream does. */
+  static final String KEEP_ZERO_OUTPUTS_PROPERTY = "cardano.bean.genesis.seed.zeroOutputs";
+
+  /**
+   * X17 (d), count-first: whether a zero-lovelace genesis output is kept. Off by default, so the
+   * seeded UTxO is the one every earlier build produced; the seed counts and logs the outputs it
+   * drops, and the switch flips once a digest comparison against a stock node's snapshot shows
+   * zero disagreements on preview and preprod.
+   */
+  static boolean keepZeroOutputsByDefault() {
+    return Boolean.getBoolean(KEEP_ZERO_OUTPUTS_PROPERTY);
+  }
+
+  /**
+   * The seed under every input it depends on. {@code genesisDirectory} is where an {@code
+   * extraConfig.initialFunds} file is read from (X17 (b); {@code null} refuses a file source);
+   * {@code keepZeroOutputs} is X17 (d), see {@link #keepZeroOutputsByDefault}.
+   */
+  static Seeded seed(
+      String initialEra,
+      String byronJson,
+      String shelleyJson,
+      String alonzoJson,
+      String conwayJson,
+      LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic,
+      LedgerAccountingProvider.Configuration configuration,
+      LedgerAccountingPreConwayState.EpochSchedule epochSchedule,
+      Path genesisDirectory,
+      boolean keepZeroOutputs) {
     String era = requireInitialEra(initialEra);
     Objects.requireNonNull(requiresNetworkMagic, "requiresNetworkMagic");
     Objects.requireNonNull(configuration, "configuration");
@@ -643,11 +835,29 @@ final class LedgerAccountingGenesisSeed {
     requireMatchingConfiguration(configuration, shelley);
     long protocolMagic = parseByronProtocolMagic(byronJson);
     Map<InputRef, Long> liveUtxo =
-        parseByronGenesisUtxo(byronJson, networkMagic(requiresNetworkMagic, protocolMagic));
-    if (epochSchedule.transitionEpoch() == 0L) {
-      liveUtxo = withShelleyInitialFunds(liveUtxo, parseShelleyInitialFunds(shelleyJson));
+        parseByronGenesisUtxo(byronJson, networkMagic(requiresNetworkMagic, protocolMagic), true);
+    long zeroOutputs = liveUtxo.values().stream().filter(coin -> coin == 0L).count();
+    if (!keepZeroOutputs && zeroOutputs > 0L) {
+      liveUtxo = withoutZeroOutputs(liveUtxo);
     }
+    // What leaves the reserves: every output, and every coin of a fund an address repeats (X17 e).
     long genesisUtxoLovelace = sumLiveUtxo(liveUtxo);
+    InitialFunds funds = null;
+    if (epochSchedule.transitionEpoch() == 0L) {
+      funds = parseShelleyInitialFunds(shelleyJson, genesisDirectory, keepZeroOutputs);
+      zeroOutputs += funds.zeroOutputsDropped();
+      liveUtxo = withShelleyInitialFunds(liveUtxo, funds.outputs());
+      genesisUtxoLovelace = Math.addExact(genesisUtxoLovelace, funds.totalCoins());
+    }
+    if (!keepZeroOutputs && zeroOutputs > 0L) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "genesis seed: left out "
+              + zeroOutputs
+              + " zero-lovelace genesis output(s), which upstream keeps; -D"
+              + KEEP_ZERO_OUTPUTS_PROPERTY
+              + "=true keeps them");
+    }
     byte[] rawProtocol = assembleShelleyPParamsArray(shelleyJson);
     PreConwayConfig preConwayConfig = parsePreConwayConfig(shelleyJson);
     HardForkPParams.AlonzoGenesisParams alonzo = alonzoGenesisParams(alonzoJson);
@@ -665,11 +875,21 @@ final class LedgerAccountingGenesisSeed {
 
     LedgerState ledger = new LedgerState();
     seed(ledger, shelley, genesisUtxoLovelace);
+    if (funds != null) {
+      seedInitialStake(ledger, shelleyJson, funds);
+    }
     // LED13-2: a pre-Conway genesis resolves pointer-address stake (Stake.hs:134,158).
     if (!preConway.arrayIsConway()) {
       ledger.setPointerStakeActive(true);
     }
-    return new Seeded(ledger, configuration, era, rawProtocol, liveUtxo, preConway);
+    return new Seeded(
+        ledger,
+        configuration,
+        era,
+        rawProtocol,
+        liveUtxo,
+        preConway,
+        funds == null ? Map.of() : funds.addresses());
   }
 
   /** Encode the complete genesis continuation state as canonical self-describing CBOR. */
@@ -685,6 +905,7 @@ final class LedgerAccountingGenesisSeed {
     writer.writeText(seeded.initialEra()).writeBytes(seeded.rawProtocol());
     writeLiveUtxo(writer, seeded.liveUtxo());
     writer.writeBytes(seeded.preConway().encode());
+    writeFundAddresses(writer, seeded.fundAddresses());
     return writer.toByteArray();
   }
 
@@ -711,14 +932,29 @@ final class LedgerAccountingGenesisSeed {
     byte[] rawProtocol = readBytes(reader);
     Map<InputRef, Long> liveUtxo = readLiveUtxo(reader);
     byte[] preConwayCheckpoint = readBytes(reader);
+    Map<InputRef, byte[]> fundAddresses = readFundAddresses(reader);
     requireConsumed(reader, "accounting genesis seed");
 
     LedgerState ledger = new LedgerState();
     ledger.restore(LedgerStateCheckpointCodec.decode(ledgerCheckpoint));
+    // The incremental stake is not in the ledger checkpoint: derive it again from the outputs.
+    fundAddresses.forEach(
+        (input, address) -> {
+          Long coin = liveUtxo.get(input);
+          if (coin == null) {
+            throw new IllegalStateException("initial-fund address names an output not in the UTxO");
+          }
+          ledger.seedUtxo(
+              new com.zw3rk.bean.ledger.conway.Transaction.Input(
+                  input.transactionId(), input.index()),
+              address,
+              coin);
+        });
     LedgerAccountingPreConwayState preConway =
         LedgerAccountingPreConwayState.decode(preConwayCheckpoint);
     Seeded decoded =
-        new Seeded(ledger, configuration, initialEra, rawProtocol, liveUtxo, preConway);
+        new Seeded(
+            ledger, configuration, initialEra, rawProtocol, liveUtxo, preConway, fundAddresses);
     if (!Arrays.equals(bytes, encode(decoded))) {
       throw new IllegalStateException("non-canonical accounting genesis seed CBOR");
     }
@@ -797,6 +1033,55 @@ final class LedgerAccountingGenesisSeed {
     }
   }
 
+  private static Map<InputRef, byte[]> copyFundAddresses(
+      Map<InputRef, byte[]> fundAddresses, Map<InputRef, Long> liveUtxo) {
+    Objects.requireNonNull(fundAddresses, "fundAddresses");
+    Map<InputRef, byte[]> copied = new LinkedHashMap<>(fundAddresses.size());
+    fundAddresses.forEach(
+        (input, address) -> {
+          if (!liveUtxo.containsKey(input)) {
+            throw new IllegalArgumentException(
+                "initial-fund address names an output not in the genesis UTxO");
+          }
+          copied.put(
+              new InputRef(input.transactionId(), input.index()),
+              Objects.requireNonNull(address, "fund address").clone());
+        });
+    return java.util.Collections.unmodifiableMap(copied);
+  }
+
+  private static void writeFundAddresses(CborWriter writer, Map<InputRef, byte[]> addresses) {
+    List<Map.Entry<InputRef, byte[]>> entries = new ArrayList<>(addresses.entrySet());
+    entries.sort(
+        (left, right) ->
+            Arrays.compareUnsigned(left.getKey().transactionId(), right.getKey().transactionId()));
+    writer.writeArrayHeader(entries.size());
+    for (Map.Entry<InputRef, byte[]> entry : entries) {
+      writer
+          .writeArrayHeader(3)
+          .writeBytes(entry.getKey().transactionId())
+          .writeUInt(entry.getKey().index())
+          .writeBytes(entry.getValue());
+    }
+  }
+
+  private static Map<InputRef, byte[]> readFundAddresses(CborReader reader) {
+    long count = reader.readArrayHeader();
+    if (count < 0L) {
+      throw new IllegalStateException("initial-fund addresses must be definite-length");
+    }
+    // ZD136: never size a table from the wire count.
+    Map<InputRef, byte[]> addresses = new LinkedHashMap<>((int) Math.min(count, 65_536L));
+    for (long index = 0L; index < count; index++) {
+      requireArray(reader, 3L, "initial-fund address entry");
+      InputRef input = new InputRef(readBytes(reader), reader.readUInt());
+      if (addresses.putIfAbsent(input, readBytes(reader)) != null) {
+        throw new IllegalStateException("duplicate initial-fund address");
+      }
+    }
+    return addresses;
+  }
+
   private static Map<InputRef, Long> readLiveUtxo(CborReader reader) {
     long count = reader.readArrayHeader();
     if (count < 0L) {
@@ -808,9 +1093,6 @@ final class LedgerAccountingGenesisSeed {
       requireArray(reader, 3L, "Byron genesis live UTxO entry");
       InputRef input = new InputRef(readBytes(reader), reader.readUInt());
       long coin = reader.readUInt();
-      if (coin <= 0L) {
-        throw new IllegalStateException("Byron genesis live UTxO coin must be positive: " + coin);
-      }
       if (liveUtxo.putIfAbsent(input, coin) != null) {
         throw new IllegalStateException("duplicate Byron genesis live UTxO input");
       }
@@ -861,7 +1143,7 @@ final class LedgerAccountingGenesisSeed {
    * a8202cd7f3}), whose JSON reader fails on a negative number and on a value above the upper bound
    * ({@code BaseTypes.hs:450, :461-463, :366-375}).
    */
-  private static Ratio requireUnitInterval(Ratio ratio, String what) {
+  static Ratio requireUnitInterval(Ratio ratio, String what) {
     if (ratio.numerator().signum() < 0 || ratio.compareTo(Ratio.ONE) > 0) {
       throw new IllegalArgumentException(what + " must be within [0,1]: " + ratio);
     }
@@ -1079,9 +1361,9 @@ final class LedgerAccountingGenesisSeed {
         (input, coin) -> {
           Objects.requireNonNull(input, "liveUtxo input");
           Objects.requireNonNull(coin, "liveUtxo coin");
-          if (coin <= 0L) {
+          if (coin < 0L) {
             throw new IllegalArgumentException(
-                "Byron genesis live UTxO coin must be positive: " + coin);
+                "genesis live UTxO coin must not be negative: " + coin);
           }
           InputRef owned = new InputRef(input.transactionId(), input.index());
           if (copied.putIfAbsent(owned, coin) != null) {
@@ -1089,6 +1371,45 @@ final class LedgerAccountingGenesisSeed {
           }
         });
     return Map.copyOf(copied);
+  }
+
+  /**
+   * X17 (c): the instant stake of the initial funds and the genesis {@code staking} blocks (see
+   * {@link LedgerAccountingGenesisStaking}). The ledger checkpoint carries the result, which is why
+   * the genesis-seed checkpoint version moved to 3.
+   */
+  private static void seedInitialStake(LedgerState ledger, String shelleyJson, InitialFunds funds) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(shelleyJson), "shelley-genesis");
+    boolean staking = LedgerAccountingGenesisStaking.present(genesis);
+    if (staking && "Mainnet".equals(genesis.get("networkId"))) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: initial stake pools cannot be registered on Mainnet");
+    }
+    if (staking) {
+      LedgerAccountingGenesisStaking.seedInto(
+          ledger, genesis, funds.addresses(), funds.outputs());
+    } else {
+      funds
+          .addresses()
+          .forEach(
+              (input, address) ->
+                  ledger.seedUtxo(
+                      new com.zw3rk.bean.ledger.conway.Transaction.Input(
+                          input.transactionId(), input.index()),
+                      address,
+                      funds.outputs().get(input)));
+    }
+  }
+
+  private static Map<InputRef, Long> withoutZeroOutputs(Map<InputRef, Long> liveUtxo) {
+    Map<InputRef, Long> kept = new LinkedHashMap<>();
+    liveUtxo.forEach(
+        (input, coin) -> {
+          if (coin != 0L) {
+            kept.put(input, coin);
+          }
+        });
+    return kept;
   }
 
   private static long sumLiveUtxo(Map<InputRef, Long> liveUtxo) {
@@ -1186,7 +1507,7 @@ final class LedgerAccountingGenesisSeed {
    * integer; it threw on a value the ledger reads as {@code 1 % 10^18}, and read a decimal with
    * more significant digits than a {@code double} holds as its rounding.
    */
-  private static Ratio ratioField(Map<String, Object> object, String key) {
+  static Ratio ratioField(Map<String, Object> object, String key) {
     Number number = number(object, key);
     BigDecimal decimal =
         number instanceof BigDecimal exact ? exact : BigDecimal.valueOf(number.longValue());
@@ -1263,7 +1584,7 @@ final class LedgerAccountingGenesisSeed {
    * spelling used to stop the JSON reader instead): neither is truncated. The execution-unit limits
    * are words of 64 bits read by {@link #word64Field}.
    */
-  private static long longField(Map<String, Object> object, String key) {
+  static long longField(Map<String, Object> object, String key) {
     Number number = number(object, key);
     if (number instanceof Long whole) {
       return whole;
@@ -1437,7 +1758,7 @@ final class LedgerAccountingGenesisSeed {
   }
 
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> asObject(Object value, String description) {
+  static Map<String, Object> asObject(Object value, String description) {
     if (value instanceof Map<?, ?> map) {
       return (Map<String, Object>) map;
     }

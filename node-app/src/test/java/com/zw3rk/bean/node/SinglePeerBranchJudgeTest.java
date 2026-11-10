@@ -113,9 +113,11 @@ final class SinglePeerBranchJudgeTest {
   }
 
   @Test
-  void aMonitorOnlyValidatorStillReportsAnyDivergenceAsInvalid() {
+  void aMonitorOnlyValidatorFollowsTheFollowAndAcceptsADivergentBlock() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     BlockValidator monitor = new BlockValidator(live(spent), govDeposit(200), 0, false);
-    assertFalse(SinglePeerValidationWindow.accepts(monitor, 10, block(spent, true)));
+    assertTrue(
+        SinglePeerValidationWindow.accepts(monitor, 10, block(spent, true)),
+        "X28: a monitor never changes what is adopted; the divergence is counted by check()");
   }
 }
