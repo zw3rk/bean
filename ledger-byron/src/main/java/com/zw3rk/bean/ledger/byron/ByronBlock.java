@@ -160,7 +160,7 @@ public record ByronBlock(
     }
     if (ebb) {
       hr.skipValue();
-    } else if (hr.readArrayHeader() != 4) {
+    } else if (hr.peekMajorType() != 4 || hr.readArrayHeader() != 4) {
       throw new IllegalArgumentException("Byron header extraData must be a 4-element array");
     } else {
       for (int i = 0; i < 4; i++) {

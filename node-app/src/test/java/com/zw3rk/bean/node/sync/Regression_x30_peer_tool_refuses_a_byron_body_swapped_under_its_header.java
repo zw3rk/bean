@@ -93,8 +93,7 @@ final class Regression_x30_peer_tool_refuses_a_byron_body_swapped_under_its_head
         .writeArrayHeader(1)
         .writeUInt(1)
         .writeBytes(SyntheticConwayChain.filled(64, 0x0D))
-        .writeArrayHeader(1)
-        .writeMapHeader(0)
+        .writeEncoded(SyntheticByronChain.mainExtraData())
         .writeArrayHeader(4) // the body, swapped
         .writeArrayHeader(0)
         .writeUInt(0)
