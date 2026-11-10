@@ -293,8 +293,8 @@ final class UplcProfile {
     // Deferred integers.
     final long[] deferRoute = new long[DEFER_ROUTE_COUNT];
     final long[] deferResultBits = new long[8];
-    long deferRingSearch;
-    long deferRingHit;
+    long deferRegistryLookup;
+    long deferRegistryHit;
     long deferMaterializeReq;
     long deferMaterializeCached;
     long deferMaterializeActual;
@@ -454,8 +454,8 @@ final class UplcProfile {
       sizeSeeded = 0;
       java.util.Arrays.fill(deferRoute, 0);
       java.util.Arrays.fill(deferResultBits, 0);
-      deferRingSearch = 0;
-      deferRingHit = 0;
+      deferRegistryLookup = 0;
+      deferRegistryHit = 0;
       deferMaterializeReq = 0;
       deferMaterializeCached = 0;
       deferMaterializeActual = 0;
@@ -604,8 +604,8 @@ final class UplcProfile {
       for (int i = 0; i < deferResultBits.length; i++) {
         deferResultBits[i] += o.deferResultBits[i];
       }
-      deferRingSearch += o.deferRingSearch;
-      deferRingHit += o.deferRingHit;
+      deferRegistryLookup += o.deferRegistryLookup;
+      deferRegistryHit += o.deferRegistryHit;
       deferMaterializeReq += o.deferMaterializeReq;
       deferMaterializeCached += o.deferMaterializeCached;
       deferMaterializeActual += o.deferMaterializeActual;
@@ -978,12 +978,12 @@ final class UplcProfile {
     }
   }
 
-  static void deferRingSearch(boolean hit) {
+  static void deferRegistryLookup(boolean hit) {
     Collector c = CURRENT.get();
     if (c != null) {
-      c.deferRingSearch++;
+      c.deferRegistryLookup++;
       if (hit) {
-        c.deferRingHit++;
+        c.deferRegistryHit++;
       }
     }
   }
