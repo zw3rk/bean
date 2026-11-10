@@ -60,7 +60,16 @@ public final class MemPackTxOut {
    * the two production-proven decoders adds no new MemPack byte-offset parsing.
    */
   public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId) {
-    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId));
+    return toUtxoEntry(v, networkId, PlutusLanguageTag.Era.DIJKSTRA);
+  }
+
+  /**
+   * As {@link #toUtxoEntry(MemorySegment, int)}, for a snapshot written in {@code era}. The
+   * two-argument form names no era and accepts the widest Language range (Dijkstra's); a caller
+   * that knows its snapshot is Conway passes {@link PlutusLanguageTag.Era#CONWAY}.
+   */
+  public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId, PlutusLanguageTag.Era era) {
+    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId, era));
   }
 
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
@@ -97,6 +106,14 @@ public final class MemPackTxOut {
    * Re-encode a MemPack TxOut as a Conway CBOR {@code {0: address, 1: value, ? 2: datum_option}}.
    */
   public static byte[] toConwayTxOut(MemorySegment v, int networkId) {
+    return toConwayTxOut(v, networkId, PlutusLanguageTag.Era.DIJKSTRA);
+  }
+
+  /**
+   * As {@link #toConwayTxOut(MemorySegment, int)}, for a snapshot written in {@code era}: the era
+   * bounds the Plutus Language tag of a reference script ({@link PlutusLanguageTag}).
+   */
+  public static byte[] toConwayTxOut(MemorySegment v, int networkId, PlutusLanguageTag.Era era) {
     long[] pos = {0};
     int tag = u8(v, pos);
     byte[] address;
@@ -139,7 +156,7 @@ public final class MemPackTxOut {
       case 4 -> datumOption = inlineDatumOption(readBinaryData(v, pos));
       case 5 -> {
         datumOption = readDatum(v, pos);
-        scriptRef = readReferenceScript(v, pos);
+        scriptRef = readReferenceScript(v, pos, era);
       }
       default -> datumOption = null;
     }
@@ -195,7 +212,8 @@ public final class MemPackTxOut {
    *       {@code language + 1} (1/2/3).
    * </ul>
    */
-  private static byte[] readReferenceScript(MemorySegment v, long[] pos) {
+  private static byte[] readReferenceScript(
+      MemorySegment v, long[] pos, PlutusLanguageTag.Era era) {
     int scriptTag = u8(v, pos);
     return switch (scriptTag) {
       case 0 -> {
@@ -210,13 +228,10 @@ public final class MemPackTxOut {
         yield new CborWriter().writeTag(24).writeBytes(script).toByteArray();
       }
       case 1 -> {
-        int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3, 3 = PlutusV4
-        // Language derives Enum/Bounded over PlutusV1..PlutusV4 (cardano-ledger 9df9f98c,
-        // libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:270-277); any other byte
-        // is not a Language and the reference unpack fails (ZD127).
-        if (language > 3) {
-          throw new IllegalStateException("unknown MemPack Plutus Language tag " + language);
-        }
+        // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3, 3 = PlutusV4 (Dijkstra only). Language derives
+        // Enum/Bounded (cardano-ledger 9df9f98c, Cardano/Ledger/Plutus/Language.hs:270-277) and the
+        // reference unpacker is per era (ZD127, PlutusLanguageTag): any other byte fails the load.
+        int language = PlutusLanguageTag.require(era, u8(v, pos));
         byte[] body = readBinaryData(v, pos); // plutus_vN bytes (verbatim into a byte string)
         byte[] script =
             new CborWriter()

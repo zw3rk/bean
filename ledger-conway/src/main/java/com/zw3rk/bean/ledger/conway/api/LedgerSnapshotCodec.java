@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.PlutusLanguageTag;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -472,7 +473,7 @@ final class LedgerSnapshotCodec {
         case 4 -> datum = inlineDatum(reader, limits);
         case 5 -> {
           datum = decodeDatum(reader, limits);
-          referenceScript = decodeReferenceScript(reader, limits);
+          referenceScript = decodeReferenceScript(reader, limits, SNAPSHOT_ERA);
         }
         default -> {
           // Tags 0 and 2 have no appendix.
@@ -666,8 +667,14 @@ final class LedgerSnapshotCodec {
     return new LedgerSnapshotReader.InlineDatum(source);
   }
 
+  /**
+   * The era of the snapshots this facade reads: {@code SnapshotLoader} refuses any non-Conway
+   * AnnTip, so a reference script's Plutus Language tag is bounded as Conway's (0..2).
+   */
+  private static final PlutusLanguageTag.Era SNAPSHOT_ERA = PlutusLanguageTag.Era.CONWAY;
+
   private static LedgerSnapshotReader.ReferenceScript decodeReferenceScript(
-      PackReader reader, LedgerSnapshotReader.Limits limits) {
+      PackReader reader, LedgerSnapshotReader.Limits limits, PlutusLanguageTag.Era era) {
     int tag = reader.u8("AlonzoScript tag");
     return switch (tag) {
       case 0 -> {
@@ -686,11 +693,11 @@ final class LedgerSnapshotCodec {
       }
       case 1 -> {
         LedgerSnapshotReader.PlutusLanguage language =
-            switch (reader.u8("Plutus language")) {
+            switch (languageTag(reader, era)) {
               case 0 -> LedgerSnapshotReader.PlutusLanguage.V1;
               case 1 -> LedgerSnapshotReader.PlutusLanguage.V2;
               case 2 -> LedgerSnapshotReader.PlutusLanguage.V3;
-              default -> throw new DecodeException("unknown Plutus language");
+              default -> LedgerSnapshotReader.PlutusLanguage.V4;
             };
         byte[] body =
             reader.binaryData(limits.maxReferenceScriptBytes(), "Plutus reference script");
@@ -698,6 +705,16 @@ final class LedgerSnapshotCodec {
       }
       default -> throw new DecodeException("unknown MemPack AlonzoScript tag " + tag);
     };
+  }
+
+  /** The Plutus Language tag, bounded by the era's reference unpacker (ZD127). */
+  private static int languageTag(PackReader reader, PlutusLanguageTag.Era era) {
+    int tag = reader.u8("Plutus language");
+    try {
+      return PlutusLanguageTag.require(era, tag);
+    } catch (IllegalStateException e) {
+      throw new DecodeException("unknown Plutus language " + tag + " for " + era);
+    }
   }
 
   private static byte[] canonicalTxOut(

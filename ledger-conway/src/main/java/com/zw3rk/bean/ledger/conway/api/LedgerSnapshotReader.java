@@ -606,7 +606,9 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   public enum PlutusLanguage {
     V1,
     V2,
-    V3
+    V3,
+    /** Dijkstra only; a Conway snapshot cannot carry it (ZD127). */
+    V4
   }
 
   /** A Plutus reference script retaining its exact opaque flat-program byte-string payload. */

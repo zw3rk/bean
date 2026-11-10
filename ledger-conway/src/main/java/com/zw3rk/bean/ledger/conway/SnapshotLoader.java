@@ -2256,7 +2256,8 @@ public final class SnapshotLoader {
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     // The full TxOut decode (coin + credential + value + datum + reference script), identical to
     // the live block path — a pre-snapshot reference script is no longer dropped (TX-10).
-    utxo.put(txIn(key), MemPackTxOut.toUtxoEntry(value, networkId));
+    utxo.put(
+        txIn(key), MemPackTxOut.toUtxoEntry(value, networkId, PlutusLanguageTag.Era.CONWAY));
   }
 
   /**
@@ -2341,6 +2342,6 @@ public final class SnapshotLoader {
     visitor.accept(
         txIn(key),
         MemPackTxOut.addressOf(value, networkId),
-        MemPackTxOut.toUtxoEntry(value, networkId));
+        MemPackTxOut.toUtxoEntry(value, networkId, PlutusLanguageTag.Era.CONWAY));
   }
 }

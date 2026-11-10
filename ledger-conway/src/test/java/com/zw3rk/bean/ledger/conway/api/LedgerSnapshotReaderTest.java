@@ -238,6 +238,29 @@ final class LedgerSnapshotReaderTest {
     assertNotEquals(testnet[0][0], mainnet[0][0]);
   }
 
+  /**
+   * ZD127 follow-up: a Conway snapshot's reference script carries Plutus Language 0..2 only
+   * (cardano-ledger 9df9f98c, Conway/Scripts.hs:193-200); Language 3 (PlutusV4) is a Dijkstra tag.
+   */
+  @Test
+  void aConwaySnapshotRefusesAPlutusV4ReferenceScriptLanguage() throws Exception {
+    byte[] state = stateAt(7, filled(7, 32), 9, PPARAMS);
+    byte[] v4 = HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "010302aabb");
+    Path snapshot = writeSnapshot(temp.resolve("v4"), state, table(false, List.of(v4)), true);
+    assertCursorFormat(snapshot, LIMITS, 0);
+    // (+) the same output with Language 2 (PlutusV3) still opens
+    byte[] v3 = HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "010202aabb");
+    Path ok = writeSnapshot(temp.resolve("v3"), state, table(false, List.of(v3)), true);
+    try (LedgerSnapshotReader r = LedgerSnapshotReader.open(ok, 0, LIMITS);
+        LedgerSnapshotReader.OutputCursor c = r.openOutputs()) {
+      assertEquals(
+          LedgerSnapshotReader.PlutusLanguage.V3,
+          assertInstanceOf(
+                  LedgerSnapshotReader.PlutusScript.class, c.next().referenceScript().orElseThrow())
+              .language());
+    }
+  }
+
   @Test
   void reconstructsAllCompactBaseAddressCredentialCombinations() throws Exception {
     byte[] state = stateOrigin(PPARAMS);
