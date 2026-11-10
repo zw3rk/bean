@@ -321,7 +321,7 @@ the defect, that is stated with the evidence rather than quietly skipped.
 | **-11** | `datum_option` accepted any tag ≠ 0 as inline datum, and any arity. Upstream CDDL at pinned rev `9edd1c66` is a closed two-arm union; both are now enforced. |
 | **-12** *(fee half)* | `referenceScriptSize` returned 0 on an unparseable inner structure — reference-script bytes carried for free. Now charges the whole inner payload. |
 | **-14** | `new long[(int) len]` sized a cost-model vector from the header; now grows to fit the DATA, so an overstated header runs the reader out of input instead of the allocator. |
-| **-16** | Chain-sync/block-fetch had no deadline on replies a peer already owed. Bounded — except the post-`AwaitReply` wait, which is legitimately long (see "corrections"). |
+| **-16** | Chain-sync/block-fetch had no deadline on replies a peer already owed. Bounded — except the post-`AwaitReply` wait, which is legitimately long (see "corrections"). **Superseded 2026-11-10 (owner, ZD222):** that wait is now bounded for peers the operator did not configure, with upstream's per-state timeouts (CanAwait 10 s, MustReply random 601..911 s); configured peers stay unbounded. See USAGE.md "ChainSync per-state timeouts". |
 | **-17** | `onDead` was wired to nobody at both production sites, so a conviction removed an ingest source indistinguishably from ordinary churn. Now counted as `convictedSessions`; deliberately not auto-restarted. |
 | **-19** | The false half was the JAVADOC, not the code (see "corrections"). |
 | **-22** | The block producer was the only non-daemon thread in the node — the thing that turned a main-thread death into an unsupervisable zombie. Now `.daemon()`, like every sibling worker. |
@@ -476,6 +476,9 @@ Self-healing (reconnect rebuilds the validator) but a stale-tip hold exactly in 
 respin scenario. Malicious peers can only poison their own validator.
 
 ### -16 — ChainSync/BlockFetch clients have no agency deadline
+*Superseded 2026-11-10 (owner, ZD222): the post-`AwaitReply` wait the "corrections" left unbounded is
+now bounded for non-configured peers by upstream's `StMustReply` (random 601..911 s); `StCanAwait`
+and `StIntersect` are 10 s. Configured peers stay unbounded. USAGE.md "ChainSync per-state timeouts".*
 `ChainSyncClient.java:38-46,57-70,98-100`, `BlockFetchClient.java:55,67,90,100` — untimed
 `channel.receive(...)`. A peer that keeps answering KeepAlive but never sends the owed
 `RollForward`/`BatchDone` parks the client forever; the mux read timeout fires only on total

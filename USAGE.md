@@ -1245,6 +1245,55 @@ unless the flag is set).
   `make ratify-shadow-check` `AGREE` (exit 0) for the same epochs, which also covers every
   `offline_only` key. The flip itself is an owner decision.
 
+## ChainSync per-state timeouts (ZD222, LIVE-FORGE)
+
+Bean bounds the ChainSync waits of a peer it did not configure with upstream's per-state timeouts
+(ouroboros-network `Protocol/ChainSync/Codec.hs:55-62`, pin `d6596cfb5`): `StCanAwait` and
+`StIntersect` 10 s, `StMustReply` (the wait after the peer said `MsgAwaitReply`) a random 601..911 s,
+drawn afresh for each wait. A peer that exceeds its bound loses the connection: it is closed, evicted
+and redialed like any dropped peer. This reverses the earlier "unbounded post-AwaitReply wait"
+(BEAN-AR-20260818-16; owner decision 2026-11-10). **It changes live peer eviction on the producers.**
+
+- Configured peers (the `--peers` roots and the `--target` relay) keep the unbounded post-AwaitReply
+  wait; so does the single-peer follow, which has only the configured peer.
+- The hot-to-warm demotion drain of the multi-peer follow is bounded the same way for every peer.
+- `-Dcardano.bean.chainsync.timeouts=off` turns all of it off (the kill switch).
+- `-Dcardano.bean.chainsync.canAwaitMs` (default 10000), `-Dcardano.bean.chainsync.mustReplyMinMs`
+  (601000) and `-Dcardano.bean.chainsync.mustReplyMaxMs` (911000) override the ranges.
+
+## N2C queries before the ledger is bound (ZD82)
+
+The N2C socket is served from stage 3 (so `query tip` works during a long boot), the ledger is bound in
+stages 5 to 8. A query that needs the ledger (tags 10, 16, 17, 22, 28, 31, 37, 40, 41 and the
+`GetCBOR`-wrapped pool-state and stake-snapshot queries) that arrives earlier is parked and answered
+when the boot has bound it; the log says `N2C query parked until ledger-state`. Queries that need no
+ledger answer at once. A parked query waits at most `-Dcardano.bean.n2c.parkUntilLedgerMs` (default
+1800000, 30 min), then gets the answer it got before this change.
+
+## Raw-base generations (`-Dcardano.bean.snapshot.generations.keep`)
+
+Each rebuild of the raw UTxO base publishes a new `generations/<id>` directory (multi-GB `utxo.dat`).
+After a successful open the node keeps the selected generation (`CURRENT`) and the previous one, and
+deletes older ones, logging each deletion with its size. `-Dcardano.bean.snapshot.generations.keep=N`
+sets how many stay, the selected one included (default 2); a value below 1 disables the deletion. The
+selected generation is never deleted; the generations are a rebuildable cache of the source file.
+
+## Checkpoint soak exit codes
+
+The real-db checkpoint soak (`CheckpointDiagnostics.RealDbSoakStatus`, `legacyExitCode()`) reports:
+0 CLEAN, 1 DIVERGED (a checkpoint or settled-writer mismatch), 2 SETUP_ERROR, and 3 INCONCLUSIVE: the
+checkpoint arm is clean but the settled-writer arm could not compare (its scan budget was used up, or
+it wrote no checkpoint). A script treats 3 as "rerun with a larger budget or a longer immutable range",
+not as a pass.
+
+## Tx diffusion failures (`bean_n2n_tx_diffuse_failures_total{cause}`)
+
+A `RuntimeException` out of the tx provider ends the connection to that peer (upstream's rethrow
+policy) and is counted per exception class in `bean_n2n_tx_diffuse_failures_total{cause}`; the first
+failure per peer in each 60 s is logged at WARNING with its stack. A rate on this counter is a
+provider bug, not peer churn. `bean_peer_thread_failures_total{thread="tx-diffuse"}` counts the same
+events by thread role.
+
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 
 Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before
