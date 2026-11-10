@@ -182,6 +182,11 @@ public final class EbPhaseTimers {
       if (e.announcedNanos == 0) {
         e.announcedNanos = now;
       }
+      while (ebs.size() > MAX_TRACKED) { // announced-only entries are capped like published()
+        var it = ebs.entrySet().iterator();
+        it.next();
+        it.remove();
+      }
     }
   }
 
