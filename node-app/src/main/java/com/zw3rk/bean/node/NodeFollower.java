@@ -1479,6 +1479,7 @@ public final class NodeFollower {
     // Refuse it here, before adoption, like upstream's peer-scoped envelope/in-future refusal
     // (a ProtocolException, never a HeaderMonitor throw: the monitor stays non-halting).
     if (headerMonitor != null && !headerMonitor.slotPlausible(header.slot())) {
+      headerMonitor.noteImplausibleSlot();
       throw new ProtocolException(
           "header at implausible slot "
               + header.slot()

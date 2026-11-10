@@ -84,6 +84,24 @@ final class Regression_fu_node_b_header_followups {
     }
   }
 
+  /** (-) The refusal is counted like the headers HeaderMonitor#check skips; (+) not otherwise. */
+  @Test
+  void theRefusalCountsAsAnImplausibleSlot(@TempDir Path dir) {
+    BlockHeader first = header(SNAPSHOT_BLOCK_NO + 1, 450, SNAPSHOT_HASH, 0x22);
+    long farSlot = 450 + HeaderSlotBound.MAX_SLOT_ADVANCE + 1;
+    BlockHeader far = header(SNAPSHOT_BLOCK_NO + 2, farSlot, first.headerHash(), 0x23);
+    HeaderMonitor live = monitor();
+    AtomicInteger adopted = new AtomicInteger();
+    try (ChainDb db = chain(dir)) {
+      follow(db, live, first, adopted);
+      assertEquals(0, live.implausibleSlots(), "a plausible header is not counted");
+
+      assertThrows(ProtocolException.class, () -> follow(db, live, far, adopted));
+
+      assertEquals(1, live.implausibleSlots());
+    }
+  }
+
   /** (+) A plausible header still goes through, so the refusal is not a blanket one. */
   @Test
   void aPlausibleHeaderIsStillAdopted(@TempDir Path dir) {

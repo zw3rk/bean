@@ -1648,6 +1648,15 @@ public final class HeaderMonitor {
   }
 
   /**
+   * Count a header the follow refused before adoption for an implausible slot (the single-peer
+   * path, {@link NodeFollower#checkHeaderThenAdopt}), so it shows in {@link #implausibleSlots}
+   * like the ones {@link #check} skips. Same writer discipline as that counter.
+   */
+  void noteImplausibleSlot() {
+    implausibleSlots++;
+  }
+
+  /**
    * How many headers were refused unexamined for an implausible slot (BEAN-AR-20260818-01). Not a
    * divergence count: the network rejects these too. Non-zero means a peer is feeding us headers no
    * conforming node could produce.
