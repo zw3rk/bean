@@ -4560,7 +4560,7 @@ public final class LedgerValidator implements AdmissionRules {
     // the first failure stays the primary and no later check masks it.
     try {
       if (pparams != null
-          && pparams.govActionDeposit() > 0
+          && pparams.depositsPresent() // ZD34: a governed 0 is a real value, not "unset"
           && proposal.deposit() != pparams.govActionDeposit()) {
         // ConwayGovPredFailure.ProposalDepositIncorrect (GOV Sum 4): Mismatch Coin →
         // [provided, required] (#102).
@@ -6373,12 +6373,15 @@ public final class LedgerValidator implements AdmissionRules {
         pparams != null
             && (pparams.keyDeposit() > 0 || (pparams.keyDeposit() == 0 && certState != null));
     if (pparams == null
-        || (!keyDepositEnforced && pparams.drepDeposit() <= 0)
+        || (!keyDepositEnforced && !pparams.depositsPresent())
         || tx.certificates().certs().isEmpty()) {
       return;
     }
     long keyDeposit = pparams.keyDeposit();
-    long drepDeposit = pparams.drepDeposit(); // AR4-01 (0 ⇒ unset ⇒ not enforced)
+    long drepDeposit = pparams.drepDeposit(); // AR4-01
+    // ZD34: the DRep deposit is governed when the pparams array carries the deposits (a served
+    // array wider than 30 fields, or any positive deposit); a governed 0 is then a real value.
+    boolean drepDepositGoverned = pparams.depositsPresent();
     // DRep credentials this tx registered so far, with the deposit each recorded — mirrors
     // registeredInTx for stake keys (a same-tx unreg refunds the same-tx reg's deposit).
     Map<Credential, Long> drepRegisteredInTx = new HashMap<>();
@@ -6507,10 +6510,11 @@ public final class LedgerValidator implements AdmissionRules {
           // ConwayDRepIncorrectDeposit`). Without this, a tx declaring an over-large DRep deposit
           // (e.g. 2^63+X) while paying X from inputs balances bean's conservation arrays and is
           // admitted/packed — a chain-invalid block every stock node rejects (producer self-orphan)
-          // and a mempool accept-divergence. Gated on a positive drepDeposit exactly like the
-          // keyDeposit checks above: an unset param (snapshot/tool path with idx-28 absent) is not
-          // evidence the coin is wrong. No cross-tx state needed — this is a pparam equality.
-          if (drepDeposit > 0 && r.deposit() != drepDeposit) {
+          // and a mempool accept-divergence. Gated on the deposits being governed (ZD34), like the
+          // keyDeposit checks above: an unset param (tool path, idx-28 absent) is not evidence the
+          // coin is wrong, but a governed 0 is enforced. Upstream GovCert.hs:214-218 compares
+          // unconditionally. No cross-tx state needed — this is a pparam equality.
+          if (drepDepositGoverned && r.deposit() != drepDeposit) {
             throw new ValidationException(
                 "reg_drep deposit "
                     + r.deposit()
