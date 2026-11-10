@@ -410,6 +410,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.maxBlockHeaderSize = source;
   }
 
+  /** Whether K-OBSOLETE and HDR27-1 both have a source (ZD58 wiring check). */
+  boolean headerEnvelopeArmed() {
+    return enactedProtocolMajor != null
+        && (maxBlockHeaderSize != null || maxBlockHeaderSizeAt != null);
+  }
+
   /**
    * HDR27-1: wire the per-slot max block-header size (the block validator's view, which follows
    * enactments per epoch). Takes precedence over {@link #setMaxBlockHeaderSize}.

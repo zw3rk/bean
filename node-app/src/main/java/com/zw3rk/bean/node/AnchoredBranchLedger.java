@@ -30,9 +30,11 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.storage.LedgerHandle;
 import java.util.AbstractMap;
@@ -92,7 +94,15 @@ public final class AnchoredBranchLedger {
      * of the closure has been started, and the same branch is judged when it is next a candidate.
      * Until then it must not be adopted.
      */
-    CLOSURE_NOT_HELD
+    CLOSURE_NOT_HELD,
+    /**
+     * ZD8: the walk reached a block past the epoch boundary after the anchor. The state it needs
+     * (reward payout, snapshot rotation, enactment, the committee) exists only once the epoch
+     * transition has run, and the transition is not run on a candidate. The leading blocks, those
+     * in the anchor's epoch, were judged (the {@link BlockJudge} saw each of them); the block and
+     * everything after it were not. Not a verdict and not a divergence.
+     */
+    BOUNDARY_UNJUDGED
   }
 
   /** Judges one block with a validator forked onto the candidate state entering that block. */
@@ -113,6 +123,14 @@ public final class AnchoredBranchLedger {
    * node applies it.
    */
   private volatile BranchClosures closures;
+
+  /**
+   * ZD8: stop the walk at the first block past the anchor's epoch ({@link
+   * Outcome#BOUNDARY_UNJUDGED}) instead of judging it against the anchor's pre-transition state
+   * with only the committee masked. Off by default so a caller that has not been wired for the
+   * outcome (the single-peer window) keeps its behaviour; the multi-peer gate switches it on.
+   */
+  private volatile boolean boundaryCut;
 
   /**
    * @param utxo the selected-fork UTxO sink whose retained handles supply the ancestor UTxO
@@ -138,6 +156,12 @@ public final class AnchoredBranchLedger {
    */
   public AnchoredBranchLedger withClosures(BranchClosures branchClosures) {
     this.closures = branchClosures;
+    return this;
+  }
+
+  /** Cut the walk at the epoch boundary after the anchor (ZD8). Set once at wiring time. */
+  public AnchoredBranchLedger withBoundaryCut() {
+    this.boundaryCut = true;
     return this;
   }
 
@@ -216,20 +240,29 @@ public final class AnchoredBranchLedger {
     }
     List<Leg> legs = legsOf(branch, certified);
     List<ConwayBlockBody> bodies = legs.stream().map(leg -> leg.judged().body()).toList();
-    Set<Credential> touchedAccounts = collectAccounts(bodies);
-    Set<String> touchedPools = collectPools(bodies);
+    // ZD9: a raw-parts Dijkstra hierarchy is judged and folded, so the state its levels read is
+    // collected too (BlockHierarchyJudge#judgedTransactions names the levels of such a tx).
+    TxLevelProjection levels = TxLevelProjection.active();
+    LeiosPrototype generation = blocks.judgedGeneration();
+    Set<Credential> touchedAccounts = collectAccounts(bodies, levels, generation);
+    Set<String> touchedPools = collectPools(bodies, levels, generation);
     Optional<RewardAccountView.Accounts> accountBase =
         touchedAccounts.isEmpty()
             ? Optional.of(new RewardAccountView.Accounts(Set.of(), Map.of(), 0L))
             : accounts == null ? Optional.empty() : accounts.lookupAt(anchor, touchedAccounts);
-    if (accountBase.isEmpty()) {
+    if (accountBase.isEmpty()
+        || !accountBase.orElseThrow().queried().containsAll(touchedAccounts)) {
+      // ZD9: a credential the branch reads that the anchor view did not resolve is unavailable
+      // state, never "not registered".
       return Outcome.STATE_UNAVAILABLE;
     }
 
     boolean touchesGovernance =
         bodies.stream()
             .flatMap(body -> body.transactions().stream())
-            .anyMatch(bt -> bt.valid() && bt.decoded() && !bt.tx().governance().isEmpty());
+            .filter(ConwayBlockBody.BlockTransaction::valid)
+            .flatMap(bt -> BlockHierarchyJudge.judgedTransactions(bt, levels, generation).stream())
+            .anyMatch(tx -> !tx.governance().isEmpty());
     Optional<GovState> candidateGov =
         governance == null ? Optional.empty() : governance.govStateAt(anchor);
     if (touchesGovernance && candidateGov.isEmpty()) {
@@ -241,7 +274,8 @@ public final class AnchoredBranchLedger {
     // must already hold what a block asks a live source for. That is more than the reward
     // accounts: it is also the DRep of each reg_drep and unreg_drep, whose recorded deposit an
     // unreg_drep must refund exactly (Conway GovCert.hs:234-242).
-    Set<Credential> certCredentials = collectCertCredentials(bodies, touchedAccounts);
+    Set<Credential> certCredentials =
+        collectCertCredentials(bodies, touchedAccounts, levels, generation);
     boolean touchesCertState = !touchedPools.isEmpty() || !certCredentials.isEmpty();
     CertState certState0 = null;
     Optional<CertState> candidateCerts =
@@ -256,7 +290,7 @@ public final class AnchoredBranchLedger {
     // it
     // rides in the candidate's certificate state, where the tag-14/15 certificates of the branch's
     // blocks fold into it like every other certificate effect.
-    if (blocks.committeeWired() && readsCommitteeState(bodies)) {
+    if (blocks.committeeWired() && readsCommitteeState(bodies, levels, generation)) {
       // NDC-B18 fix4 (m3): only on top of a candidate certificate state. Without one (no account
       // source: test and boot shapes) the leg carries none, every certificate rule abstains, and a
       // hand-made empty state is not invented for the committee to ride in.
@@ -282,8 +316,17 @@ public final class AnchoredBranchLedger {
       Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
       // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
       // epoch, not the ones enacted on the live tip now.
-      // NDC-B18: the epoch transition is not run on a candidate, so a block past the anchor's epoch
-      // meets a committee the boundary may have changed: it is judged against none.
+      if (boundaryCut && epoch > anchorEpoch) {
+        // ZD8: the epoch transition is not run on a candidate, so a block past the anchor's epoch
+        // would meet accounts, governance, certificate state and a committee from before the
+        // boundary. Judging it would report false divergences, so the walk stops here; the legs
+        // before it were judged. Upstream always ticks the ledger through the boundary before it
+        // applies the first block of the new epoch (applyChainTick).
+        return Outcome.BOUNDARY_UNJUDGED;
+      }
+      // NDC-B18: without the cut the epoch transition is not run on a candidate, so a block past
+      // the anchor's epoch meets a committee the boundary may have changed: it is judged against
+      // none.
       boolean pastAnchorEpoch = certState != null && epoch > anchorEpoch;
       CertState forkCerts =
           pastAnchorEpoch
@@ -299,7 +342,7 @@ public final class AnchoredBranchLedger {
         // validator counts its own (BlockValidator#boundaryAbstained): one per transaction that
         // reads the committee state. NDC-B18 fix4 (m4): only for a leg that is judged below; a
         // STATE_UNAVAILABLE leg judges nothing and abstains from nothing.
-        blocks.noteBoundaryAbstained(committeeReaders(body));
+        blocks.noteBoundaryAbstained(committeeReaders(body, levels, generation));
       }
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
@@ -310,22 +353,21 @@ public final class AnchoredBranchLedger {
         if (!transaction.valid()) {
           continue;
         }
-        if (!transaction.decoded()) {
-          // ConwayBlockBody contained a transaction this era's decoder refused. There is no decoded
-          // content to fold into the candidate accounts/gov/cert overlays, and refusing the whole
-          // branch here would stop the node following a chain the network accepted — the wedge the
-          // containment exists to end. Skip it; BlockValidator above already declined to judge it,
-          // and the σ fold counts it so leadership stays vetoed.
-          continue;
-        }
-        candidateAccounts.apply(transaction.tx());
-        if (gov != null && !transaction.tx().governance().isEmpty()) {
-          gov = gov.applyTx(transaction.tx().txId(), transaction.tx().governance());
-        }
-        if (certState != null && !transaction.tx().certificates().isEmpty()) {
-          certState =
-              certState.applyCertificates(
-                  transaction.tx().certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
+        // A transaction this era's decoder refused has no content to fold into the candidate
+        // overlays, and refusing the whole branch for it would stop the node following a chain the
+        // network accepted (the wedge the containment exists to end): judgedTransactions names
+        // nothing for it. A raw-parts hierarchy names its levels (ZD9), which are folded in order.
+        for (Transaction tx :
+            BlockHierarchyJudge.judgedTransactions(transaction, levels, generation)) {
+          candidateAccounts.apply(tx);
+          if (gov != null && !tx.governance().isEmpty()) {
+            gov = gov.applyTx(tx.txId(), tx.governance());
+          }
+          if (certState != null && !tx.certificates().isEmpty()) {
+            certState =
+                certState.applyCertificates(
+                    tx.certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
+          }
         }
       }
       if (leg.closureOnly()) {
@@ -393,58 +435,75 @@ public final class AnchoredBranchLedger {
     return legs;
   }
 
-  /** The chain-valid, decoded transactions of {@code body} that read the committee state. */
-  private static long committeeReaders(ConwayBlockBody body) {
+  /** The chain-valid transactions and hierarchy levels of {@code body} that read the committee. */
+  private static long committeeReaders(
+      ConwayBlockBody body, TxLevelProjection levels, LeiosPrototype generation) {
     long readers = 0;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
-        readers++;
+      if (!bt.valid()) {
+        continue;
+      }
+      for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels, generation)) {
+        if (LedgerValidator.readsCommitteeState(tx)) {
+          readers++;
+        }
       }
     }
     return readers;
   }
 
-  /** Whether a chain-valid, decoded transaction of {@code bodies} reads the committee state. */
-  private static boolean readsCommitteeState(List<ConwayBlockBody> bodies) {
+  /** Whether a chain-valid transaction or hierarchy level of {@code bodies} reads the committee. */
+  private static boolean readsCommitteeState(
+      List<ConwayBlockBody> bodies, TxLevelProjection levels, LeiosPrototype generation) {
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        if (bt.valid() && bt.decoded() && LedgerValidator.readsCommitteeState(bt.tx())) {
-          return true;
+        if (!bt.valid()) {
+          continue;
+        }
+        for (Transaction tx : BlockHierarchyJudge.judgedTransactions(bt, levels, generation)) {
+          if (LedgerValidator.readsCommitteeState(tx)) {
+            return true;
+          }
         }
       }
     }
     return false;
   }
 
-  private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {
+  static Set<Credential> collectAccounts(
+      List<ConwayBlockBody> bodies, TxLevelProjection levels, LeiosPrototype generation) {
     Set<Credential> credentials = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
-          continue; // an undecodable transaction declares no reward accounts we can read
+        if (!blockTransaction.valid()) {
+          continue;
         }
-        Transaction transaction = blockTransaction.tx();
-        for (Transaction.Withdrawal withdrawal : transaction.withdrawalEntries()) {
-          Credential credential = Addresses.rewardAccountCredential(withdrawal.rewardAccount());
-          if (credential != null) {
-            credentials.add(credential);
-          }
-        }
-        for (Cert cert : transaction.certificates().certs()) {
-          switch (cert) {
-            case Cert.RegStaking registration -> credentials.add(registration.stake());
-            case Cert.RegDeleg registration -> credentials.add(registration.stake());
-            case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
-            default -> {
-              // Other certificates do not change reward-account membership.
+        // An undecodable transaction names nothing we can read; a raw-parts hierarchy names its
+        // levels (ZD9).
+        for (Transaction transaction :
+            BlockHierarchyJudge.judgedTransactions(blockTransaction, levels, generation)) {
+          for (Transaction.Withdrawal withdrawal : transaction.withdrawalEntries()) {
+            Credential credential = Addresses.rewardAccountCredential(withdrawal.rewardAccount());
+            if (credential != null) {
+              credentials.add(credential);
             }
           }
-        }
-        for (com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure proposal :
-            transaction.governanceProposals()) {
-          Credential credential = Addresses.rewardAccountCredential(proposal.rewardAccount());
-          if (credential != null) {
-            credentials.add(credential);
+          for (Cert cert : transaction.certificates().certs()) {
+            switch (cert) {
+              case Cert.RegStaking registration -> credentials.add(registration.stake());
+              case Cert.RegDeleg registration -> credentials.add(registration.stake());
+              case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
+              default -> {
+                // Other certificates do not change reward-account membership.
+              }
+            }
+          }
+          for (com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure proposal :
+              transaction.governanceProposals()) {
+            Credential credential = Addresses.rewardAccountCredential(proposal.rewardAccount());
+            if (credential != null) {
+              credentials.add(credential);
+            }
           }
         }
       }
@@ -460,15 +519,20 @@ public final class AnchoredBranchLedger {
    * credential of every {@code reg_drep} and {@code unreg_drep}, which is not a reward account and
    * so stays out of the reward-account lookup.
    */
-  private static Set<Credential> collectCertCredentials(
-      List<ConwayBlockBody> bodies, Set<Credential> touchedAccounts) {
+  static Set<Credential> collectCertCredentials(
+      List<ConwayBlockBody> bodies,
+      Set<Credential> touchedAccounts,
+      TxLevelProjection levels,
+      LeiosPrototype generation) {
     Set<Credential> credentials = new LinkedHashSet<>(touchedAccounts);
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
+        if (!blockTransaction.valid()) {
           continue; // as in collectAccounts: its certificates are neither read nor applied
         }
-        credentials.addAll(CertStateSource.credentialsFor(List.of(blockTransaction.tx())));
+        credentials.addAll(
+            CertStateSource.credentialsFor(
+                BlockHierarchyJudge.judgedTransactions(blockTransaction, levels, generation)));
       }
     }
     return credentials;
@@ -482,21 +546,24 @@ public final class AnchoredBranchLedger {
    * fork reads (P9) must hold the latter too, else GOV_VOTERS_EXIST sees a registered voting pool
    * as absent on every candidate branch.
    */
-  private static Set<String> collectPools(List<ConwayBlockBody> bodies) {
+  static Set<String> collectPools(
+      List<ConwayBlockBody> bodies, TxLevelProjection levels, LeiosPrototype generation) {
     Set<String> pools = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
+        if (!blockTransaction.valid()) {
           continue; // as in collectCertCredentials: its certificates and votes are never applied
         }
-        pools.addAll(CertStateSource.poolIdsFor(List.of(blockTransaction.tx())));
+        pools.addAll(
+            CertStateSource.poolIdsFor(
+                BlockHierarchyJudge.judgedTransactions(blockTransaction, levels, generation)));
       }
     }
     return pools;
   }
 
   /** Reward-account overlay retained across all blocks of one candidate branch. */
-  private static final class CandidateAccounts implements RewardAccountView {
+  static final class CandidateAccounts implements RewardAccountView {
     private final RewardAccountView.Accounts base;
     private final RewardAccountView.Overlay overlay;
 
@@ -511,10 +578,16 @@ public final class AnchoredBranchLedger {
 
     @Override
     public Accounts lookup(Collection<Credential> credentials) {
-      Set<Credential> queried = new LinkedHashSet<>(credentials);
+      // ZD9: claim coverage only for what the anchor view resolved (or the branch itself
+      // registered); a credential outside both is unresolved, not "not registered".
+      Set<Credential> queried = new LinkedHashSet<>();
       Map<Credential, Long> balances = new LinkedHashMap<>();
-      for (Credential credential : queried) {
-        if (overlay.isRegistered(credential)) {
+      for (Credential credential : new LinkedHashSet<>(credentials)) {
+        boolean registered = overlay.isRegistered(credential);
+        if (registered || base.covers(credential)) {
+          queried.add(credential);
+        }
+        if (registered) {
           balances.put(credential, overlay.balanceOf(credential));
         }
       }

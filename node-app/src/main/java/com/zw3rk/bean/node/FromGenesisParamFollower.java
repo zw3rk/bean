@@ -248,6 +248,30 @@ public final class FromGenesisParamFollower {
     apply(epoch, "rollback");
   }
 
+  /**
+   * ZD58: the ENACTED protocol major for the K-OBSOLETE envelope check on a snapshot-less boot,
+   * where no served pparams exist. It reads the folded enacted array at the entering epoch the
+   * follower is at, so an enacted hard-fork initiation shows here as the monitor enacts it. An
+   * array that cannot be read throws; the header checks treat that as "unknown" and fail open.
+   */
+  java.util.function.LongSupplier enactedProtocolMajor() {
+    return () ->
+        com.zw3rk.bean.ledger.conway.Enact.protocolVersionOf(
+                state.enactedArrayFor(currentEpoch()))
+            .major();
+  }
+
+  /**
+   * ZD58: the {@code maxBlockHeaderSize} in force, for the HDR27-1 envelope check on a
+   * snapshot-less boot. 0 (the check's "unknown") before the follower has handed out parameters.
+   */
+  java.util.function.LongSupplier maxBlockHeaderSize() {
+    return () -> {
+      ProtocolParams params = current();
+      return params == null ? 0L : params.maxBlockHeaderSize();
+    };
+  }
+
   /** The parameters the mempool was last handed. */
   public synchronized ProtocolParams current() {
     return current;
