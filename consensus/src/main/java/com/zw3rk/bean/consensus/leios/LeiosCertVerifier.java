@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Composite verifier for on-chain Leios certificates carried by Dijkstra Ranking Blocks.
@@ -40,6 +41,22 @@ import java.util.Objects;
  * signer stake reaches the threshold {@code τ = tauNum / tauDen}.
  */
 public final class LeiosCertVerifier {
+
+  private static final System.Logger LOG = System.getLogger(LeiosCertVerifier.class.getName());
+
+  /** System property: accept an indefinite-framed 2-element certificate (ZD116; default off). */
+  public static final String ACCEPT_INDEFINITE_PROPERTY = "cardano.bean.leios.cert.indefinite";
+
+  private static final AtomicLong INDEFINITE_REFUSED = new AtomicLong();
+
+  /**
+   * Count-first gate (ZD116): how many indefinite-framed certificates were refused because {@link
+   * #ACCEPT_INDEFINITE_PROPERTY} is off. {@link LeiosCert#decode} accepts that framing, so a
+   * non-zero count on real data is the evidence for flipping the switch.
+   */
+  public static long indefiniteRefusedCount() {
+    return INDEFINITE_REFUSED.get();
+  }
 
   private final LeiosCommittee committee;
   private final List<byte[]> committeeKeys;
@@ -118,6 +135,19 @@ public final class LeiosCertVerifier {
         return false;
       }
       long arity = r.readArrayHeader();
+      if (arity == -1) {
+        // Indefinite-framed [signers, aggregate, break]: LeiosCert.decode accepts it, the
+        // dispatcher historically did not. Count-first: refuse and count unless the switch is on.
+        if (!Boolean.getBoolean(ACCEPT_INDEFINITE_PROPERTY)) {
+          long n = INDEFINITE_REFUSED.incrementAndGet();
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "leios-cert: indefinite-framed certificate refused (count=" + n + "); set -D"
+                  + ACCEPT_INDEFINITE_PROPERTY + "=true to accept");
+          return false;
+        }
+        arity = 2; // LeiosCert.decode enforces exactly two elements and the closing break
+      }
       if (arity == 2) {
         LeiosCert cert = LeiosCert.decode(certBytes);
         return LeiosVoteTally.verify(

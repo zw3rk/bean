@@ -255,6 +255,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private volatile long restoreEpoch;
 
   /**
+   * ZD119: the (orphaned) head a failed below-frontier restore left published over a partially
+   * restored settled backing, or null. While {@link #head} is still that object a lock-free reader
+   * would resolve the orphan chain against a half-restored backing, so {@link
+   * #awaitRestoreQuiescent} refuses it until a retried rollback (or a reset) replaces the head.
+   */
+  private volatile LedgerHandle failedRestoreHead;
+
+  /**
    * Test seam (DEF-2 window (a)): invoked once per staged key inside {@link
    * #restoreSettledBelowFrontier}'s apply loop, so a test can inject a mid-restore failure and
    * prove a retried rollback still restores EVERY key (stage-then-commit — the throw precedes the
@@ -1035,6 +1043,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
       epoch = restoreEpoch;
     }
+    LedgerHandle failed = failedRestoreHead;
+    if (failed != null && failed == head) {
+      throw new IllegalStateException(
+          "UTxO view unavailable: a below-frontier restore failed part-way; retry rollbackTo");
+    }
     return epoch;
   }
 
@@ -1266,6 +1279,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       } finally {
         if (restored) {
           head = truncated;
+          failedRestoreHead = null;
+        } else {
+          failedRestoreHead = head; // ZD119: keep readers off the half-restored backing
         }
         restoreEpoch++;
       }
