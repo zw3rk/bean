@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
@@ -48,12 +49,6 @@ final class ProducerProfileContractTest {
 
   private static final String PROFILE = "/producer-profiles/darwin2-leios.properties";
 
-  private static final String COMPOSITION_SEED =
-      com.zw3rk.bean.node.forge.ForgeEbComposition.SEED_PROPERTY;
-
-  /** A seed whose first draw gives the fixture a non-trivial EB share. */
-  private static final String FIXTURE_SEED = "1";
-
   private final Map<String, String> saved = new HashMap<>();
   private Properties profile;
 
@@ -71,11 +66,6 @@ final class ProducerProfileContractTest {
       saved.put(key, System.getProperty(key));
       System.setProperty(key, profile.getProperty(key));
     }
-    // Fixture repair: the profile's ebTxCountRange draws each EB's target tx count from a
-    // SecureRandom, and a small draw left the walk-budget fixture's EB share trivial in ~9% of
-    // runs. A fixed seed makes the draw (and the test) deterministic; the live flags are unchanged.
-    saved.put(COMPOSITION_SEED, System.getProperty(COMPOSITION_SEED));
-    System.setProperty(COMPOSITION_SEED, FIXTURE_SEED);
     ForgePhaseTimers.resetForTest(); // re-read cardano.bean.forge.phaseTimers
   }
 
@@ -102,6 +92,8 @@ final class ProducerProfileContractTest {
     assertEquals("20000", profile.getProperty("cardano.bean.mempool.txcount"));
     assertEquals("134217728", profile.getProperty("cardano.bean.mempool.bytes"));
     assertEquals("false", profile.getProperty("cardano.bean.leios.eb.enforce"));
+    assertEquals("2000", profile.getProperty("cardano.bean.forge.ebMaxTxs"));
+    assertNull(profile.getProperty("cardano.bean.forge.ebComposition"));
     assertTrue(profile.getProperty("cli.forge").contains("--forge-spin-to-boundary"));
     assertTrue(profile.getProperty("cli.forge").contains("--forge-veto-ahead-fork enforce"));
   }
@@ -156,12 +148,9 @@ final class ProducerProfileContractTest {
             // E27: on at 600 ms in the live profile (Fable-approved).
             + " reconcileWait=on(600ms)"
             // E32 A/B: EB capped at 2000 txs so Haskell voters can validate it inside the vote window.
-            + " ebMaxTxs=2000 ebMaxClosureBytes=off"
-            // OWNER 2026-10-30: size sweep, each EB draws its closure limit from [1 MB, 2 MB].
-            + " ebClosureBytesRange=1000000-2000000"
-            // OWNER 2026-11-03: joint (count, bytes) sweep over the whole protocol space; the count
-            // range is clamped to the live references capacity (~8,555 minimum-size txs).
-            + " ebTxCountRange=64-9000 ebComposition=joint ebJointTxBytes=220-16384",
+            // OWNER 2026-11-10: the joint EB sweep ended; with no closure range, count range or
+            // composition set, ForgeEbComposition.describeConfigured() adds nothing to the line.
+            + " ebMaxTxs=2000 ebMaxClosureBytes=off ebClosureBytesRange=off",
         ForgeFastPaths.line(
             rig.body,
             prebuildMs,
