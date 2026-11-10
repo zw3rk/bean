@@ -23,10 +23,10 @@ import java.math.BigInteger;
  * Exact integer reads of JSON cost-model coefficients (ZD219). A cost-model entry is an integer
  * (upstream parses it as an {@code Int64}); {@code Number.longValue()} would silently truncate a
  * fractional coefficient ({@code 197209.7} to {@code 197209}) and so change a script's cost, and
- * therefore its phase-2 verdict. A whole-valued decimal such as {@code 5.0} is still the integer
+ * therefore its phase-2 verdict. Public so the boot-time genesis loaders read the same way. A whole-valued decimal such as {@code 5.0} is still the integer
  * 5. Anything fractional or outside the {@code long} range is refused.
  */
-final class CostModelNumbers {
+public final class CostModelNumbers {
 
   private CostModelNumbers() {}
 
@@ -36,7 +36,7 @@ final class CostModelNumbers {
    * @param what names the entry in the failure message
    * @throws IllegalArgumentException if {@code n} is fractional or does not fit a {@code long}
    */
-  static long exactLong(Number n, String what) {
+  public static long exactLong(Number n, String what) {
     try {
       return switch (n) {
         case Long l -> l;
