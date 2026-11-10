@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Optional;
@@ -169,6 +170,24 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     // then re-fold the canonical local chain forward. Reuses the startup re-derive primitives
     // verbatim; feeding the core sink advances only the reset UTxO (the σ/gov trackers, left at the
     // re-anchor's new tip, skip every re-delivered block by their own per-point idempotency guard).
+    // ZD59: the chain pruner's floor is the overlay's durable resume point, NOT this base (a floor
+    // at the base would keep every block since the snapshot forever and defeat history
+    // truncation). A fold from the base therefore needs (base, resume] and a pruned store no
+    // longer holds it. Detect that BEFORE truncating anything and fail loudly instead of folding a
+    // gapped suffix onto the base (a silently wrong UTxO). Same sole call path as the shortfall
+    // below: a trusted deep re-anchor under the settled frontier, never a boot.
+    Optional<String> gap = baseGap(chainDb, base);
+    if (gap.isPresent()) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "✗ [deep-reanchor] cannot re-derive the live UTxO: "
+              + gap.get()
+              + " — a resync from the snapshot is needed (ZD59)");
+      NodeFatal.fail(
+          Thread.currentThread().getName() + " (deep re-anchor re-derive)",
+          new IllegalStateException("deep re-anchor re-derive impossible: " + gap.get()));
+      return false;
+    }
     utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
     overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
     long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
@@ -184,6 +203,19 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
                   + " is missing the tail of the canonical chain; a resync from the snapshot is"
                   + " needed to restore it",
               folded, shortfall.get()));
+      // ZD10: node-fatal (exit 70), as upstream's LedgerDB that cannot replay to the tip. A node,
+      // and above all a producer, must not keep running on a UTxO known to end short of its chain:
+      // it forges invalid blocks and diverges silently. The runs were already truncated above, so
+      // there is no state to fall back to; the restart resumes from the on-disk state and the
+      // ERROR above names the resync. Reached ONLY from a trusted deep re-anchor whose target is
+      // below the settled frontier (MultiPeerFollower.reAnchorToTrustedPeer, the sole
+      // allowDeepRollback caller, then the `ancestor.slot() < frontierBefore` guard above) and
+      // only when the replay stopped short — never on a normal boot or an in-window reorg. Unarmed
+      // (a test JVM, a tool) NodeFatal.fail only logs and returns.
+      NodeFatal.fail(
+          Thread.currentThread().getName() + " (deep re-anchor re-derive)",
+          new IllegalStateException(
+              "deep re-anchor re-derive left the live UTxO short of the chain: " + shortfall.get()));
       return false;
     }
     LOG.log(
@@ -194,6 +226,54 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
                 + " orphaned fold had dropped are restored on the canonical chain",
             folded));
     return true;
+  }
+
+  /**
+   * Why a fold from {@code base} cannot be complete because the local chain store no longer holds
+   * the blocks right above it (history truncation pruned them), or empty when it can (ZD59). The
+   * oldest retained block must either sit at or below the base, or have the base as its parent; for
+   * a genesis base the store must still hold block 0. An empty store or an undecodable header
+   * cannot be judged and is not reported.
+   */
+  static Optional<String> baseGap(ChainDb chainDb, LedgerPoint base) {
+    Optional<StoredBlock> first;
+    try {
+      first = chainDb.next(null);
+    } catch (RuntimeException unreadable) {
+      return Optional.empty();
+    }
+    if (first.isEmpty()) {
+      return Optional.empty();
+    }
+    boolean genesisBase = base.slot() == 0L && java.util.Arrays.equals(base.hash(), new byte[32]);
+    if (genesisBase) {
+      return chainDb.holdsGenesis()
+          ? Optional.empty()
+          : Optional.of(
+              "the chain store is front-pruned (oldest retained block "
+                  + first.get().blockNo()
+                  + ") and the fold would start at genesis");
+    }
+    if (first.get().slotNo() <= base.slot()) {
+      return Optional.empty();
+    }
+    byte[] parent;
+    try {
+      parent =
+          com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(first.get().header())
+              .prevHash();
+    } catch (RuntimeException undecodable) {
+      return Optional.empty();
+    }
+    if (parent == null || parent.length == 0 || java.util.Arrays.equals(parent, base.hash())) {
+      // An empty parent names no block (origin / unknown), so adjacency cannot be judged.
+      return Optional.empty();
+    }
+    return Optional.of(
+        String.format(
+            "the oldest retained block (slot %d) does not extend the fold base (slot %d): the"
+                + " blocks between them were pruned",
+            first.get().slotNo(), base.slot()));
   }
 
   /**
@@ -208,7 +288,20 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     if (applied.isEmpty() || tip.isEmpty()) {
       return Optional.empty();
     }
-    if (applied.get().slot() >= tip.get().slotNo()) {
+    if (applied.get().slot() == tip.get().slotNo()) {
+      // Same slot: it must be the same block. A slot-only check passed a sink that folded a
+      // different (orphaned) block at the tip's slot (ZD10).
+      if (java.util.Arrays.equals(applied.get().hash(), tip.get().hash())) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          String.format(
+              "the sink ended at slot %d on a different block than the chain tip (%s vs %s)",
+              applied.get().slot(),
+              java.util.HexFormat.of().formatHex(applied.get().hash()),
+              java.util.HexFormat.of().formatHex(tip.get().hash())));
+    }
+    if (applied.get().slot() > tip.get().slotNo()) {
       return Optional.empty();
     }
     return Optional.of(
