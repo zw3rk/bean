@@ -1024,7 +1024,11 @@ final class MultiPeerFollowBoot {
                 // #23: the SAME shed switch the follow loop engages — while it is engaged every
                 // outbound duplex pauses TxSubmission2 serving, shedding the load starving
                 // consensus.
-                livenessShed::shedding),
+                livenessShed::shedding,
+                // ZD222: only the operator-configured peers (--peers roots and the target) keep
+                // the unbounded post-AwaitReply wait; discovered peers get upstream's per-state
+                // ChainSync timeouts.
+                java.util.Set.copyOf(trustAnchors)::contains),
             seedPoint, // #78: the fold's seed point — the nonce checkpoint's settled tip, or the
             // snapshot base — so a resume never re-derives η across a stale-db gap
             5_000,

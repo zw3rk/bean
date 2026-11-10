@@ -297,6 +297,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       RttTracker rttTracker,
       IntSupplier diffuseEraIndex,
       BooleanSupplier shedding) {
+    return tcpFactory(
+        networkMagic,
+        reader,
+        mempool,
+        diffusion,
+        consumers,
+        rttTracker,
+        diffuseEraIndex,
+        shedding,
+        address -> true);
+  }
+
+  /**
+   * As above, plus {@code trustable}: whether the operator configured a peer address. A peer that
+   * is not gets upstream's per-state ChainSync timeouts (ZD222: CanAwait 10 s, MustReply random
+   * 601..911 s); configured peers keep the unbounded post-AwaitReply wait. {@code address -> true}
+   * is the pre-ZD222 behaviour for every peer.
+   */
+  public static PeerSessionFactory tcpFactory(
+      long networkMagic,
+      com.zw3rk.bean.network.protocols.ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      RttTracker rttTracker,
+      IntSupplier diffuseEraIndex,
+      BooleanSupplier shedding,
+      java.util.function.Predicate<String> trustable) {
     return address -> {
       OutboundPeerSessions.Connection conn =
           OutboundPeerSessions.connect(
@@ -308,7 +336,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
               consumers,
               rttTracker,
               diffuseEraIndex,
-              shedding);
+              shedding,
+              trustable.test(address));
       ChainSyncClient chainSync = conn.chainSync();
       BlockFetchClient blockFetch = conn.blockFetch();
       LocliBlockFetchTrace.noteNetwork(networkMagic);
@@ -328,6 +357,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         @Override
         public ChainSyncMessage receiveNext() {
           return chainSync.receiveNext();
+        }
+
+        @Override
+        public ChainSyncMessage receiveNext(long timeoutNanos) {
+          return chainSync.receiveNext(timeoutNanos);
         }
 
         @Override
