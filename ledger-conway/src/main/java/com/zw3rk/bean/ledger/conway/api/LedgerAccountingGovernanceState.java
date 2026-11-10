@@ -1374,6 +1374,15 @@ final class LedgerAccountingGovernanceState {
             .flatMap(voteDelegation::delegationOf));
   }
 
+  /**
+   * Whether a committee member's term still runs in {@code epoch}: {@code epoch <= termEpoch}
+   * with both read as the {@code EpochNo} {@code Word64}s they are upstream, so a term at or above
+   * 2^63 (a negative {@code long} here) still counts instead of silently never counting.
+   */
+  static boolean termRunning(long epoch, long termEpoch) {
+    return Long.compareUnsigned(epoch, termEpoch) <= 0;
+  }
+
   private CommitteeState committeeState(
       Map<Credential, Member> seats, long epoch, long minimumSize) {
     List<CommitteeMember> members = new ArrayList<>(seats.size());
@@ -1383,7 +1392,7 @@ final class LedgerAccountingGovernanceState {
           committeePresent
               && !member.resigned()
               && member.hot().isPresent()
-              && epoch <= member.termEpoch();
+              && termRunning(epoch, member.termEpoch());
       if (counts) {
         active++;
       }
