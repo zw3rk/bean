@@ -93,6 +93,21 @@ public final class HeaderValidator {
   }
 
   /**
+   * {@link #kesWireOnlyCount} in Prometheus text form, {@code bean_consensus_kes_wire_only_total}:
+   * the count that must read zero over real data before {@code -Dcardano.bean.kesCanonicalOnly} may
+   * be flipped on (count first, then flip).
+   */
+  public static String prometheus() {
+    return "# HELP bean_consensus_kes_wire_only_total Headers whose KES signature verified over"
+        + " the non-canonical wire body only, not the canonical re-encoding (cumulative; zero over"
+        + " real data is the bar for flipping -Dcardano.bean.kesCanonicalOnly)\n"
+        + "# TYPE bean_consensus_kes_wire_only_total counter\n"
+        + "bean_consensus_kes_wire_only_total "
+        + kesWireOnlyCount()
+        + "\n";
+  }
+
+  /**
    * Verify a Conway header ({@code [header_body, kes_signature]}). Returns {@code false} on any
    * failed check.
    */

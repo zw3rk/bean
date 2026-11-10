@@ -118,6 +118,7 @@ final class Regression_w42_dev12_vote_check_uses_announcer_ledger {
       assertEquals(0, check.seen.size(), "MONITOR does not check at cast time");
       check.supply(later);
       h.svc.onVoteTick(2008);
+      h.svc.awaitMonitorChecks(5_000); // ZD81: the check runs on its own worker
 
       assertTrue(!check.seen.isEmpty(), "the sweep checks once the window has closed");
       for (LedgerHandle seen : check.seen) {

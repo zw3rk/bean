@@ -40,6 +40,7 @@ import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoPoint;
+import com.zw3rk.bean.network.protocols.leios.demo.EbPhaseTimers;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.leios.demo.VotePathTimers;
 import com.zw3rk.bean.node.forge.ForgeBodyPrebuild;
@@ -1096,6 +1097,10 @@ public final class LeiosProducerService {
   /** How many vote-time closure checks found the closure INVALID. */
   private final AtomicLong voteChecksInvalid = new AtomicLong();
 
+  /** ZD81: runs the MONITOR closure checks off the vote-pulse thread. */
+  private final MonitorCheckWorker monitorCheckWorker =
+      new MonitorCheckWorker(MonitorCheckWorker.DEFAULT_QUEUE);
+
   /** How many vote-time closure checks could not obtain the closure to check at all. */
   private final AtomicLong voteChecksUnavailable = new AtomicLong();
 
@@ -1713,6 +1718,10 @@ public final class LeiosProducerService {
     volatile int closureCheckMajor;
     volatile boolean closureInvalidObserved;
 
+    /** ZD81: a MONITOR check for this context is queued or running on the monitor worker. */
+    final java.util.concurrent.atomic.AtomicBoolean monitorCheckQueued =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
     /**
      * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
      * handle is immutable, so the post-deadline check revalidates that UTxO. Null until that tick,
@@ -2131,6 +2140,15 @@ public final class LeiosProducerService {
         VotePathTimers.propertyOn());
     if (VotePathTimers.propertyOn()) {
       setVotePathTimers(new VotePathTimers());
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "leios EB phases: {0}={1} (default false: one eb-phases line per announced EB splitting"
+            + " build, store, first offer, per-peer fetch serving and last tx served)",
+        EbPhaseTimers.PROPERTY,
+        EbPhaseTimers.propertyOn());
+    if (EbPhaseTimers.propertyOn()) {
+      EbPhaseMetrics.installAndRegister();
     }
     this.committeeState = initialState;
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
@@ -2919,6 +2937,10 @@ public final class LeiosProducerService {
               .writeTag(24)
               .writeBytes(header)
               .toByteArray();
+      EbPhaseTimers phaseTimers = EbPhaseTimers.active(); // default-off
+      if (phaseTimers != null) {
+        phaseTimers.announced(ebHash);
+      }
       return ds.putOwnAnnouncement(
           new DemoLeiosNotify.BlockAnnouncement(
               new DemoLeiosNotify.Announcement(ebHash, ebSize), eraTagged),
@@ -3985,6 +4007,7 @@ public final class LeiosProducerService {
                 // The pulse is the last voting driver — once it exits (stop OR interrupt), no
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
                 voteAccounting.onShutdown();
+                monitorCheckWorker.close(); // ZD81: no further MONITOR checks can matter
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
@@ -4025,11 +4048,7 @@ public final class LeiosProducerService {
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
                   && now > deadline
                   && ctx.votedLocally) {
-                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
-                VotePathTimers t = votePathTimers;
-                if (t != null && checked != null && t.pending(ctx.rbHash)) {
-                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
-                }
+                submitMonitorCheck(ctx);
               }
               if (now > deadline
                   && ctx.voteLedger == null
@@ -4688,6 +4707,9 @@ public final class LeiosProducerService {
     private final long announcedSize;
     private final byte[] announcement;
 
+    /** Nanoseconds spent building this EB ahead (EB phase timers); 0 with the timers off. */
+    long buildNanos;
+
     private PreparedEb(
         List<Mempool.Tx> overflow,
         LeiosProducerNotifier.PreparedCore core,
@@ -4734,6 +4756,7 @@ public final class LeiosProducerService {
     if (overflow.isEmpty() || quorumUnreachableAt(slot)) {
       return Optional.empty(); // a held EB is counted at the slot-time decision, not here
     }
+    final long buildStart = EbPhaseTimers.active() == null ? 0 : System.nanoTime();
     try {
       EbParams p = ebParamsAt(slot);
       Optional<LeiosProducerNotifier.PreparedCore> core =
@@ -4752,9 +4775,13 @@ public final class LeiosProducerService {
       DemoLeiosFetch.Block demoBlock = toDemoBlock(core.get().eb());
       byte[] hash = demoBlock.computeEbHash();
       long size = DemoLeiosFetch.announcedEbSize(demoBlock.references());
-      return Optional.of(
+      PreparedEb built =
           new PreparedEb(
-              overflow, core.get(), p, demoBlock, hash, size, encodeAnnouncement(hash, size)));
+              overflow, core.get(), p, demoBlock, hash, size, encodeAnnouncement(hash, size));
+      if (buildStart != 0) {
+        built.buildNanos = System.nanoTime() - buildStart;
+      }
+      return Optional.of(built);
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4773,6 +4800,7 @@ public final class LeiosProducerService {
 
   private Optional<PreparedAnnouncement> prepareOverflowTimed(
       long slot, List<Mempool.Tx> overflow, PreparedEb prepared, ForgePhaseTimers.Phases ph) {
+    final long buildStart = EbPhaseTimers.active() == null ? 0 : System.nanoTime();
     final EbParams p = ebParamsAt(slot);
     ph.mark("ebPrep");
     if (prepared != null) {
@@ -4802,7 +4830,8 @@ public final class LeiosProducerService {
                     prepared.demoBlock,
                     prepared.announcedHash,
                     prepared.announcedSize,
-                    prepared.announcement));
+                    prepared.announcement,
+                    buildNanosSince(buildStart, prepared.buildNanos)));
           } catch (RuntimeException | Error failedAnnounce) {
             // As on the fresh path: no ForgeLoop finally owns the reservation yet, so release it.
             notifier.abort(reserved.eb().get().eb().id());
@@ -4843,7 +4872,14 @@ public final class LeiosProducerService {
       ph.mark("ebAnnouncedSize");
       byte[] announcement = encodeAnnouncement(announcedHash, announcedSize);
       return Optional.of(
-          announce(slot, unpublished, demoBlock, announcedHash, announcedSize, announcement));
+          announce(
+              slot,
+              unpublished,
+              demoBlock,
+              announcedHash,
+              announcedSize,
+              announcement,
+              buildNanosSince(buildStart, 0)));
     } catch (RuntimeException | Error failedPreparation) {
       // forgeUnpublished already reserved this exact EB. Before the transactional handle is
       // returned, no ForgeLoop finally block owns it yet, so every later construction failure must
@@ -4853,6 +4889,11 @@ public final class LeiosProducerService {
     }
   }
 
+  /** EB-phase build time: a prebuilt EB's ahead time plus this call's; 0 with the timers off. */
+  private static long buildNanosSince(long buildStart, long aheadNanos) {
+    return buildStart == 0 ? 0 : aheadNanos + (System.nanoTime() - buildStart);
+  }
+
   /** The announcement handle of a reserved EB: the log line and the publish-on-append callback. */
   private PreparedAnnouncement announce(
       long slot,
@@ -4860,7 +4901,8 @@ public final class LeiosProducerService {
       DemoLeiosFetch.Block demoBlock,
       byte[] announcedHash,
       long announcedSize,
-      byte[] announcement) {
+      byte[] announcement,
+      long buildNanos) {
     EndorserBlock eb = unpublished.eb();
     LOG.log(
         System.Logger.Level.INFO,
@@ -4870,7 +4912,10 @@ public final class LeiosProducerService {
     java.util.function.Consumer<PhaseMarks> publish =
         marks -> {
           // Only the attempt whose RB appended gets here: count, store, offer and mirror once.
+          final EbPhaseTimers phaseTimers = EbPhaseTimers.active(); // default-off
+          final long storeStart = phaseTimers == null ? 0 : System.nanoTime();
           notifier.publish(slot, unpublished, marks);
+          final long publishNanos = phaseTimers == null ? 0 : System.nanoTime() - storeStart;
           ebsForged.incrementAndGet();
           announceSlotByEbHash.put(announcedHash, slot);
           com.zw3rk.bean.node.forge.ForgeEbSizeRange sizeRange =
@@ -4922,7 +4967,16 @@ public final class LeiosProducerService {
             adaptive.noteOwnEb(announcedHash, eb.referenceCount(), eb.totalTxBytes(), slot);
           }
           marks.mark("ebBookkeeping");
+          final long mirrorStart = phaseTimers == null ? 0 : System.nanoTime();
           mirrorForgedEbToDemo(eb, slot, demoBlock, announcedHash, marks);
+          if (phaseTimers != null) {
+            phaseTimers.published(
+                announcedHash,
+                eb.referenceCount(),
+                eb.totalTxBytes(),
+                buildNanos,
+                publishNanos + (System.nanoTime() - mirrorStart));
+          }
         };
     return new PreparedAnnouncement(announcement, eb.id(), publish);
   }
@@ -5863,6 +5917,73 @@ public final class LeiosProducerService {
     }
     LeiosRelayStore ds = this.demoStore;
     return ds == null ? null : ds.txsFor(ctx.announceSlot, ctx.ebHash).orElse(null);
+  }
+
+  /**
+   * ZD81: queue the MONITOR closure check for {@code ctx} on {@link #monitorCheckWorker} instead of
+   * running it on the vote-pulse thread, so a slow Gate B check can never delay another ranking
+   * block's vote. At most one check per context is queued at a time, and none is queued while a
+   * cached outcome already covers the current enacted major (the sweep runs every pulse). A full
+   * queue drops the check and counts it ({@link #monitorChecksDropped()}).
+   */
+  private void submitMonitorCheck(RbContext ctx) {
+    synchronized (ctx) {
+      if (ctx.closureCheckOutcome != null
+          && voteCheckCovers(ctx.closureCheckMajor, mempool.enactedProtocolMajor())) {
+        return; // already judged under the major in force: nothing to queue
+      }
+    }
+    if (!ctx.monitorCheckQueued.compareAndSet(false, true)) {
+      return; // one is queued or running for this context
+    }
+    boolean queued =
+        monitorCheckWorker.submit(
+            () -> {
+              try {
+                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
+                VotePathTimers t = votePathTimers;
+                if (t != null && checked != null && t.pending(ctx.rbHash)) {
+                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
+                }
+              } catch (RuntimeException failed) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "🗳 MONITOR closure check failed (vote already sent): " + failed);
+              } finally {
+                ctx.monitorCheckQueued.set(false);
+              }
+            });
+    if (!queued) {
+      // Dropped: a measurement is lost, never a vote. Leave the flag set so this context is not
+      // re-queued (and re-counted) on every pulse.
+      long n = monitorCheckWorker.dropped();
+      if (Long.bitCount(n) == 1) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🗳 MONITOR closure-check queue full — check dropped and counted (dropped="
+                + n
+                + "); the vote is unaffected");
+      }
+    }
+  }
+
+  /**
+   * ZD81: wait (bounded) until the MONITOR closure checks queued so far have finished. The checks
+   * run off the vote pulse, so a caller that wants to read their effect (a test, a shutdown
+   * report) waits here; the pulse itself never does.
+   */
+  public boolean awaitMonitorChecks(long timeoutMillis) {
+    try {
+      return monitorCheckWorker.awaitIdle(timeoutMillis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  /** ZD81: MONITOR closure checks dropped because the worker queue was full. */
+  public long monitorChecksDropped() {
+    return monitorCheckWorker.dropped();
   }
 
   /**

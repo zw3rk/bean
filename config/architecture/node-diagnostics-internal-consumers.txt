@@ -52,6 +52,7 @@ com.zw3rk.bean.diagnostics.mithril.MithrilStmVerifier
 com.zw3rk.bean.diagnostics.mithril.ProtocolMessage
 com.zw3rk.bean.diagnostics.phase2.AlonzoGenesisCostModels
 com.zw3rk.bean.diagnostics.phase2.AuthoritativeCostModels
+com.zw3rk.bean.diagnostics.phase2.CostModelNumbers
 com.zw3rk.bean.diagnostics.phase2.EpochCostModelTable
 com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader
 com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory

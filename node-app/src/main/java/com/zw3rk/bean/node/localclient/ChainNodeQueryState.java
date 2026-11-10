@@ -56,6 +56,14 @@ import java.util.function.Supplier;
  */
 public final class ChainNodeQueryState implements NodeQueryState {
 
+  /** ZD82: pending from boot until the ledger is bound into this state; see {@link #ledgerBind}. */
+  private final LedgerBindLatch ledgerBind = new LedgerBindLatch();
+
+  @Override
+  public LedgerBindLatch ledgerBind() {
+    return ledgerBind;
+  }
+
   private final ChainReader reader;
   private final SnapshotUtxoView utxo; // null when no UTxO overlay was supplied (fresh node)
 
@@ -258,6 +266,33 @@ public final class ChainNodeQueryState implements NodeQueryState {
    */
   public void bindOcertCounters(Supplier<Map<String, Long>> source) {
     this.ocertCountersSource = source;
+  }
+
+  private volatile java.util.function.LongSupplier enactedProtocolMajorSource;
+  private volatile java.util.function.LongSupplier maxBlockHeaderSizeSource;
+
+  /**
+   * ZD58: the header-envelope sources of a snapshot-less boot (K-OBSOLETE's enacted protocol major
+   * and HDR27-1's max block-header size). This state serves no pparams of its own, so the
+   * from-genesis parameter follower binds them here; the multi-peer follow reads them back when it
+   * builds its per-peer header validators. Unbound (a node with no follower) leaves both checks
+   * unarmed, and the caller says so.
+   */
+  public void bindHeaderEnvelope(
+      java.util.function.LongSupplier enactedProtocolMajor,
+      java.util.function.LongSupplier maxBlockHeaderSize) {
+    this.enactedProtocolMajorSource = enactedProtocolMajor;
+    this.maxBlockHeaderSizeSource = maxBlockHeaderSize;
+  }
+
+  /** The bound enacted-major source, or {@code null}. */
+  public java.util.function.LongSupplier enactedProtocolMajorSource() {
+    return enactedProtocolMajorSource;
+  }
+
+  /** The bound max-block-header-size source, or {@code null}. */
+  public java.util.function.LongSupplier maxBlockHeaderSizeSource() {
+    return maxBlockHeaderSizeSource;
   }
 
   @Override

@@ -269,6 +269,17 @@ public final class LeadershipScheduleProvider {
   }
 
   /**
+   * ZD15: whether the σ the forge holds for {@code slot} equals the σ the installed schedule
+   * decided pool {@code poolIndex}'s leadership with. A cache HIT skips {@code isLeader} on the
+   * strength of that decision, so a σ that moved since (or a schedule that is gone) must send the
+   * forge back to the live check. Cheap: one map read and one rational compare.
+   */
+  public boolean sigmaAgrees(int poolIndex, long slot, Ratio sigma) {
+    LeadershipSchedule s = schedules.get(epochs.epochOf(slot));
+    return s != null && s.sigmaMatches(poolIndex, sigma);
+  }
+
+  /**
    * The <b>telemetry-only</b> classification of {@link #certFor}'s outcome (WP2), mirroring its
    * guards so a forge miss says exactly WHY it recomputed — the preprod diagnostic. Cheap
    * (constant-time guard checks + one map read, no VRF prove, no build), so it is safe on the forge

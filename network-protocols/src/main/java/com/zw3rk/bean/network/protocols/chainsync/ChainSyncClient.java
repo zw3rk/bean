@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.util.List;
@@ -30,6 +31,15 @@ public final class ChainSyncClient {
 
   private final MuxChannel channel;
   private final long agencyTimeoutNanos;
+
+  /**
+   * Upstream's per-state timeouts for a peer we did not configure (ZD222), or {@code null}: the
+   * peer is trustable and the post-AwaitReply wait stays unbounded (BEAN-AR-20260818-16).
+   */
+  private final ChainSyncTimeouts peerTimeouts;
+
+  /** Whether the last reply was an AwaitReply, i.e. the next one is {@code StMustReply}. */
+  private boolean awaiting;
 
   /**
    * BEAN-AR-20260818-16 — how long a peer may take to send a reply it <b>already owes</b>.
@@ -55,13 +65,39 @@ public final class ChainSyncClient {
   public ChainSyncClient(MuxChannel channel, long agencyTimeoutNanos) {
     this.channel = channel;
     this.agencyTimeoutNanos = agencyTimeoutNanos;
+    this.peerTimeouts = null;
+  }
+
+  private ChainSyncClient(MuxChannel channel, ChainSyncTimeouts timeouts) {
+    this.channel = channel;
+    this.agencyTimeoutNanos = timeouts.canAwaitNanos();
+    this.peerTimeouts = timeouts;
+  }
+
+  /**
+   * A client for a peer that is {@code trustable} (an operator-configured root: unbounded
+   * post-AwaitReply wait, exactly the plain constructor) or not (upstream's per-state timeouts,
+   * {@link ChainSyncTimeouts}: CanAwait 10 s, MustReply random 601..911 s). The timeouts are off
+   * for every peer under {@code -Dcardano.bean.chainsync.timeouts=off}.
+   */
+  public static ChainSyncClient forPeer(MuxChannel channel, boolean trustable) {
+    return forPeer(channel, trustable, ChainSyncTimeouts.upstream());
+  }
+
+  /** As above with explicit timeouts (tests). */
+  public static ChainSyncClient forPeer(
+      MuxChannel channel, boolean trustable, ChainSyncTimeouts timeouts) {
+    return trustable || !ChainSyncTimeouts.enabled()
+        ? new ChainSyncClient(channel)
+        : new ChainSyncClient(channel, timeouts);
   }
 
   /** Propose intersection points; returns IntersectFound or IntersectNotFound. */
   public ChainSyncMessage findIntersect(List<Point> points) {
     channel.send(ChainSync.findIntersect(points));
+    awaiting = false; // a fresh agency: nothing is outstanding on this channel
     // The peer owes this reply immediately: it either holds one of our points or it does not.
-    ChainSyncMessage reply = channel.receive(ChainSync::decode, agencyTimeoutNanos);
+    ChainSyncMessage reply = receiveBounded(agencyTimeoutNanos, "intersect");
     return switch (reply) {
       case ChainSyncMessage.IntersectFound f -> f;
       case ChainSyncMessage.IntersectNotFound n -> n;
@@ -84,14 +120,20 @@ public final class ChainSyncClient {
   public ChainSyncMessage requestNext() {
     channel.send(REQUEST_NEXT_BYTES);
     // Owed immediately: the peer either has the next update or says it must wait (AwaitReply).
-    ChainSyncMessage message = channel.receive(ChainSync::decode, agencyTimeoutNanos);
+    ChainSyncMessage message = receiveBounded(agencyTimeoutNanos, "can_await");
     if (message instanceof ChainSyncMessage.AwaitReply) {
       // BEAN-AR-20260818-16: deliberately UNBOUNDED. Having sent AwaitReply the peer is at its tip
       // and owes the Roll* only once a block exists, which on a quiet chain is genuinely minutes.
       // A deadline here would disconnect honest idle peers — the common case — to bound a peer that
       // stalls at its tip, which is a chain-progress problem for peer selection to solve, not a
       // protocol-deadline one. Bounding it would trade a rare stall for routine churn.
-      message = channel.receive(ChainSync::decode);
+      // ZD222 (owner, 2026-11-10): superseded for a peer that is not trustable: upstream's
+      // StMustReply, a random 601..911 s, makes that a negligible false positive. Trustable
+      // (configured) peers stay unbounded.
+      message =
+          peerTimeouts == null
+              ? channel.receive(ChainSync::decode)
+              : receiveBounded(peerTimeouts.mustReplyNanos(), "must_reply");
     }
     return switch (message) {
       case ChainSyncMessage.RollForward f -> f;
@@ -129,6 +171,53 @@ public final class ChainSyncClient {
    * AwaitReply — the pipelined caller decides (it drains at the tip).
    */
   public ChainSyncMessage receiveNext() {
-    return channel.receive(ChainSync::decode);
+    if (peerTimeouts == null) {
+      ChainSyncMessage reply = channel.receive(ChainSync::decode);
+      awaiting = reply instanceof ChainSyncMessage.AwaitReply; // read by the demotion drain
+      return reply;
+    }
+    // ZD222: a peer we did not configure gets upstream's per-state bound: CanAwait until it has
+    // said AwaitReply, MustReply (random 601..911 s) after. A timeout is a MuxException, which
+    // the follow loop treats as a dropped connection (close, evict, redial).
+    long bound = awaiting ? peerTimeouts.mustReplyNanos() : peerTimeouts.canAwaitNanos();
+    ChainSyncMessage reply = receiveBounded(bound, awaiting ? "must_reply" : "can_await");
+    awaiting = reply instanceof ChainSyncMessage.AwaitReply;
+    return reply;
+  }
+
+  /**
+   * Receive with a deadline; a timeout is counted and logged ({@link ChainSyncTimeoutEvictions})
+   * before it propagates, since the follower evicts the session on it without logging.
+   */
+  private ChainSyncMessage receiveBounded(long timeoutNanos, String state) {
+    try {
+      return channel.receive(ChainSync::decode, timeoutNanos);
+    } catch (MuxException e) {
+      String msg = e.getMessage();
+      if (msg != null && msg.contains(" timed out after ")) {
+        ChainSyncTimeoutEvictions.shared()
+            .record(
+                state, channel.mux() != null ? channel.mux().peerLabel() : "?", timeoutNanos);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Whether the last reply was an {@code AwaitReply}, i.e. the peer's next reply is owed under
+   * {@code MustReply} rather than {@code CanAwait} (ZD222). The demotion drain seeds from it.
+   */
+  public boolean awaitingReply() {
+    return awaiting;
+  }
+
+  /**
+   * As {@link #receiveNext()} with an explicit bound: a reply that does not arrive within {@code
+   * timeoutNanos} throws a {@code MuxException}. The hot-to-warm drain uses it (ZD222 part 1).
+   */
+  public ChainSyncMessage receiveNext(long timeoutNanos) {
+    ChainSyncMessage reply = receiveBounded(timeoutNanos, awaiting ? "must_reply" : "can_await");
+    awaiting = reply instanceof ChainSyncMessage.AwaitReply;
+    return reply;
   }
 }

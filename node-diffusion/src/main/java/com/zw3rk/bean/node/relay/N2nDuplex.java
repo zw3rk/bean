@@ -128,7 +128,10 @@ public final class N2nDuplex {
                   // this bundle. Report it like every other connection failure (counted, logged,
                   // connection closed): swallowing it left tx diffusion to this peer silently dead
                   // on a live bearer (ZD224). A peer that simply went away ends run() quietly.
-                  PeerThreadFailures.connectionFailed("tx-diffuse", mux.peerLabel(), ended, mux);
+                  // The log line is TxDiffuseFailures' rate-limited WARN, not a per-failure ERROR.
+                  TxDiffuseFailures.shared().record(mux.peerLabel(), ended);
+                  PeerThreadFailures.connectionFailedQuietly(
+                      "tx-diffuse", mux.peerLabel(), ended, mux);
                 }
               });
     }

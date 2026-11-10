@@ -109,6 +109,27 @@ public final class PeerThreadFailures {
   }
 
   /**
+   * As {@link #connectionFailed} for a caller that logs the failure itself (rate-limited, ZD224
+   * tx-diffuse): node-wide faults still halt, the failure is counted per role and the connection is
+   * closed, but no per-failure ERROR line with a stack is written here.
+   */
+  public static void connectionFailedQuietly(
+      String role, String peer, Throwable cause, AutoCloseable connection) {
+    SHARED.recordConnectionFailureQuietly(role, peer, cause, connection);
+  }
+
+  void recordConnectionFailureQuietly(
+      String role, String peer, Throwable cause, AutoCloseable connection) {
+    NodeFatal.failIfNodeWide(role + " on " + peer, cause);
+    count(role);
+    try {
+      connection.close();
+    } catch (Throwable closeFailed) {
+      // best effort; the caller's own log line names the failure
+    }
+  }
+
+  /**
    * Count, log, and close: the per-connection failure path. Closing is best effort; a close that
    * throws is logged with the failure, and the count is taken first so even an {@link
    * OutOfMemoryError} while logging is counted.

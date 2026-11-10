@@ -26,6 +26,7 @@ import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import com.zw3rk.bean.node.relay.TxDiffuseFailures;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -140,6 +141,46 @@ public final class MetricsServer implements AutoCloseable {
     public static MempoolGauges ofView(Mempool.Served view) {
       // transactions().size() is O(1) on the published PrefixList; the elements are never touched.
       return view == null ? EMPTY : new MempoolGauges(view.transactions().size(), view.bytes());
+    }
+  }
+
+  /**
+   * ZD224: {@code tx-diffuse} threads that ended on a RuntimeException (connection closed), by
+   * exception class. HELP/TYPE is emitted with no series, as {@link #peerThreadFailures} does.
+   */
+  static void txDiffuseFailures(StringBuilder b, Map<String, Long> byCause) {
+    String name = "bean_n2n_tx_diffuse_failures_total";
+    b.append("# HELP ")
+        .append(name)
+        .append(" Tx diffusion to a peer ended by a RuntimeException, by exception class\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byCause.entrySet()) {
+      b.append(name)
+          .append("{cause=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
+  /**
+   * ZD222: ChainSync sessions evicted by a reply timeout, by the state they timed out in. HELP/TYPE
+   * is emitted with no series, as {@link #peerThreadFailures} does.
+   */
+  static void chainSyncTimeoutEvictions(StringBuilder b, Map<String, Long> byState) {
+    String name = "bean_chainsync_timeout_evictions_total";
+    b.append("# HELP ")
+        .append(name)
+        .append(" ChainSync sessions evicted by a reply timeout, by protocol state\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byState.entrySet()) {
+      b.append(name)
+          .append("{state=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
     }
   }
 
@@ -701,6 +742,11 @@ public final class MetricsServer implements AutoCloseable {
             + " (cumulative)",
         BlockValidator.dijkstraPhase2RefusalCount());
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
+    txDiffuseFailures(b, TxDiffuseFailures.shared().counts());
+    chainSyncTimeoutEvictions(
+        b,
+        com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeoutEvictions.shared()
+            .counts());
     return b.toString();
   }
 

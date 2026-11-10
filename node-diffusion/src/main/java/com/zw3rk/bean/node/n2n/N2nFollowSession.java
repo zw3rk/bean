@@ -39,6 +39,24 @@ public interface N2nFollowSession extends AutoCloseable {
   ChainSyncMessage receiveNext();
 
   /**
+   * As {@link #receiveNext()}, bounded: a reply that does not arrive within {@code timeoutNanos}
+   * ends the wait with an exception (a {@code MuxException} on the live session). The default —
+   * for scripted sessions — has no bound.
+   */
+  default ChainSyncMessage receiveNext(long timeoutNanos) {
+    return receiveNext();
+  }
+
+  /**
+   * Whether the last reply was an {@link ChainSyncMessage.AwaitReply}, so the next reply is bound
+   * by upstream's {@code MustReply} timeout rather than {@code CanAwait} (ZD222). The default —
+   * for scripted sessions — is {@code false}.
+   */
+  default boolean awaitingReply() {
+    return false;
+  }
+
+  /**
    * Synchronous convenience: send exactly one request, then wait through every intermediate {@link
    * ChainSyncMessage.AwaitReply} until its final reply arrives.
    */

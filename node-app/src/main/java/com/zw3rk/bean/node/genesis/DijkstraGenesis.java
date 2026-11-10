@@ -486,11 +486,17 @@ public record DijkstraGenesis(
     }
     List<Long> out = new java.util.ArrayList<>(values.size());
     for (Object v : values) {
-      if (!(v instanceof Long n)) {
+      if (!(v instanceof Number n)) {
         throw new IllegalArgumentException(
             "dijkstra-genesis: '" + key + "' values must be Int64 whole numbers, got " + v);
       }
-      out.add(n);
+      try {
+        // aeson Int64: whole-valued 5.0 / 1e3 pass, fractions are refused (ZD219 helper).
+        out.add(com.zw3rk.bean.diagnostics.phase2.CostModelNumbers.exactLong(n, key));
+      } catch (IllegalArgumentException e) {
+        throw new IllegalArgumentException(
+            "dijkstra-genesis: '" + key + "' values must be Int64 whole numbers, got " + v, e);
+      }
     }
     return out;
   }

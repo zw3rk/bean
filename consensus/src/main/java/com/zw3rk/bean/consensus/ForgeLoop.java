@@ -479,6 +479,17 @@ public final class ForgeLoop {
       return VrfCacheStatus.UNKNOWN;
     }
 
+    /**
+     * ZD15: whether the cache's cert was decided as a leader under exactly this {@code sigma}. A
+     * HIT skips {@code isLeader} on the strength of the schedule's verdict, which holds only for
+     * the σ the schedule swept with; when this returns {@code false} the forge re-runs {@code
+     * isLeader} on the (byte-identical) cached cert under its own σ. The default is {@code true}
+     * (a cache that cannot say keeps the historic skip).
+     */
+    default boolean sigmaAgrees(long slot, Ratio sigma) {
+      return true;
+    }
+
     /** The default: nothing cached — every slot recomputes (the pre-cache behaviour). */
     LeaderVrfCache NONE =
         new LeaderVrfCache() {
@@ -1325,7 +1336,11 @@ public final class ForgeLoop {
       // prove
       // is already cache-skipped) on ~100 % of live forges is pure waste. The forged header is
       // byte-identical either way (Regression_129_isleader_skip_on_cache_hit).
-      led = true;
+      // ZD15: sound only for the σ the schedule decided with. If the σ held here differs (or the
+      // schedule is gone), re-run isLeader on the cached cert — byte-identical cert, live σ.
+      led =
+          leaderVrfCache.sigmaAgrees(slot, sigma)
+              || BlockForge.isLeader(cert, sigma, activeSlotCoeff);
     } else {
       VrfCacheStatus probed = leaderVrfCache.status(slot, epochNonce, vrfSecretKey);
       vrfCacheStatus = probed == VrfCacheStatus.HIT ? VrfCacheStatus.UNKNOWN : probed;

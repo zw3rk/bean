@@ -150,13 +150,24 @@ public final class DemoLeiosFetchServer {
                 wire == WireGeneration.W42
                     ? replyShapes().answer(peer, channel.mux().peerLabel())
                     : DemoLeiosFetch.BlockTxsShape.PUBLISHED;
-            channel.send(
-                DemoLeiosFetch.encodeBlockTxs(
-                    req.point(),
-                    req.bitmaps(),
-                    store.txs(req.point(), req.bitmaps()),
-                    shape,
-                    wire));
+            // Default-off EB phase timers: null (one volatile read) when the flag is off.
+            final EbPhaseTimers phaseTimers = EbPhaseTimers.active();
+            final long t0 = phaseTimers == null ? 0 : System.nanoTime();
+            List<byte[]> bodies = store.txs(req.point(), req.bitmaps());
+            final long t1 = phaseTimers == null ? 0 : System.nanoTime();
+            byte[] reply =
+                DemoLeiosFetch.encodeBlockTxs(req.point(), req.bitmaps(), bodies, shape, wire);
+            final long t2 = phaseTimers == null ? 0 : System.nanoTime();
+            channel.send(reply);
+            if (phaseTimers != null) {
+              phaseTimers.served(
+                  req.point().ebHash(),
+                  peer,
+                  bodies.size(),
+                  t1 - t0,
+                  t2 - t1,
+                  System.nanoTime() - t2);
+            }
           }
           case DemoLeiosFetch.Done ignored -> {
             return;

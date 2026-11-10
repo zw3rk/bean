@@ -145,6 +145,7 @@ final class FollowStage {
             ? new AnchoredBranchLedger(
                     multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
                 .withClosures(BranchClosures.of(foldSinks))
+                .withBoundaryCut() // ZD8: the gate does not judge past an epoch boundary
             : null;
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
@@ -204,7 +205,8 @@ final class FollowStage {
                   foldSinks.foldedUtxoSink(),
                   settledReplayCoreSink,
                   chainDb,
-                  basePoint != null ? basePoint : GENESIS_POINT)
+                  basePoint != null ? basePoint : GENESIS_POINT,
+                  followSinks.localAdoptionSink())
               : null;
       // A keyless relay on a snapshot-less net arrives with a null ledger seed (LedgerStage only
       // armed the from-genesis nonce engine for producers) and followMultiPeer refused it below.
@@ -433,11 +435,23 @@ final class FollowStage {
       BlockSink coreSink,
       com.zw3rk.bean.storage.ChainDb chainDb,
       com.zw3rk.bean.ledger.conway.LedgerPoint base) {
+    return deepReanchorGuard(lsm, multiForkSink, foldedUtxoSink, coreSink, chainDb, base, null);
+  }
+
+  /** As above; {@code orderingSink} (the local-adoption coordinator) orders the re-derive. */
+  static ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard(
+      com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm lsm,
+      BlockSink multiForkSink,
+      BlockSink foldedUtxoSink,
+      BlockSink coreSink,
+      com.zw3rk.bean.storage.ChainDb chainDb,
+      com.zw3rk.bean.ledger.conway.LedgerPoint base,
+      BlockSink orderingSink) {
     BlockSink sink = foldedUtxoSink != null ? foldedUtxoSink : multiForkSink;
     // The reorg that triggered the re-derive already rolled the certificate evidence to the
     // ancestor; the re-derive must not forget certificates in (base, ancestor].
     java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerPoint> reset =
         sink instanceof EbFoldingBlockSink eb ? eb::rollbackForRederive : sink::rollbackTo;
-    return new DeepReanchorRederive(lsm, sink, reset, coreSink, chainDb, base);
+    return new DeepReanchorRederive(lsm, sink, reset, coreSink, chainDb, base, orderingSink);
   }
 }

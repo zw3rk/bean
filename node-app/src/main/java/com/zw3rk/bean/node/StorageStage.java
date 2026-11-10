@@ -201,7 +201,16 @@ final class StorageStage {
     final long dijkstraRefusalsBeforeOpen = DijkstraIntake.refusedTotal();
     ChainDb chainDb =
         openChainDb(
-            dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions, securityParamK);
+            dbDir,
+            cfg.immutableChunk(),
+            target,
+            snap,
+            enforceExactChainExtensions,
+            securityParamK,
+            bootConfig
+                .shelleyGenesis()
+                .map(g -> java.util.OptionalLong.of(g.epochLength()))
+                .orElse(java.util.OptionalLong.empty()));
     refuseAStoredDijkstraChain(chainDb, dijkstraRefusalsBeforeOpen);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies

@@ -160,11 +160,18 @@ public final class CheckpointDiagnostics {
     }
   }
 
-  /** Stable outcome classification preserving the legacy command's 0/1/2 exit contract. */
+  /**
+   * Stable outcome classification preserving the legacy command's 0/1/2 exit contract. {@code
+   * INCONCLUSIVE} (3) is the settled-writer arm that could not compare: its scan budget was
+   * exhausted or it wrote no checkpoint (ZD220/ZD221). It is neither a clean pass nor a
+   * divergence, so a script branches on it: rerun with a larger budget or a longer immutable
+   * range. A divergence found by the checkpoint arm still reports {@code DIVERGED}.
+   */
   public enum RealDbSoakStatus {
     CLEAN(0),
     DIVERGED(1),
-    SETUP_ERROR(2);
+    SETUP_ERROR(2),
+    INCONCLUSIVE(3);
 
     private final int legacyExitCode;
 
@@ -215,7 +222,10 @@ public final class CheckpointDiagnostics {
       return status == RealDbSoakStatus.CLEAN;
     }
 
-    /** The historical command exit code: 0 clean, 1 divergence, 2 setup/usage failure. */
+    /**
+     * The command exit code: 0 clean, 1 divergence, 2 setup/usage failure, 3 inconclusive (the
+     * settled-writer cross-check could not compare; rerun with a larger budget).
+     */
     public int legacyExitCode() {
       return status.legacyExitCode;
     }

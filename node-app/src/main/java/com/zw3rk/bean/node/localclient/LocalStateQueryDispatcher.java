@@ -334,6 +334,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public LedgerBindLatch ledgerBind() {
+      return live.ledgerBind();
+    }
+
+    @Override
     public byte[] protocolParametersCbor() {
       return live.protocolParametersCbor();
     }
@@ -443,6 +448,30 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private static void requireLen(long actual, long expected, String what) {
     if (actual != expected) {
       throw new IllegalArgumentException(what + " is length " + actual + ", not " + expected);
+    }
+  }
+
+  /** The ledger-bind latch of the state this dispatcher serves from (ZD82). */
+  public LedgerBindLatch ledgerBind() {
+    return state.ledgerBind();
+  }
+
+  /** The connection-open probe of the query being answered on this thread (ZD82 park). */
+  private static final ThreadLocal<java.util.function.BooleanSupplier> CONNECTION_OPEN =
+      new ThreadLocal<>();
+
+  @Override
+  public byte[] answer(byte[] queryCbor, java.util.function.BooleanSupplier connectionOpen) {
+    java.util.function.BooleanSupplier previous = CONNECTION_OPEN.get();
+    CONNECTION_OPEN.set(connectionOpen);
+    try {
+      return answer(queryCbor);
+    } finally {
+      if (previous == null) {
+        CONNECTION_OPEN.remove();
+      } else {
+        CONNECTION_OPEN.set(previous);
+      }
     }
   }
 
@@ -578,6 +607,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         default -> arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
       }
     }
+    parkUntilLedgerBound(tag);
     byte[] result =
         switch (tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
@@ -647,6 +677,72 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);
     return response;
+  }
+
+  /** Longest a parked query waits for the boot to bind the ledger; then it answers as before. */
+  private static final long PARK_MAX_NANOS =
+      java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+          Long.getLong("cardano.bean.n2c.parkUntilLedgerMs", 1_800_000L));
+
+  /** How often a parked query checks that its client connection is still open (ZD82). */
+  private static final long PARK_SLICE_NANOS =
+      java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+          Long.getLong("cardano.bean.n2c.parkSliceMs", 1_000L));
+
+  /**
+   * ZD82: the tags whose answer is read from the ledger the boot binds in stages 5 to 8 (stake
+   * addresses, pools, deposits, vote delegation, proposals, the stake distribution and the Leios
+   * tags 40/41; the GetCBOR-wrapped pool-state and stake-snapshot queries park in {@link
+   * #getCbor}).
+   */
+  private static boolean needsBoundLedger(int tag) {
+    return switch (tag) {
+      case 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
+      default -> false;
+    };
+  }
+
+  /**
+   * ZD82: a ledger-backed query that arrives before the boot has bound the ledger waits for it
+   * instead of being answered from nothing (an empty "unregistered", or the tag 40/41 refusal that
+   * closes the connection). It is answered when the bind resolves; after {@link #PARK_MAX_NANOS}
+   * it falls through to the previous answer. Queries that need no ledger are never parked.
+   */
+  private void parkUntilLedgerBound(int tag) {
+    LedgerBindLatch bind = state.ledgerBind();
+    if (!(needsBoundLedger(tag) || tag == 19 || tag == 20) || !bind.isPending()) {
+      return;
+    }
+    System.getLogger(LocalStateQueryDispatcher.class.getName())
+        .log(
+            System.Logger.Level.INFO,
+            "N2C query parked until ledger-state: Conway query tag "
+                + tag
+                + " arrived before the ledger was bound (answered when the boot binds it, at"
+                + " most "
+                + java.util.concurrent.TimeUnit.NANOSECONDS.toMinutes(PARK_MAX_NANOS)
+                + " min)");
+    // Wait in short slices and stop as soon as the client connection is gone (the mux closes an
+    // idle one after 300 s): a dead client must not keep its server thread and N2C connection
+    // slot until the bind or PARK_MAX_NANOS, or retrying clients exhaust the 64-slot cap.
+    java.util.function.BooleanSupplier open = CONNECTION_OPEN.get();
+    long deadline = System.nanoTime() + PARK_MAX_NANOS;
+    while (true) {
+      long left = deadline - System.nanoTime();
+      if (left <= 0) {
+        return;
+      }
+      if (bind.awaitResolved(Math.min(left, PARK_SLICE_NANOS))) {
+        return;
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        return;
+      }
+      if (open != null && !open.getAsBoolean()) {
+        throw new IllegalStateException(
+            "N2C client connection closed while query tag " + tag + " was parked");
+      }
+    }
   }
 
   private static byte[] utxoOrEmpty(byte[] utxo) {
@@ -769,6 +865,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes in GetCBOR query");
+    }
+    if (tag == 19 || tag == 20) {
+      parkUntilLedgerBound(tag);
     }
     return switch (tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));

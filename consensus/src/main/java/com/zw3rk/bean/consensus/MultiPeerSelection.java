@@ -387,8 +387,10 @@ public final class MultiPeerSelection {
 
   /**
    * Whether two tips are the same block (a peer serving our own chain back, not a competing fork):
-   * equal height, slot, issuer and certified VRF output. A genuine equal-height fork differs in the
-   * VRF (a different leader / a self-issued double-forge), so this cleanly excludes only identity.
+   * equal height, slot, issuer and certified VRF output. A genuine equal-height fork from a
+   * different leader differs in issuer (and VRF). A self-issued double-forge (same issuer, same
+   * slot) does NOT differ in the VRF output, which is a function of the issuer key and slot only,
+   * so it is treated as the same block here (ZD114: intended, not a bug).
    */
   private static boolean sameBlock(SelectView a, SelectView b) {
     return a.blockNo() == b.blockNo()

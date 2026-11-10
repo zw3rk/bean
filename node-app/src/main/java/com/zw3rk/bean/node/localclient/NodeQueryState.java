@@ -40,6 +40,15 @@ public interface NodeQueryState {
   }
 
   /**
+   * Whether the boot is still binding the ledger into this state (ZD82). A ledger-backed query that
+   * arrives while it is pending is parked until the bind resolves, not answered from nothing. The
+   * default is resolved: nothing to wait for.
+   */
+  default LedgerBindLatch ledgerBind() {
+    return LedgerBindLatch.RESOLVED;
+  }
+
+  /**
    * The protocol-parameters CBOR item for {@code GetCurrentPParams}, or {@code null} to use the
    * dispatcher's built-in deployed-Conway default (a synced node returns its ledger's real
    * pparams).

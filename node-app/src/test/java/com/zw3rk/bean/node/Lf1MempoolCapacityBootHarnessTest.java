@@ -98,13 +98,14 @@ final class Lf1MempoolCapacityBootHarnessTest {
 
   /**
    * (+) A --leios node on a Leios wire sizes the mempool from the 16-key sibling: {@code 2 ·
-   * (maxBlockBodySize + maxEndorserBlockTxsSize)}. The shelley fixture's body is 90 112 and the
-   * sibling's {@code maxEndorserBlockTxsSize} is 12 000 000, so the budget is 24 180 224. That is
-   * above the 24 090 112 floor.
+   * ((S_RB - 1024) + S_EB-tx)}, the prototype formula (commit 2a7417d38). The shelley fixture's
+   * body S_RB is 90 112 and the sibling's {@code maxEndorserBlockTxsSize} S_EB-tx is 12 000 000, so
+   * the budget is 2 * (89 088 + 12 000 000) = 24 178 176. The old 24 090 112 floor is no longer
+   * applied; it is an explicit override only, so this value is the formula alone.
    */
   @Test
   void aLeiosNodeKeepsTheLeiosSizing(@TempDir Path dir) throws Exception {
     BootProbe probe = bootToSeam(dir, "--leios", "--leios-wire", "cip");
-    assertEquals(2L * (90_112L + 12_000_000L), probe.mempool().capacityBytes());
+    assertEquals(2L * ((90_112L - 1_024L) + 12_000_000L), probe.mempool().capacityBytes());
   }
 }

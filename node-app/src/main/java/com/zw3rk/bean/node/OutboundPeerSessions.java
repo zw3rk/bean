@@ -154,6 +154,35 @@ final class OutboundPeerSessions {
       RttTracker rttTracker,
       IntSupplier diffuseEraIndex,
       BooleanSupplier shedding) {
+    return connect(
+        address,
+        networkMagic,
+        reader,
+        mempool,
+        diffusion,
+        consumers,
+        rttTracker,
+        diffuseEraIndex,
+        shedding,
+        true);
+  }
+
+  /**
+   * As above; {@code trustable} is whether the operator configured this peer. A peer that is not
+   * gets upstream's per-state ChainSync timeouts (ZD222, {@code ChainSyncTimeouts}); a trustable
+   * one keeps the unbounded post-AwaitReply wait.
+   */
+  static Connection connect(
+      String address,
+      long networkMagic,
+      ChainReader reader,
+      com.zw3rk.bean.ledger.conway.Mempool mempool,
+      DiffusionObserver diffusion,
+      ConsumerRegistry consumers,
+      RttTracker rttTracker,
+      IntSupplier diffuseEraIndex,
+      BooleanSupplier shedding,
+      boolean trustable) {
     HostPort target = parseHostPort(address);
     String host = target.host();
     int port = target.port();
@@ -220,7 +249,7 @@ final class OutboundPeerSessions {
             diffuseEraIndex,
             shedding);
       }
-      chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+      chainSync = ChainSyncClient.forPeer(mux.channel(MiniProtocolId.CHAIN_SYNC), trustable);
       blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
       // Keep the connection alive across a long catch-up: the relay resets a connection whose
       // KeepAlive timer expires (~97 s) even while ChainSync/BlockFetch are busy — KeepAlive is a

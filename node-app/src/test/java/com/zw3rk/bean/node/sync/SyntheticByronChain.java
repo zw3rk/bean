@@ -78,8 +78,7 @@ final class SyntheticByronChain {
         .writeArrayHeader(1)
         .writeUInt(1) // difficulty
         .writeBytes(SyntheticConwayChain.filled(64, 0x0D)) // signature
-        .writeArrayHeader(1)
-        .writeMapHeader(0) // extra header data
+        .writeEncoded(mainExtraData()) // extra header data: BlockVersions (ZD121)
         .writeArrayHeader(4) // body
         .writeArrayHeader(0) // no transactions
         .writeUInt(0)
@@ -87,6 +86,26 @@ final class SyntheticByronChain {
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeMapHeader(0) // extra
+        .toByteArray();
+  }
+
+  /**
+   * A main header's extraData as upstream's {@code decCBORBlockVersions} reads it ({@code
+   * enforceSize "BlockVersions" 4}): {@code [protocolVersion, softwareVersion, attributes,
+   * extraProof]}.
+   */
+  static byte[] mainExtraData() {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeArrayHeader(3)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeUInt(0) // protocol version
+        .writeArrayHeader(2)
+        .writeText("x")
+        .writeUInt(0) // software version
+        .writeMapHeader(0) // attributes
+        .writeBytes(SyntheticConwayChain.filled(32, 0x0E)) // extra proof
         .toByteArray();
   }
 

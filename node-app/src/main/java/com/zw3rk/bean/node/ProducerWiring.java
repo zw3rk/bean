@@ -3927,7 +3927,10 @@ final class ProducerWiring {
     if (fromGenesis || headerMonitor == null) {
       return null;
     }
-    return epoch -> headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+    // ZD56 sibling: the immediate next epoch is served once its η is frozen, like
+    // LiveEpochNonce.forEpoch (FOLLOW-6) — else the first slots of E+1 are forfeited (#137).
+    // One snapshot: the reads cannot straddle a boundary tick (ZD56 torn read).
+    return epoch -> headerMonitor.epochSnapshot().forEpoch(epoch);
   }
 
   /**
@@ -5340,6 +5343,12 @@ final class ProducerWiring {
                     public com.zw3rk.bean.consensus.ForgeLoop.VrfCacheStatus status(
                         long slot, byte[] nonce, byte[] sk) {
                       return sp.statusFor(poolIndex, slot, nonce, sk);
+                    }
+
+                    @Override
+                    public boolean sigmaAgrees(
+                        long slot, com.zw3rk.bean.ledger.conway.Ratio sigma) {
+                      return sp.sigmaAgrees(poolIndex, slot, sigma);
                     }
                   });
         }

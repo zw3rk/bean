@@ -150,7 +150,10 @@ public final class SinglePeerValidationWindow {
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       return Prepared.closureNotHeld();
     }
-    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE
+        || outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED) {
+      // BOUNDARY_UNJUDGED is only produced when the judge is wired withBoundaryCut(), which this
+      // window does not do; fail closed if that ever changes.
       return Prepared.unavailable();
     }
     if (outcome == AnchoredBranchLedger.Outcome.INVALID) {
@@ -165,14 +168,15 @@ public final class SinglePeerValidationWindow {
 
   /**
    * Whether a block is acceptable to the branch judge. Same outcome as the linear follow, which
-   * adopts a block unless {@link BlockValidator#check} throws. Under enforcement a {@code false}
-   * return without a throw means every divergence was monitor-only (a stale {@code
-   * ProposalDepositIncorrect}), so the block is acceptable; a monitor-only validator keeps
-   * reporting any divergence as invalid.
+   * adopts a block unless {@link BlockValidator#check} throws (X28). A {@code false} return without
+   * a throw means every divergence was monitor-only (a monitor-only validator, or a stale {@code
+   * ProposalDepositIncorrect} under enforcement). {@code check} has already counted and logged
+   * it, so the branch is acceptable: a monitor must never change what is adopted.
    */
   static boolean accepts(BlockValidator validator, long slot, ConwayBlockBody body) {
     try {
-      return validator.check(slot, body) || validator.enforcing();
+      validator.check(slot, body);
+      return true;
     } catch (RuntimeException rejected) {
       return false;
     }

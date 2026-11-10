@@ -813,6 +813,7 @@ final class LedgerStage {
                 + " state, see the PPARAMS-SOURCE line): an enacted change is NOT followed, so"
                 + " its divergence counts are unreliable");
       }
+      armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor());
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
@@ -913,6 +914,46 @@ final class LedgerStage {
         paramSeed,
         genesisParams,
         paramFollower);
+  }
+
+  /**
+   * ZD58: arm the header-envelope checks (K-OBSOLETE's enacted protocol major, HDR27-1's max
+   * header size) on a snapshot-less boot, where no served pparams exist for them. The from-genesis
+   * parameter follower is the source: its enacted array gives the major, its current parameters the
+   * header bound. Both checks equal upstream's unconditional envelope checks (consensus {@code
+   * EnvelopeChecks}); on magic-164 the enacted major is the genesis 12, which the {@code --leios}
+   * build supports. Without a follower the checks stay unarmed, and the boot says so.
+   */
+  static void armHeaderEnvelope(
+      FromGenesisParamFollower follower,
+      ChainNodeQueryState chainQueryState,
+      HeaderMonitor headerMonitor) {
+    if (follower == null) {
+      System.getLogger(LedgerStage.class.getName())
+          .log(
+              System.Logger.Level.WARNING,
+              "⚠️  ZD58 header envelope: K-OBSOLETE (enacted protocol major) and HDR27-1 (max header"
+                  + " size) are NOT armed on this snapshot-less boot: there is no from-genesis"
+                  + " parameter follower to read them from");
+      return;
+    }
+    java.util.function.LongSupplier major = follower.enactedProtocolMajor();
+    java.util.function.LongSupplier maxHeader = follower.maxBlockHeaderSize();
+    if (chainQueryState != null) {
+      chainQueryState.bindHeaderEnvelope(major, maxHeader);
+    }
+    if (headerMonitor != null) {
+      headerMonitor.setEnactedProtocolMajor(major);
+    }
+    System.getLogger(LedgerStage.class.getName())
+        .log(
+            System.Logger.Level.INFO,
+            "🛡️  ZD58 header envelope armed from the from-genesis parameter follower: K-OBSOLETE"
+                + " enacted major source=enacted-array (currently "
+                + HeaderMonitor.enactedMajorOrUnknown(major)
+                + "), HDR27-1 max header size source=current-pparams (currently "
+                + maxHeader.getAsLong()
+                + ")");
   }
 
   /**

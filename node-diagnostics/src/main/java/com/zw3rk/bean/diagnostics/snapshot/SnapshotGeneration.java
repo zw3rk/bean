@@ -172,7 +172,9 @@ final class SnapshotGeneration {
                 + "); rebuilding it from the source");
       }
       if (manifest != null && manifest.matches(source)) {
-        return new Opened(RawUtxoStore.open(selectedDir), selected, true);
+        Opened opened = new Opened(RawUtxoStore.open(selectedDir), selected, true);
+        pruneSuperseded(generations, selected, generationsToKeep());
+        return opened;
       }
     }
 
@@ -231,12 +233,96 @@ final class SnapshotGeneration {
       writeSelection(root, identity);
       faults.accept(FaultPoint.AFTER_SELECTION_PUBLISH);
       discardLegacyPair(root);
-      return new Opened(RawUtxoStore.open(published), identity, false);
+      Opened opened = new Opened(RawUtxoStore.open(published), identity, false);
+      pruneSuperseded(generations, identity, generationsToKeep());
+      return opened;
     } finally {
       if (Files.exists(staging, LinkOption.NOFOLLOW_LINKS)) {
         deleteTree(staging);
       }
     }
+  }
+
+  /**
+   * How many generations stay on disk, selected one included: {@code
+   * -Dcardano.bean.snapshot.generations.keep=N}. The default 2 is CURRENT plus the previous
+   * generation (ZD103 follow-up, owner 2026-11-10). A value below 1 disables the pruning (the
+   * opt-out); to keep more, raise N.
+   */
+  static int generationsToKeep() {
+    return Integer.getInteger("cardano.bean.snapshot.generations.keep", 2);
+  }
+
+  /**
+   * Delete the generations beyond the newest {@code keep} (the selected one always counts and is
+   * never deleted), logging each with its size. A generation is a rebuildable cache of the source
+   * file, but every rebuild adds a multi-GB {@code utxo.dat}; unpruned they filled darwin-2. A
+   * failure is logged and does not fail the boot: the cost is disk, not correctness.
+   */
+  static void pruneSuperseded(Path generations, String selected, int keep) {
+    if (keep < 1) {
+      return;
+    }
+    try {
+      List<Path> others = new ArrayList<>();
+      try (var children = Files.list(generations)) {
+        for (Path child : children.toList()) {
+          String name = child.getFileName().toString();
+          if (ID.matcher(name).matches()
+              && !name.equals(selected)
+              && Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS)
+              && !Files.isSymbolicLink(child)) {
+            others.add(child);
+          }
+        }
+      }
+      // Newest first by publication time (the manifest is written last, into the staging dir
+      // that is then moved whole); ties break on the identity so the order is deterministic.
+      others.sort(
+          Comparator.comparingLong(SnapshotGeneration::publishedAt)
+              .reversed()
+              .thenComparing(p -> p.getFileName().toString()));
+      for (int i = keep - 1; i < others.size(); i++) {
+        Path old = others.get(i);
+        long bytes = treeSize(old);
+        deleteTree(old);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "deleted superseded raw UTxO base generation "
+                + old.getFileName()
+                + " ("
+                + bytes
+                + " bytes); keeping the selected one and "
+                + (keep - 1)
+                + " previous (-Dcardano.bean.snapshot.generations.keep="
+                + keep
+                + ")");
+      }
+    } catch (IOException | RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "could not prune superseded raw UTxO base generations: " + failed);
+    }
+  }
+
+  private static long publishedAt(Path generation) {
+    try {
+      return Files.getLastModifiedTime(generation.resolve(MANIFEST)).toMillis();
+    } catch (IOException unreadable) {
+      return Long.MIN_VALUE; // an unreadable one is the first to go
+    }
+  }
+
+  private static long treeSize(Path root) throws IOException {
+    long total = 0;
+    try (var paths = Files.walk(root)) {
+      for (Path path : paths.toList()) {
+        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+          total += Files.size(path);
+        }
+      }
+    }
+    return total;
   }
 
   static void writeOverlayIdentity(Path dbDir, String identity) throws IOException {

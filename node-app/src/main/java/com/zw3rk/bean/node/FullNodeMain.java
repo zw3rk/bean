@@ -157,7 +157,10 @@ public final class FullNodeMain {
       long bytes = leiosMempoolBytes(leiosParams);
       LOG.log(
           System.Logger.Level.INFO,
-          String.format("🌿 mempool capacity default: %d bytes (Leios sizing, --leios)", bytes));
+          String.format(
+              "🌿 mempool capacity default: %d bytes (source: Leios prototype formula 2 × ((sizeRb %d"
+                  + " − %d) + sizeEbTx %d), --leios; override with --mempool-capacity-bytes)",
+              bytes, leiosParams.sizeRb(), FIXED_BLOCK_BODY_OVERHEAD, leiosParams.sizeEbTx()));
       return bytes;
     }
     long body = maxBlockBodySize.getAsLong();
@@ -202,42 +205,36 @@ public final class FullNodeMain {
   }
 
   /**
-   * Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B, selected for a {@code --leios} node on a
-   * Leios wire. Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold
+   * The former Leios mempool byte budget (M9.2 P3, §7): 24,090,112 B. No longer the default for a
+   * {@code --leios} node (see {@link #leiosMempoolBytes}); kept as the figure an operator may pin
+   * explicitly. Linear Leios needs a mempool ≥ {@code 2·(S_RB + S_EB-tx)} so a producer can hold
    * both a Ranking Block's and its Endorser Block's transactions in flight (CIP-0164 §9); the
    * deployed magic-164 prototype pins {@code leiosMempoolSize = 24,090,112 B} ({@code
    * lode/research/leios/respin-wire-2026-07.md} §certify-rule 2). Every other node takes the stock
    * node's default ({@link #stockMempoolCapacityBytes}, LF1).
    *
-   * <p>Since {@code prototype-2026w38} this is a <b>floor</b>, not the budget: {@link
-   * #leiosMempoolBytes} raises it to whatever the protocol parameters require. See there for why
-   * the floor is kept rather than sizing to the spec minimum exactly.
+   * <p>Historical: until this change it was a floor under {@link #leiosMempoolBytes}. It is now
+   * only an explicit-override value (and a fixture size).
    */
   static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
 
   /**
-   * The Leios mempool byte budget for these protocol parameters — {@code prototype-2026w38}'s "the
-   * mempool is now sized from the protocol parameters, including the endorser block limits" ({@code
-   * consensus#2280}).
-   *
-   * <p><b>Why a parameter and not a constant.</b> CIP-0164 §9 requires a producer to hold a Ranking
-   * Block's <em>and</em> its Endorser Block's transactions in flight — {@code 2·(S_RB + S_EB-tx)},
-   * {@link LeiosParams#minMempoolBytes()}. Since {@code prototype-2026w36} the endorser block
-   * limits are GOVERNED, so {@code maxEndorserBlockTxsSize} can be raised without a node release. A
-   * compiled budget silently becomes the binding constraint the moment governance raises the limit
-   * past it, and the mempool starts bounding endorser block fill — the failure upstream removed in
-   * w38, and the reason operators previously had to set {@code MempoolCapacityBytesOverride} by
-   * hand.
-   *
-   * <p><b>Why the floor is kept.</b> bean runs many pools in one process (20 on magic-164), and on
-   * the deployed parameters the spec minimum is {@code 2·(90 112 + 1 000 000) = 2 180 224 B} — an
-   * order of magnitude BELOW {@link #LEIOS_MEMPOOL_BYTES}. Sizing to the minimum exactly would
-   * shrink the live budget ~11×, a change w38 neither asks for nor implies: the spec figure is a
-   * lower bound on correctness, not a target. So the parameters may only raise the budget, never
-   * lower it, and today's magic-164 run is unaffected.
+   * The default Leios mempool byte budget for these protocol parameters: the Leios prototype's own
+   * default, {@code 2 × (block capacity + endorser-block reservation)} = {@code 2 ×
+   * ((maxBlockBodySize − 1024) + maxEndorserBlockTxsSize)}. Upstream recomputes it from the ledger
+   * state ({@code Mempool/Capacity.hs:41-93}, {@code computeMempoolCapacity}: "2x what one forging
+   * opportunity can take from the mempool: the current ledger's maximum transaction capacity of a
+   * block plus, under Leios, of an endorser block"). On today's magic-164 parameters that is
+   * 2 178 176 B. The owner ruled (b140/LF1) "default = what stock cardano-node does", so the old
+   * 24 MiB floor ({@link #LEIOS_MEMPOOL_BYTES}) is no longer applied here: an operator who wants a
+   * larger budget sets it explicitly ({@code --mempool-capacity-bytes} or {@code
+   * -Dcardano.bean.mempool.bytes}, which win over this default). The live Leios producer on
+   * darwin-2 runs exactly such an explicit override ({@code mempool.bytes=134217728}), so this
+   * default does not touch it. Fixed at boot, like the stock sizing ({@link
+   * #stockMempoolCapacityBytes}).
    */
   static long leiosMempoolBytes(LeiosParams params) {
-    return Math.max(LEIOS_MEMPOOL_BYTES, params.minMempoolBytes());
+    return 2L * ((params.sizeRb() - FIXED_BLOCK_BODY_OVERHEAD) + params.sizeEbTx());
   }
 
   /** System property (ops/stress-test knob) that overrides the mempool byte budget. */
@@ -634,6 +631,9 @@ public final class FullNodeMain {
                     cfg.expectProxyHeader())
                 : null) {
       hooks.onStage("serve");
+      // ZD82: armed BEFORE the socket starts accepting, so a client queued early cannot be
+      // answered from the not-yet-bound (empty) ledger; ledger-backed queries wait for the bind.
+      queries.ledgerBind().expect();
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, relay);
       hooks.onStage("ledger-state");
@@ -672,6 +672,9 @@ public final class FullNodeMain {
               foldSinks,
               followSinks,
               relay);
+      // ZD82: stages 5 to 8 have bound what they bind (the ledger, the Leios committee schedule);
+      // release the queries parked on it. A node with nothing to bind resolves here too.
+      queries.ledgerBind().resolve();
       hooks.onStage("finish");
       FinishStage.finish(
           bootConfig,
@@ -1127,6 +1130,28 @@ public final class FullNodeMain {
       SnapshotBundleLoader.Bundle snapshot,
       boolean enforceExactChainExtensions,
       int securityParamK) {
+    return openChainDb(
+        dbDir,
+        immutableChunk,
+        target,
+        snapshot,
+        enforceExactChainExtensions,
+        securityParamK,
+        java.util.OptionalLong.empty());
+  }
+
+  /**
+   * As above, sealing {@code epochs}-unit chunks on the loaded Shelley genesis' {@code epochLength}
+   * when present (ZD104 follow-up); the per-magic table is the no-genesis fallback.
+   */
+  static ChainDb openChainDb(
+      Path dbDir,
+      String immutableChunk,
+      NetworkTarget target,
+      SnapshotBundleLoader.Bundle snapshot,
+      boolean enforceExactChainExtensions,
+      int securityParamK,
+      java.util.OptionalLong genesisEpochLength) {
     java.util.Objects.requireNonNull(snapshot, "snapshot");
     SnapshotLoader.ChainTip snapshotChainTip =
         snapshot.stateBytes() == null ? null : SnapshotLoader.loadChainTip(snapshot.stateBytes());
@@ -1140,7 +1165,7 @@ public final class FullNodeMain {
     return new ChainDb(
         new ImmutableDb(
             dbDir.resolve("immutable"),
-            HistoryRetention.sealPolicy(immutableChunk, target),
+            HistoryRetention.sealPolicy(immutableChunk, target, genesisEpochLength),
             new ImmutableDb.SettledContentVerifier() {
               @Override
               public boolean verify(ImmutableDb.StoredBlock block) {

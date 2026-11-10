@@ -1474,6 +1474,17 @@ public final class NodeFollower {
     // monitor evolved at a header the chain store never took.
     // PERF-ALLOC-R3-06: headerHash() re-hashes on every call — compute once per header.
     byte[] headerHash = header.headerHash();
+    // Implausible slot (BEAN-AR-20260818-01 follow-up): HeaderMonitor#check skips such a header
+    // with a bare `false` the follow discards, so the block would be adopted with η unevolved.
+    // Refuse it here, before adoption, like upstream's peer-scoped envelope/in-future refusal
+    // (a ProtocolException, never a HeaderMonitor throw: the monitor stays non-halting).
+    if (headerMonitor != null && !headerMonitor.slotPlausible(header.slot())) {
+      headerMonitor.noteImplausibleSlot();
+      throw new ProtocolException(
+          "header at implausible slot "
+              + header.slot()
+              + " refused before adoption (BEAN-AR-20260818-01)");
+    }
     HeaderMonitor.SingleHeaderSnapshot before =
         headerMonitor != null && chainDb.get(headerHash).isEmpty()
             ? headerMonitor.snapshotSingleHeader()
@@ -1958,7 +1969,8 @@ public final class NodeFollower {
     // (first four segwit segments), or a CIP-176 non-segregated Dijkstra body (a single block_body
     // element). ConwayShapedBody dispatches on the shape so a non-segregated body no longer throws
     // IndexOutOfBounds here (task #184).
-    ConwayBlockBody body = ConwayShapedBody.of(view, strictWireEnforce);
+    // Fetch boundary: a Dijkstra block must have the upstream shape (ofFetched).
+    ConwayBlockBody body = ConwayShapedBody.ofFetched(view, strictWireEnforce);
     // bean.block.Fetched (bytes received + integrity-checked)
     emitFetched(networkMagic, view, fetchedBytes);
     com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(view.header()); // off by default

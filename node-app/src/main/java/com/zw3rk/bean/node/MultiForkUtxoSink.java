@@ -99,6 +99,16 @@ public final class MultiForkUtxoSink implements BlockSink {
 
   private record HandleCheckpoint(LedgerPoint point, LedgerHandle handle) {}
 
+  /**
+   * ZD61: the hash of every block this sink applied on the selected fork since the settled point
+   * (slot to point), including blocks that carry no diff. While {@link #currentHandleExact} holds
+   * the layers of the selected fork are exactly these blocks, so the slot-truncated handle at a
+   * recorded point is hash-exact even when no handle was retained for it. Cleared of everything
+   * above a rollback target and of everything below the settled point; never written while the
+   * flag is false (the layers are then not known to belong to the recorded chain).
+   */
+  private final java.util.TreeMap<Long, LedgerPoint> recorded = new java.util.TreeMap<>();
+
   /** The chain point the selected fork is current at — the live applied point. */
   private volatile LedgerPoint currentPoint;
 
@@ -191,7 +201,12 @@ public final class MultiForkUtxoSink implements BlockSink {
       return;
     }
     if (diff == null) {
-      return; // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm)
+      // pre-Conway / unknown era — nothing to apply (matches SnapshotUtxoLsm). The block is still
+      // on the chain: record it so a later rollback onto it is recognised as hash-exact (ZD61).
+      if (currentHandleExact) {
+        recorded.put(point.slot(), point);
+      }
+      return;
     }
     forks.apply(mainId, diff, point.slot());
     currentHandleExact =
@@ -199,6 +214,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     volatilePoints.addLast(point);
     if (currentHandleExact) {
       volatileHandles.addLast(new HandleCheckpoint(point, forks.handle(mainId)));
+      recorded.put(point.slot(), point);
     }
     currentPoint = point;
     if (snapshotUtxo != null) {
@@ -248,14 +264,19 @@ public final class MultiForkUtxoSink implements BlockSink {
     LedgerHandle truncated =
         exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
     forks.replace(mainId, truncated);
-    while (!volatilePoints.isEmpty() && !volatilePoints.peekLast().equals(point)) {
+    // Drop everything above the target; a same-slot sibling is not the target (hash-exact).
+    while (!volatilePoints.isEmpty() && above(volatilePoints.peekLast(), point)) {
       volatilePoints.removeLast();
     }
-    while (!volatileHandles.isEmpty() && !volatileHandles.peekLast().point().equals(point)) {
+    while (!volatileHandles.isEmpty() && above(volatileHandles.peekLast().point(), point)) {
       volatileHandles.removeLast();
     }
+    recorded.tailMap(point.slot(), false).clear();
     currentPoint = point;
     currentHandleExact = exact.isPresent();
+    if (!currentHandleExact) {
+      recorded.clear();
+    }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(point);
     }
@@ -286,8 +307,12 @@ public final class MultiForkUtxoSink implements BlockSink {
         && volatileHandles.peekLast().point().slot() > resumePoint.slot()) {
       volatileHandles.removeLast();
     }
+    recorded.tailMap(resumePoint.slot(), false).clear();
     currentPoint = resumePoint;
     currentHandleExact = exact.isPresent();
+    if (!currentHandleExact) {
+      recorded.clear();
+    }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(resumePoint);
     }
@@ -311,6 +336,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     forks.settleTo(currentPoint.slot());
     volatilePoints.clear();
     volatileHandles.clear();
+    recorded.clear();
     settledPoint = currentPoint;
     settledHandle = forks.selected();
     snapshotUtxo.checkpointResume(currentPoint, true);
@@ -356,6 +382,7 @@ public final class MultiForkUtxoSink implements BlockSink {
         && volatileHandles.peekFirst().point().slot() <= target.slot()) {
       volatileHandles.removeFirst();
     }
+    recorded.headMap(target.slot(), false).clear(); // below the settled point is not truncatable
     settledPoint = target;
     settledHandle = forks.handle(mainId).truncateTo(target.slot());
     // The runs were just flushed by foldThrough to target.slot(); persist the durable resume point
@@ -410,7 +437,24 @@ public final class MultiForkUtxoSink implements BlockSink {
         return Optional.of(checkpoint.handle());
       }
     }
-    return point.equals(settledPoint) ? Optional.ofNullable(settledHandle) : Optional.empty();
+    if (point.equals(settledPoint)) {
+      return Optional.ofNullable(settledHandle);
+    }
+    // ZD61: a recorded on-chain point above the settled point has no retained handle (it was
+    // recorded without one, e.g. a diff-less block, or after a recovery); the slot-truncated
+    // selected handle is its exact state because the layers are exactly the recorded chain.
+    if (currentHandleExact
+        && settledPoint != null
+        && point.slot() > settledPoint.slot()
+        && point.equals(recorded.get(point.slot()))) {
+      return Optional.of(forks.handle(mainId).truncateTo(point.slot()));
+    }
+    return Optional.empty();
+  }
+
+  /** Whether {@code p} lies above {@code target}: later slot, or a same-slot different block. */
+  private static boolean above(LedgerPoint p, LedgerPoint target) {
+    return p.slot() > target.slot() || (p.slot() == target.slot() && !p.equals(target));
   }
 
   /** The multi-fork ledger this sink drives (shared with the follower for A2/A3). */

@@ -631,6 +631,21 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile boolean certStructuralEnforce = CERT_STRUCTURAL_ENFORCE_DEFAULT;
 
   /**
+   * F5: the structural posture a PRODUCTION fold sink declares. ON unless {@code
+   * -Dcardano.bean.leios.cert.structural.enforce=false} (LF1: that property only boots with
+   * {@code --leios}). This is upstream's {@code blockMatchesHeader}: the body certificate's
+   * presence must equal the header's {@code leios_certified} bit, and a certificate and
+   * transactions never share a body ({@code Shelley/Ledger/Block.hs:224-236}, refused at BlockFetch
+   * in {@code BlockFetch/ClientInterface.hs:179-181}). Leios-only: only Dijkstra headers produce
+   * the facts it judges, so mainnet Conway blocks never reach it. The sink's own field default
+   * stays opt-in so tests composing a sink for closure mechanics are unaffected.
+   */
+  public static boolean liveStructuralEnforce() {
+    String v = System.getProperty("cardano.bean.leios.cert.structural.enforce");
+    return v == null || !v.trim().equalsIgnoreCase("false");
+  }
+
+  /**
    * Where certificate verdicts are recorded. A private instance by default; production shares one
    * across its fold sinks ({@link #setCertObservation}) so a block is verified and counted once.
    */

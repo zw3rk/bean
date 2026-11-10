@@ -105,6 +105,13 @@ import java.util.function.Supplier;
  *       #setAccountStateApplied}).
  * </ul>
  *
+ * <p><b>The fold path never decides (ZD18 Gate B, 2026-11-10).</b> Upstream applies a certified
+ * closure with {@code ValidateNone} ({@code Shelley/Ledger/Leios.hs:209-251}): no phase 1 and no
+ * phase 2 at the fold, the certificate is the sole authority, so refusing or parking a certified
+ * closure forks bean off the network. This gate's fold-path verdicts are therefore diagnostics: the
+ * DISAGREEMENT counts are the monitor, and {@link Mode#ENFORCE} on the fold path is a diagnostics
+ * hold, never a live mode. The vote path (phase 2 withholds the vote under ENFORCE) is separate.
+ *
  * <p><b>The verdict is not the routing.</b> This gate DECIDES; {@link EbFoldingBlockSink} routes. A
  * rejection no longer drops the closure: a certified EB was validated by a network quorum and
  * upstream applies it without re-validation, so {@code bodyOnly} is FOLDED on the certificate's

@@ -528,6 +528,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   public static ConwayBlockBody decodeNonSegregated(
       byte[] blockBody, int protocolMajor, TxLevelProjection dijkstra) {
+    return decodeNonSegregated(blockBody, protocolMajor, dijkstra, true);
+  }
+
+  /**
+   * As {@link #decodeNonSegregated(byte[], int, TxLevelProjection)}, with {@code allowLegacyW35}
+   * choosing whether bean's retired 4-field prototype-2026w35 {@code block_body} is read. The block
+   * path passes {@code false}: upstream's Dijkstra body is exactly {@code [txs, leios_cert?,
+   * peras_cert?]} (cardano-ledger {@code 9df9f98c}, {@code Dijkstra/BlockBody/Internal.hs:184-208}),
+   * so a 4-field body is refused there. Offline tools and captures keep the legacy reader.
+   */
+  public static ConwayBlockBody decodeNonSegregated(
+      byte[] blockBody, int protocolMajor, TxLevelProjection dijkstra, boolean allowLegacyW35) {
     Objects.requireNonNull(dijkstra, "dijkstra");
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
@@ -551,6 +563,14 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
     }
     boolean w36 = fields == W36_BODY_FIELDS;
+    if (!w36 && !allowLegacyW35) {
+      throw new IllegalStateException(
+          "Dijkstra block_body must have exactly "
+              + W36_BODY_FIELDS
+              + " fields [txs, leios_cert?, peras_cert?]; the retired "
+              + W35_BODY_FIELDS
+              + "-field prototype-2026w35 body is refused on the block path");
+    }
     int transactionFields = w36 ? W36_TRANSACTION_FIELDS : W35_TRANSACTION_FIELDS;
 
     // w35 carries validity out of band, in a leading set of block-relative transaction indices;

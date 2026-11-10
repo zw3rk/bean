@@ -1222,6 +1222,28 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + " the wrong state",
           async);
     }
+    if (outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED) {
+      // ZD8: the blocks past the first epoch boundary after the ancestor are not judged (the
+      // transition is not run on a candidate), exactly as the forward path leaves them. Divergences
+      // already found in the leading blocks are reported as such. A boundary-unjudged block is
+      // never refused here, even under ENFORCE: refusing a canonical first block of an epoch would
+      // wedge adoption across every boundary, which is the false positive this replaces.
+      java.util.function.LongUnaryOperator epochs = validator.epochOfSlot();
+      long anchorEpoch = epochs.applyAsLong(anchor.slot());
+      int past = 0;
+      for (BlockValidator.BranchBlock b : blocks) {
+        if (epochs.applyAsLong(b.slot()) > anchorEpoch) {
+          past++;
+        }
+      }
+      noteBoundaryUnjudged(
+          past,
+          blocks.size(),
+          "the branch crosses the epoch boundary after its ancestor (slot "
+              + anchor.slot()
+              + "); the blocks past it need the state after the transition, which is not run on a"
+              + " candidate");
+    }
     return verdictOf(new BlockValidator.BranchJudgement(phase1, phase2), validator, async);
   }
 

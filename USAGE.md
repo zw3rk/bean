@@ -290,7 +290,8 @@ which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off �
   flag: `--leios-wire cip|demo`, `--leios-produce` / `BEAN_LEIOS_PRODUCE`, `--leios-header-mode` /
   `BEAN_LEIOS_HEADER_MODE`, `--leios-header-v2` / `BEAN_LEIOS_HEADER_V2`,
   `--leios-min-offer-lead`, `--protocol-major` 12 or above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
-  `.cert.structural.enforce`, `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
+  `.cert.structural.enforce` (default ON under `--leios` since F5: upstream `blockMatchesHeader`;
+  `=false` is the opt-out), `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
   stay accepted.
 - Without it the Leios wire is `none`: no `eb-txs` store under the database directory, no
   endorser-block sinks around the folds, no Leios mini-protocols. With it the wire defaults to
@@ -475,6 +476,29 @@ With fetch links armed, the summary ends with `fetch-links: n=<links> aged=<past
 pulls=<link pulls> held=<served> busy=<busy misses> owed-skips=<not lent: a reply still owed>
 fallbacks=<link fell short, dialled fresh> unanswered=<reply timeouts> overdue=<owed past 120 s>
 retired=<links retired>`.
+
+### EB phase timers (`-Dcardano.bean.leios.ebPhaseTimers=true`)
+
+Instrumentation only. Off (the default), no timer is installed: each hook is one volatile read
+and the forge, LeiosNotify and LeiosFetch paths read no clock and allocate nothing extra. The boot
+log prints the setting (`leios EB phases: cardano.bean.leios.ebPhaseTimers=...`). On, one line is
+logged 60 s after bean publishes an EB it announced (serving goes on after the vote window); it
+covers only EBs announced by this node and never logs per transaction:
+
+```
+⏱ eb-phases: eb=0123456789ab txs=3000 bytes=1500000 build=40ms store=12ms firstOffer=8ms serve{peers=4, reqs=9, txs=12000, p50=3ms, max=61ms, perTxUs=18, lookupUs=9000, encodeUs=120000, writeUs=88000} lastServed=412ms
+```
+
+- `build`: tx selection, EB body build and hash (a pre-built EB adds its ahead-of-slot time).
+- `store`: producer-store publish plus demo-store mirror (the async eb-txs disk write is not in it).
+- `firstOffer`: median over peers of announcement hand-off to the first `BlockOffer` or
+  `BlockTxsOffer` written to that peer (0 when the offer went out first). `n/a` = not observed.
+- `serve`: LeiosFetch `BlockTxsRequest` replies for this EB: peers served, requests, txs, the
+  per-request (lookup + encode + write) p50 and max, `perTxUs` = all serve work per tx served, and
+  the three stages summed in microseconds.
+- `lastServed`: announcement hand-off to the last tx reply written, maximum over peers.
+
+The same numbers are exported as `bean_leios_eb_phase_*` histograms on `/metrics`.
 
 ### Closure pulls over long-lived links (`-Dcardano.bean.leios.closure.reuseLinks`, default on)
 
@@ -1244,6 +1268,66 @@ unless the flag is set).
   every `evidence_total{result=~"mismatch|disagree|violation"}` unchanged; and
   `make ratify-shadow-check` `AGREE` (exit 0) for the same epochs, which also covers every
   `offline_only` key. The flip itself is an owner decision.
+
+## ChainSync per-state timeouts (ZD222, LIVE-FORGE)
+
+Bean bounds the ChainSync waits of a peer it did not configure with upstream's per-state timeouts
+(ouroboros-network `Protocol/ChainSync/Codec.hs:55-62`, pin `d6596cfb5`): `StCanAwait` and
+`StIntersect` 10 s, `StMustReply` (the wait after the peer said `MsgAwaitReply`) a random 601..911 s,
+drawn afresh for each wait. A peer that exceeds its bound loses the connection: it is closed, evicted
+and redialed like any dropped peer. This reverses the earlier "unbounded post-AwaitReply wait"
+(BEAN-AR-20260818-16; owner decision 2026-11-10). **It changes live peer eviction on the producers.**
+
+- Configured peers (the `--peers` roots and the `--target` relay) keep the unbounded post-AwaitReply
+  wait; so does the single-peer follow, which has only the configured peer.
+- The hot-to-warm demotion drain of the multi-peer follow is bounded the same way for every peer.
+- `-Dcardano.bean.chainsync.timeouts=off` turns all of it off (the kill switch).
+- `-Dcardano.bean.chainsync.canAwaitMs` (default 10000), `-Dcardano.bean.chainsync.mustReplyMinMs`
+  (601000) and `-Dcardano.bean.chainsync.mustReplyMaxMs` (911000) override the ranges.
+
+## N2C queries before the ledger is bound (ZD82)
+
+The N2C socket is served from stage 3 (so `query tip` works during a long boot), the ledger is bound in
+stages 5 to 8. A query that needs the ledger (tags 10, 16, 17, 22, 28, 31, 37, 40, 41 and the
+`GetCBOR`-wrapped pool-state and stake-snapshot queries) that arrives earlier is parked and answered
+when the boot has bound it; the log says `N2C query parked until ledger-state`. Queries that need no
+ledger answer at once. A parked query checks every second (`-Dcardano.bean.n2c.parkSliceMs`, default
+1000) that its client connection is still open and gives up, freeing its connection slot, as soon as it
+is closed. The mux closes a connection with no traffic in either direction after 300 s, so a parked query
+that is not answered by then ends with the connection and the client must retry. A park never outlasts
+`-Dcardano.bean.n2c.parkUntilLedgerMs` (default 1800000), after which the query gets the answer it got
+before this change; in practice the 300 s idle close comes first.
+
+## Raw-base generations (`-Dcardano.bean.snapshot.generations.keep`)
+
+Each rebuild of the raw UTxO base publishes a new `generations/<id>` directory (multi-GB `utxo.dat`).
+After a successful open the node keeps the selected generation (`CURRENT`) and the previous one, and
+deletes older ones, logging each deletion with its size. `-Dcardano.bean.snapshot.generations.keep=N`
+sets how many stay, the selected one included (default 2); a value below 1 disables the deletion. The
+selected generation is never deleted; the generations are a rebuildable cache of the source file.
+
+## Checkpoint soak exit codes
+
+The real-db checkpoint soak (`CheckpointDiagnostics.RealDbSoakStatus`, `legacyExitCode()`) reports:
+0 CLEAN, 1 DIVERGED (a checkpoint or settled-writer mismatch), 2 SETUP_ERROR, and 3 INCONCLUSIVE: the
+checkpoint arm is clean but the settled-writer arm could not compare (its scan budget was used up, or
+it wrote no checkpoint). A script treats 3 as "rerun with a larger budget or a longer immutable range",
+not as a pass.
+
+## Tx diffusion failures (`bean_n2n_tx_diffuse_failures_total{cause}`)
+
+A `RuntimeException` out of the tx provider ends the connection to that peer (upstream's rethrow
+policy) and is counted per exception class in `bean_n2n_tx_diffuse_failures_total{cause}`; the first
+failure per peer in each 60 s is logged at WARNING with its stack. A rate on this counter is a
+provider bug, not peer churn. `bean_peer_thread_failures_total{thread="tx-diffuse"}` counts the same
+events by thread role.
+
+## KES wire-only count (`-Dcardano.bean.kesCanonicalOnly`)
+
+`/metrics` carries `bean_consensus_kes_wire_only_total`: headers whose KES signature verified
+over the non-canonical wire body only, not the canonical re-encoding.
+`-Dcardano.bean.kesCanonicalOnly=true` (default off) refuses such a header; flip it only after this
+counter has read zero over real data (count first, then flip).
 
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 

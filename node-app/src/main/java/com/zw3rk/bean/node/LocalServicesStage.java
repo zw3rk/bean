@@ -222,7 +222,12 @@ final class LocalServicesStage {
           return pruneCheckpointFloor(overlayForPrune);
         };
     HistoryRetention.startPruner(
-        HistoryRetention.policy(cfg.historyRetention(), target),
+        HistoryRetention.policy(
+            cfg.historyRetention(),
+            target,
+            shelleyGenesis
+                .map(g -> java.util.OptionalLong.of(g.epochLength()))
+                .orElse(java.util.OptionalLong.empty())),
         chainDb,
         // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net), so
         // a non-archival node drops certified and uncertified EB history with the blocks.

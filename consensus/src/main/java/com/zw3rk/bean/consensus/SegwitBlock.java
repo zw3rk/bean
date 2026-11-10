@@ -55,6 +55,8 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
   /** System property: enforce the grammar segment count for indefinite arm 2-7 blocks (ZD115). */
   public static final String GRAMMAR_COUNT_PROPERTY = "cardano.bean.segwit.indefinite.grammar";
 
+  private static final RateLimitedLog DISAGREEMENT_LOG = new RateLimitedLog(10_000_000_000L);
+
   private static final AtomicLong GRAMMAR_DISAGREEMENTS = new AtomicLong();
 
   public SegwitBlock {
@@ -258,21 +260,25 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
     } catch (RuntimeException e) {
       grammar = null;
     }
-    if (!Objects.equals(grammar, structural)) {
+    final Integer grammarCount = grammar;
+    if (!Objects.equals(grammarCount, structural)) {
       long n = GRAMMAR_DISAGREEMENTS.incrementAndGet();
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "segwit-block: indefinite segment count differs (structural="
-              + structural
-              + ", grammar="
-              + grammar
-              + ", arm="
-              + blockArm
-              + ", total="
-              + n
-              + "); -D"
-              + GRAMMAR_COUNT_PROPERTY
-              + "=true enforces the grammar count");
+      DISAGREEMENT_LOG.warn(
+          LOG,
+          suppressed ->
+              "segwit-block: indefinite segment count differs (structural="
+                  + structural
+                  + ", grammar="
+                  + grammarCount
+                  + ", arm="
+                  + blockArm
+                  + ", total="
+                  + n
+                  + ", +"
+                  + suppressed
+                  + " suppressed); -D"
+                  + GRAMMAR_COUNT_PROPERTY
+                  + "=true enforces the grammar count");
     }
   }
 

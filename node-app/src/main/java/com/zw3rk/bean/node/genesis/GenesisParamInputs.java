@@ -300,10 +300,11 @@ public final class GenesisParamInputs {
         throw new IllegalArgumentException(
             what + ": Parameter name missing from cost model: " + key);
       }
-      if (!(val instanceof Long l)) {
+      if (!(val instanceof Number n)) {
         throw new IllegalArgumentException(what + "." + key + " is not an integer");
       }
-      out[i] = l;
+      // Upstream aeson reads an Int64: whole-valued 5.0 / 1e3 pass, 5.5 is refused (ZD219).
+      out[i] = wholeLong(n, what + "." + key);
     }
     return out;
   }
@@ -321,16 +322,25 @@ public final class GenesisParamInputs {
     };
   }
 
+  /** {@code n} as an Int64 the way aeson reads one: whole-valued decimals pass, fractions fail. */
+  static long wholeLong(Number n, String what) {
+    try {
+      return com.zw3rk.bean.diagnostics.phase2.CostModelNumbers.exactLong(n, what);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException(what + " is not an integer (" + n + ")", e);
+    }
+  }
+
   private static long[] vector(Object o, String what) {
     if (!(o instanceof List<?> list)) {
       throw new IllegalArgumentException(what + " must be an array of integers");
     }
     long[] out = new long[list.size()];
     for (int i = 0; i < out.length; i++) {
-      if (!(list.get(i) instanceof Long l)) {
+      if (!(list.get(i) instanceof Number n)) {
         throw new IllegalArgumentException(what + "[" + i + "] is not an integer");
       }
-      out[i] = l;
+      out[i] = wholeLong(n, what + "[" + i + "]");
     }
     return out;
   }
