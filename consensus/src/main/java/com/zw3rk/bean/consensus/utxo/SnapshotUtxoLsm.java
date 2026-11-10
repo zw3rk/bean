@@ -263,6 +263,47 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private volatile boolean restoreIncomplete;
 
+  private static final System.Logger LOG = System.getLogger(SnapshotUtxoLsm.class.getName());
+
+  /**
+   * Observability for the restore gate (consensus has no metrics registry): true while a failed
+   * below-frontier restore or reset leaves the backing half-restored. Persisting is refused for
+   * that whole time, each refusal logs a WARNING, so the state is visible on the shutdown and
+   * periodic checkpoint cadence.
+   */
+  public boolean isRestoreIncomplete() {
+    return restoreIncomplete;
+  }
+
+  /**
+   * Gate for every durable settle ({@link #persist}, {@link #persistUpTo}, {@link
+   * #checkpointResume}, {@link #checkpoint}). While {@link #restoreIncomplete} the backing holds a
+   * half-restored mix, so folding/flushing it or publishing a checkpoint would bless it, and
+   * {@link #checkpoint}'s marker delete would disarm the heal. Refusing leaves the restore marker
+   * on disk, so the next open takes the boot-time marker path in the constructor (discard the
+   * overlay, restart from the base point). A reset-time failure writes no marker of its own, so
+   * the gate publishes one (best effort) at the last settled point.
+   *
+   * @return true when the caller must return without writing anything.
+   */
+  private boolean refuseWhileRestoreIncomplete(String what) {
+    if (!restoreIncomplete) {
+      return false;
+    }
+    if (pointFile != null && !restoreMarkerPresent() && settledPoint != null) {
+      try {
+        writeRestoreMarker(settledPoint);
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "could not publish the UTxO restore marker: " + e);
+      }
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "UTxO store has an incomplete restore: refusing " + what + "; the restore marker is kept"
+            + " so the next start discards the overlay and rebuilds from the base point");
+    return true;
+  }
+
   /**
    * Test seam (DEF-2 window (a)): invoked once per staged key inside {@link
    * #restoreSettledBelowFrontier}'s apply loop, so a test can inject a mid-restore failure and
@@ -1491,7 +1532,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    *     fold cadence already flushed the settled prefix via {@code foldThrough}).
    */
   public synchronized void checkpointResume(LedgerPoint settled, boolean flushAll) {
-    if (settled == null) {
+    if (settled == null || refuseWhileRestoreIncomplete("checkpointResume")) {
       return;
     }
     try {
@@ -1520,6 +1561,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** Checkpoint the durable resume point now and flush the whole overlay (call on shutdown). */
   public synchronized void persist() {
+    if (refuseWhileRestoreIncomplete("persist")) {
+      return;
+    }
     if (currentPoint != null) {
       head = head.foldThrough(currentPoint.slot()); // fold the whole volatile window into the runs
       volatilePoints.clear();
@@ -1562,7 +1606,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   @Override
   public synchronized void persistUpTo(long durableSlot) {
     LedgerPoint at = currentPoint;
-    if (at == null) {
+    if (at == null || refuseWhileRestoreIncomplete("persistUpTo")) {
       return;
     }
     long bound = Math.min(at.slot(), durableSlot);
@@ -1854,7 +1898,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** Write the durable resume point atomically (temp file + rename). */
   private void checkpoint(LedgerPoint point) {
-    if (pointFile == null || point == null) {
+    if (pointFile == null || point == null || refuseWhileRestoreIncomplete("checkpoint")) {
       return;
     }
     if (point.slot() == Mempool.ORIGIN.slot()
