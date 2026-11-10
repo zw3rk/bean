@@ -76,7 +76,7 @@ final class PendingParentOffers {
               feed.epochOf(header.slot()),
               leiosCertified(header),
               feed.isOwnIssuer(header.issuerVkeyHash()),
-              lazyTxs(view, header.protocolMajor())));
+              lazyTxs(view, decodeMajor(header))));
     } catch (RuntimeException e) {
       stats.inc("follow:error");
       // the seam must never disturb the follow path
@@ -95,6 +95,21 @@ final class PendingParentOffers {
     } catch (RuntimeException e) {
       return true;
     }
+  }
+
+  /**
+   * The protocol major to decode a block's transactions at: the header's ERA lowest major (ZD64).
+   * Upstream decodes by the HFC telescope index, never by a header version field; for a Dijkstra
+   * header the field is {@code BlockHeaderVersionInfo} ("any Word32"), so {@code
+   * Math.toIntExact(header.protocolMajor())} can throw or name a major no rule set exists for. The
+   * field is only the fallback for a header whose era the registry does not know, clamped to the
+   * int range. Package-private for the regression.
+   */
+  static long decodeMajor(BlockHeader header) {
+    return header
+        .era()
+        .map(e -> (long) e.protocolMajorLow())
+        .orElseGet(() -> Math.max(0L, Math.min(header.protocolMajor(), Integer.MAX_VALUE)));
   }
 
   /** Decoded on the shadow worker, never on the follow thread. */

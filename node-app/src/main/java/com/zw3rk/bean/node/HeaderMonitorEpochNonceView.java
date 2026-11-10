@@ -45,8 +45,11 @@ public final class HeaderMonitorEpochNonceView implements EpochNonceView {
   @Override
   public byte[] forEpoch(long epoch) {
     // Mirror LiveEpochNonce/the producer: yield η only when the monitor has reached this epoch (it
-    // lags the tip by seconds at a boundary), else null ⇒ the emitter waits.
-    return monitor.currentEpoch() == epoch ? monitor.liveEpochNonce() : null;
+    // lags the tip by seconds at a boundary), else null ⇒ the emitter waits. The immediate next
+    // epoch is served once its η is frozen (ZD56 sibling, mirroring LiveEpochNonce.forEpoch /
+    // FOLLOW-6): otherwise the first slots of E+1 are forfeited until a block of E+1 is followed.
+    // One snapshot: the three reads cannot straddle a boundary tick (ZD56).
+    return monitor.epochSnapshot().forEpoch(epoch);
   }
 
   @Override

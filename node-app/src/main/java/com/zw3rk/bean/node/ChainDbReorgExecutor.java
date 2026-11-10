@@ -822,6 +822,21 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
                 .tip()
                 .filter(t -> Arrays.equals(t.hash(), commitGateAncestorHash))
                 .isPresent();
+    // ZD53 residual: "the live view IS the ancestor view" holds only while the tip stays at the
+    // ancestor until the switch. A forge can land on the tip between the check above, the gate's
+    // pin/judge, and the store switch; the pinned/judged state is then the wrong one. The guarded
+    // switch re-checks this atomically with the store switch and aborts to a benign KEPT (nothing
+    // mutated); the candidate is re-selected next round and, with the tip now above the ancestor,
+    // takes the rollback (reconstruct) path.
+    final java.util.function.BooleanSupplier switchGuard =
+        (ledgerGate != null && forwardExtend)
+            ? () ->
+                commitGuard.getAsBoolean()
+                    && chainDb
+                        .tip()
+                        .filter(t -> Arrays.equals(t.hash(), commitGateAncestorHash))
+                        .isPresent()
+            : commitGuard;
     final SyncTimers timers = syncTimers;
     if (ledgerGate != null && ledgerGate.judgesAfterAdopt()) {
       SyncTimers.Span gateSpan = timers.start();
@@ -832,6 +847,26 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       BranchLedgerValidator.Verdict verdict =
           ledgerGate.validate(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      if (verdict.refuse()
+          && forwardExtend
+          && chainDb
+              .tip()
+              .filter(t -> !Arrays.equals(t.hash(), commitGateAncestorHash))
+              .isPresent()) {
+        // ZD53 residual: a forge landed on the tip during the judge, which then ran against the
+        // (now wrong) live view. Its refusal is not evidence about the branch: keep our chain and
+        // let the next round re-judge it on the reconstruct path. Nothing was mutated.
+        return new ExecReport(
+            ChainSelection.Outcome.KEPT,
+            tipBlockNo,
+            ancestorBlockNo,
+            !bootstrap,
+            rollbackDepth,
+            suffixBlocks,
+            chunkBlocks,
+            chunkBytes,
+            true);
+      }
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.
@@ -875,7 +910,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
             commitAncestorPoint,
             commitChunk,
             allowDeepRollback,
-            commitGuard,
+            switchGuard,
             () -> displacedAbove(commitAncestorHash, displacedBase, displacedBootstrap));
     timers.stop(SyncTimers.Phase.FOLLOW_REORG, reorgSpan, chunk.size());
     if (guarded.guardAborted()) {
