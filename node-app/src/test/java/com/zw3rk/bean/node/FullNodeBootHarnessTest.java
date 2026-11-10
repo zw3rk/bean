@@ -277,9 +277,11 @@ final class FullNodeBootHarnessTest {
     assertNotNull(probe, "the hook must observe a BootProbe before run() unwinds");
     assertNotNull(probe.ledgerStateTracker(), "the from-genesis σ/reward seed must still succeed");
     assertNotNull(probe.snapshotUtxo(), "the genesis-seeded live UTxO overlay must be wired");
-    assertNull(
-        probe.blockValidator(),
-        "the WP6 arm arms the MEMPOOL only — no snapshot, so no BlockValidator");
+    // B5 (2026-11-10): a from-genesis boot now builds a MONITOR BlockValidator from B1; it counts,
+    // never refuses, and never feeds the forge (ProductionStage.forgeRulesSource).
+    assertNotNull(probe.blockValidator(), "B5: the from-genesis boot builds a MONITOR validator");
+    assertFalse(
+        probe.blockValidator().enforcing(), "B5: the from-genesis validator is MONITOR only");
     assertNull(
         probe.headerMonitor(), "the WP6 arm arms the MEMPOOL only — no snapshot, so no monitor");
     assertTrue(
@@ -427,7 +429,8 @@ final class FullNodeBootHarnessTest {
         first.snapshotUtxo(), second.snapshotUtxo(), "boot #2 must build its own overlay");
     assertNotNull(
         second.ledgerStateTracker(), "the second boot must still seed σ/rewards from genesis");
-    assertNull(second.blockValidator(), "still the from-genesis config — no validators block");
+    assertNotNull(second.blockValidator(), "B5: the second boot builds the MONITOR validator too");
+    assertFalse(second.blockValidator().enforcing(), "B5: still MONITOR only on the second boot");
     assertNull(second.headerMonitor(), "still the from-genesis config — no validators block");
     LedgerPoint at = second.snapshotUtxo().currentPoint();
     assertNotNull(at, "the reconciled overlay must expose its point at the seam");
