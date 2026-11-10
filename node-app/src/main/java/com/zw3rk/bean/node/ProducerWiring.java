@@ -3927,7 +3927,17 @@ final class ProducerWiring {
     if (fromGenesis || headerMonitor == null) {
       return null;
     }
-    return epoch -> headerMonitor.currentEpoch() == epoch ? headerMonitor.liveEpochNonce() : null;
+    // ZD56 sibling: the immediate next epoch is served once its η is frozen, like
+    // LiveEpochNonce.forEpoch (FOLLOW-6) — else the first slots of E+1 are forfeited (#137).
+    return epoch -> {
+      long current = headerMonitor.currentEpoch();
+      if (current == epoch) {
+        return headerMonitor.liveEpochNonce();
+      }
+      return epoch == current + 1 && headerMonitor.nextEpochNonceFrozen()
+          ? headerMonitor.nextEpochNonce()
+          : null;
+    };
   }
 
   /**

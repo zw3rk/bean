@@ -214,7 +214,8 @@ public final class HeaderMonitor {
    * Forward-only: a header at or before this slot is skipped. Follow-thread-confined (only {@link
    * #check} touches it).
    */
-  private long lastFoldedSlot = Long.MIN_VALUE;
+  // volatile: read lock-free by the producer / schedule emitter via nextEpochNonceFrozen (ZD56).
+  private volatile long lastFoldedSlot = Long.MIN_VALUE;
 
   /**
    * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
@@ -1636,6 +1637,17 @@ public final class HeaderMonitor {
   }
 
   /**
+   * Whether a header at {@code slot} passes the shared plausibility bound against the last folded
+   * slot ({@link HeaderSlotBound#plausible}). The single-peer follow asks this BEFORE adopting the
+   * block: {@link #check} answers an implausible slot with a bare {@code false} that the follow
+   * discards, so a block the monitor skipped would still be adopted with η not evolved (the
+   * implausible-slot follow-up to BEAN-AR-20260818-01).
+   */
+  public boolean slotPlausible(long slot) {
+    return HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0);
+  }
+
+  /**
    * How many headers were refused unexamined for an implausible slot (BEAN-AR-20260818-01). Not a
    * divergence count: the network rejects these too. Non-zero means a peer is feeding us headers no
    * conforming node could produce.
@@ -1675,6 +1687,18 @@ public final class HeaderMonitor {
    */
   public byte[] nextEpochNonce() {
     return nonces.nextEpochNonce().value();
+  }
+
+  /**
+   * Whether {@link #nextEpochNonce()} is final: the candidate froze once a header with {@code slot
+   * + randomnessStabilisationWindow >= firstSlotOf(currentEpoch + 1)} was folded
+   * ({@code PraosNonces.applyContribution}). Before that the value still moves with every block
+   * and is not an η (the #201 rule {@link LiveEpochNonce} applies via its published triple).
+   */
+  public boolean nextEpochNonceFrozen() {
+    long folded = lastFoldedSlot;
+    return folded >= 0
+        && folded + randomnessStabilisationWindow >= epochs.firstSlotOf(currentEpoch + 1);
   }
 
   /** Headers whose operational-cert counter was checked against a known baseline (CONS-5). */
