@@ -5923,8 +5923,13 @@ public final class LeiosProducerService {
    * run off the vote pulse, so a caller that wants to read their effect (a test, a shutdown
    * report) waits here; the pulse itself never does.
    */
-  public boolean awaitMonitorChecks(long timeoutMillis) throws InterruptedException {
-    return monitorCheckWorker.awaitIdle(timeoutMillis);
+  public boolean awaitMonitorChecks(long timeoutMillis) {
+    try {
+      return monitorCheckWorker.awaitIdle(timeoutMillis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
   }
 
   /** ZD81: MONITOR closure checks dropped because the worker queue was full. */
