@@ -1713,7 +1713,9 @@ public final class LedgerAccountingProvider {
         genesisInputs.conwayJson(),
         genesisInputs.requiresNetworkMagic(),
         configuration,
-        internalSchedule(genesisInputs.epochSchedule()));
+        internalSchedule(genesisInputs.epochSchedule()),
+        genesisInputs.genesisDirectory(),
+        LedgerAccountingGenesisSeed.keepZeroOutputsByDefault());
   }
 
   private static void requireIdentityGenesis(ChainIdentity identity, GenesisInputs genesisInputs) {
@@ -2287,7 +2289,12 @@ public final class LedgerAccountingProvider {
   /**
    * Exact immutable genesis inputs used to create and later prove a provider checkpoint: the four
    * genesis documents, the epoch schedule, and the node configuration's {@link
-   * RequiresNetworkMagic} (T19), which the Byron genesis UTxO depends on.
+   * RequiresNetworkMagic} (T19), which the Byron genesis UTxO depends on, and the directory beside
+   * the genesis files (X17 b), which an {@code extraConfig.initialFunds} {@code "file"} is read
+   * from. The file is bound to the identity by the hash the Shelley genesis names for it.
+   *
+   * @param genesisDirectory the directory of the genesis files, or {@code null} when there is none
+   *     (a genesis that names an initial funds file is then refused)
    */
   public record GenesisInputs(
       String byronJson,
@@ -2295,7 +2302,8 @@ public final class LedgerAccountingProvider {
       String alonzoJson,
       String conwayJson,
       EpochSchedule epochSchedule,
-      RequiresNetworkMagic requiresNetworkMagic) {
+      RequiresNetworkMagic requiresNetworkMagic,
+      java.nio.file.Path genesisDirectory) {
 
     public GenesisInputs {
       byronJson = requireJson(byronJson, "byronJson");
@@ -2304,6 +2312,24 @@ public final class LedgerAccountingProvider {
       conwayJson = requireJson(conwayJson, "conwayJson");
       Objects.requireNonNull(epochSchedule, "epochSchedule");
       Objects.requireNonNull(requiresNetworkMagic, "requiresNetworkMagic");
+    }
+
+    /** The inputs with a {@code RequiresNetworkMagic} and no genesis directory. */
+    public GenesisInputs(
+        String byronJson,
+        String shelleyJson,
+        String alonzoJson,
+        String conwayJson,
+        EpochSchedule epochSchedule,
+        RequiresNetworkMagic requiresNetworkMagic) {
+      this(
+          byronJson,
+          shelleyJson,
+          alonzoJson,
+          conwayJson,
+          epochSchedule,
+          requiresNetworkMagic,
+          null);
     }
 
     /**
