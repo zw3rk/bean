@@ -543,33 +543,35 @@ final class LedgerAccountingGenesisSeedCodecTest {
     assertThrows(IllegalStateException.class, () -> LedgerAccountingGenesisSeed.decode(wrongMagic));
 
     byte[] wrongVersion = checkpoint.clone();
-    wrongVersion[Math.toIntExact(versionOffset)] = 3;
+    wrongVersion[Math.toIntExact(versionOffset)] = 9;
     assertThrows(
         IllegalStateException.class, () -> LedgerAccountingGenesisSeed.decode(wrongVersion));
 
     CborReader corruptReader = new CborReader(MemorySegment.ofArray(checkpoint));
-    assertEquals(8L, corruptReader.readArrayHeader());
+    assertEquals(9L, corruptReader.readArrayHeader());
     String corruptMagic = corruptReader.readTextString();
-    assertEquals(2L, corruptReader.readUInt());
+    assertEquals(3L, corruptReader.readUInt());
     byte[] ledgerCheckpoint = corruptReader.readByteString().toArray(ValueLayout.JAVA_BYTE);
     byte[] configuration = corruptReader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     String initialEra = corruptReader.readTextString();
     byte[] rawProtocol = corruptReader.readByteString().toArray(ValueLayout.JAVA_BYTE);
     byte[] liveUtxo = corruptReader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     byte[] corruptPreConway = corruptReader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] fundAddresses = corruptReader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     assertFalse(corruptReader.hasRemaining());
     corruptPreConway[0] = (byte) 0x88;
     byte[] corrupt =
         new CborWriter()
-            .writeArrayHeader(8)
+            .writeArrayHeader(9)
             .writeText(corruptMagic)
-            .writeUInt(2L)
+            .writeUInt(3L)
             .writeBytes(ledgerCheckpoint)
             .writeEncoded(configuration)
             .writeText(initialEra)
             .writeBytes(rawProtocol)
             .writeEncoded(liveUtxo)
             .writeBytes(corruptPreConway)
+            .writeEncoded(fundAddresses)
             .toByteArray();
     assertThrows(RuntimeException.class, () -> LedgerAccountingGenesisSeed.decode(corrupt));
 
@@ -580,20 +582,20 @@ final class LedgerAccountingGenesisSeedCodecTest {
     assertThrows(IllegalStateException.class, () -> LedgerAccountingGenesisSeed.decode(trailing));
 
     reader = new CborReader(MemorySegment.ofArray(checkpoint));
-    assertEquals(8L, reader.readArrayHeader());
+    assertEquals(9L, reader.readArrayHeader());
     String actualMagic = reader.readTextString();
     assertEquals(magicStart, 1L);
-    assertEquals(2L, reader.readUInt());
-    byte[][] remaining = new byte[6][];
+    assertEquals(3L, reader.readUInt());
+    byte[][] remaining = new byte[7][];
     for (int index = 0; index < remaining.length; index++) {
       remaining[index] = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     }
     assertFalse(reader.hasRemaining());
     CborWriter nonCanonical =
         new CborWriter()
-            .writeArrayHeader(8)
+            .writeArrayHeader(9)
             .writeText(actualMagic)
-            .writeEncoded(new byte[] {(byte) 0x18, 0x02});
+            .writeEncoded(new byte[] {(byte) 0x18, 0x03});
     for (byte[] item : remaining) {
       nonCanonical.writeEncoded(item);
     }
