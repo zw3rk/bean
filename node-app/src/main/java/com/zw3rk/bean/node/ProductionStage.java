@@ -88,19 +88,20 @@ final class ProductionStage {
       TipEvents tipEvents) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
-   * threads they start and the lines they log are unchanged.
-   */
-  /**
    * The forge's per-slot epoch rules: the block validator's, except that a from-genesis boot gets
-   * null (review of B5: there the validator is a MONITOR whose enacted major is not the chain's,
-   * and feeding it to the forge changes the body the producer writes).
+   * null, as before B5 (review of B5: there the validator is a MONITOR built for counting; arming
+   * the forge's re-judge from it would change the body the producer writes, which needs its own
+   * reviewed change).
    */
   static java.util.function.LongFunction<BlockValidator.Rules> forgeRulesSource(
       BlockValidator validator, Object fromGenesisMempoolBase) {
     return validator == null || fromGenesisMempoolBase != null ? null : validator::rulesForSlot;
   }
 
+  /**
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
+   */
   static Production start(
       BootConfigStage.BootConfig bootConfig,
       StorageStage.BootStorage bootStorage,
