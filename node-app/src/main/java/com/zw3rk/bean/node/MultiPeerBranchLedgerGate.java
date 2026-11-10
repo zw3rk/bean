@@ -726,7 +726,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       }
       return;
     }
-    if (closed && queue.remove(job)) {
+    // T2: the worker may have disabled the monitor between the guard and the offer, after its
+    // final drain; re-check like `closed`, so the job is not stranded in a dead queue.
+    if ((closed || monitorDisabled) && queue.remove(job)) {
       releaseBudget(job);
       evictPrefixDecodedViews(job.branch());
       dropped.addAndGet(job.branch().size());
@@ -837,6 +839,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         judgeJob(job);
       } catch (Throwable thrown) {
         workerFaults.incrementAndGet();
+        evictPrefixDecodedViews(job.branch()); // the job that threw leaves no decoded views behind
         if (thrown instanceof VirtualMachineError fatal
             && !(thrown instanceof StackOverflowError)) {
           throw fatal; // WS78: counted, then the thread's NodeFatal handler halts the node
