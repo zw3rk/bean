@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.RateLimitedLog;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import java.lang.foreign.MemorySegment;
@@ -46,6 +47,8 @@ public final class LeiosCertVerifier {
 
   /** System property: accept an indefinite-framed 2-element certificate (ZD116; default off). */
   public static final String ACCEPT_INDEFINITE_PROPERTY = "cardano.bean.leios.cert.indefinite";
+
+  private static final RateLimitedLog INDEFINITE_LOG = new RateLimitedLog(10_000_000_000L);
 
   private static final AtomicLong INDEFINITE_REFUSED = new AtomicLong();
 
@@ -140,10 +143,12 @@ public final class LeiosCertVerifier {
         // dispatcher historically did not. Count-first: refuse and count unless the switch is on.
         if (!Boolean.getBoolean(ACCEPT_INDEFINITE_PROPERTY)) {
           long n = INDEFINITE_REFUSED.incrementAndGet();
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "leios-cert: indefinite-framed certificate refused (count=" + n + "); set -D"
-                  + ACCEPT_INDEFINITE_PROPERTY + "=true to accept");
+          INDEFINITE_LOG.warn(
+              LOG,
+              suppressed ->
+                  "leios-cert: indefinite-framed certificate refused (count=" + n + ", +"
+                      + suppressed + " suppressed); set -D" + ACCEPT_INDEFINITE_PROPERTY
+                      + "=true to accept");
           return false;
         }
         arity = 2; // LeiosCert.decode enforces exactly two elements and the closing break
