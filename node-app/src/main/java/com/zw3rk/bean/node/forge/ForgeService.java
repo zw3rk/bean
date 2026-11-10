@@ -149,9 +149,11 @@ public final class ForgeService {
   }
 
   /**
-   * Total slots the runner LEAPED past without evaluating (see {@link #tick}). Stays 0 on a healthy
-   * one-slot-at-a-time loop; a non-zero value means the forge thread stalled past a boundary and
-   * may have dropped a leader slot. Surfaced so a silent miss becomes an observable counter (#104).
+   * Total slots this service was NOT ticked for (see {@link #tick}): the gap between consecutive
+   * ticks. On the schedule-driven production path a per-pool service is ticked only on that pool's
+   * elected slots, so this counts the non-elected slots between them as well; it is NOT a stall or
+   * missed-leader signal there. The loop-level leap signal is {@code forge-loop-health.csv}. It
+   * stays 0 only when the service is ticked every slot (ZD178).
    */
   public long skippedSlots() {
     return skippedSlots;
