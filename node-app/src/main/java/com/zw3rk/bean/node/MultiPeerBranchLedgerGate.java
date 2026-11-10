@@ -211,6 +211,13 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong workerFaults = new AtomicLong();
 
   /**
+   * T2: set once when the MONITOR worker hit an {@link Error} that is not a fatal JVM fault. The
+   * monitor is a diagnostic; a bug in it must not cost leader slots. Once set, nothing more is
+   * captured or judged (adoption goes on unjudged) until a restart.
+   */
+  private volatile boolean monitorDisabled;
+
+  /**
    * Jobs accepted onto the queue. Paired with {@link #finished} so a test can wait for the drain.
    */
   private final AtomicLong accepted = new AtomicLong();
@@ -661,6 +668,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return queueBlockBudget;
   }
 
+  /** True after the MONITOR worker disabled itself on a non-VM Error (T2). */
+  public boolean monitorDisabled() {
+    return monitorDisabled;
+  }
+
   /** Throws on the worker. Counted and logged, never handed back to the follow thread. */
   public long monitorWorkerFaults() {
     return workerFaults.get();
@@ -674,7 +686,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   @Override
   public Object captureForMonitor(
       LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
-    if (closed || mode != Mode.MONITOR || validator == null || branch == null || branch.isEmpty()) {
+    if (closed
+        || monitorDisabled
+        || mode != Mode.MONITOR
+        || validator == null
+        || branch == null
+        || branch.isEmpty()) {
       return null;
     }
     // Forward: pin the parent now, while it is still the tip. The staleness supplier is snapshotted
@@ -689,7 +706,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   @Override
   public void enqueueMonitor(Object capture) {
-    if (closed || !(capture instanceof MonitorJob job)) {
+    if (closed || monitorDisabled || !(capture instanceof MonitorJob job)) {
       return;
     }
     ensureWorker();
@@ -794,8 +811,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     Thread thread = new Thread(this::runWorker, "multipeer-gate-monitor");
     thread.setDaemon(true);
-    // WS78: the async MONITOR worker is node-wide. A RuntimeException in a job is counted and the
-    // worker goes on (below); an Error is counted and then halts the node.
+    // WS78/T2: the async MONITOR worker is node-wide. A RuntimeException in a job is counted and
+    // the worker goes on (below); a VirtualMachineError other than StackOverflowError is counted
+    // and then halts the node; any other Error is counted and disables the monitor (a diagnostic
+    // must not cost leader slots; same policy as RatifyEnactShadow).
     thread.setUncaughtExceptionHandler(NodeFatal.HANDLER);
     worker = thread;
     thread.start();
@@ -818,8 +837,13 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         judgeJob(job);
       } catch (Throwable thrown) {
         workerFaults.incrementAndGet();
-        if (thrown instanceof Error fatal) {
+        if (thrown instanceof VirtualMachineError fatal
+            && !(thrown instanceof StackOverflowError)) {
           throw fatal; // WS78: counted, then the thread's NodeFatal handler halts the node
+        }
+        if (thrown instanceof Error broken) {
+          disableMonitor(broken);
+          break;
         }
         LOG.log(
             System.Logger.Level.WARNING,
@@ -828,6 +852,27 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       } finally {
         finished.incrementAndGet();
       }
+    }
+  }
+
+  /** T2: switch the monitor off for good, once, and keep the node running. */
+  private void disableMonitor(Throwable cause) {
+    if (monitorDisabled) {
+      return;
+    }
+    monitorDisabled = true;
+    LOG.log(
+        System.Logger.Level.ERROR,
+        "multi-peer branch ledger gate MONITOR disabled: the async worker threw "
+            + cause
+            + "; nothing more is judged until a restart (the node itself carries on)",
+        cause);
+    MonitorJob job;
+    while ((job = queue.poll()) != null) {
+      releaseBudget(job);
+      evictPrefixDecodedViews(job.branch());
+      dropped.addAndGet(job.branch().size());
+      finished.incrementAndGet();
     }
   }
 

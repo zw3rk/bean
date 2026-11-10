@@ -160,8 +160,35 @@ public final class MetricsServer implements AutoCloseable {
       long monitorStale,
       long monitorJudged,
       long monitorWorkerFaults,
-      long closureHeldBack) {
+      long closureHeldBack,
+      long monitorDisabled) {
     public static final GateGauges EMPTY = new GateGauges(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /** As the canonical constructor, with the monitor not disabled (every gate before T2). */
+    public GateGauges(
+        long validated,
+        long divergent,
+        long phase2Divergent,
+        long unavailable,
+        long refused,
+        long monitorDropped,
+        long monitorStale,
+        long monitorJudged,
+        long monitorWorkerFaults,
+        long closureHeldBack) {
+      this(
+          validated,
+          divergent,
+          phase2Divergent,
+          unavailable,
+          refused,
+          monitorDropped,
+          monitorStale,
+          monitorJudged,
+          monitorWorkerFaults,
+          closureHeldBack,
+          0);
+    }
 
     /** As the canonical constructor, with no closure held back (every gate before X20). */
     public GateGauges(
@@ -200,7 +227,8 @@ public final class MetricsServer implements AutoCloseable {
               gate.monitorStale(),
               gate.monitorJudged(),
               gate.monitorWorkerFaults(),
-              gate.closureHeldBackBranches());
+              gate.closureHeldBackBranches(),
+              gate.monitorDisabled() ? 1 : 0);
     }
   }
 
@@ -752,6 +780,12 @@ public final class MetricsServer implements AutoCloseable {
         "bean_multipeer_gate_monitor_worker_faults_total",
         "Async MONITOR worker faults (caught, never propagated; cumulative)",
         g.monitorWorkerFaults());
+    gauge(
+        b,
+        "bean_multipeer_gate_monitor_disabled",
+        "1 when the async MONITOR worker hit a non-VM Error and switched itself off (T2; the node"
+            + " carries on and the gate adopts unjudged)",
+        g.monitorDisabled());
     counter(
         b,
         "bean_multipeer_gate_closure_held_back_total",
