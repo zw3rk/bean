@@ -78,8 +78,16 @@ final class SyntheticByronChain {
         .writeArrayHeader(1)
         .writeUInt(1) // difficulty
         .writeBytes(SyntheticConwayChain.filled(64, 0x0D)) // signature
-        .writeArrayHeader(1)
-        .writeMapHeader(0) // extra header data
+        .writeArrayHeader(4) // extra header data: BlockVersions (ZD121)
+        .writeArrayHeader(3)
+        .writeUInt(0)
+        .writeUInt(0)
+        .writeUInt(0) // protocol version
+        .writeArrayHeader(2)
+        .writeText("x")
+        .writeUInt(0) // software version
+        .writeMapHeader(0) // attributes
+        .writeBytes(SyntheticConwayChain.filled(32, 0x0E)) // extra proof
         .writeArrayHeader(4) // body
         .writeArrayHeader(0) // no transactions
         .writeUInt(0)

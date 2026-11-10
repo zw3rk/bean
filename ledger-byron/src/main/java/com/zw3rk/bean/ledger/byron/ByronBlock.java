@@ -123,10 +123,7 @@ public record ByronBlock(
         throw new IllegalArgumentException("Byron EBB consensusData is a 2-field array");
       }
       epoch = hr.readUInt();
-      if (epoch < 0) {
-        throw new IllegalArgumentException(
-            "Byron EBB epoch out of range: " + Long.toUnsignedString(epoch));
-      }
+      requireEpochInRange(epoch, "Byron EBB");
       slotInEpoch = -1;
       issuer = Optional.empty();
     } else {
@@ -138,10 +135,7 @@ public record ByronBlock(
         throw new IllegalArgumentException("Byron slotid is a 2-field array [epoch, slot]");
       }
       epoch = hr.readUInt();
-      if (epoch < 0) {
-        throw new IllegalArgumentException(
-            "Byron main block epoch out of range: " + Long.toUnsignedString(epoch));
-      }
+      requireEpochInRange(epoch, "Byron main block");
       slotInEpoch = hr.readUInt();
       if (slotInEpoch < 0) {
         throw new IllegalArgumentException(
@@ -155,8 +149,43 @@ public record ByronBlock(
       issuer = Optional.of(issuerBytes);
     }
 
+    // ZD121: the fifth field, extraData, is read (the 5-field array size leaves nothing after
+    // it). Upstream reads the main header's as BlockVersions, `enforceSize "BlockVersions" 4`
+    // (cardano-ledger 9df9f98c, Byron/Chain/Block/Header.hs:362, :377, :392-395); bean's own
+    // ByronObft reads the field too. The boundary header's is skipped as an item.
+    if (ebb) {
+      hr.skipValue();
+    } else if (hr.readArrayHeader() != 4) {
+      throw new IllegalArgumentException("Byron header extraData must be a 4-element array");
+    } else {
+      for (int i = 0; i < 4; i++) {
+        hr.skipValue(); // protocolVersion, softwareVersion, attributes, extraProof
+      }
+    }
     return new ByronBlock(
         ebb, protocolMagic, prevHash, epoch, slotInEpoch, issuer, hash(tag, header));
+  }
+
+  /**
+   * Largest Byron epoch the decoder accepts: one whose flattened slot {@code epoch * slotsPerEpoch
+   * + slot} still fits a signed long at the larger network constant (21,600 slots per epoch, the
+   * 10k mainnet value is smaller), so {@link #absoluteSlot} cannot overflow. The real chain ends
+   * at epoch 207 (ZD30).
+   */
+  static final long MAX_EPOCH = Long.MAX_VALUE / 21_600 - 1;
+
+  /**
+   * ZD30: refuse an epoch whose flattened slot would overflow, at decode, as a typed decode error
+   * (a decode error refuses the block). Upstream wraps the flattened Word64 slot instead; bean's
+   * {@code ByronObft} reproduces that wrap, but a wrapped slot orders the chain store
+   * meaninglessly, and the unchecked {@code ArithmeticException} of {@link #absoluteSlot} used to
+   * wedge a whole parallel batch decode on one hostile announced block.
+   */
+  private static void requireEpochInRange(long epoch, String what) {
+    if (epoch < 0 || epoch > MAX_EPOCH) {
+      throw new IllegalArgumentException(
+          what + " epoch out of range: " + Long.toUnsignedString(epoch));
+    }
   }
 
   /**
