@@ -102,7 +102,8 @@ public final class ChainSyncPipeline {
 
   /** As {@link #drainInFlight(N2nFollowSession)} with explicit timeouts (tests). */
   public void drainInFlight(N2nFollowSession session, ChainSyncTimeouts timeouts) {
-    boolean awaiting = false;
+    // Seed from the session: a drain that begins right after an AwaitReply is owed a MustReply.
+    boolean awaiting = session.awaitingReply();
     while (inFlight > 0) {
       ChainSyncMessage reply =
           session.receiveNext(awaiting ? timeouts.mustReplyNanos() : timeouts.canAwaitNanos());

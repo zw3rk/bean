@@ -48,6 +48,15 @@ public interface N2nFollowSession extends AutoCloseable {
   }
 
   /**
+   * Whether the last reply was an {@link ChainSyncMessage.AwaitReply}, so the next reply is bound
+   * by upstream's {@code MustReply} timeout rather than {@code CanAwait} (ZD222). The default —
+   * for scripted sessions — is {@code false}.
+   */
+  default boolean awaitingReply() {
+    return false;
+  }
+
+  /**
    * Synchronous convenience: send exactly one request, then wait through every intermediate {@link
    * ChainSyncMessage.AwaitReply} until its final reply arrives.
    */

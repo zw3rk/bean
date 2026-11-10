@@ -197,6 +197,11 @@ public final class N2nFollowSessions {
       }
 
       @Override
+      public boolean awaitingReply() {
+        return chainSync.awaitingReply();
+      }
+
+      @Override
       public List<byte[]> fetchRange(Point from, Point to) {
         return blockFetch.fetchRange(from, to);
       }

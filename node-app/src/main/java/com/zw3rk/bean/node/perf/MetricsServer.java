@@ -165,6 +165,26 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
+   * ZD222: ChainSync sessions evicted by a reply timeout, by the state they timed out in. HELP/TYPE
+   * is emitted with no series, as {@link #peerThreadFailures} does.
+   */
+  static void chainSyncTimeoutEvictions(StringBuilder b, Map<String, Long> byState) {
+    String name = "bean_chainsync_timeout_evictions_total";
+    b.append("# HELP ")
+        .append(name)
+        .append(" ChainSync sessions evicted by a reply timeout, by protocol state\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byState.entrySet()) {
+      b.append(name)
+          .append("{state=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
+  }
+
+  /**
    * WS57 L2d: the multi-peer branch ledger gate's counters (WS52 L2: {@code MONITOR_DROPPED} and
    * {@code MONITOR_STALE} existed only in logs before this). {@code EMPTY} when no gate is
    * installed (single-peer {@code --target}, {@code -Dcardano.bean.multipeer.ledgerGate=off}, or no
@@ -695,6 +715,10 @@ public final class MetricsServer implements AutoCloseable {
         BlockValidator.dijkstraPhase2RefusalCount());
     peerThreadFailures(b, PeerThreadFailures.shared().counts());
     txDiffuseFailures(b, TxDiffuseFailures.shared().counts());
+    chainSyncTimeoutEvictions(
+        b,
+        com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeoutEvictions.shared()
+            .counts());
     return b.toString();
   }
 
