@@ -24,6 +24,7 @@ import com.zw3rk.bean.storage.Pruner;
 import com.zw3rk.bean.storage.RetentionPolicy;
 import com.zw3rk.bean.storage.SealPolicy;
 import java.time.Duration;
+import java.util.OptionalLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
@@ -53,9 +54,28 @@ public final class HistoryRetention {
    * startup).
    */
   public static RetentionPolicy policy(String spec, NetworkTarget target) {
+    return policy(spec, target, OptionalLong.empty());
+  }
+
+  /**
+   * As {@link #policy(String, NetworkTarget)}, with the loaded Shelley genesis' {@code
+   * epochLength} when there is one. Upstream reads the epoch length from the genesis everywhere; the
+   * per-magic table in {@link NetworkTarget#epochLengthSlots} is only the no-genesis fallback (ZD104
+   * follow-up).
+   */
+  public static RetentionPolicy policy(
+      String spec, NetworkTarget target, OptionalLong genesisEpochLength) {
     return spec == null
         ? RetentionPolicy.none()
-        : RetentionPolicy.parse(spec, target.epochLengthSlots(), target.slotLength());
+        : RetentionPolicy.parse(
+            spec, epochLengthSlots(target, genesisEpochLength), target.slotLength());
+  }
+
+  /** The genesis' positive {@code epochLength}, else the target's table entry. */
+  static long epochLengthSlots(NetworkTarget target, OptionalLong genesisEpochLength) {
+    return genesisEpochLength.isPresent() && genesisEpochLength.getAsLong() > 0
+        ? genesisEpochLength.getAsLong()
+        : target.epochLengthSlots();
   }
 
   /**
@@ -65,9 +85,16 @@ public final class HistoryRetention {
    * enabled. Throws {@link IllegalArgumentException} for a malformed spec (fail fast at startup).
    */
   public static SealPolicy sealPolicy(String spec, NetworkTarget target) {
+    return sealPolicy(spec, target, OptionalLong.empty());
+  }
+
+  /** As {@link #sealPolicy(String, NetworkTarget)}, preferring the genesis {@code epochLength}. */
+  public static SealPolicy sealPolicy(
+      String spec, NetworkTarget target, OptionalLong genesisEpochLength) {
+    long epochLength = epochLengthSlots(target, genesisEpochLength);
     return spec == null
-        ? SealPolicy.defaultPolicy(target.epochLengthSlots())
-        : SealPolicy.parse(spec, target.epochLengthSlots());
+        ? SealPolicy.defaultPolicy(epochLength)
+        : SealPolicy.parse(spec, epochLength);
   }
 
   /**

@@ -1127,6 +1127,28 @@ public final class FullNodeMain {
       SnapshotBundleLoader.Bundle snapshot,
       boolean enforceExactChainExtensions,
       int securityParamK) {
+    return openChainDb(
+        dbDir,
+        immutableChunk,
+        target,
+        snapshot,
+        enforceExactChainExtensions,
+        securityParamK,
+        java.util.OptionalLong.empty());
+  }
+
+  /**
+   * As above, sealing {@code epochs}-unit chunks on the loaded Shelley genesis' {@code epochLength}
+   * when present (ZD104 follow-up); the per-magic table is the no-genesis fallback.
+   */
+  static ChainDb openChainDb(
+      Path dbDir,
+      String immutableChunk,
+      NetworkTarget target,
+      SnapshotBundleLoader.Bundle snapshot,
+      boolean enforceExactChainExtensions,
+      int securityParamK,
+      java.util.OptionalLong genesisEpochLength) {
     java.util.Objects.requireNonNull(snapshot, "snapshot");
     SnapshotLoader.ChainTip snapshotChainTip =
         snapshot.stateBytes() == null ? null : SnapshotLoader.loadChainTip(snapshot.stateBytes());
@@ -1140,7 +1162,7 @@ public final class FullNodeMain {
     return new ChainDb(
         new ImmutableDb(
             dbDir.resolve("immutable"),
-            HistoryRetention.sealPolicy(immutableChunk, target),
+            HistoryRetention.sealPolicy(immutableChunk, target, genesisEpochLength),
             new ImmutableDb.SettledContentVerifier() {
               @Override
               public boolean verify(ImmutableDb.StoredBlock block) {
