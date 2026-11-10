@@ -1474,81 +1474,13 @@ public final class UplcParser {
       UplcAst.Term scrutinee = parseTerm();
       List<UplcAst.Term.Branch> branches = new ArrayList<>();
       int positionalTag = 0;
+      // Upstream case branches are positional terms only; an explicit `(tag binding.. body)` form
+      // never tokenised (ZD231) and is not part of the textual grammar.
       while (!accept(TokenType.RPAREN)) {
-        if (current.type == TokenType.LPAREN) {
-          // Peek ahead: if next token is an integer followed by a name, it's an explicit-tag branch
-          // Otherwise, it's a positional branch — let parseTerm handle the LPAREN
-          if (isExplicitTagBranch()) {
-            expect(TokenType.LPAREN);
-            long constrTag = Long.parseLong(current.text);
-            advance();
-            List<UplcAst.Name> bindings = new ArrayList<>();
-            while (current.type == TokenType.NAME
-                && !current.text.isEmpty()
-                && Character.isLowerCase(current.text.charAt(0))) {
-              bindings.add(new UplcAst.Name(current.text, -1));
-              advance();
-            }
-            UplcAst.Term body = parseTerm();
-            expect(TokenType.RPAREN);
-            branches.add(new UplcAst.Term.Branch(constrTag, bindings, body));
-          } else {
-            // Positional branch: let parseTerm consume the LPAREN and parse the full term
-            UplcAst.Term body = parseTerm();
-            branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
-          }
-        } else {
-          // Bare positional branch (no parens)
-          UplcAst.Term body = parseTerm();
-          branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
-        }
+        UplcAst.Term body = parseTerm();
+        branches.add(new UplcAst.Term.Branch(positionalTag++, List.of(), body));
       }
       return new UplcAst.Term.Case(scrutinee, branches);
-    }
-
-    /**
-     * Peek ahead to check if we're at the start of an explicit-tag branch like {@code (0 x ...)}.
-     */
-    private boolean isExplicitTagBranch() {
-      int savedPos = pos;
-      int savedLine = line;
-      int savedCol = col;
-      Token savedTok = current;
-      // Expect LPAREN is current, consume it
-      if (!accept(TokenType.LPAREN)) return false;
-      // Check for integer tag
-      if (!(current.type == TokenType.NAME && isIntegerString(current.text))) {
-        // Restore and return false
-        restoreState(savedPos, savedLine, savedCol, savedTok);
-        return false;
-      }
-      advance(); // consume tag
-      // Check for at least one binding name
-      boolean hasBinding =
-          current.type == TokenType.NAME
-              && !current.text.isEmpty()
-              && Character.isLowerCase(current.text.charAt(0));
-      // Restore state
-      restoreState(savedPos, savedLine, savedCol, savedTok);
-      return hasBinding;
-    }
-
-    private void restoreState(int pos, int line, int col, Token tok) {
-      this.pos = pos;
-      this.line = line;
-      this.col = col;
-      this.current = tok;
-    }
-
-    /** Returns true if s is a valid integer string (decimal). */
-    private static boolean isIntegerString(String s) {
-      if (s == null || s.isEmpty()) return false;
-      int start = s.charAt(0) == '-' ? 1 : 0;
-      if (start >= s.length()) return false;
-      for (int i = start; i < s.length(); i++) {
-        if (!Character.isDigit(s.charAt(i))) return false;
-      }
-      return true;
     }
 
     private UplcAst.Term parseApplication() {
