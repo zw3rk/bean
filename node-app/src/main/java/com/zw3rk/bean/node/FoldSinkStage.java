@@ -417,6 +417,15 @@ final class FoldSinkStage {
                   : "monitor — records a divergent EB; the certified closure folds anyway"
                       + " (default; never wedges)",
               cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing"));
+      // ZD18 / F5 (decision 2026-11-10): the fold path never decides. Upstream applies a certified
+      // closure with ValidateNone (Shelley/Ledger/Leios.hs:209-251): no phase 1 and no phase 2 at
+      // the fold, the quorum certificate is the sole authority. The DISAGREEMENT counts stay as
+      // the monitor; the real gate is the certificate check (cert.enforce, still count-first).
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🔐 Leios fold path: Gate B never decides a certified closure — the certificate is the"
+              + " authority (upstream applies it with ValidateNone); verdicts are DISAGREEMENT"
+              + " counts, and the cert.enforce flip waits on bean_leios_cert_local_invalid_total");
       // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
       // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
       // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
