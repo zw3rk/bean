@@ -121,6 +121,14 @@ public final class EbPhaseTimers {
         Executors.newSingleThreadScheduledExecutor(
             r -> {
               Thread t = new Thread(r, "eb-phase-timers-flush");
+              // WS78: diagnostics only. A dead flush thread stops the eb-phases lines; it must
+              // never halt the producer, so it logs instead of taking NodeFatal.HANDLER.
+              t.setUncaughtExceptionHandler(
+                  (th, e) ->
+                      LOG.log(
+                          System.Logger.Level.WARNING,
+                          "eb-phase-timers flush thread died; EB phase lines stop",
+                          e));
               t.setDaemon(true);
               return t;
             });
