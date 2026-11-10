@@ -417,6 +417,15 @@ final class FoldSinkStage {
                   : "monitor — records a divergent EB; the certified closure folds anyway"
                       + " (default; never wedges)",
               cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing"));
+      // ZD18 / F5 (decision 2026-11-10): the fold path never decides. Upstream applies a certified
+      // closure with ValidateNone (Shelley/Ledger/Leios.hs:209-251): no phase 1 and no phase 2 at
+      // the fold, the quorum certificate is the sole authority. The DISAGREEMENT counts stay as
+      // the monitor; the real gate is the certificate check (cert.enforce, still count-first).
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🔐 Leios fold path: Gate B never decides a certified closure — the certificate is the"
+              + " authority (upstream applies it with ValidateNone); verdicts are DISAGREEMENT"
+              + " counts, and the cert.enforce flip waits on bean_leios_cert_local_invalid_total");
       // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
       // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
       // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
@@ -492,6 +501,11 @@ final class FoldSinkStage {
       certObservationReport.set(certObservation);
       utxoFoldSink.setCertVerifier(liveCertVerifier);
       utxoFoldSink.setCertObservation(certObservation);
+      // F5: upstream blockMatchesHeader — header bit == body certificate, certificate XOR txs.
+      utxoFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
+      // F5: the five verdict counters as bean_leios_cert_*_total (they were status-line only).
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("leios-cert", certObservation::prometheus);
       utxoFoldSink.setClosureDivergence(closureDivergence);
       // Armed by FinishStage once the boot replays are done: the replay drives this very sink and
       // must never stall on a historical CertRB (ZD54).
@@ -522,6 +536,7 @@ final class FoldSinkStage {
         // state
         sigmaFoldSink.setCertVerifier(liveCertVerifier);
         sigmaFoldSink.setCertObservation(certObservation); // one verdict, counted once
+        sigmaFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
         // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
         // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
@@ -556,6 +571,7 @@ final class FoldSinkStage {
         governanceFoldSink.setClosureDivergence(closureDivergence);
         governanceFoldSink.setCertVerifier(liveCertVerifier);
         governanceFoldSink.setCertObservation(certObservation);
+        governanceFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         governanceFoldSink.setClosureRepairQueue(closureRepair);
         governanceFoldSink.setClosurePrefetcher(closurePrefetchPool);
         governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);

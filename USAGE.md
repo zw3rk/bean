@@ -290,7 +290,8 @@ which: `🌿 Leios prototype: ON (--leios) …` or `🌿 Leios prototype: off �
   flag: `--leios-wire cip|demo`, `--leios-produce` / `BEAN_LEIOS_PRODUCE`, `--leios-header-mode` /
   `BEAN_LEIOS_HEADER_MODE`, `--leios-header-v2` / `BEAN_LEIOS_HEADER_V2`,
   `--leios-min-offer-lead`, `--protocol-major` 12 or above, and `-Dcardano.bean.leios.prototype`, `.eb.enforce`, `.cert.enforce`,
-  `.cert.structural.enforce`, `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
+  `.cert.structural.enforce` (default ON under `--leios` since F5: upstream `blockMatchesHeader`;
+  `=false` is the opt-out), `.vote.validate`. `--leios-wire none` and a Conway `--protocol-major`
   stay accepted.
 - Without it the Leios wire is `none`: no `eb-txs` store under the database directory, no
   endorser-block sinks around the folds, no Leios mini-protocols. With it the wire defaults to

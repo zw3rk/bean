@@ -226,6 +226,37 @@ public final class LeiosCertObservation {
         + error.get();
   }
 
+  /**
+   * The five verdict counters as Prometheus text (F5): {@code bean_leios_cert_*_total}. They were
+   * on the periodic status line only; the flip of {@code -Dcardano.bean.leios.cert.enforce} waits
+   * on a read of {@code local_invalid} over the live chain, so they must be scrapeable.
+   */
+  public String prometheus() {
+    StringBuilder b = new StringBuilder(512);
+    metric(b, "verified", "certificates that verified against bean's committee", verified.get());
+    metric(
+        b,
+        "local_invalid",
+        "certificates that did NOT verify against bean's committee (the enforce-flip gate)",
+        localInvalid.get());
+    metric(
+        b, "no_committee", "certificates with no committee to verify against", noCommittee.get());
+    metric(
+        b,
+        "malformed",
+        "blocks whose header leios_certified bit and body certificate/txs disagree",
+        malformed.get());
+    metric(b, "error", "certificate verifications that threw (unverifiable)", error.get());
+    return b.toString();
+  }
+
+  private static void metric(StringBuilder b, String name, String help, long value) {
+    String full = "bean_leios_cert_" + name + "_total";
+    b.append("# HELP ").append(full).append(' ').append(help).append('\n');
+    b.append("# TYPE ").append(full).append(" counter\n");
+    b.append(full).append(' ').append(value).append('\n');
+  }
+
   private static String shortHex(String hex) {
     return hex.length() > 8 ? hex.substring(0, 8) : hex;
   }

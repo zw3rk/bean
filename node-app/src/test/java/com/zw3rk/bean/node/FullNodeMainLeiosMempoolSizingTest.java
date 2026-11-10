@@ -35,15 +35,13 @@ import org.junit.jupiter.api.Test;
  * the limit past it, and the mempool starts bounding endorser block fill — the exact failure w38
  * removes upstream (and the reason operators had to set {@code MempoolCapacityBytesOverride} by
  * hand).
- *
- * <p><b>The floor stays.</b> bean runs many pools in one process and the pinned {@link
- * FullNodeMain#LEIOS_MEMPOOL_BYTES} is far above the spec minimum on today's magic-164 parameters.
- * Sizing to the minimum <em>exactly</em> would shrink the live budget by an order of magnitude, so
- * the pin is kept as a floor and the parameters raise it — never lower it.
  */
 final class FullNodeMainLeiosMempoolSizingTest {
 
-  /** The compiled floor, restated here so a silent change to the constant fails a test. */
+  /**
+   * The explicit override value (the compiled constant), restated here so a silent change fails a
+   * test; used only to show the two arms sit below/above it.
+   */
   private static final long PINNED = 24_090_112L;
 
   /**
@@ -60,21 +58,22 @@ final class FullNodeMainLeiosMempoolSizingTest {
   }
 
   @Test
-  void liveParametersKeepThePinnedFloor() {
+  void liveParametersGiveThePrototypeFormulaNotTheFloor() {
     LeiosParams live = liveMagic164();
     // Sanity: on the deployed parameters the spec minimum really is far below the pin, so this
     // arm is asserting "no change on the live network", not a coincidence.
     assertEquals(2L * (90_112 + 1_000_000), live.minMempoolBytes());
     assertTrue(live.minMempoolBytes() < PINNED, "live floor must sit below the pin");
 
-    assertEquals(PINNED, FullNodeMain.leiosMempoolBytes(live));
+    // The prototype's own default (Mempool/Capacity.hs): 2 x ((maxBBSize - 1024) + EB tx limit).
+    assertEquals(2_178_176L, FullNodeMain.leiosMempoolBytes(live));
   }
 
   @Test
   void aRaisedEndorserBlockTxLimitRaisesTheBudget() {
     LeiosParams raised = governanceRaisedEbTxLimit();
-    long required = 2L * (90_112 + 20_000_000);
-    assertEquals(required, raised.minMempoolBytes());
+    long required = 2L * (90_112 - 1024 + 20_000_000);
+    assertEquals(2L * (90_112 + 20_000_000), raised.minMempoolBytes());
     assertTrue(required > PINNED, "this arm only means anything above the pin");
 
     // The regression: a compiled budget would answer PINNED here and bound endorser block fill.
@@ -82,11 +81,12 @@ final class FullNodeMainLeiosMempoolSizingTest {
   }
 
   @Test
-  void theBudgetNeverFallsBelowTheSpecMinimum() {
+  void theBudgetIsThePrototypeFormulaForEveryParameterSet() {
     for (LeiosParams p : new LeiosParams[] {liveMagic164(), governanceRaisedEbTxLimit()}) {
-      assertTrue(
-          FullNodeMain.leiosMempoolBytes(p) >= p.minMempoolBytes(),
-          "CIP-0164 §9 requires 2·(S_RB + S_EB-tx); got " + FullNodeMain.leiosMempoolBytes(p));
+      assertEquals(
+          2L * ((p.sizeRb() - 1024) + p.sizeEbTx()),
+          FullNodeMain.leiosMempoolBytes(p),
+          "prototype: 2·((S_RB − 1024) + S_EB-tx)");
     }
   }
 }

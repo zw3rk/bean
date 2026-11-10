@@ -96,6 +96,10 @@ public final class LeadershipSchedule {
   // the
   // cert of pool leadersBySlot[slot][k]). The certs the sweep already proved — reused by the forge.
   private final Map<Long, BlockForge.VrfCert[]> certsBySlot;
+  // ZD15: the σ each pool was swept with, index-aligned with the pools. The forge's cache HIT
+  // skips isLeader, which is sound only for the σ the schedule decided with; sigmaMatches lets the
+  // forge re-run isLeader live when the σ it holds differs.
+  private final List<Ratio> sigmas;
 
   private LeadershipSchedule(
       long epoch,
@@ -104,7 +108,8 @@ public final class LeadershipSchedule {
       int poolCount,
       byte[] epochNonce,
       Map<Long, int[]> leadersBySlot,
-      Map<Long, BlockForge.VrfCert[]> certsBySlot) {
+      Map<Long, BlockForge.VrfCert[]> certsBySlot,
+      List<Ratio> sigmas) {
     this.epoch = epoch;
     this.fromSlot = fromSlot;
     this.toSlot = toSlot;
@@ -112,6 +117,7 @@ public final class LeadershipSchedule {
     this.epochNonce = epochNonce.clone(); // defensive: the guard compares against this
     this.leadersBySlot = leadersBySlot;
     this.certsBySlot = certsBySlot;
+    this.sigmas = List.copyOf(sigmas);
   }
 
   /**
@@ -224,7 +230,14 @@ public final class LeadershipSchedule {
             certsBySlot);
       }
       return new LeadershipSchedule(
-          epoch, fromSlot, toSlot, pools.size(), epochNonce, leadersBySlot, certsBySlot);
+          epoch,
+          fromSlot,
+          toSlot,
+          pools.size(),
+          epochNonce,
+          leadersBySlot,
+          certsBySlot,
+          sigmasOf(pools));
     }
 
     // A fixed-size pool sized to the chunk count (≤ parallelism ≤ slot count): the sweep is a
@@ -264,7 +277,35 @@ public final class LeadershipSchedule {
       throw new IllegalStateException("leadership schedule sweep failed for epoch " + epoch, cause);
     }
     return new LeadershipSchedule(
-        epoch, fromSlot, toSlot, pools.size(), epochNonce, leadersBySlot, certsBySlot);
+        epoch,
+        fromSlot,
+        toSlot,
+        pools.size(),
+        epochNonce,
+        leadersBySlot,
+        certsBySlot,
+        sigmasOf(pools));
+  }
+
+  private static List<Ratio> sigmasOf(List<PoolLeadershipInputs> pools) {
+    List<Ratio> out = new ArrayList<>(pools.size());
+    for (PoolLeadershipInputs in : pools) {
+      out.add(in.sigma());
+    }
+    return out;
+  }
+
+  /**
+   * ZD15: whether {@code sigma} equals the σ pool {@code poolIndex} was swept with. {@code false}
+   * for an unknown pool or a different σ, so the caller re-checks leadership instead of trusting
+   * the schedule's verdict.
+   */
+  public boolean sigmaMatches(int poolIndex, Ratio sigma) {
+    if (poolIndex < 0 || poolIndex >= sigmas.size() || sigma == null) {
+      return false;
+    }
+    Ratio swept = sigmas.get(poolIndex);
+    return swept != null && swept.compareTo(sigma) == 0;
   }
 
   /** One chunk's finalized leader/cert maps for its (disjoint) slot sub-range. */

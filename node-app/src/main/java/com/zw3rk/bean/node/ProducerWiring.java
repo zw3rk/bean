@@ -5344,6 +5344,12 @@ final class ProducerWiring {
                         long slot, byte[] nonce, byte[] sk) {
                       return sp.statusFor(poolIndex, slot, nonce, sk);
                     }
+
+                    @Override
+                    public boolean sigmaAgrees(
+                        long slot, com.zw3rk.bean.ledger.conway.Ratio sigma) {
+                      return sp.sigmaAgrees(poolIndex, slot, sigma);
+                    }
                   });
         }
       }

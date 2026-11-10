@@ -232,8 +232,10 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     h.svc.onVoteTick(2003); // casts
     assertEquals(0, check.calls.get(), "not yet at cast time");
     h.svc.onVoteTick(2008); // announce+7=2007 is the deadline; 2008 closes the window
+    h.svc.awaitMonitorChecks(5_000); // ZD81: the check runs on its own worker
     assertEquals(1, check.calls.get(), "the sweep runs the check once the window has closed");
     h.svc.onVoteTick(2009); // a further tick after close must never re-run it
+    h.svc.awaitMonitorChecks(5_000);
     assertEquals(1, check.calls.get(), "the check runs at most once per RB");
 
     String status = h.svc.status();
@@ -259,6 +261,7 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     h.svc.onVoteTick(3003);
     h.svc.onVoteTick(3008); // window closed, never voted
 
+    h.svc.awaitMonitorChecks(5_000);
     assertEquals(0, check.calls.get(), "a window nobody voted in is never checked");
     assertTrue(h.svc.status().contains("checked=0"), h.svc.status());
   }
@@ -293,6 +296,7 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     h.tip = Optional.of(rbHash);
     h.svc.onVoteTick(5003);
     h.svc.onVoteTick(5008);
+    h.svc.awaitMonitorChecks(5_000); // ZD81: the check runs on its own worker
 
     String status = h.svc.status();
     assertTrue(status.contains("vote-validate: mode=MONITOR"), status);
@@ -431,6 +435,7 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     assertNull(h.svc.contextFor(rbHash).voteLedger);
 
     h.svc.onVoteTick(2008); // window closed; the sweep must not fall back to the moved tip
+    h.svc.awaitMonitorChecks(5_000);
     assertEquals(0, check.calls.get(), "a missing announcer ledger is not judged");
     String status = h.svc.status();
     assertTrue(status.contains("checked=1"), status);

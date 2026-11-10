@@ -1097,6 +1097,10 @@ public final class LeiosProducerService {
   /** How many vote-time closure checks found the closure INVALID. */
   private final AtomicLong voteChecksInvalid = new AtomicLong();
 
+  /** ZD81: runs the MONITOR closure checks off the vote-pulse thread. */
+  private final MonitorCheckWorker monitorCheckWorker =
+      new MonitorCheckWorker(MonitorCheckWorker.DEFAULT_QUEUE);
+
   /** How many vote-time closure checks could not obtain the closure to check at all. */
   private final AtomicLong voteChecksUnavailable = new AtomicLong();
 
@@ -1713,6 +1717,10 @@ public final class LeiosProducerService {
     volatile LeiosVoteClosureCheck.Outcome closureCheckOutcome;
     volatile int closureCheckMajor;
     volatile boolean closureInvalidObserved;
+
+    /** ZD81: a MONITOR check for this context is queued or running on the monitor worker. */
+    final java.util.concurrent.atomic.AtomicBoolean monitorCheckQueued =
+        new java.util.concurrent.atomic.AtomicBoolean();
 
     /**
      * Selected-fork ledger from the first in-window tick while the tip was this announcing RB. The
@@ -3999,6 +4007,7 @@ public final class LeiosProducerService {
                 // The pulse is the last voting driver — once it exits (stop OR interrupt), no
                 // further vote is possible, so flush the vote ledger's open windows as SHUTDOWN.
                 voteAccounting.onShutdown();
+                monitorCheckWorker.close(); // ZD81: no further MONITOR checks can matter
                 LeiosEbAdaptiveTracker adaptiveStop = ebAdaptive;
                 if (adaptiveStop != null) {
                   adaptiveStop.controller().flush(); // the last queued state write reaches disk
@@ -4039,11 +4048,7 @@ public final class LeiosProducerService {
                   && check.mode() == LeiosVoteClosureCheck.Mode.MONITOR
                   && now > deadline
                   && ctx.votedLocally) {
-                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
-                VotePathTimers t = votePathTimers;
-                if (t != null && checked != null && t.pending(ctx.rbHash)) {
-                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
-                }
+                submitMonitorCheck(ctx);
               }
               if (now > deadline
                   && ctx.voteLedger == null
@@ -5912,6 +5917,73 @@ public final class LeiosProducerService {
     }
     LeiosRelayStore ds = this.demoStore;
     return ds == null ? null : ds.txsFor(ctx.announceSlot, ctx.ebHash).orElse(null);
+  }
+
+  /**
+   * ZD81: queue the MONITOR closure check for {@code ctx} on {@link #monitorCheckWorker} instead of
+   * running it on the vote-pulse thread, so a slow Gate B check can never delay another ranking
+   * block's vote. At most one check per context is queued at a time, and none is queued while a
+   * cached outcome already covers the current enacted major (the sweep runs every pulse). A full
+   * queue drops the check and counts it ({@link #monitorChecksDropped()}).
+   */
+  private void submitMonitorCheck(RbContext ctx) {
+    synchronized (ctx) {
+      if (ctx.closureCheckOutcome != null
+          && voteCheckCovers(ctx.closureCheckMajor, mempool.enactedProtocolMajor())) {
+        return; // already judged under the major in force: nothing to queue
+      }
+    }
+    if (!ctx.monitorCheckQueued.compareAndSet(false, true)) {
+      return; // one is queued or running for this context
+    }
+    boolean queued =
+        monitorCheckWorker.submit(
+            () -> {
+              try {
+                LeiosVoteClosureCheck.Outcome checked = closureCheckOnce(ctx);
+                VotePathTimers t = votePathTimers;
+                if (t != null && checked != null && t.pending(ctx.rbHash)) {
+                  t.finish(ctx.rbHash, "voted"); // validation ran post-vote: it is now known
+                }
+              } catch (RuntimeException failed) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "🗳 MONITOR closure check failed (vote already sent): " + failed);
+              } finally {
+                ctx.monitorCheckQueued.set(false);
+              }
+            });
+    if (!queued) {
+      // Dropped: a measurement is lost, never a vote. Leave the flag set so this context is not
+      // re-queued (and re-counted) on every pulse.
+      long n = monitorCheckWorker.dropped();
+      if (Long.bitCount(n) == 1) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🗳 MONITOR closure-check queue full — check dropped and counted (dropped="
+                + n
+                + "); the vote is unaffected");
+      }
+    }
+  }
+
+  /**
+   * ZD81: wait (bounded) until the MONITOR closure checks queued so far have finished. The checks
+   * run off the vote pulse, so a caller that wants to read their effect (a test, a shutdown
+   * report) waits here; the pulse itself never does.
+   */
+  public boolean awaitMonitorChecks(long timeoutMillis) {
+    try {
+      return monitorCheckWorker.awaitIdle(timeoutMillis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
+  }
+
+  /** ZD81: MONITOR closure checks dropped because the worker queue was full. */
+  public long monitorChecksDropped() {
+    return monitorCheckWorker.dropped();
   }
 
   /**

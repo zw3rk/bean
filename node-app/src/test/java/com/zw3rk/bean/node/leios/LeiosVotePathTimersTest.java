@@ -319,6 +319,7 @@ final class LeiosVotePathTimersTest {
       Thread.currentThread().interrupt();
     }
     h.svc.onVoteTick(1009); // window closed: the sweep runs the monitor check
+    h.svc.awaitMonitorChecks(5_000); // ZD81: the check runs on its own worker
     assertEquals(1, h.lines.size(), h.lines.toString());
     // total is announce->emit, not announce->finish: it must not include the 400 ms sweep delay.
     String summary = VotePathTimers.active().summaryNow();

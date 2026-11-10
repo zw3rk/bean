@@ -171,11 +171,22 @@ final class Regression_d_bsize_block_body_size_is_monitored {
     BlockValidator validator = new BlockValidator(null, null, -1);
     byte[] genuine = Files.readAllBytes(Path.of(RB_67555));
     BlockView view = BlockView.decode(BlockView.unwrapFetchedBlock(genuine));
-    NodeFollower.validateFetchedBlock(MAGIC, genuine, view.header(), pointOf(view), validator);
+    // These captured RBs carry bean's retired 4-field w35 body: the body size is judged first, then
+    // the fetch boundary refuses the shape (security-b follow-up 1; upstream's body has 3 fields,
+    // cardano-ledger 9df9f98c Dijkstra/BlockBody/Internal.hs:184-208).
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            NodeFollower.validateFetchedBlock(
+                MAGIC, genuine, view.header(), pointOf(view), validator));
 
     byte[] bad = underDeclared67555();
     BlockView badView = BlockView.decode(bad);
-    NodeFollower.validateFetchedBlock(MAGIC, bad, badView.header(), pointOf(badView), validator);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            NodeFollower.validateFetchedBlock(
+                MAGIC, bad, badView.header(), pointOf(badView), validator));
 
     assertEquals(2, validator.monitoredJudged(MonitoredRule.BLOCK_BODY_SIZE));
     assertEquals(1, validator.monitoredDivergenceCount(MonitoredRule.BLOCK_BODY_SIZE));
