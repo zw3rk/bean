@@ -246,8 +246,7 @@ public final class SyntheticTxChain {
             .writeArrayHeader(1)
             .writeUInt(1) // difficulty
             .writeBytes(SyntheticConwayChain.filled(64, 0x0D)) // signature
-            .writeArrayHeader(1)
-            .writeMapHeader(0) // extra header data
+            .writeEncoded(SyntheticByronChain.mainExtraData()) // extra header data (ZD121)
             .writeArrayHeader(4) // body
             .writeArrayHeader(byronTxs.length); // transaction payload
     for (byte[] tx : byronTxs) {

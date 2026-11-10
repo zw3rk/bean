@@ -197,27 +197,68 @@ final class LedgerSnapshotReaderTest {
     assertEquals(0, outputs.get(2).address()[0] & 0x0F);
   }
 
+  /**
+   * A reconstructed tag-2/3 address takes its network from bit 1 of the Addr28Extra's last word
+   * (set for Mainnet), not from the caller's id: cardano-ledger 9df9f98c, Alonzo/TxOut.hs:132
+   * {@code network = if d testBit 1 then Mainnet else Testnet} and :265-268 {@code
+   * encodeAddress28} (ZD140).
+   */
   @Test
-  void compactAddressesDependOnlyOnSuppliedNetworkId() throws Exception {
+  void compactAddressesTakeTheirNetworkFromTheAddr28Extra() throws Exception {
     byte[] state = stateAt(7, filled(7, 32), 9, PPARAMS);
-    Path zero = writeSnapshot(temp.resolve("zero"), state, table(false, List.of(TAG2)), true);
-    Path one = writeSnapshot(temp.resolve("one"), state, table(false, List.of(TAG2)), true);
+    int w3Low = 2 + 28 + 24; // tag, stake tag + hash, w0..w2: the low byte of w3
+    byte[] testnetOut = TAG2.clone();
+    testnetOut[w3Low] &= ~0x02;
+    byte[] mainnetOut = TAG2.clone();
+    mainnetOut[w3Low] |= 0x02;
+    Path testnetSnap =
+        writeSnapshot(temp.resolve("testnet"), state, table(false, List.of(testnetOut)), true);
+    Path mainnetSnap =
+        writeSnapshot(temp.resolve("mainnet"), state, table(false, List.of(mainnetOut)), true);
 
-    byte[] testnet;
-    byte[] mainnet;
-    try (LedgerSnapshotReader r0 = LedgerSnapshotReader.open(zero, 0, LIMITS);
-        LedgerSnapshotReader.OutputCursor c0 = r0.openOutputs();
-        LedgerSnapshotReader r1 = LedgerSnapshotReader.open(one, 1, LIMITS);
-        LedgerSnapshotReader.OutputCursor c1 = r1.openOutputs()) {
-      testnet = c0.next().address();
-      mainnet = c1.next().address();
+    byte[][] testnet = new byte[2][];
+    byte[][] mainnet = new byte[2][];
+    for (int caller = 0; caller <= 1; caller++) {
+      try (LedgerSnapshotReader r = LedgerSnapshotReader.open(testnetSnap, caller, LIMITS);
+          LedgerSnapshotReader.OutputCursor c = r.openOutputs()) {
+        testnet[caller] = c.next().address();
+      }
+      try (LedgerSnapshotReader r = LedgerSnapshotReader.open(mainnetSnap, caller, LIMITS);
+          LedgerSnapshotReader.OutputCursor c = r.openOutputs()) {
+        mainnet[caller] = c.next().address();
+      }
     }
-    assertEquals(0, testnet[0] & 0x0F);
-    assertEquals(1, mainnet[0] & 0x0F);
-    assertArrayEquals(
-        Arrays.copyOfRange(testnet, 1, testnet.length),
-        Arrays.copyOfRange(mainnet, 1, mainnet.length));
-    assertNotEquals(testnet[0], mainnet[0]);
+    byte[] body = Arrays.copyOfRange(testnet[0], 1, testnet[0].length);
+    for (int caller = 0; caller <= 1; caller++) {
+      assertEquals(0, testnet[caller][0] & 0x0F);
+      assertEquals(1, mainnet[caller][0] & 0x0F);
+      assertArrayEquals(body, Arrays.copyOfRange(testnet[caller], 1, testnet[caller].length));
+      assertArrayEquals(body, Arrays.copyOfRange(mainnet[caller], 1, mainnet[caller].length));
+    }
+    assertNotEquals(testnet[0][0], mainnet[0][0]);
+  }
+
+  /**
+   * ZD127 follow-up: a Conway snapshot's reference script carries Plutus Language 0..2 only
+   * (cardano-ledger 9df9f98c, Conway/Scripts.hs:193-200); Language 3 (PlutusV4) is a Dijkstra tag.
+   */
+  @Test
+  void aConwaySnapshotRefusesAPlutusV4ReferenceScriptLanguage() throws Exception {
+    byte[] state = stateAt(7, filled(7, 32), 9, PPARAMS);
+    byte[] v4 = HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "010302aabb");
+    Path snapshot = writeSnapshot(temp.resolve("v4"), state, table(false, List.of(v4)), true);
+    assertCursorFormat(snapshot, LIMITS, 0);
+    // (+) the same output with Language 2 (PlutusV3) still opens
+    byte[] v3 = HEX.parseHex("05" + ENTERPRISE + ADA_VALUE + "00" + "010202aabb");
+    Path ok = writeSnapshot(temp.resolve("v3"), state, table(false, List.of(v3)), true);
+    try (LedgerSnapshotReader r = LedgerSnapshotReader.open(ok, 0, LIMITS);
+        LedgerSnapshotReader.OutputCursor c = r.openOutputs()) {
+      assertEquals(
+          LedgerSnapshotReader.PlutusLanguage.V3,
+          assertInstanceOf(
+                  LedgerSnapshotReader.PlutusScript.class, c.next().referenceScript().orElseThrow())
+              .language());
+    }
   }
 
   @Test

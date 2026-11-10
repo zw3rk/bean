@@ -1322,6 +1322,13 @@ failure per peer in each 60 s is logged at WARNING with its stack. A rate on thi
 provider bug, not peer churn. `bean_peer_thread_failures_total{thread="tx-diffuse"}` counts the same
 events by thread role.
 
+## KES wire-only count (`-Dcardano.bean.kesCanonicalOnly`)
+
+`/metrics` carries `bean_consensus_kes_wire_only_total`: headers whose KES signature verified
+over the non-canonical wire body only, not the canonical re-encoding.
+`-Dcardano.bean.kesCanonicalOnly=true` (default off) refuses such a header; flip it only after this
+counter has read zero over real data (count first, then flip).
+
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 
 Every boot with `--snapshot <dir>/ledger/<slot>` verifies the Mithril files beside the snapshot before

@@ -53,6 +53,10 @@ final class BootConfigStage {
   private static final java.util.concurrent.atomic.AtomicBoolean DIJKSTRA_INTAKE_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
+  /** The KES wire-only counter is registered once per process. */
+  private static final java.util.concurrent.atomic.AtomicBoolean KES_WIRE_ONLY_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   /** The enact skipped-update-keys counter is registered once per process. */
   private static final java.util.concurrent.atomic.AtomicBoolean ENACT_SKIPPED_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -287,6 +291,12 @@ final class BootConfigStage {
     }
     // An enacted parameter change dropped for want of a wide enough served array is otherwise
     // visible only as a WARNING in the log: export the cumulative count on /metrics.
+    // M5: the KES wire-only count is the evidence for flipping -Dcardano.bean.kesCanonicalOnly.
+    if (KES_WIRE_ONLY_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register(
+              "kes-wire-only", com.zw3rk.bean.consensus.HeaderValidator::prometheus);
+    }
     if (ENACT_SKIPPED_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register(

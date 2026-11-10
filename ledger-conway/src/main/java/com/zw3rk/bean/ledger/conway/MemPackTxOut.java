@@ -42,8 +42,8 @@ import java.util.Comparator;
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
  * preserved for every form — a datum hash (tags 1/3) and an inline datum (tags 4/5) — as is the
  * tag-5 <b>reference script</b> (key 3): Plutus (V1/V2/V3) and native (timelock) alike. The {@code
- * networkId} (0 testnet / 1 mainnet) fills the reconstructed base-address header for tags 2/3,
- * whose compact form drops it.
+ * networkId} argument is retained for API compatibility only: the reconstructed base-address
+ * header of tags 2/3 takes its network from the Addr28Extra itself (ZD140), as upstream does.
  */
 public final class MemPackTxOut {
 
@@ -60,7 +60,17 @@ public final class MemPackTxOut {
    * the two production-proven decoders adds no new MemPack byte-offset parsing.
    */
   public static UtxoEntry toUtxoEntry(MemorySegment v, int networkId) {
-    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId));
+    return toUtxoEntry(v, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA);
+  }
+
+  /**
+   * As {@link #toUtxoEntry(MemorySegment, int)}, for a snapshot written in {@code era}. The
+   * two-argument form names no era and accepts the widest Language range (Dijkstra's); a caller
+   * that knows its snapshot is Conway passes {@link PlutusLanguageTag.SnapshotEra#CONWAY}.
+   */
+  public static UtxoEntry toUtxoEntry(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
+    return ConwayTx.decodeTxOutEntry(toConwayTxOut(v, networkId, era));
   }
 
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
@@ -97,6 +107,15 @@ public final class MemPackTxOut {
    * Re-encode a MemPack TxOut as a Conway CBOR {@code {0: address, 1: value, ? 2: datum_option}}.
    */
   public static byte[] toConwayTxOut(MemorySegment v, int networkId) {
+    return toConwayTxOut(v, networkId, PlutusLanguageTag.SnapshotEra.DIJKSTRA);
+  }
+
+  /**
+   * As {@link #toConwayTxOut(MemorySegment, int)}, for a snapshot written in {@code era}: the era
+   * bounds the Plutus Language tag of a reference script ({@link PlutusLanguageTag}).
+   */
+  public static byte[] toConwayTxOut(
+      MemorySegment v, int networkId, PlutusLanguageTag.SnapshotEra era) {
     long[] pos = {0};
     int tag = u8(v, pos);
     byte[] address;
@@ -139,7 +158,7 @@ public final class MemPackTxOut {
       case 4 -> datumOption = inlineDatumOption(readBinaryData(v, pos));
       case 5 -> {
         datumOption = readDatum(v, pos);
-        scriptRef = readReferenceScript(v, pos);
+        scriptRef = readReferenceScript(v, pos, era);
       }
       default -> datumOption = null;
     }
@@ -195,7 +214,8 @@ public final class MemPackTxOut {
    *       {@code language + 1} (1/2/3).
    * </ul>
    */
-  private static byte[] readReferenceScript(MemorySegment v, long[] pos) {
+  private static byte[] readReferenceScript(
+      MemorySegment v, long[] pos, PlutusLanguageTag.SnapshotEra era) {
     int scriptTag = u8(v, pos);
     return switch (scriptTag) {
       case 0 -> {
@@ -210,13 +230,10 @@ public final class MemPackTxOut {
         yield new CborWriter().writeTag(24).writeBytes(script).toByteArray();
       }
       case 1 -> {
-        int language = u8(v, pos); // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3, 3 = PlutusV4
-        // Language derives Enum/Bounded over PlutusV1..PlutusV4 (cardano-ledger 9df9f98c,
-        // libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:270-277); any other byte
-        // is not a Language and the reference unpack fails (ZD127).
-        if (language > 3) {
-          throw new IllegalStateException("unknown MemPack Plutus Language tag " + language);
-        }
+        // 0 = PlutusV1, 1 = PlutusV2, 2 = PlutusV3, 3 = PlutusV4 (Dijkstra only). Language derives
+        // Enum/Bounded (cardano-ledger 9df9f98c, Cardano/Ledger/Plutus/Language.hs:270-277) and the
+        // reference unpacker is per era (ZD127, PlutusLanguageTag): any other byte fails the load.
+        int language = PlutusLanguageTag.require(era, u8(v, pos));
         byte[] body = readBinaryData(v, pos); // plutus_vN bytes (verbatim into a byte string)
         byte[] script =
             new CborWriter()
@@ -277,7 +294,8 @@ public final class MemPackTxOut {
    * Reconstruct the 57-byte CIP-19 base address from a tag-2/3 compact form, advancing {@code pos}
    * past the staking credential (tag + 28-byte hash) and the 32-byte {@code Addr28Extra}. The
    * payment credential (hash + key/script bit) comes from the Addr28Extra; the staking credential's
-   * key/script bit from its leading tag; the network id is supplied (the compact form omits it).
+   * key/script bit from its leading tag; the network id is the one packed in the Addr28Extra
+   * (ZD140).
    *
    * <p>A staking credential tag other than 0 or 1 throws {@link IllegalStateException}, as the
    * reference unpacker fails it: cardano-ledger {@code a8202cd7f3}, {@code
@@ -302,8 +320,11 @@ public final class MemPackTxOut {
     byte[] stakeHash = slice(v, pos[0], 28);
     pos[0] += 28;
     Credential payment = Addresses.fromAddr28Extra(v, pos[0]);
+    // ZD140: the network is carried by the Addr28Extra itself (bit 1 of its last word); the
+    // caller's networkId is no longer stamped over it, as the reference unpacker never reads one.
+    int network = Addresses.networkIdOfAddr28Extra(v, pos[0]);
     pos[0] += 32;
-    int header = (stakeIsScript ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | (networkId & 0x0F);
+    int header = (stakeIsScript ? 0x20 : 0) | (payment.isScript() ? 0x10 : 0) | network;
     byte[] addr = new byte[BASE_ADDRESS_LEN];
     addr[0] = (byte) header;
     System.arraycopy(payment.hash(), 0, addr, 1, 28);

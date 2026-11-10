@@ -6677,25 +6677,66 @@ public final class Mempool {
    */
   public void pruneConfirmed(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
+    PendingShadow shadow = null;
     synchronized (this) {
-      if (!pruneConfirmedFast(ids, blockSpentInputs, confirmingSlot)) {
-        drainConfirmed(ids, confirmingSlot);
-        if (pparamsChangedSinceRebuild) {
-          armForgeRebuildPending();
+      switch (pruneConfirmedFast(ids, blockSpentInputs, confirmingSlot)) {
+        case DONE -> {
+          return;
         }
-      } else {
-        return;
+        case DONE_SHADOW -> {
+          shadow = pendingShadow;
+          pendingShadow = null;
+        }
+        case FULL -> {
+          drainConfirmed(ids, confirmingSlot);
+          if (pparamsChangedSinceRebuild) {
+            armForgeRebuildPending();
+          }
+        }
       }
+    }
+    // ZD130: the shadow's honest full pass runs here, off the monitor, like the full pass below —
+    // run inside it, the re-entrant monitor would pin the off-monitor phase-2 evaluation of
+    // revalidate() (M-GOD2) to the caller's section, on the ops posture that arms the shadow.
+    if (shadow != null) {
+      runShadowVerify(shadow);
+      return;
     }
     // The full pass, off the caller's monitor section, so a pparams rebuild evaluates off it.
     revalidate();
   }
 
+  /** What {@link #pruneConfirmedFast} decided. */
+  private enum FastResult {
+    /** The fast path finished the call; the caller must not revalidate. */
+    DONE,
+    /** The fast path judged the call; the shadow verify still owes its pass, off the monitor. */
+    DONE_SHADOW,
+    /** The fast path declined: drain and run the full pass. */
+    FULL
+  }
+
   /**
-   * The R1/R7 decisions of {@link #pruneConfirmed(Collection, Collection, long)}. Returns true when
-   * the fast path finished the call (the caller must not revalidate). Caller holds the monitor.
+   * A shadow verify owed after the monitor is released: the held set and clock frontier as the fast
+   * path left them, and what the honest full pass needs to re-run. {@code ids} is null for R7,
+   * whose bounded removal already happened.
    */
-  private boolean pruneConfirmedFast(
+  private record PendingShadow(
+      String rule,
+      Set<String> before,
+      ClockFrontier frontier,
+      long decisionNow,
+      Collection<byte[]> ids,
+      long confirmingSlot) {}
+
+  /** Set by {@link #pruneConfirmedFast} under the monitor; taken by {@link #pruneConfirmed}. */
+  private PendingShadow pendingShadow;
+
+  /**
+   * The R1/R7 decisions of {@link #pruneConfirmed(Collection, Collection, long)}. Says whether the
+   * fast path finished the call, owes a shadow verify, or declined. Caller holds the monitor.
+   */
+  private FastResult pruneConfirmedFast(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
     // WS54/M2: majorDriftedSinceLastJudged() is otherwise consulted only inside revalidate() — and
     // this fast path, when it fires, never calls revalidate() at all. Arm exactly as revalidate()
@@ -6734,13 +6775,20 @@ public final class Mempool {
         // decisionSlot is captured HERE, at the slot the fast path actually judged at. Deriving it
         // inside the shadow would re-read a clock that has already moved, which is exactly the
         // movement the classifier exists to detect — it would mask every benign race as unsound.
-        shadowVerifyNoOp(ids, confirmingSlot, decisionSlot);
-        return true;
+        pendingShadow =
+            new PendingShadow(
+                "R1",
+                Set.copyOf(accepted.keySet()),
+                clockFrontier(),
+                decisionSlot,
+                ids,
+                confirmingSlot);
+        return FastResult.DONE_SHADOW;
       }
       // The no-op fast path: the held set, its overlay and every verdict are already correct
       // against the block-updated live base; only the validity-interval clock moves.
       this.currentSlot = confirmingSlot;
-      return true;
+      return FastResult.DONE;
     }
     // R7: the block DID confirm something held — the case R1 must decline and, on a network where
     // this node is the transaction source, the case that is always taken. Remove exactly the
@@ -6753,11 +6801,19 @@ public final class Mempool {
         && pruneConfirmedBounded(ids, blockSpentInputs, confirmingSlot)) {
       revalBoundedVerdicts++;
       if (revalShadowEvery > 0 && revalBoundedVerdicts % revalShadowEvery == 0) {
-        shadowVerifyBounded(effectiveNow(confirmingSlot));
+        pendingShadow =
+            new PendingShadow(
+                "R7",
+                Set.copyOf(accepted.keySet()),
+                clockFrontier(),
+                effectiveNow(confirmingSlot),
+                null,
+                confirmingSlot);
+        return FastResult.DONE_SHADOW;
       }
-      return true;
+      return FastResult.DONE;
     }
-    return false;
+    return FastResult.FULL;
   }
 
   /**
@@ -7026,28 +7082,6 @@ public final class Mempool {
   }
 
   /**
-   * R7 shadow verify: run the honest full pass after a bounded reconciliation and count a
-   * divergence if it changes the held set. If the bounded path was correct there is nothing left to
-   * drop, so a clean full pass is the assertion. The state ends in the full pass's outcome —
-   * correct either way — so a divergence is evidence, never damage.
-   */
-  private void shadowVerifyBounded(long decisionNow) {
-    Set<String> before = Set.copyOf(accepted.keySet());
-    ClockFrontier frontier = clockFrontier();
-    java.util.List<String> detail = new ArrayList<>();
-    dropRecorder = detail;
-    try {
-      revalidate();
-    } finally {
-      dropRecorder = null;
-    }
-    if (!accepted.keySet().equals(before)) {
-      classifyShadowDivergence(
-          "R7", decisionNow, frontier, before.size() - accepted.size(), detail);
-    }
-  }
-
-  /**
    * R1: whether this reconciliation can touch NOTHING held — every check is the exact index twin of
    * a drop reason in {@code incrementalDropReason}, evaluated at the slot the full pass would use.
    * Any hit (or an unknown, e.g. a negative slot where interval checks are skipped) returns false
@@ -7094,23 +7128,37 @@ public final class Mempool {
   }
 
   /**
-   * R1 shadow verify: run the honest full pass for a call the detector judged a no-op and count a
+   * R1/R7 shadow verify: run the honest full pass for a call the fast path judged and count a
    * divergence if it changed the held set. The state ends in the full pass's outcome — correct
-   * either way — so a divergence is evidence, never damage.
+   * either way — so a divergence is evidence, never damage. Called off the monitor (ZD130); the
+   * before-set was captured under it, and the recorder, the pass and the comparison each take it.
    */
-  private void shadowVerifyNoOp(Collection<byte[]> ids, long confirmingSlot, long decisionNow) {
-    Set<String> before = Set.copyOf(accepted.keySet());
-    ClockFrontier frontier = clockFrontier();
+  private void runShadowVerify(PendingShadow shadow) {
+    awaitOffMonitorPause(); // test seam: the shadow pass is itself an off-monitor point (ZD130)
     java.util.List<String> detail = new ArrayList<>();
-    dropRecorder = detail;
-    try {
-      pruneConfirmed(ids, confirmingSlot);
-    } finally {
-      dropRecorder = null;
+    synchronized (this) {
+      dropRecorder = detail;
     }
-    if (!accepted.keySet().equals(before)) {
-      classifyShadowDivergence(
-          "R1", decisionNow, frontier, before.size() - accepted.size(), detail);
+    try {
+      if (shadow.ids() != null) {
+        pruneConfirmed(shadow.ids(), shadow.confirmingSlot());
+      } else {
+        revalidate();
+      }
+    } finally {
+      synchronized (this) {
+        dropRecorder = null;
+      }
+    }
+    synchronized (this) {
+      if (!accepted.keySet().equals(shadow.before())) {
+        classifyShadowDivergence(
+            shadow.rule(),
+            shadow.decisionNow(),
+            shadow.frontier(),
+            shadow.before().size() - accepted.size(),
+            detail);
+      }
     }
   }
 
