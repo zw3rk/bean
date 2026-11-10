@@ -634,11 +634,12 @@ public final class FullNodeMain {
                     cfg.expectProxyHeader())
                 : null) {
       hooks.onStage("serve");
+      // ZD82: armed BEFORE the socket starts accepting, so a client queued early cannot be
+      // answered from the not-yet-bound (empty) ledger; ledger-backed queries wait for the bind.
+      queries.ledgerBind().expect();
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, relay);
       hooks.onStage("ledger-state");
-      // ZD82: the socket is already serving; ledger-backed queries now wait for the bind below.
-      queries.ledgerBind().expect();
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
       // w44 egress: the pool tier's address index follows the ledger's big-ledger pools.

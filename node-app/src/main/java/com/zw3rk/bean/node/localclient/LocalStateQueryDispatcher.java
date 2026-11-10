@@ -456,6 +456,25 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return state.ledgerBind();
   }
 
+  /** The connection-open probe of the query being answered on this thread (ZD82 park). */
+  private static final ThreadLocal<java.util.function.BooleanSupplier> CONNECTION_OPEN =
+      new ThreadLocal<>();
+
+  @Override
+  public byte[] answer(byte[] queryCbor, java.util.function.BooleanSupplier connectionOpen) {
+    java.util.function.BooleanSupplier previous = CONNECTION_OPEN.get();
+    CONNECTION_OPEN.set(connectionOpen);
+    try {
+      return answer(queryCbor);
+    } finally {
+      if (previous == null) {
+        CONNECTION_OPEN.remove();
+      } else {
+        CONNECTION_OPEN.set(previous);
+      }
+    }
+  }
+
   @Override
   public byte[] answer(byte[] queryCbor) {
     CborReader r = new CborReader(MemorySegment.ofArray(queryCbor));
@@ -665,6 +684,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
           Long.getLong("cardano.bean.n2c.parkUntilLedgerMs", 1_800_000L));
 
+  /** How often a parked query checks that its client connection is still open (ZD82). */
+  private static final long PARK_SLICE_NANOS =
+      java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+          Long.getLong("cardano.bean.n2c.parkSliceMs", 1_000L));
+
   /**
    * ZD82: the tags whose answer is read from the ledger the boot binds in stages 5 to 8 (stake
    * addresses, pools, deposits, vote delegation, proposals, the stake distribution and the Leios
@@ -698,7 +722,27 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
                 + " most "
                 + java.util.concurrent.TimeUnit.NANOSECONDS.toMinutes(PARK_MAX_NANOS)
                 + " min)");
-    bind.awaitResolved(PARK_MAX_NANOS);
+    // Wait in short slices and stop as soon as the client connection is gone (the mux closes an
+    // idle one after 300 s): a dead client must not keep its server thread and N2C connection
+    // slot until the bind or PARK_MAX_NANOS, or retrying clients exhaust the 64-slot cap.
+    java.util.function.BooleanSupplier open = CONNECTION_OPEN.get();
+    long deadline = System.nanoTime() + PARK_MAX_NANOS;
+    while (true) {
+      long left = deadline - System.nanoTime();
+      if (left <= 0) {
+        return;
+      }
+      if (bind.awaitResolved(Math.min(left, PARK_SLICE_NANOS))) {
+        return;
+      }
+      if (Thread.currentThread().isInterrupted()) {
+        return;
+      }
+      if (open != null && !open.getAsBoolean()) {
+        throw new IllegalStateException(
+            "N2C client connection closed while query tag " + tag + " was parked");
+      }
+    }
   }
 
   private static byte[] utxoOrEmpty(byte[] utxo) {

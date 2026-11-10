@@ -98,6 +98,11 @@ public final class NodeToClientServer implements AutoCloseable {
    */
   private volatile long idleTimeoutMillis = 300_000;
 
+  /** Free connection slots — package-private, for tests. */
+  int freeConnectionSlots() {
+    return connectionSlots.availablePermits();
+  }
+
   /** Shorten the steady-state idle timeout (ms) — package-private, for tests. */
   void idleTimeoutMillis(long ms) {
     this.idleTimeoutMillis = ms;

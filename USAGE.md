@@ -1267,8 +1267,12 @@ The N2C socket is served from stage 3 (so `query tip` works during a long boot),
 stages 5 to 8. A query that needs the ledger (tags 10, 16, 17, 22, 28, 31, 37, 40, 41 and the
 `GetCBOR`-wrapped pool-state and stake-snapshot queries) that arrives earlier is parked and answered
 when the boot has bound it; the log says `N2C query parked until ledger-state`. Queries that need no
-ledger answer at once. A parked query waits at most `-Dcardano.bean.n2c.parkUntilLedgerMs` (default
-1800000, 30 min), then gets the answer it got before this change.
+ledger answer at once. A parked query checks every second (`-Dcardano.bean.n2c.parkSliceMs`, default
+1000) that its client connection is still open and gives up, freeing its connection slot, as soon as it
+is closed. The mux closes a connection with no traffic in either direction after 300 s, so a parked query
+that is not answered by then ends with the connection and the client must retry. A park never outlasts
+`-Dcardano.bean.n2c.parkUntilLedgerMs` (default 1800000), after which the query gets the answer it got
+before this change; in practice the 300 s idle close comes first.
 
 ## Raw-base generations (`-Dcardano.bean.snapshot.generations.keep`)
 

@@ -161,7 +161,7 @@ public final class LocalStateQueryServer {
             }
             byte[] result;
             try {
-              result = pinned.answer(q.queryCbor());
+              result = pinned.answer(q.queryCbor(), () -> !channel.isClosed());
             } catch (RuntimeException unsupported) {
               // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class

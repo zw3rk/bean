@@ -32,6 +32,16 @@ public interface LocalStateQueryHandler {
    */
   byte[] answer(byte[] queryCbor);
 
+  /**
+   * As {@link #answer(byte[])}, for a caller that can say whether the client connection is still
+   * open. A handler that may block (a query parked until the ledger is bound, ZD82) polls {@code
+   * connectionOpen} and gives up with a {@link RuntimeException} once it turns false, so a gone
+   * client does not hold its server thread and connection slot. The default ignores it.
+   */
+  default byte[] answer(byte[] queryCbor, java.util.function.BooleanSupplier connectionOpen) {
+    return answer(queryCbor);
+  }
+
   /** The outcome of an {@code MsgAcquire}/{@code MsgReAcquire} for a specific point. */
   enum AcquireOutcome {
     /** The point is the state this handler serves. */
