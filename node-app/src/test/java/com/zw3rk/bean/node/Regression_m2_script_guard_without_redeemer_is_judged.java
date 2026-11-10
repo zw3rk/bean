@@ -152,6 +152,37 @@ final class Regression_m2_script_guard_without_redeemer_is_judged {
     assertFalse(divergences.get(0).contains("NOT JUDGED"), divergences.get(0));
   }
 
+  /**
+   * (+) The passing case: a native script guard whose script is witnessed (key 1) and signed
+   * by the right key is judged and gives zero divergences, like the same body with no guard.
+   */
+  @Test
+  void aWitnessedNativeScriptGuardIsAccepted() {
+    byte[] nativeScript =
+        new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(keyHash()).toByteArray();
+    byte[] preimage = new byte[nativeScript.length + 1];
+    System.arraycopy(nativeScript, 0, preimage, 1, nativeScript.length);
+    byte[] scriptHash = Blake2b.hash224(preimage);
+    byte[] body = body(guards(1, scriptHash));
+    byte[] witness =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeEncoded(vkeyWitnesses(Blake2b.hash256(body)))
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(nativeScript)
+            .toByteArray();
+    assertTrue(W41.claimsRawParts(body, witness), "still judged by the Dijkstra path");
+    List<String> divergences = phase1(block(List.of(DijkstraSubTxWire.tx3(body, witness))));
+    assertEquals(List.of(), divergences, "a properly witnessed script guard is accepted");
+    byte[] plain = body(null);
+    assertEquals(
+        List.of(),
+        phase1(block(List.of(DijkstraSubTxWire.tx3(plain, vkeyOnlyWitness(plain))))),
+        "the unguarded fold is the same");
+  }
+
   // ---- fixtures -------------------------------------------------------------------------------
 
   private static List<String> phase1(ConwayBlockBody body) {
