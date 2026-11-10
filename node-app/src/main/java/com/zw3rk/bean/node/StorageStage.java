@@ -64,6 +64,8 @@ import java.util.Optional;
  */
 final class StorageStage {
 
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
   private StorageStage() {}
 
   /**
@@ -374,6 +376,14 @@ final class StorageStage {
           networkId,
           bootConfig.refScriptCapSchedule())) {
         fromGenesisMempoolBase = shelleyGenesis.get().protocolParams();
+        // B5: a MONITOR block validator beside the mempool (see buildFromGenesisValidator).
+        blockValidator =
+            SnapshotBoot.buildFromGenesisValidator(
+                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get());
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"
+                + " parameters until the PPARAMS-SOURCE line hands it the network's)");
       }
     }
 

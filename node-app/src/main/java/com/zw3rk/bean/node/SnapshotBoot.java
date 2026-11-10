@@ -939,6 +939,42 @@ final class SnapshotBoot {
   }
 
   /**
+   * B5: the from-genesis boot's MONITOR block validator. Upstream validates every block on every
+   * path; without this a snapshot-less producer (magic-164) had no phase-1 block validation, no
+   * branch-gate judge and no anchored-ledger judge. It is built beside the from-genesis mempool,
+   * over the same live UTxO view, on the genesis parameters; {@link FromGenesisParamFollower}
+   * hands it the network's parameters once B1 exists (after the genesis replay brings them to the
+   * tip's epoch) and at every enactment after. Always MONITOR: it logs and counts, never rejects,
+   * whatever the enforce posture, so it changes no verdict. Mirrors {@link
+   * #buildSnapshotValidators} minus the snapshot-only parts (the header monitor).
+   */
+  static BlockValidator buildFromGenesisValidator(
+      LiveUtxo snapshotUtxo, ProtocolParams genesisParams, int networkId, ShelleyGenesis genesis) {
+    return buildFromGenesisValidator(
+        snapshotUtxo.liveView(), snapshotUtxo, genesisParams, networkId, genesis);
+  }
+
+  /** As above over an explicit view; {@code pinSource} (nullable) supplies the MONITOR's pins. */
+  static BlockValidator buildFromGenesisValidator(
+      java.util.Map<
+              com.zw3rk.bean.ledger.conway.Transaction.Input,
+              com.zw3rk.bean.ledger.conway.UtxoEntry>
+          liveView,
+      LiveUtxo pinSource,
+      ProtocolParams genesisParams,
+      int networkId,
+      ShelleyGenesis genesis) {
+    BlockValidator blockValidator = new BlockValidator(liveView, genesisParams, networkId, false);
+    if (pinSource instanceof SnapshotUtxoLsm lsm) {
+      blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
+      blockValidator.setParentPinClock(lsm::parentPinStale);
+    }
+    blockValidator.setSlotTime(slotTimeFromGenesis(genesis));
+    blockValidator.setEpochOfSlot(EpochSchedule.fromGenesis(genesis.epochLength())::epochOf);
+    return blockValidator;
+  }
+
+  /**
    * Resolve the snapshot verification policy (GOD-2 extraction). Split from {@link
    * #loadVerifiedSnapshot} so the boot can also name the policy on the posture banner (F-SNAPWARN).
    */

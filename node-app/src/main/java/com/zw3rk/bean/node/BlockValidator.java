@@ -938,6 +938,16 @@ public final class BlockValidator {
   }
 
   /**
+   * Forget the parameters (and enacted majors) recorded for epochs after {@code epoch}: a rollback
+   * across their boundaries undid them. The caller re-hands the parameters in force at {@code
+   * epoch}.
+   */
+  public synchronized void discardProtocolParamsAfter(long epoch) {
+    protocolParamsByEpoch.tailMap(epoch, false).clear();
+    enactedMajorByEpoch.tailMap(epoch, false).clear();
+  }
+
+  /**
    * As {@link #refreshProtocolParams(long, ProtocolParams)}, also recording the protocol major the
    * enacted parameters carry (L-A4r). A hard fork enacts at an epoch boundary like any other
    * parameter change, so a candidate branch that forks from before a boundary the live tip has

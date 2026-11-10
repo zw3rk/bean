@@ -804,6 +804,15 @@ final class LedgerStage {
       final FromGenesisParamFollower follower =
           FromGenesisParamFollower.arm(b1, mempool, bootStorage.fromGenesisMempoolBase() != null);
       paramFollower = follower;
+      if (follower != null) {
+        follower.attachBlockValidator(blockValidator); // B5: before the re-fold, as the mempool
+      } else if (blockValidator != null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "from-genesis block validator stays on the genesis scalars (no network parameter"
+                + " state, see the PPARAMS-SOURCE line): an enacted change is NOT followed, so"
+                + " its divergence counts are unreliable");
+      }
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =

@@ -810,6 +810,15 @@ public final class LeiosEbValidatingGate implements EbFoldingBlockSink.ClosureVa
         // 3-state read below reports the state validation actually saw, including the spends of
         // the closure entries already applied ahead of this one.
         String detail = failureDetail(work, index, closure.size(), invalid);
+        // E48 (recorded semantics, owner-delegated decision 2026-11-10): this check deliberately
+        // precedes the mode switch below, so the ahead-state case folds under ENFORCE as well as
+        // MONITOR; it does not take ENFORCE's bounded park. The fold path never decides: a valid
+        // quorum certificate means the network adopted the closure (upstream applies a certified
+        // closure with ValidateNone, Shelley/Ledger/Leios.hs:209-251), so parking would fork bean
+        // off the network and the DISAGREEMENT counts stay the monitor. What would shrink the
+        // UNJUDGED count is point-pinned account reads at the announcing RB (LedgerStateTracker
+        // .lookupAt / .certStateAt, which AnnouncerLedger's null fields leave unset); journal
+        // depth is k, so a boot replay older than k stays unpinnable and stays unjudged.
         if (accountStateAhead != null && failedAnAccountStateRule(decodedTxs[index], invalid)) {
           // The rule this tx failed read account/certificate state that has already folded a
           // block at or after this CertRB: the verdict is about another ledger instant, so it is

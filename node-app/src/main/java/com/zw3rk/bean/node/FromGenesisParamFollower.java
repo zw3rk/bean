@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -220,6 +221,46 @@ public final class FromGenesisParamFollower {
     return f;
   }
 
+  // B5: the MONITOR block validator the from-genesis boot builds beside the mempool. It judges
+  // blocks under the same network parameters, per entering epoch. Guarded by this monitor.
+  private BlockValidator blockValidator;
+
+  /** What the validator was last handed; null forces the next apply to hand it over. */
+  private ProtocolParams validatorParams;
+
+  /** The array behind {@link #current}'s epoch, kept so an attach can hand it over at once. */
+  private byte[] lastArray;
+
+  private long lastArrayEpoch;
+
+  /**
+   * B5: also hand every parameter set to {@code validator} (the from-genesis MONITOR block
+   * validator), the one now in force at once and every change after. Upstream validates each block
+   * under the ledger state's own parameters; a validator left on the genesis scalars would count
+   * false divergences against every enacted change. {@code null} detaches.
+   */
+  synchronized void attachBlockValidator(BlockValidator validator) {
+    this.blockValidator = validator;
+    this.validatorParams = null;
+    if (validator != null && lastArray != null) {
+      pushToValidator(lastArrayEpoch, lastArray, SnapshotLoader.protocolParamsFromArray(lastArray));
+    }
+  }
+
+  private void pushToValidator(long epoch, byte[] array, ProtocolParams next) {
+    if (blockValidator == null || next.equals(validatorParams)) {
+      return;
+    }
+    Integer major = null;
+    try {
+      major = Math.toIntExact(Enact.protocolVersionOf(array).major());
+    } catch (RuntimeException unreadable) {
+      // records the parameters without a major; those epochs keep the validator's live major
+    }
+    blockValidator.refreshProtocolParams(epoch, next, major);
+    validatorParams = next;
+  }
+
   /** The state this follower folds; the B1 shadow reads it. */
   GenesisParamState state() {
     return state;
@@ -245,6 +286,10 @@ public final class FromGenesisParamFollower {
   /** A rollback to a point in {@code epoch}: boundaries after it are undone. */
   public synchronized void onRollback(long epoch) {
     state.discardAfter(epoch);
+    if (blockValidator != null) {
+      blockValidator.discardProtocolParamsAfter(epoch); // B5: boundaries after it are undone
+      validatorParams = null;
+    }
     apply(epoch, "rollback");
   }
 
@@ -300,6 +345,9 @@ public final class FromGenesisParamFollower {
               + e);
       throw e;
     }
+    lastArray = array;
+    lastArrayEpoch = epoch;
+    pushToValidator(epoch, array, next);
     String hash = HEX.formatHex(Blake2b.hash256(array));
     if (next.equals(current)) {
       currentEpoch = epoch;
