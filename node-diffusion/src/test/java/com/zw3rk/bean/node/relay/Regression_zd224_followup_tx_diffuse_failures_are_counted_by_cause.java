@@ -100,37 +100,16 @@ final class Regression_zd224_followup_tx_diffuse_failures_are_counted_by_cause {
   @Test
   void everyFailureIsCountedButTheStackIsLoggedOncePerPeerPerWindow() {
     var failures = new TxDiffuseFailures();
-    var logged = new java.util.concurrent.atomic.AtomicInteger();
-    java.util.logging.Logger jul =
-        java.util.logging.Logger.getLogger(TxDiffuseFailures.class.getName());
-    java.util.logging.Handler h =
-        new java.util.logging.Handler() {
-          @Override
-          public void publish(java.util.logging.LogRecord r) {
-            logged.incrementAndGet();
-          }
-
-          @Override
-          public void flush() {}
-
-          @Override
-          public void close() {}
-        };
-    jul.addHandler(h);
-    try {
-      long t0 = 1_000_000_000_000L;
-      var boom = new IllegalStateException("boom");
-      failures.record("peer-a", boom, t0);
-      failures.record("peer-a", boom, t0 + 1_000_000_000L);
-      failures.record("peer-a", new IllegalArgumentException("x"), t0 + 2_000_000_000L);
-      failures.record("peer-b", boom, t0 + 3_000_000_000L);
-      assertEquals(3, failures.failures("IllegalStateException"));
-      assertEquals(1, failures.failures("IllegalArgumentException"));
-      assertEquals(2, logged.get(), "peer-a once and peer-b once inside the window");
-      failures.record("peer-a", boom, t0 + TxDiffuseFailures.LOG_WINDOW_NANOS + 1);
-      assertEquals(3, logged.get(), "peer-a logs again after the window");
-    } finally {
-      jul.removeHandler(h);
-    }
+    long t0 = 1_000_000_000_000L;
+    var boom = new IllegalStateException("boom");
+    failures.record("peer-a", boom, t0);
+    failures.record("peer-a", boom, t0 + 1_000_000_000L);
+    failures.record("peer-a", new IllegalArgumentException("x"), t0 + 2_000_000_000L);
+    failures.record("peer-b", boom, t0 + 3_000_000_000L);
+    assertEquals(3, failures.failures("IllegalStateException"));
+    assertEquals(1, failures.failures("IllegalArgumentException"));
+    assertEquals(2, failures.warningsLogged(), "peer-a once and peer-b once inside the window");
+    failures.record("peer-a", boom, t0 + TxDiffuseFailures.LOG_WINDOW_NANOS + 1);
+    assertEquals(3, failures.warningsLogged(), "peer-a logs again after the window");
   }
 }

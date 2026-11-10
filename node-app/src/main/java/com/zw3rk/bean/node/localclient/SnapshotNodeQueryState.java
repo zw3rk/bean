@@ -56,6 +56,14 @@ import java.util.function.Supplier;
  */
 public final class SnapshotNodeQueryState implements NodeQueryState {
 
+  /** ZD82: pending from boot until the ledger is bound into this state; see {@link #ledgerBind}. */
+  private final LedgerBindLatch ledgerBind = new LedgerBindLatch();
+
+  @Override
+  public LedgerBindLatch ledgerBind() {
+    return ledgerBind;
+  }
+
   private static final HexFormat HEX = HexFormat.of();
 
   // The served protocol parameters. Volatile because the follow thread enacts updates (a protocol

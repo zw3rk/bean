@@ -334,6 +334,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public LedgerBindLatch ledgerBind() {
+      return live.ledgerBind();
+    }
+
+    @Override
     public byte[] protocolParametersCbor() {
       return live.protocolParametersCbor();
     }
@@ -444,6 +449,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     if (actual != expected) {
       throw new IllegalArgumentException(what + " is length " + actual + ", not " + expected);
     }
+  }
+
+  /** The ledger-bind latch of the state this dispatcher serves from (ZD82). */
+  public LedgerBindLatch ledgerBind() {
+    return state.ledgerBind();
   }
 
   @Override
@@ -578,6 +588,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         default -> arg = innerLen >= 2 ? r.readRawItem().toArray(ValueLayout.JAVA_BYTE) : null;
       }
     }
+    parkUntilLedgerBound(tag);
     byte[] result =
         switch (tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
@@ -647,6 +658,47 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);
     return response;
+  }
+
+  /** Longest a parked query waits for the boot to bind the ledger; then it answers as before. */
+  private static final long PARK_MAX_NANOS =
+      java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(
+          Long.getLong("cardano.bean.n2c.parkUntilLedgerMs", 1_800_000L));
+
+  /**
+   * ZD82: the tags whose answer is read from the ledger the boot binds in stages 5 to 8 (stake
+   * addresses, pools, deposits, vote delegation, proposals, the stake distribution and the Leios
+   * tags 40/41; the GetCBOR-wrapped pool-state and stake-snapshot queries park in {@link
+   * #getCbor}).
+   */
+  private static boolean needsBoundLedger(int tag) {
+    return switch (tag) {
+      case 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
+      default -> false;
+    };
+  }
+
+  /**
+   * ZD82: a ledger-backed query that arrives before the boot has bound the ledger waits for it
+   * instead of being answered from nothing (an empty "unregistered", or the tag 40/41 refusal that
+   * closes the connection). It is answered when the bind resolves; after {@link #PARK_MAX_NANOS}
+   * it falls through to the previous answer. Queries that need no ledger are never parked.
+   */
+  private void parkUntilLedgerBound(int tag) {
+    LedgerBindLatch bind = state.ledgerBind();
+    if (!(needsBoundLedger(tag) || tag == 19 || tag == 20) || !bind.isPending()) {
+      return;
+    }
+    System.getLogger(LocalStateQueryDispatcher.class.getName())
+        .log(
+            System.Logger.Level.INFO,
+            "N2C query parked until ledger-state: Conway query tag "
+                + tag
+                + " arrived before the ledger was bound (answered when the boot binds it, at"
+                + " most "
+                + java.util.concurrent.TimeUnit.NANOSECONDS.toMinutes(PARK_MAX_NANOS)
+                + " min)");
+    bind.awaitResolved(PARK_MAX_NANOS);
   }
 
   private static byte[] utxoOrEmpty(byte[] utxo) {
@@ -769,6 +821,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes in GetCBOR query");
+    }
+    if (tag == 19 || tag == 20) {
+      parkUntilLedgerBound(tag);
     }
     return switch (tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));

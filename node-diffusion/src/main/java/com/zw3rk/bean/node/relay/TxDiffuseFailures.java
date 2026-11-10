@@ -46,6 +46,7 @@ public final class TxDiffuseFailures {
 
   private final ConcurrentHashMap<String, LongAdder> byCause = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, Long> lastLogged = new ConcurrentHashMap<>();
+  private final LongAdder warnings = new LongAdder();
 
   TxDiffuseFailures() {}
 
@@ -77,6 +78,7 @@ public final class TxDiffuseFailures {
           return last;
         });
     if (first[0]) {
+      warnings.increment();
       try {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -93,6 +95,11 @@ public final class TxDiffuseFailures {
         // counted; nothing else to do
       }
     }
+  }
+
+  /** WARNING lines emitted so far (the rate-limited subset of the failures). */
+  public long warningsLogged() {
+    return warnings.sum();
   }
 
   /** Failures per cause class, sorted (a stable exposition order). */

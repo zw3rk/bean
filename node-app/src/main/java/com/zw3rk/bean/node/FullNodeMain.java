@@ -637,6 +637,8 @@ public final class FullNodeMain {
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, relay);
       hooks.onStage("ledger-state");
+      // ZD82: the socket is already serving; ledger-backed queries now wait for the bind below.
+      queries.ledgerBind().expect();
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
       // w44 egress: the pool tier's address index follows the ledger's big-ledger pools.
@@ -672,6 +674,9 @@ public final class FullNodeMain {
               foldSinks,
               followSinks,
               relay);
+      // ZD82: stages 5 to 8 have bound what they bind (the ledger, the Leios committee schedule);
+      // release the queries parked on it. A node with nothing to bind resolves here too.
+      queries.ledgerBind().resolve();
       hooks.onStage("finish");
       FinishStage.finish(
           bootConfig,
