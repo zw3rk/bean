@@ -337,6 +337,7 @@ public final class CatchUpParityComposition implements AutoCloseable {
                     ledgerContext.ledgerStateTracker(),
                     ledgerContext.governanceTracker())
                 .withClosures(BranchClosures.of(foldSinks)) // as FollowStage builds it
+                .withBoundaryCut()
             : null;
     return SettledCatchUpWiring.multiPeer(
         peers,

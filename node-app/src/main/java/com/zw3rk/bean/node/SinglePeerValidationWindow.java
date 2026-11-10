@@ -150,7 +150,10 @@ public final class SinglePeerValidationWindow {
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       return Prepared.closureNotHeld();
     }
-    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE
+        || outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED) {
+      // BOUNDARY_UNJUDGED is only produced when the judge is wired withBoundaryCut(), which this
+      // window does not do; fail closed if that ever changes.
       return Prepared.unavailable();
     }
     if (outcome == AnchoredBranchLedger.Outcome.INVALID) {

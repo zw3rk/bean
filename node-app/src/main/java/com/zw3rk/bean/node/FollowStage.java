@@ -145,6 +145,7 @@ final class FollowStage {
             ? new AnchoredBranchLedger(
                     multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
                 .withClosures(BranchClosures.of(foldSinks))
+                .withBoundaryCut() // ZD8: the gate does not judge past an epoch boundary
             : null;
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can

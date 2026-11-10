@@ -651,7 +651,7 @@ public final class BlockValidator {
   }
 
   /** The generation received blocks are judged under: the one set, else the armed one. */
-  private LeiosPrototype judgedGeneration() {
+  LeiosPrototype judgedGeneration() {
     LeiosPrototype generation = bbodyGeneration;
     return generation != null ? generation : LeiosPrototype.active();
   }
