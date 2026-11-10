@@ -363,6 +363,58 @@ public final class DijkstraTx {
   }
 
   /**
+   * Does {@code body} carry a script guard — a {@code guards} (key 14) element {@code [1,
+   * scriptHash]}? The Conway reader accepts such an element and drops it (it is "script-authorized"
+   * and no vkey need), so a body whose only Dijkstra novelty is this guard decodes on the Conway
+   * path with the guard script neither required nor run. Upstream requires and runs it:
+   * cardano-ledger {@code 9df9f98c} {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs}
+   * {@code :186-198} ({@code GuardingPurpose}) and {@code Dijkstra/Rules/Utxow.hs:260, :277, :290,
+   * :313-321}. {@link DijkstraTxLevels#claimsRawParts} therefore claims such a body for the
+   * Dijkstra judge. A key guard ({@code [0, keyHash]}) and a bare key hash stay on the Conway path,
+   * whose reader already requires the vkey witness.
+   *
+   * <p><b>Never throws</b>, as {@link #hasSubTransactions}: a body that is not a well-formed map,
+   * or a key 14 the scan cannot type, is simply "no script guard" and takes the path it already
+   * has.
+   */
+  public static boolean hasScriptGuard(byte[] body) {
+    try {
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        if (r.readUInt() != KEY_GUARDS) {
+          r.skipValue();
+          continue;
+        }
+        if (r.peekMajorType() == 6) {
+          r.readTag();
+        }
+        long m = r.readArrayHeader();
+        for (long j = 0; m < 0 ? !r.tryReadBreak() : j < m; j++) {
+          if (r.peekMajorType() != 4) {
+            r.skipValue(); // a bare key hash
+            continue;
+          }
+          long items = r.readArrayHeader();
+          if (r.readUInt() == 1) {
+            return true;
+          }
+          for (long k = 1; items < 0 ? !r.tryReadBreak() : k < items; k++) {
+            r.skipValue();
+          }
+        }
+        return false; // key 14 appears once in a well-formed body
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the

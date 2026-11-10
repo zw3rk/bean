@@ -157,7 +157,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    */
   @Override
   public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
-    if (foldsAsLevels(rawBody)) {
+    if (foldsAsLevels(rawBody) || scriptGuardClaim(rawBody, rawWitnessSet)) {
       return true;
     }
     return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W42);
@@ -171,7 +171,7 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    */
   @Override
   public boolean judgesRawParts(byte[] rawBody, byte[] rawWitnessSet) {
-    if (foldsAsLevels(rawBody)) {
+    if (foldsAsLevels(rawBody) || scriptGuardClaim(rawBody, rawWitnessSet)) {
       return true;
     }
     return witnessNoveltyClaim(rawBody, rawWitnessSet, LeiosPrototype.W42);
@@ -198,6 +198,22 @@ public final class DijkstraTxLevels implements TxLevelProjection {
     DijkstraWitnessSet.Novelty novelty = DijkstraWitnessSet.recognise(rawWitnessSet, generation);
     return (novelty == DijkstraWitnessSet.Novelty.GUARDING_REDEEMER
             || novelty == DijkstraWitnessSet.Novelty.PLUTUS_V4_SCRIPTS)
+        && conwayBodyKeysOnly(rawBody);
+  }
+
+  /**
+   * A single-level body of Conway's keys whose {@code guards} (key 14) hold a script guard {@code
+   * [1, scriptHash]} (M2). The Conway reader drops that element, so the guard script would be
+   * neither required nor run; upstream requires and runs it (see {@link
+   * DijkstraTx#hasScriptGuard}). From {@link LeiosPrototype#W42} only, as the witness novelty
+   * above; a body or witness set with a key this generation does not read is not claimed here: it
+   * stays a refusal.
+   */
+  private boolean scriptGuardClaim(byte[] rawBody, byte[] rawWitnessSet) {
+    LeiosPrototype generation = generation();
+    return generation.atLeast(LeiosPrototype.W42)
+        && (rawWitnessSet == null || witnessKeysThisGenerationReads(rawWitnessSet, generation))
+        && DijkstraTx.hasScriptGuard(rawBody)
         && conwayBodyKeysOnly(rawBody);
   }
 

@@ -166,8 +166,11 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
   @Test
   void w41DoesNotClaimAConwayBodyWithoutNovelty() {
     byte[] body = guardedBody();
-    assertFalse(W41.claimsRawParts(body, witnessSet(body)), "no novelty");
-    assertFalse(W41.claimsRawParts(body, null), "a bare body");
+    // M2 (approved edit): guardedBody carries a script guard in key 14. The Conway reader drops
+    // that element, so the guard alone is now a claim for the Dijkstra judge (cardano-ledger
+    // 9df9f98c Dijkstra/UTxO.hs:186-198, Rules/Utxow.hs:260-321), with or without witness novelty.
+    assertTrue(W41.claimsRawParts(body, witnessSet(body)), "a script guard alone is claimed (M2)");
+    assertTrue(W41.claimsRawParts(body, null), "a bare body with a script guard (M2)");
     byte[] directDeposit =
         guardedBody(new Field(25, new CborWriter().writeMapHeader(0).toByteArray()));
     assertFalse(W41.isHierarchy(directDeposit), "key 25 alone is not a hierarchy");

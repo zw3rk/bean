@@ -269,6 +269,15 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               ConwayTx.BodyLevel.TOP_LEVEL,
               com.zw3rk.bean.cbor.TxEnvelope.decoderVersionFor(protocolMajor));
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
+      if (dijkstra != null && dijkstra.claimsRawParts(bodyBytes, witnessBytes)) {
+        // M2: the Conway reader decoded a body whose only Dijkstra novelty it silently drops (a
+        // script guard in key 14). The Dijkstra judge owns it: same raw-parts form as a refusal.
+        RuntimeException dropped =
+            new IllegalStateException(
+                "a Dijkstra block transaction the Conway reader decodes but drops a field of");
+        dijkstra.requireEraDecodes(bodyBytes, witnessBytes, dropped);
+        return undecodable(bodyBytes, witnessBytes, auxBytes, valid, dropped);
+      }
       return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
     } catch (RuntimeException refused) {
       if (dijkstra == null || refused instanceof TxFieldRefused) {
