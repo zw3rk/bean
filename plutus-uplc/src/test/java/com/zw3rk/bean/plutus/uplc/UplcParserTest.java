@@ -210,7 +210,16 @@ class UplcParserTest {
         void allBuiltinIndices() {
             for (UplcAst.BuiltinFunction bf : UplcAst.BuiltinFunction.values()) {
                 String name = builtinName(bf);
-                var prog = UplcParser.parse("(program 1.0.0 (builtin " + name + "))");
+                String text = "(program 1.0.0 (builtin " + name + "))";
+                if (bf.index() >= UplcAst.BuiltinFunction.FIRST_NON_CANONICAL_INDEX) {
+                    // ZD230: the aggregate sentinels are not addressable from the text format.
+                    var ex = assertThrows(IllegalArgumentException.class,
+                        () -> UplcParser.parse(text), "must refuse by name: " + name);
+                    assertTrue(ex.getMessage().contains("unknown builtin: " + name),
+                        ex.getMessage());
+                    continue;
+                }
+                var prog = UplcParser.parse(text);
                 var b = (UplcAst.Term.Builtin) prog.term();
                 assertEquals(bf.index(), b.index(), "wrong index for builtin: " + name);
             }
