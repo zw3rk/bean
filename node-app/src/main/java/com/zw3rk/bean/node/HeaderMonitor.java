@@ -205,6 +205,20 @@ public final class HeaderMonitor {
   private volatile long currentEpoch;
 
   /**
+   * ZD56: the (epoch, nonces, last folded slot) triple as ONE immutable value, republished by the
+   * follow thread after each group of writes. {@link #check} writes the nonces before the epoch,
+   * so a lock-free reader of the three separate volatiles (the producer, the schedule emitter) can
+   * pair the new η with the old epoch; {@link #epochSnapshot()} reads this reference once.
+   */
+  private record Published(long epoch, PraosNonces nonces, long lastFoldedSlot) {}
+
+  private volatile Published published;
+
+  private void publish() {
+    published = new Published(currentEpoch, nonces, lastFoldedSlot);
+  }
+
+  /**
    * The slot of the last header this monitor folded into the nonces (idempotency guard). The follow
    * loop can deliver the same block more than once (catch-up→live overlap, batch re-fetch, a
    * roll-forward over already-seen blocks); folding a duplicate would <b>double-count</b> its VRF
@@ -480,6 +494,7 @@ public final class HeaderMonitor {
       HeaderCheck headerCheck) {
     this.nonces = initialNonces;
     this.currentEpoch = snapshotEpoch;
+    this.published = new Published(snapshotEpoch, initialNonces, Long.MIN_VALUE);
     this.snapshotEpoch = snapshotEpoch;
     this.epochs = epochs;
     this.activeSlotCoeff = activeSlotCoeff;
@@ -547,6 +562,7 @@ public final class HeaderMonitor {
     this.nonces = state.nonces();
     this.currentEpoch = state.currentEpoch();
     this.lastFoldedSlot = state.lastFoldedSlot();
+    this.published = new Published(state.currentEpoch(), state.nonces(), state.lastFoldedSlot());
     this.ocertCounters = new HashMap<>(state.ocertCounters());
     // The fork starts from the anchor's exact snapshot; the state's map is immutable (built by
     // validationState), so it doubles as this fork's cache until its first real advance.
@@ -1010,6 +1026,7 @@ public final class HeaderMonitor {
       nonces = nonces.tickEpoch();
       currentEpoch = epoch;
     }
+    publish(); // after every tick write: nonces and epoch move together for lock-free readers
     byte[] epochNonce = nonces.epoch().value();
     // CON19-2: the issuer's pre-check opcert counter (null when the issuer is newly seen) — the
     // CONS-5 advance below runs ahead of every post-tick enforce refusal.
@@ -1298,6 +1315,7 @@ public final class HeaderMonitor {
             epochs.firstSlotOf(currentEpoch + 1),
             randomnessStabilisationWindow);
     lastFoldedSlot = slot;
+    publish();
     leiosPredecessor = leios.next(); // LF4: this header is the next one's predecessor
     recordCheckpoint(header);
     maybeVerifyNonces(slot);
@@ -1325,6 +1343,7 @@ public final class HeaderMonitor {
       Long preCheckOcertCounter) {
     nonces = preTickNonces;
     currentEpoch = preTickEpoch;
+    publish();
     maxProtocolMajor = preCheckMaxProtocolMajor;
     if (preCheckOcertCounter == null) {
       ocertCounters.remove(issuerHex);
@@ -1497,6 +1516,7 @@ public final class HeaderMonitor {
     nonces = state.nonces();
     currentEpoch = state.currentEpoch();
     lastFoldedSlot = state.lastFoldedSlot();
+    publish();
     ocertCounters.clear();
     ocertCounters.putAll(state.ocertCounters());
     // The restored state's map is immutable (built by validationState), so it doubles as the
@@ -1708,6 +1728,36 @@ public final class HeaderMonitor {
     long folded = lastFoldedSlot;
     return folded >= 0
         && folded + randomnessStabilisationWindow >= epochs.firstSlotOf(currentEpoch + 1);
+  }
+
+  /**
+   * ZD56: η and its epoch from ONE consistent snapshot. A lock-free reader that called {@link
+   * #currentEpoch}, {@link #nextEpochNonceFrozen} and {@link #nextEpochNonce} separately could
+   * straddle a boundary tick and serve the next epoch's η as the current one's.
+   */
+  public EpochSnapshot epochSnapshot() {
+    Published p = published;
+    long folded = p.lastFoldedSlot();
+    return new EpochSnapshot(
+        p.epoch(),
+        p.nonces().epoch().value(),
+        p.nonces().nextEpochNonce().value(),
+        folded >= 0
+            && folded + randomnessStabilisationWindow >= epochs.firstSlotOf(p.epoch() + 1));
+  }
+
+  /** The epoch, its η, the next epoch's projected η and whether that is frozen — one instant. */
+  public record EpochSnapshot(long epoch, byte[] live, byte[] next, boolean nextFrozen) {
+    /**
+     * η for {@code wanted}: the current epoch's, or the immediate next epoch's once frozen, else
+     * null (the same rule as {@code LiveEpochNonce.forEpoch}).
+     */
+    public byte[] forEpoch(long wanted) {
+      if (epoch == wanted) {
+        return live;
+      }
+      return wanted == epoch + 1 && nextFrozen ? next : null;
+    }
   }
 
   /** Headers whose operational-cert counter was checked against a known baseline (CONS-5). */

@@ -41,6 +41,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -142,6 +143,55 @@ final class Regression_fu_node_b_header_followups {
     assertArrayEquals(m.liveEpochNonce(), view.forEpoch(0), "the current epoch is unchanged");
     assertNull(view.forEpoch(2), "two epochs ahead is not knowable");
     assertNull(producer.forEpoch(2));
+  }
+
+  // ---- ZD56 torn read ---------------------------------------------------------------------
+
+  /** (+) A snapshot at rest agrees with the individual getters. */
+  @Test
+  void theSnapshotAgreesWithTheGettersAtRest() {
+    HeaderMonitor m = monitor();
+    m.check(header(SNAPSHOT_BLOCK_NO + 1, 450, SNAPSHOT_HASH, 0x22));
+    HeaderMonitor.EpochSnapshot snap = m.epochSnapshot();
+    assertEquals(m.currentEpoch(), snap.epoch());
+    assertArrayEquals(m.liveEpochNonce(), snap.live());
+    assertArrayEquals(m.nextEpochNonce(), snap.next());
+    assertEquals(m.nextEpochNonceFrozen(), snap.nextFrozen());
+  }
+
+  /**
+   * (-) While the follow ticks across an epoch boundary, every snapshot pairs an epoch with ITS
+   * own η: never the new η with the old epoch (check writes nonces before the epoch).
+   */
+  @Test
+  void aReaderNeverSeesTheNewNonceWithTheOldEpoch() throws Exception {
+    EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+    HeaderMonitor m = monitor();
+    m.setEnforce(false); // monitor posture: the boundary tick is kept (no live distribution wired)
+    long e0 = m.currentEpoch();
+    byte[] eta0 = m.liveEpochNonce();
+    m.check(header(SNAPSHOT_BLOCK_NO + 1, 450, SNAPSHOT_HASH, 0x22));
+    AtomicBoolean stop = new AtomicBoolean();
+    AtomicInteger torn = new AtomicInteger();
+    Thread reader =
+        new Thread(
+            () -> {
+              while (!stop.get()) {
+                HeaderMonitor.EpochSnapshot s = m.epochSnapshot();
+                if (s.epoch() == e0 && !Arrays.equals(s.live(), eta0)) {
+                  torn.incrementAndGet();
+                }
+              }
+            });
+    reader.start();
+    long slot = epochs.firstSlotOf(e0 + 1) + 5;
+    m.check(header(SNAPSHOT_BLOCK_NO + 2, slot, filled(32, 0x01), 0x24));
+    Thread.sleep(50);
+    stop.set(true);
+    reader.join();
+    assertEquals(e0 + 1, m.epochSnapshot().epoch(), "precondition: the boundary was crossed");
+    assertEquals(0, torn.get(), "the old epoch is never paired with the new η");
+    assertArrayEquals(m.liveEpochNonce(), m.epochSnapshot().live());
   }
 
   // ---- fixtures ---------------------------------------------------------------------------
