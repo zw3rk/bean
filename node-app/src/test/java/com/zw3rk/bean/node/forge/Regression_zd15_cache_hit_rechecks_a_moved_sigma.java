@@ -19,9 +19,9 @@ package com.zw3rk.bean.node.forge;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.consensus.HeaderMonitor;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.EpochSchedule;
+import com.zw3rk.bean.node.HeaderMonitor;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
