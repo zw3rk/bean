@@ -492,6 +492,11 @@ final class FoldSinkStage {
       certObservationReport.set(certObservation);
       utxoFoldSink.setCertVerifier(liveCertVerifier);
       utxoFoldSink.setCertObservation(certObservation);
+      // F5: upstream blockMatchesHeader — header bit == body certificate, certificate XOR txs.
+      utxoFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
+      // F5: the five verdict counters as bean_leios_cert_*_total (they were status-line only).
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("leios-cert", certObservation::prometheus);
       utxoFoldSink.setClosureDivergence(closureDivergence);
       // Armed by FinishStage once the boot replays are done: the replay drives this very sink and
       // must never stall on a historical CertRB (ZD54).
@@ -522,6 +527,7 @@ final class FoldSinkStage {
         // state
         sigmaFoldSink.setCertVerifier(liveCertVerifier);
         sigmaFoldSink.setCertObservation(certObservation); // one verdict, counted once
+        sigmaFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
         // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
         // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
@@ -556,6 +562,7 @@ final class FoldSinkStage {
         governanceFoldSink.setClosureDivergence(closureDivergence);
         governanceFoldSink.setCertVerifier(liveCertVerifier);
         governanceFoldSink.setCertObservation(certObservation);
+        governanceFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         governanceFoldSink.setClosureRepairQueue(closureRepair);
         governanceFoldSink.setClosurePrefetcher(closurePrefetchPool);
         governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
