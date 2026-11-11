@@ -2241,6 +2241,105 @@ final class ProducerWiring {
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
       java.util.concurrent.Executor prebuildRunner) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        ebPrebuilder,
+        prebuildRunner,
+        null,
+        null);
+  }
+
+  /**
+   * As above, with {@code sharedPrebuild} (ZD180): the pre-build another pool of this producer
+   * already owns. The pre-build trigger arms only the first elected pool, but the forger is the
+   * first pool that SUCCEEDS; a body is pool-independent (only the header differs), so every pool
+   * of a producer reads one cache, keyed by {@link
+   * com.zw3rk.bean.node.forge.ForgeBodyKey} (slot, tip, mempool point, ...), and a failure of
+   * the first pool no longer forfeits the pre-build. This pool still has its own supplier, EB
+   * holder and telemetry; it adds no re-arm watcher and no speculative shadow (the owner has
+   * them). Null builds a private pre-build, exactly as before.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+      java.util.concurrent.Executor prebuildRunner,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        ebPrebuilder,
+        prebuildRunner,
+        sharedPrebuild,
+        null);
+  }
+
+  /**
+   * As above, with {@code sharedShadow}: the speculative shadow the first pool owns. The shadow
+   * is armed by the shared pre-build for EVERY pool's leader slot, so it must be resolved by the
+   * pool that forges that slot: this pool wraps its supplier with {@code cancel()} and {@code
+   * atSlot(...)} on the shared shadow, over its own EB overflow, and builds no second shadow.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+      java.util.concurrent.Executor prebuildRunner,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild,
+      SpeculativeShadow sharedShadow) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -2252,25 +2351,28 @@ final class ProducerWiring {
             poisonBench,
             ebRefScriptCap,
             rulesForSlot);
+    final boolean shared = sharedPrebuild != null;
     boolean on = prebuildMs > 0 && mempool != null;
     com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild =
-        new com.zw3rk.bean.node.forge.ForgeBodyPrebuild(
-            on ? prebuildMs : 0L,
-            slot ->
-                forgeBodyKey(
-                    mempool,
-                    liveLimits,
-                    protocolMajor,
-                    leiosCertSource,
-                    ebRefScriptCap,
-                    tipId,
-                    reservationToken,
-                    poisonBench,
-                    slot),
-            slot -> prebuildCompute(mempool, builder, slot, ebPrebuilder),
-            stats,
-            prebuildRunner);
-    if (on) {
+        shared
+            ? sharedPrebuild
+            : new com.zw3rk.bean.node.forge.ForgeBodyPrebuild(
+                on ? prebuildMs : 0L,
+                slot ->
+                    forgeBodyKey(
+                        mempool,
+                        liveLimits,
+                        protocolMajor,
+                        leiosCertSource,
+                        ebRefScriptCap,
+                        tipId,
+                        reservationToken,
+                        poisonBench,
+                        slot),
+                slot -> prebuildCompute(mempool, builder, slot, ebPrebuilder),
+                stats,
+                prebuildRunner);
+    if (on && !shared) {
       // Item 4a: the re-arm blocks on the same reconcile signal the pending-block wait uses.
       prebuild.armRearm(
           new com.zw3rk.bean.node.forge.ForgeBodyPrebuild.RearmSignal() {
@@ -2288,9 +2390,14 @@ final class ProducerWiring {
     // Item 3, shadow only: the speculative build on the pending parent. Off unless the property
     // says shadow (or on, which is not wired to forge and so also only compares).
     final SpeculativeShadow.Mode specMode =
-        mempool == null ? SpeculativeShadow.Mode.OFF : SpeculativeShadow.configuredMode();
+        mempool == null || shared
+            ? SpeculativeShadow.Mode.OFF
+            : SpeculativeShadow.configuredMode();
+    final boolean ownsShadow = sharedShadow == null && specMode != SpeculativeShadow.Mode.OFF;
     final SpeculativeShadow shadow =
-        specMode == SpeculativeShadow.Mode.OFF
+        sharedShadow != null
+            ? sharedShadow
+            : specMode == SpeculativeShadow.Mode.OFF
             ? null
             : new SpeculativeShadow(
                 specMode,
@@ -2314,8 +2421,8 @@ final class ProducerWiring {
                 null,
                 com.zw3rk.bean.node.forge.PendingParentFeed.shared());
     final com.zw3rk.bean.node.forge.PendingParentFeed feed =
-        shadow == null ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
-    if (shadow != null) {
+        !ownsShadow ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
+    if (ownsShadow) {
       // The follow paths offer into the shared feed; the pre-build arms the slot, after the plain
       // pre-build was requested.
       feed.attachProducer();
@@ -2410,6 +2517,45 @@ final class ProducerWiring {
   }
 
   /**
+   * The certifying variant's low-priority pre-build worker for a producer, or null when the plain
+   * pre-build is off, no EB builder is wired, or it is not configured.
+   */
+  private static CertifyingPrebuild newCertifyingPrebuild(
+      CertifyingEb certifyingEb,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild,
+      ChainDb chainDb,
+      com.zw3rk.bean.node.leios.LeiosProducerService leiosService) {
+    if (certifyingEb == null || !prebuild.enabled() || !CertifyingPrebuild.configured()) {
+      return null;
+    }
+    return new CertifyingPrebuild(
+        certifyingEb,
+        new CertifyingPrebuild.Source() {
+          @Override
+          public CertifyingPrebuild.Candidate candidate(long slot) {
+            Optional<StoredBlock> tip = chainDb.tip();
+            if (tip.isEmpty()) {
+              return CertifyingPrebuild.Candidate.skip("no tip");
+            }
+            byte[] parent = tip.get().hash();
+            String why = leiosService.certifyAheadReason(slot, parent, tip.get().slotNo());
+            return why == null
+                ? new CertifyingPrebuild.Candidate(parent, null)
+                : CertifyingPrebuild.Candidate.skip(why);
+          }
+
+          @Override
+          public com.zw3rk.bean.node.leios.LeiosProducerService.PreparedClosure decode(
+              byte[] parentHash) {
+            return leiosService.prepareCertifyingClosure(parentHash);
+          }
+        },
+        prebuild.prebuildMs(),
+        null,
+        CertifyingPrebuild.STATS);
+  }
+
+  /**
    * The pre-build of {@code slot}: the same builder, against a private overflow holder and a
    * buffering sink, or null when the slot is one the builder would not pack an ordinary body for
    * (unarmed, rebuild owed, epoch-boundary or unknown-epoch empty body). Those paths touch counters
@@ -2498,7 +2644,9 @@ final class ProducerWiring {
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
     // NDC-B22: the ledger epoch of the last body this supplier signed empty at an epoch boundary
     // (-1 = none, or a body since packed), so a second consecutive empty body for the same ledger
-    // epoch is a WARNING. One per pool, like capturedEbOverflow.
+    // epoch is a WARNING. One per pool, like capturedEbOverflow; a
+    // cached hit on the shared pre-build resets only the builder that computed it (the first
+    // pool's), so a repeat is detected per computing pool, not per producer.
     final java.util.concurrent.atomic.AtomicLong lastBoundaryEmpty =
         new java.util.concurrent.atomic.AtomicLong(-1L);
     // NDC-B22 fail closed: the WARNING that an empty body was signed because a wired epoch source
@@ -4911,6 +5059,18 @@ final class ProducerWiring {
     // pre-build trigger needs it); set by the first pool, every pool shares the same switches.
     final java.util.concurrent.atomic.AtomicReference<java.util.function.Function<Boolean, String>>
         fastPathsLine = new java.util.concurrent.atomic.AtomicReference<>();
+    // ZD180: the first pool's pre-build (and its certifying variant) serves every pool of this
+    // producer: the trigger arms the first elected pool, but the forger is the first one to
+    // succeed, and the body is pool-independent.
+    final java.util.concurrent.atomic.AtomicReference<
+            com.zw3rk.bean.node.forge.ForgeBodyPrebuild>
+        sharedPrebuild = new java.util.concurrent.atomic.AtomicReference<>();
+    // The first pool's speculative shadow is armed for every pool's slot (via the shared
+    // pre-build), so every pool resolves it at its own slot; null when the shadow is off.
+    final java.util.concurrent.atomic.AtomicReference<SpeculativeShadow> sharedShadow =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicReference<CertifyingPrebuild> sharedCertifying =
+        new java.util.concurrent.atomic.AtomicReference<>();
     for (Path keysDir : keyDirs) {
       try {
         // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an
@@ -5020,7 +5180,12 @@ final class ProducerWiring {
                 leios == null ? null : leios::reservationViewToken,
                 com.zw3rk.bean.node.forge.ForgeBodyPrebuild.configuredPrebuildMs(),
                 PREBUILD_STATS,
-                ebPrebuilder);
+                ebPrebuilder,
+                null,
+                sharedPrebuild.get(),
+                sharedShadow.get());
+        sharedPrebuild.compareAndSet(null, forgeBody.prebuild());
+        sharedShadow.compareAndSet(null, forgeBody.speculative());
         // One boot line for the whole producer, computed from the predicates the wiring above just
         // used; logged below once the schedule provider (the pre-build trigger's input) is known.
         final ForgeBody fastPathsBody = forgeBody;
@@ -5170,46 +5335,22 @@ final class ProducerWiring {
           final CertifyingEb certifyingEb = forgeBody.certifyingEb();
           // OWNER 2026-11-03: the certifying variant on a second, low-priority pre-build worker,
           // armed with the plain one when the slot will likely certify the tip's EB.
-          final CertifyingPrebuild certifyingPrebuild =
-              certifyingEb != null
-                      && forgeBody.prebuild().enabled()
-                      && CertifyingPrebuild.configured()
-                  ? new CertifyingPrebuild(
-                      certifyingEb,
-                      new CertifyingPrebuild.Source() {
-                        @Override
-                        public CertifyingPrebuild.Candidate candidate(long slot) {
-                          Optional<StoredBlock> tip = chainDb.tip();
-                          if (tip.isEmpty()) {
-                            return CertifyingPrebuild.Candidate.skip("no tip");
-                          }
-                          byte[] parent = tip.get().hash();
-                          String why =
-                              leiosService.certifyAheadReason(slot, parent, tip.get().slotNo());
-                          return why == null
-                              ? new CertifyingPrebuild.Candidate(parent, null)
-                              : CertifyingPrebuild.Candidate.skip(why);
-                        }
-
-                        @Override
-                        public com.zw3rk.bean.node.leios.LeiosProducerService.PreparedClosure
-                            decode(byte[] parentHash) {
-                          return leiosService.prepareCertifyingClosure(parentHash);
-                        }
-                      },
-                      forgeBody.prebuild().prebuildMs(),
-                      null,
-                      CertifyingPrebuild.STATS)
-                  : null;
-          if (certifyingPrebuild != null) {
+          // ZD180: later pools reuse the first pool's, which the shared pre-build arms.
+          final CertifyingPrebuild ownCertifying =
+              sharedCertifying.get() != null
+                  ? null
+                  : newCertifyingPrebuild(
+                      certifyingEb, forgeBody.prebuild(), chainDb, leiosService);
+          if (ownCertifying != null) {
+            sharedCertifying.set(ownCertifying);
             CertifyingPrebuild.registerMetrics();
             forgeBody
                 .prebuild()
                 .onCertifyingArm(
-                    (slot, start, clock) -> certifyingPrebuild.arm(slot),
-                    certifyingPrebuild::leadMs);
-            forgeBody.prebuild().onClose(certifyingPrebuild::close);
+                    (slot, start, clock) -> ownCertifying.arm(slot), ownCertifying::leadMs);
+            forgeBody.prebuild().onClose(ownCertifying::close);
           }
+          final CertifyingPrebuild certifyingPrebuild = sharedCertifying.get();
           poolProducer
               .loop()
               .setLeiosAnnounceSource(

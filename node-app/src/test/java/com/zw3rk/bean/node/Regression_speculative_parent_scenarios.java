@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -184,6 +185,30 @@ final class Regression_speculative_parent_scenarios {
               new ForgeBodyPrebuild.Stats(),
               eb.prebuilder(),
               manual ? queue::add : Runnable::run);
+    }
+
+    /** Another pool of the same producer: shares this world's pre-build and speculative shadow. */
+    ProducerWiring.ForgeBody secondPool(AtomicReference<List<Mempool.Tx>> ownOverflow) {
+      return ProducerWiring.productionForgeBody(
+          mempool,
+          new AtomicBoolean(),
+          () -> new BlockPacker.Limits(BODY_LIMIT, 0, 0),
+          () -> Era.CONWAY.protocolMajorLow(),
+          null,
+          (txId, slot) -> false,
+          ownOverflow,
+          new AtomicReference<>(ForgeTelemetrySink.DIRECT),
+          null,
+          slot -> Long.MAX_VALUE,
+          slot -> null,
+          tip::get,
+          () -> "token",
+          400L,
+          new ForgeBodyPrebuild.Stats(),
+          new EbCounter().prebuilder(),
+          Runnable::run,
+          body.prebuild(),
+          body.speculative());
     }
 
     /** Run everything the executor queued (FIFO), including what the tasks queue. */
@@ -684,6 +709,34 @@ final class Regression_speculative_parent_scenarios {
     assertEquals(1, dc("agree"), spec.stats().snapshot().toString());
     spec.sweep(SLOT + 1);
     assertEquals(0, dc("skipped:tip-not-h"), "H was forged on after all");
+    w.body.prebuild().close();
+    spec.close();
+  }
+
+  @Test
+  void aSecondPoolsForgeResolvesTheSharedShadowAtItsOwnSlot() {
+    System.setProperty(SpeculativeShadow.PROPERTY, "shadow");
+    PendingParentFeed.shared().clear();
+    World w = new World();
+    w.makeH(Content.PLAIN_WITH_DESCENDANTS);
+    SpeculativeShadow spec = w.body.speculative();
+    AtomicReference<List<Mempool.Tx>> ownOverflow = new AtomicReference<>(List.of());
+    ProducerWiring.ForgeBody second = w.secondPool(ownOverflow);
+    assertSame(spec, second.speculative(), "one shadow for the producer");
+    // The trigger arms the first pool's pre-build (and so the shadow); only the SECOND pool forges.
+    w.msBeforeStart.set(400);
+    w.triggerPrebuild();
+    w.msBeforeStart.set(250);
+    PendingParentFeed.shared().offer(w.pendingParent(Content.PLAIN_WITH_DESCENDANTS));
+    w.msBeforeStart.set(150);
+    w.adopt();
+    w.msBeforeStart.set(0);
+    List<RawTx> forged = second.supplier().apply(SLOT);
+    spec.sweep(SLOT + 1);
+
+    assertFalse(forged.isEmpty());
+    assertEquals(1, dc("agree"), "the second pool's slot is compared: " + dc("disagree"));
+    assertEquals(0, dc("skipped:stale"), "the shadow was resolved, not left to go stale");
     w.body.prebuild().close();
     spec.close();
   }

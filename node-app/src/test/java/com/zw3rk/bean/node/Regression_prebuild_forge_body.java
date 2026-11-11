@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -698,6 +699,138 @@ final class Regression_prebuild_forge_body {
     for (String line : lines) {
       assertFalse(line.contains("prebuilt"), "the tick line is unchanged: " + line);
     }
+  }
+
+  // ── ZD180: the pre-build is shared by every pool of a producer ───────────────────────────────
+
+  /** Another pool's body over the rig's mempool and tip, reading {@code shared} (null: private). */
+  private static ProducerWiring.ForgeBody otherPool(
+      Rig rig, long limit, ForgeBodyPrebuild shared, AtomicReference<List<Mempool.Tx>> overflow) {
+    return otherPool(rig, limit, shared, overflow, null);
+  }
+
+  private static ProducerWiring.ForgeBody otherPool(
+      Rig rig,
+      long limit,
+      ForgeBodyPrebuild shared,
+      AtomicReference<List<Mempool.Tx>> overflow,
+      ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
+    return ProducerWiring.productionForgeBody(
+        rig.mempool,
+        new AtomicBoolean(),
+        () -> new BlockPacker.Limits(limit, 0, 0),
+        () -> Era.CONWAY.protocolMajorLow(),
+        null,
+        (txId, slot) -> rig.reserved.contains(hex(txId)),
+        overflow,
+        new AtomicReference<>(ForgeTelemetrySink.DIRECT),
+        null,
+        slot -> rig.ebCap.get(),
+        null,
+        rig.tip::get,
+        rig.reservationToken::get,
+        400L,
+        rig.stats,
+        ebPrebuilder,
+        null,
+        shared);
+  }
+
+  @Test
+  void theSharedPreparedEbGoesToTheTakingPoolsHolderNotTheFirstPools() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    RecordingEb firstEb = new RecordingEb();
+    RecordingEb secondEb = new RecordingEb();
+    Rig first = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, firstEb, txs);
+    ProducerWiring.ForgeBody second =
+        otherPool(first, limit, first.body.prebuild(), new AtomicReference<>(List.of()), secondEb);
+    assertNotNull(second.ebPrebuild(), "the second pool has its own EB holder");
+
+    first.body.prebuild().prebuildNow(10L); // prepared by the first pool's builder
+    assertEquals(1, firstEb.prepares.get());
+    second.supplier().apply(10L); // the second pool takes the hit
+
+    assertEquals("hit", second.prebuild().lastStatus());
+    assertEquals(List.of(firstEb.token), secondEb.delivered, "the taking pool's holder gets it");
+    assertEquals(List.of(), firstEb.delivered, "the first pool's holder is left alone");
+    assertEquals(1, firstEb.prepares.get(), "nothing is prepared again at the slot");
+  }
+
+  @Test
+  void whenTheFirstPoolFailsBeforeTakingTheSecondPoolHitsTheSamePrebuiltBody() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig first = new Rig(400L, limit, txs);
+    first.limit = limit;
+    List<RawTx> reference = first.fresh(10L);
+    List<Mempool.Tx> referenceOverflow = first.overflow.get();
+    AtomicReference<List<Mempool.Tx>> secondOverflow = new AtomicReference<>(List.of());
+    ProducerWiring.ForgeBody second =
+        otherPool(first, limit, first.body.prebuild(), secondOverflow);
+    assertSame(first.body.prebuild(), second.prebuild(), "one cache for the producer");
+
+    // The trigger arms the first elected pool's pre-build only; that pool then fails (it never
+    // consults its body supplier), and the second pool forges.
+    first.body.prebuild().prebuildNow(10L);
+    int checksBefore = first.packingTxChecks.get();
+    List<RawTx> got = second.supplier().apply(10L);
+
+    assertEquals("hit", second.prebuild().lastStatus(), "the second pool hits, not misses");
+    assertEquals(checksBefore, first.packingTxChecks.get(), "nothing is packed at the slot");
+    assertSameBodies(reference, got, "the second pool forges the byte-identical body");
+    assertEquals(
+        ids(referenceOverflow),
+        ids(secondOverflow.get()),
+        "the second pool's own EB holder gets the overflow");
+    assertEquals(1L, first.stats.hits());
+  }
+
+  @Test
+  void aSharedBodyIsSingleUseSoNoSecondPoolReplaysItsEffects() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig first = new Rig(400L, limit, txs);
+    ProducerWiring.ForgeBody second =
+        otherPool(first, limit, first.body.prebuild(), new AtomicReference<>(List.of()));
+
+    first.body.prebuild().prebuildNow(10L);
+    first.body.supplier().apply(10L); // the first pool takes it
+    assertEquals("hit", first.body.prebuild().lastStatus());
+    second.supplier().apply(10L); // a later attempt in the same slot packs fresh
+    assertTrue(second.prebuild().lastStatus().startsWith("miss("), second.prebuild().lastStatus());
+  }
+
+  @Test
+  void aBodyPrebuiltForAnotherParentIsNeverReusedByAnyPool() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig first = new Rig(400L, limit, txs);
+    first.limit = limit;
+    ProducerWiring.ForgeBody second =
+        otherPool(first, limit, first.body.prebuild(), new AtomicReference<>(List.of()));
+
+    first.body.prebuild().prebuildNow(10L); // built on tipA
+    first.tip.set("tipB"); // the chain moved: the parent is now another block
+    List<RawTx> got = second.supplier().apply(10L);
+
+    assertTrue(second.prebuild().lastStatus().startsWith("miss("), second.prebuild().lastStatus());
+    assertSameBodies(first.fresh(10L), got, "the miss packs fresh for the new parent");
+  }
+
+  @Test
+  void aPoolWithItsOwnPrebuildDoesNotSeeAnotherPoolsBodyAsBefore() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    Rig first = new Rig(400L, limit, txs);
+    ProducerWiring.ForgeBody privatePool =
+        otherPool(first, limit, null, new AtomicReference<>(List.of()));
+
+    first.body.prebuild().prebuildNow(10L);
+    privatePool.supplier().apply(10L);
+    assertTrue(
+        privatePool.prebuild().lastStatus().startsWith("miss("),
+        "without sharing the failover pool forfeits the body (the ZD180 behaviour)");
   }
 
   // ── harness ───────────────────────────────────────────────────────────────────────────────────
