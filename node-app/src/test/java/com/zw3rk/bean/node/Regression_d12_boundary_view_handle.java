@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -40,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
@@ -631,6 +633,29 @@ final class Regression_d12_boundary_view_handle {
         Optional.of(handle),
         node.tracker.boundaryView(4, parent.point()),
         "the closure sibling pinned nothing and did not replace the plain one's handle");
+  }
+
+  @Test
+  void theJudgedCounterIsExportedAsAMetric() {
+    Node node = new Node();
+    String text = node.validator.boundaryViewMetrics();
+    assertTrue(text.contains("# TYPE ledger_judge_boundary_view_judged counter"));
+    assertTrue(text.contains("\nledger_judge_boundary_view_judged 0\n"));
+  }
+
+  @Test
+  void aSumThatOverflowsIsNoViewNotASaturatedBalance() {
+    BoundaryViewHandle h =
+        new BoundaryViewHandle(
+            3, 4, new LedgerPoint(399, SNAPSHOT_HASH), 400, Map.of(K, Long.MAX_VALUE), Map.of(K, 1L));
+    assertThrows(ArithmeticException.class, () -> h.creditOf(K));
+    RewardAccountView.Accounts before =
+        new RewardAccountView.Accounts(java.util.Set.of(K), Map.of(K, 1L), 0L);
+    assertTrue(h.after(before).isEmpty(), "the judge abstains");
+    BoundaryViewHandle ok =
+        new BoundaryViewHandle(
+            3, 4, new LedgerPoint(399, SNAPSHOT_HASH), 400, Map.of(K, 2L), Map.of());
+    assertEquals(3L, ok.after(before).orElseThrow().registeredBalances().get(K));
   }
 
   private static AfterBoundary after() {

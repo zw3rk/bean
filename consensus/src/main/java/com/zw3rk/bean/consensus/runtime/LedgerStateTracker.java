@@ -1321,7 +1321,9 @@ public final class LedgerStateTracker
               fromEpoch + 1,
               boundaryParent,
               slot,
-              update == null ? Map.of() : update.rewards(),
+              update == null
+                  ? Map.of()
+                  : java.util.Collections.unmodifiableMap(update.rewards()),
               creditTap));
     }
   }
@@ -1432,8 +1434,11 @@ public final class LedgerStateTracker
     return lastUpdate;
   }
 
-  /** How many boundaries' handles are pinned (D12): the newest, the older ones are released. */
-  public static final int BOUNDARY_VIEWS_RETAINED = 3;
+  /**
+   * How many boundaries' handles are pinned (D12): only the newest is useful (the judge reads the
+   * boundary just crossed), and each holds a reward map of 80-180 MB at mainnet size.
+   */
+  public static final int BOUNDARY_VIEWS_RETAINED = 1;
 
   /**
    * D12: the handles on the real transitions this tracker folded, newest last. Copy-on-write behind

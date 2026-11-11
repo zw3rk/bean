@@ -460,6 +460,20 @@ public final class BlockValidator {
     return boundaryViewJudged.get();
   }
 
+  /** Prometheus text of {@link #boundaryViewJudged()} (HELP/TYPE even at zero). */
+  String boundaryViewMetrics() {
+    return "# HELP "
+        + BOUNDARY_VIEW_JUDGED
+        + " Withdrawal amounts of an epoch's first leg judged against the tracker's handed"
+        + " boundary view instead of abstained (D12)\n# TYPE "
+        + BOUNDARY_VIEW_JUDGED
+        + " counter\n"
+        + BOUNDARY_VIEW_JUDGED
+        + ' '
+        + boundaryViewJudged.get()
+        + '\n';
+  }
+
   /** Counter name for {@link #boundaryAbstained()}. */
   public static final String BOUNDARY_ABSTAINED = "ledger_judge_boundary_abstained";
 
@@ -2453,10 +2467,12 @@ public final class BlockValidator {
           rewardAccounts == null || withdrawing.isEmpty()
               ? null
               : rewardAccounts.lookup(withdrawing);
-      if (handle != null && base != null) {
+      Optional<RewardAccountView.Accounts> viewed =
+          handle != null && base != null ? handle.after(base) : Optional.empty();
+      if (viewed.isPresent()) {
         // D12: every withdrawal amount of the leg is judged: the balance after the transition is
-        // known exactly, so nothing stands in for it.
-        base = handle.after(base);
+        // known exactly, so nothing stands in for it. (An overflowing sum is no view: abstain.)
+        base = viewed.get();
         amountUnknown = Set.of();
         boundaryViewJudged.addAndGet(declaredTotals.size());
         LOG.log(

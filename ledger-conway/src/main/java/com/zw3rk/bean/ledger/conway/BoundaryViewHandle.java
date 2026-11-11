@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * A handle on what ONE real epoch transition did to the reward accounts, handed by reference to a
@@ -46,6 +47,9 @@ import java.util.Map;
  * balances plus these credits would overstate them) and a transition that crossed more than one
  * boundary in one fold: the tracker pins no handle for those, and a judge abstains as before.
  *
+ * <p><b>Governance.</b> The credits are those of the fold's own RATIFY outcome. The synchronous
+ * ticked path still abstains on accounts with pending governance.
+ *
  * @param fromEpoch the epoch the state was in before the transition
  * @param enteredEpoch the epoch the transition entered ({@code fromEpoch + 1})
  * @param parent the last point before the boundary: the state the transition ran on
@@ -67,22 +71,31 @@ public record BoundaryViewHandle(
     otherCredits = Map.copyOf(otherCredits);
   }
 
-  /** What the transition added to {@code c}'s reward balance, saturating. */
+  /**
+   * What the transition added to {@code c}'s reward balance.
+   *
+   * @throws ArithmeticException when the sum overflows: there is then no view ({@link #after}
+   *     answers empty)
+   */
   public long creditOf(Credential c) {
-    long sum = updateRewards.getOrDefault(c, 0L) + otherCredits.getOrDefault(c, 0L);
-    return sum < 0 ? Long.MAX_VALUE : sum;
+    return Math.addExact(updateRewards.getOrDefault(c, 0L), otherCredits.getOrDefault(c, 0L));
   }
 
   /**
    * The same accounts as {@code before}, as they stand right after the transition: every
-   * registered account carries its credit. Pure.
+   * registered account carries its credit. Pure. Empty when any sum overflows: no view, the judge
+   * abstains.
    */
-  public RewardAccountView.Accounts after(RewardAccountView.Accounts before) {
+  public Optional<RewardAccountView.Accounts> after(RewardAccountView.Accounts before) {
     Map<Credential, Long> balances = new HashMap<>();
     for (Map.Entry<Credential, Long> e : before.registeredBalances().entrySet()) {
-      long sum = e.getValue() + creditOf(e.getKey());
-      balances.put(e.getKey(), sum < 0 ? Long.MAX_VALUE : sum);
+      try {
+        balances.put(e.getKey(), Math.addExact(e.getValue(), creditOf(e.getKey())));
+      } catch (ArithmeticException overflow) {
+        return Optional.empty();
+      }
     }
-    return new RewardAccountView.Accounts(before.queried(), balances, before.version());
+    return Optional.of(
+        new RewardAccountView.Accounts(before.queried(), balances, before.version()));
   }
 }
