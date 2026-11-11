@@ -9,4 +9,4 @@
 # sources. Measure with `git ls-files`, never a filesystem walk — a walk descends into the nested
 # worktrees under .claude/worktrees/ and counts their sources too, which inflated a first reading of
 # this same number to 88/164.
-40
+0
