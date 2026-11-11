@@ -28,6 +28,12 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
 - [done] D12 follow-up: the MONITOR worker judges first-leg withdrawals against the tracker's boundary view
   (`BoundaryViewHandle`, newest one kept; none for frames that folded a certified closure) (master 3b60c3add). The
   same handle is the primitive ZD8's ENFORCE leg needs (C5 precondition, still open).
+- [done] E32 inbound body seam (`LeiosVoteSource` block/txs/blockTxsShape on the public listener; a faulting source
+  is a miss, not a violation charged to the peer) and the Leios cert oracle check (now asserts every certificate
+  verifies and every control is rejected) (master 9201e7e7e, Opus/Sonnet reviewed). Inert until a caller wires a body
+  source. Nits open: `blockTxsShape()` should return Optional so "unknown" falls back to the per-host registry (the
+  fixed shape applies listener-wide); javadoc on concurrent calls and peer-controlled chunk bitmaps; the cert oracle
+  scripts' `seats-current.tsv` vs `seats-<epoch>.tsv` naming and missing README.
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only
   decoder/verdict changes (legacy-shape refusal at fetch, F5 structural cert check, M2 key-14 script guard).
 - [queue] C5 preconditions: ZD8 option B (judge the boundary-crossing leg on a ticked view; today ENFORCE adopts a
@@ -121,7 +127,7 @@ not enough. Source paths are in `cardano-bean`.
 - [queue] E32 rest. Certification works now (r25: 5 of 7 eligible certified; E50; E51 in flight). Left: (a) the relay's
   LeiosClosureCarry speaks W36 vs our W42 backhaul (arming LEIOS_EB_CARRY_DIR would stop votes, carry 0 EBs); public
   :3003 is votes-only; no MsgLeiosBlockOffer -> bean-ops `relay/e32-eb-carriage-w42` (15 commits, unmerged) and
-  `relay-lib/e32-inbound-body-seam` `95825a032` (roadmap decisions 2 and 6). (b) "bean never embeds others' certs"
+  the inbound body seam (on master 9201e7e7e; roadmap decisions 2 and 6). (b) "bean never embeds others' certs"
   (LeiosVoteTally.java:805-870 evidence rule, proven bits miss tau; fail-closed by design): opt-in full-vote embedding
   per pool exists on live (`6279fd26a`, canary on JAVA3 `ec9cb7824`, follow-up `565cc335a`). [ask] whether to relax
   the default.
