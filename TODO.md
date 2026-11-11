@@ -13,8 +13,9 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   path, needs an Opus review.
 - [queue] w45a: upstream dynamic mempool capacity as the default (`Mempool.hs` sizing); the live producers keep
   their explicit `-D` overrides.
-- [ask] M8: should the indexer fold Dijkstra (protocol major 12) at all? `LedgerAccountingProvider.eraForProtocol`
-  refuses it, so the decided ratify-timing fix is unreachable; if not, close M8 as not applicable.
+- [queue] Indexer Dijkstra (OWNER 2026-11-11, M8 done with it): `LedgerAccountingProvider` folds major 12 with a
+  stated certified closure and Dijkstra's EPOCH order. Still open: sub_transactions levels and direct_deposits
+  (refused fail-closed today), decoder version 12 for Dijkstra bodies, a real magic-164 differential oracle.
 - [queue] D12 follow-up: hand the MONITOR worker the tracker's boundary reward view by reference (also the
   primitive ZD8's ENFORCE leg needs, a C5 precondition).
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only

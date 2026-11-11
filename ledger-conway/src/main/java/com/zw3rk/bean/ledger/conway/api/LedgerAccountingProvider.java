@@ -585,7 +585,34 @@ public final class LedgerAccountingProvider {
    *     transaction, or is given for a block of Byron transactions
    */
   public ApplyResult apply(Block block, List<byte[]> transactionWitnessSets) {
+    return apply(block, transactionWitnessSets, null);
+  }
+
+  /**
+   * {@link #apply(Block, List)} for a block that states the closure of the Endorser Block it
+   * certifies. A Dijkstra block (protocol major 12) MUST state it ({@code List.of()} when it
+   * certifies none): the fold cannot tell "certifies nothing" from "the caller forgot the
+   * closure", and would silently drop the closure's stake flow, fees and withdrawals. {@code
+   * null} is "not stated", which only an earlier era's block may be.
+   *
+   * <p>The closure's transactions are folded onto the parent state BEFORE the epoch tick and before
+   * the block's own transactions, as the node folds them ({@code LedgerStateTracker.apply}, WS92:
+   * upstream applies the closure onto the parent's unticked ledger state and then ticks), so a
+   * boundary the block opens freezes their stake flow and fees into its mark. Their views and
+   * withdrawals lead those of the result. They are Conway-format bodies without witness sets.
+   *
+   * @param certifiedClosure the closure's transactions in closure order, or {@code null}
+   * @throws IllegalArgumentException as {@link #apply(Block, List)}, and for an unstated closure on
+   *     a Dijkstra block or a non-empty one on any earlier era's block
+   */
+  public ApplyResult apply(
+      Block block, List<byte[]> transactionWitnessSets, List<BlockTransaction> certifiedClosure) {
     Objects.requireNonNull(block, "block");
+    List<BlockTransaction> stated =
+        certifiedClosure == null ? null : List.copyOf(certifiedClosure);
+    if (stated != null) {
+      validateTransactionArms(block.protocolMajor(), stated);
+    }
     List<byte[]> witnessSets = requireWitnessSets(block, transactionWitnessSets);
     if (!identity.equals(block.chain())) {
       throw new IllegalArgumentException(
@@ -596,7 +623,8 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException(
           "block protocol era " + blockEra + " precedes provider era " + era);
     }
-    byte[] fingerprint = blockFingerprint(block, witnessSets);
+    requireClosureStatement(block, blockEra, stated);
+    byte[] fingerprint = blockFingerprint(block, witnessSets, stated);
     long currentBlockNo = frontier.blockNo().orElse(-1L);
     Point tip = frontier.point().orElse(null);
     if (block.blockNo() <= currentBlockNo) {
@@ -634,13 +662,18 @@ public final class LedgerAccountingProvider {
           "block epoch " + block.epoch() + " precedes accounting epoch " + ledger.currentEpoch());
     }
 
-    List<DecodedEffects> transactions = decodeTransactions(block, witnessSets);
+    List<DecodedEffects> closure =
+        stated == null ? List.of() : decodeTransactions(block, stated, List.of());
+    List<DecodedEffects> transactions =
+        decodeTransactions(block, block.transactions(), witnessSets);
     if (block.protocolMajor() >= 2 && block.protocolMajor() <= 8 && preConwayState == null) {
       throw new IllegalStateException(
           "known pre-Conway replay requires exact genesis/update state");
     }
     Frontier appliedFrontier = Frontier.at(block.point(), block.blockNo());
-    LocalUndo before = snapshotLocal(appliedFrontier, transactions);
+    List<DecodedEffects> everyTransaction = new ArrayList<>(closure);
+    everyTransaction.addAll(transactions);
+    LocalUndo before = snapshotLocal(appliedFrontier, everyTransaction);
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
     try {
       if (preConwayState != null && block.protocolMajor() >= 0) {
@@ -648,6 +681,13 @@ public final class LedgerAccountingProvider {
       }
       List<BoundaryResult> boundaryResults = new ArrayList<>();
       List<RewardDelta> rewardDeltas = new ArrayList<>();
+      List<WithdrawalDelta> withdrawals = new ArrayList<>();
+      List<LedgerTransactionProjection.TransactionView> transactionViews = new ArrayList<>();
+      // WS92: a certified Endorser Block's closure belongs to the epoch of the parent state it is
+      // applied onto: fold it BEFORE the boundary this block may open, so that boundary's SNAP
+      // freezes its stake flow and fees (LedgerStateTracker.apply folds it first for the same
+      // reason). Its views and withdrawals lead the result's, in fold order.
+      foldTransactions(block, closure, withdrawals, transactionViews);
       // P34: in a Shelley-based era a tick that is not to the next epoch changes nothing: no
       // boundary, no reward update, no protocol-parameter update, no era translation (NEWEPOCH,
       // `if eNo /= succ eNoL then pure src`, cardano-ledger a8202cd7f3
@@ -707,11 +747,23 @@ public final class LedgerAccountingProvider {
         // LED29-2: the EPOCH rule is the block's era's, not the prototype's alone. A W36+
         // fold crossing a Conway boundary must run Conway's order (SNAP before POOLREAP);
         // only a Dijkstra block takes the Dijkstra order (POOLREAP before SNAP).
-        ledger.tickEpoch(
-            rewards,
-            Map.of(),
-            List.of(),
-            ledger.leiosPrototype().atLeast(LeiosPrototype.W42) && "DIJKSTRA".equals(blockEra));
+        boolean dijkstraEpochRule =
+            ledger.leiosPrototype().atLeast(LeiosPrototype.W42) && "DIJKSTRA".equals(blockEra);
+        // M8: Dijkstra's EPOCH applies the enacted treasury withdrawals and returns the removed
+        // actions' deposits BEFORE SNAP (Dijkstra/Rules/Epoch.hs:176-177, :191-214), so the tick
+        // is handed what RATIFY decided and the mark it freezes includes the credits. This is what
+        // LedgerStateTracker.advanceEpochTo does on its Dijkstra branch. Conway's order keeps its
+        // effects after the tick (below, unchanged).
+        LedgerAccountingGovernanceState.BoundaryPlan dijkstraPlan = null;
+        if (dijkstraEpochRule && governanceState.supplementalAvailable()) {
+          dijkstraPlan =
+              governanceState.plan(
+                  rawProtocol, completedEpoch + 1, completedPots.map(Pots::treasury).orElse(0L));
+          ledger.tickEpoch(
+              rewards, dijkstraPlan.withdrawalsByCredential(), dijkstraPlan.removedIds(), true);
+        } else {
+          ledger.tickEpoch(rewards, Map.of(), List.of(), dijkstraEpochRule);
+        }
         transferPendingTreasuryDonation();
         if (completedMajor >= 0) {
           rewardPulser = rewardPulser.nextEpoch(completedMajor);
@@ -763,12 +815,14 @@ public final class LedgerAccountingProvider {
           // ensTreasury, frozen when the pulser was created), not by the pot after the tick and
           // the donation transfer above. Without pots the bound is 0 and a withdrawal stalls.
           LedgerAccountingGovernanceState.Boundary governanceBoundary =
-              governanceState.enact(
-                  ledger,
-                  rawProtocol,
-                  completedEpoch + 1,
-                  true,
-                  completedPots.map(Pots::treasury).orElse(0L));
+              dijkstraPlan != null
+                  ? governanceState.complete(dijkstraPlan, ledger, true)
+                  : governanceState.enact(
+                      ledger,
+                      rawProtocol,
+                      completedEpoch + 1,
+                      true,
+                      completedPots.map(Pots::treasury).orElse(0L));
           governanceState = governanceBoundary.state();
           govState = governanceState.govState();
           voteDelegation = governanceState.voteDelegation();
@@ -830,86 +884,7 @@ public final class LedgerAccountingProvider {
       if (block.issuerPoolId() != null) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
-      txThisEpoch += transactions.size();
-      List<WithdrawalDelta> withdrawals = new ArrayList<>();
-      List<LedgerTransactionProjection.TransactionView> transactionViews = new ArrayList<>();
-      // LED13-2: the 0-based transaction index positions each registration's certificate pointer
-      // (slot, txIx, certIx) for pre-Conway pointer-address stake resolution.
-      for (int txIx = 0; txIx < transactions.size(); txIx++) {
-        DecodedEffects effects = transactions.get(txIx);
-        Transaction transaction = effects.transaction();
-        if (effects.valid()) {
-          ledger.applyTransaction(transaction);
-          ledger.accrueFees(transaction.fee());
-          foldValidOutputs(transaction);
-          pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
-          TxStakeCerts certificates = effects.stakeCertificates();
-          if (certificates.hasLedgerEffect()) {
-            ledger.applyStakeCerts(certificates, block.point().slot(), txIx);
-          }
-          if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {
-            long drepActivity =
-                governanceState.supplementalAvailable()
-                    ? requireProtocolUInt(29, "dRepActivity")
-                    : 0L;
-            long govActionLifetime =
-                governanceState.supplementalAvailable()
-                    ? requireProtocolUInt(26, "govActionLifetime")
-                    : 0L;
-            // P5: the version in force decides how reg_drep sets its expiry: version 9 leaves the
-            // dormant-epoch counter out (cardano-ledger a8202cd7f3,
-            // Conway/Rules/GovCert.hs:278-292).
-            int protocolMajor =
-                governanceState.supplementalAvailable()
-                    ? protocolMajorOf(rawProtocol)
-                    : VoteDelegationState.POST_BOOTSTRAP_MAJOR;
-            governanceState =
-                governanceState.apply(
-                    transaction.txId(),
-                    effects.governance(),
-                    effects.voteDelegations(),
-                    effects.events(),
-                    Math.max(0L, ledger.currentEpoch()),
-                    drepActivity,
-                    govActionLifetime,
-                    protocolMajor);
-            govState = governanceState.govState();
-            voteDelegation = governanceState.voteDelegation();
-            relation = governanceState.relation();
-          } else {
-            govState = govState.applyTx(transaction.txId(), effects.governance());
-            voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
-          }
-          withdrawals.addAll(effects.withdrawals());
-          if (!effects.genesisDelegations().isEmpty()) {
-            if (preConwayState == null) {
-              throw new IllegalStateException(
-                  "pre-Conway genesis delegation requires exact genesis/update state");
-            }
-            preConwayState.delegateGenesisKeys(
-                effects.genesisDelegations(), effects.witnesses(), block.point().slot());
-          }
-          if (effects.preConwayUpdate().isPresent()) {
-            if (preConwayState == null) {
-              throw new IllegalStateException(
-                  "pre-Conway update requires exact genesis/update state");
-            }
-            preConwayState.collect(
-                effects.preConwayUpdate().orElseThrow(),
-                effects.witnesses(),
-                block.point().slot(),
-                block.epoch());
-          }
-        } else {
-          long collateralFee = collateralFee(effects);
-          ledger.applyInvalidTransactionCollateral(transaction);
-          ledger.accrueFees(collateralFee);
-          foldInvalidCollateral(transaction);
-        }
-        if (effects.projection() != null) {
-          transactionViews.add(effects.projection());
-        }
-      }
+      foldTransactions(block, transactions, withdrawals, transactionViews);
       ledger.commitBlock();
 
       localJournal.addLast(before);
@@ -1345,6 +1320,120 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  /**
+   * Fold already-decoded transactions in order, in the ledger's current epoch: the per-transaction
+   * half of {@link #apply(Block, List)}, shared by a Dijkstra block's certified closure (folded
+   * before the epoch tick) and the block's own transactions (after it). Appends each transaction's
+   * withdrawals and projection to the given lists. Mutates; the caller owns the undo frame.
+   */
+  private void foldTransactions(
+      Block block,
+      List<DecodedEffects> transactions,
+      List<WithdrawalDelta> withdrawals,
+      List<LedgerTransactionProjection.TransactionView> transactionViews) {
+    txThisEpoch += transactions.size();
+    // LED13-2: the 0-based transaction index positions each registration's certificate pointer
+    // (slot, txIx, certIx) for pre-Conway pointer-address stake resolution.
+    for (int txIx = 0; txIx < transactions.size(); txIx++) {
+      DecodedEffects effects = transactions.get(txIx);
+      Transaction transaction = effects.transaction();
+      if (effects.valid()) {
+        ledger.applyTransaction(transaction);
+        ledger.accrueFees(transaction.fee());
+        foldValidOutputs(transaction);
+        pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
+        TxStakeCerts certificates = effects.stakeCertificates();
+        if (certificates.hasLedgerEffect()) {
+          ledger.applyStakeCerts(certificates, block.point().slot(), txIx);
+        }
+        if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {
+          long drepActivity =
+              governanceState.supplementalAvailable()
+                  ? requireProtocolUInt(29, "dRepActivity")
+                  : 0L;
+          long govActionLifetime =
+              governanceState.supplementalAvailable()
+                  ? requireProtocolUInt(26, "govActionLifetime")
+                  : 0L;
+          // P5: the version in force decides how reg_drep sets its expiry: version 9 leaves the
+          // dormant-epoch counter out (cardano-ledger a8202cd7f3,
+          // Conway/Rules/GovCert.hs:278-292).
+          int protocolMajor =
+              governanceState.supplementalAvailable()
+                  ? protocolMajorOf(rawProtocol)
+                  : VoteDelegationState.POST_BOOTSTRAP_MAJOR;
+          governanceState =
+              governanceState.apply(
+                  transaction.txId(),
+                  effects.governance(),
+                  effects.voteDelegations(),
+                  effects.events(),
+                  Math.max(0L, ledger.currentEpoch()),
+                  drepActivity,
+                  govActionLifetime,
+                  protocolMajor);
+          govState = governanceState.govState();
+          voteDelegation = governanceState.voteDelegation();
+          relation = governanceState.relation();
+        } else {
+          govState = govState.applyTx(transaction.txId(), effects.governance());
+          voteDelegation = voteDelegation.applyTx(effects.voteDelegations());
+        }
+        withdrawals.addAll(effects.withdrawals());
+        if (!effects.genesisDelegations().isEmpty()) {
+          if (preConwayState == null) {
+            throw new IllegalStateException(
+                "pre-Conway genesis delegation requires exact genesis/update state");
+          }
+          preConwayState.delegateGenesisKeys(
+              effects.genesisDelegations(), effects.witnesses(), block.point().slot());
+        }
+        if (effects.preConwayUpdate().isPresent()) {
+          if (preConwayState == null) {
+            throw new IllegalStateException(
+                "pre-Conway update requires exact genesis/update state");
+          }
+          preConwayState.collect(
+              effects.preConwayUpdate().orElseThrow(),
+              effects.witnesses(),
+              block.point().slot(),
+              block.epoch());
+        }
+      } else {
+        long collateralFee = collateralFee(effects);
+        ledger.applyInvalidTransactionCollateral(transaction);
+        ledger.accrueFees(collateralFee);
+        foldInvalidCollateral(transaction);
+      }
+      if (effects.projection() != null) {
+        transactionViews.add(effects.projection());
+      }
+    }
+  }
+
+  /**
+   * A Dijkstra block must say which Endorser Block closure it certifies (an empty list for none),
+   * and no earlier era carries one. Without the statement the fold cannot tell "certifies nothing"
+   * from "the caller forgot the closure", and would silently drop the closure's stake flow, fees
+   * and withdrawals.
+   */
+  private static void requireClosureStatement(
+      Block block, String blockEra, List<BlockTransaction> closure) {
+    boolean dijkstra = "DIJKSTRA".equals(blockEra);
+    if (dijkstra && closure == null) {
+      throw new IllegalArgumentException(
+          "protocol major "
+              + block.protocolMajor()
+              + " is the Dijkstra era: the block must state its certified closure (an empty list"
+              + " when it certifies none)");
+    }
+    if (!dijkstra && closure != null && !closure.isEmpty()) {
+      throw new IllegalArgumentException(
+          "only a Dijkstra block certifies an Endorser Block closure, not protocol major "
+              + block.protocolMajor());
+    }
+  }
+
   private LocalUndo snapshotLocal(Frontier appliedFrontier, List<DecodedEffects> transactions) {
     Set<Transaction.Input> touched = new LinkedHashSet<>();
     for (DecodedEffects effects : transactions) {
@@ -1481,10 +1570,11 @@ public final class LedgerAccountingProvider {
     return GenesisDelegations.Witnesses.of(transaction.txId(), witnessSets.get(index), major);
   }
 
-  private List<DecodedEffects> decodeTransactions(Block block, List<byte[]> witnessSets) {
-    List<DecodedEffects> decoded = new ArrayList<>(block.transactions().size());
-    for (int index = 0; index < block.transactions().size(); index++) {
-      BlockTransaction input = block.transactions().get(index);
+  private List<DecodedEffects> decodeTransactions(
+      Block block, List<BlockTransaction> arms, List<byte[]> witnessSets) {
+    List<DecodedEffects> decoded = new ArrayList<>(arms.size());
+    for (int index = 0; index < arms.size(); index++) {
+      BlockTransaction input = arms.get(index);
       if (input instanceof BodyTransaction body) {
         boolean preConway = body.bodyFormat() == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
         Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
@@ -1601,14 +1691,21 @@ public final class LedgerAccountingProvider {
    * the fingerprint of the block alone, as it always was; with them it also covers each witness
    * set, so a redelivery under other witnesses is not the same delivery.
    */
-  private static byte[] blockFingerprint(Block block, List<byte[]> witnessSets) {
+  private static byte[] blockFingerprint(
+      Block block, List<byte[]> witnessSets, List<BlockTransaction> closure) {
     byte[] blockAlone = blockFingerprint(block);
-    if (witnessSets.isEmpty()) {
+    if (witnessSets.isEmpty() && closure == null) {
       return blockAlone;
     }
-    CborWriter writer = new CborWriter().writeArrayHeader(2).writeBytes(blockAlone);
+    // The witness-set form keeps its two-element shape; a stated closure widens it to three, so a
+    // block's fingerprint with and without a closure statement can never collide.
+    CborWriter writer =
+        new CborWriter().writeArrayHeader(closure == null ? 2 : 3).writeBytes(blockAlone);
     writer.writeArrayHeader(witnessSets.size());
     witnessSets.forEach(writer::writeBytes);
+    if (closure != null) {
+      writeTransactions(writer, closure);
+    }
     return sha256(writer.toByteArray());
   }
 
@@ -1627,7 +1724,11 @@ public final class LedgerAccountingProvider {
     writer.writeUInt(block.protocolMajor() + 1L);
     writer.writeUInt(block.protocolMinor() + 1L);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, block.issuerPoolId());
-    List<BlockTransaction> transactions = block.transactions();
+    writeTransactions(writer, block.transactions());
+    return sha256(writer.toByteArray());
+  }
+
+  private static void writeTransactions(CborWriter writer, List<BlockTransaction> transactions) {
     writer.writeArrayHeader(transactions.size());
     for (BlockTransaction transaction : transactions) {
       if (transaction instanceof BodyTransaction body) {
@@ -1652,7 +1753,6 @@ public final class LedgerAccountingProvider {
         }
       }
     }
-    return sha256(writer.toByteArray());
   }
 
   private static int compareFrontierPosition(Frontier left, Frontier right) {
@@ -1791,6 +1891,7 @@ public final class LedgerAccountingProvider {
       case "ALONZO" -> 4;
       case "BABBAGE" -> 5;
       case "CONWAY" -> 6;
+      case "DIJKSTRA" -> 7;
       default -> -1;
     };
   }
@@ -1801,11 +1902,14 @@ public final class LedgerAccountingProvider {
    * publishes; ledger-conway may not depend on that module, so {@code
    * LedgerAccountingProtocolEraTest} checks this table against it for every major.
    *
-   * <p>Fails closed (A-ERA): a major whose era this provider does not implement — Dijkstra (12) or
-   * any later major — is refused. It must never fall through to Conway, which would fold a Dijkstra
-   * block with the Conway rules, silently.
+   * <p>Fails closed (A-ERA): a major whose era this provider does not implement — any major above
+   * Dijkstra's (12) — is refused. It must never fall through to Conway, which would fold a later
+   * era's block with the Conway rules, silently. Dijkstra's own limits are enforced in {@link
+   * #apply(Block, List)}: its transactions must be single-level (a {@code sub_transactions}
+   * hierarchy is refused by the Conway body decoder), and the block must state its certified
+   * closure.
    *
-   * @throws IllegalArgumentException for a major above Conway's window
+   * @throws IllegalArgumentException for a major above Dijkstra's window
    */
   static String eraForProtocol(int protocolMajor) {
     if (protocolMajor < 0) {
@@ -1819,10 +1923,7 @@ public final class LedgerAccountingProvider {
       case 5, 6 -> "ALONZO";
       case 7, 8 -> "BABBAGE";
       case 9, 10, 11 -> "CONWAY";
-      case 12 ->
-          throw new IllegalArgumentException(
-              "protocol major 12 is the Dijkstra era, which the accounting provider does not"
-                  + " implement; refusing rather than folding it with the Conway rules");
+      case 12 -> "DIJKSTRA";
       default ->
           throw new IllegalArgumentException(
               "protocol major "
