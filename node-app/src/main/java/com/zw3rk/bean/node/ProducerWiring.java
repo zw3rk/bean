@@ -2259,6 +2259,7 @@ final class ProducerWiring {
         stats,
         ebPrebuilder,
         prebuildRunner,
+        null,
         null);
   }
 
@@ -2291,6 +2292,54 @@ final class ProducerWiring {
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
       java.util.concurrent.Executor prebuildRunner,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        ebPrebuilder,
+        prebuildRunner,
+        sharedPrebuild,
+        null);
+  }
+
+  /**
+   * As above, with {@code sharedShadow}: the speculative shadow the first pool owns. The shadow
+   * is armed by the shared pre-build for EVERY pool's leader slot, so it must be resolved by the
+   * pool that forges that slot: this pool wraps its supplier with {@code cancel()} and {@code
+   * atSlot(...)} on the shared shadow, over its own EB overflow, and builds no second shadow.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+      java.util.concurrent.Executor prebuildRunner,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild,
+      SpeculativeShadow sharedShadow) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -2344,8 +2393,11 @@ final class ProducerWiring {
         mempool == null || shared
             ? SpeculativeShadow.Mode.OFF
             : SpeculativeShadow.configuredMode();
+    final boolean ownsShadow = sharedShadow == null && specMode != SpeculativeShadow.Mode.OFF;
     final SpeculativeShadow shadow =
-        specMode == SpeculativeShadow.Mode.OFF
+        sharedShadow != null
+            ? sharedShadow
+            : specMode == SpeculativeShadow.Mode.OFF
             ? null
             : new SpeculativeShadow(
                 specMode,
@@ -2369,8 +2421,8 @@ final class ProducerWiring {
                 null,
                 com.zw3rk.bean.node.forge.PendingParentFeed.shared());
     final com.zw3rk.bean.node.forge.PendingParentFeed feed =
-        shadow == null ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
-    if (shadow != null) {
+        !ownsShadow ? null : com.zw3rk.bean.node.forge.PendingParentFeed.shared();
+    if (ownsShadow) {
       // The follow paths offer into the shared feed; the pre-build arms the slot, after the plain
       // pre-build was requested.
       feed.attachProducer();
@@ -2592,7 +2644,9 @@ final class ProducerWiring {
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
     // NDC-B22: the ledger epoch of the last body this supplier signed empty at an epoch boundary
     // (-1 = none, or a body since packed), so a second consecutive empty body for the same ledger
-    // epoch is a WARNING. One per pool, like capturedEbOverflow.
+    // epoch is a WARNING. One per pool, like capturedEbOverflow; a
+    // cached hit on the shared pre-build resets only the builder that computed it (the first
+    // pool's), so a repeat is detected per computing pool, not per producer.
     final java.util.concurrent.atomic.AtomicLong lastBoundaryEmpty =
         new java.util.concurrent.atomic.AtomicLong(-1L);
     // NDC-B22 fail closed: the WARNING that an empty body was signed because a wired epoch source
@@ -5011,6 +5065,10 @@ final class ProducerWiring {
     final java.util.concurrent.atomic.AtomicReference<
             com.zw3rk.bean.node.forge.ForgeBodyPrebuild>
         sharedPrebuild = new java.util.concurrent.atomic.AtomicReference<>();
+    // The first pool's speculative shadow is armed for every pool's slot (via the shared
+    // pre-build), so every pool resolves it at its own slot; null when the shadow is off.
+    final java.util.concurrent.atomic.AtomicReference<SpeculativeShadow> sharedShadow =
+        new java.util.concurrent.atomic.AtomicReference<>();
     final java.util.concurrent.atomic.AtomicReference<CertifyingPrebuild> sharedCertifying =
         new java.util.concurrent.atomic.AtomicReference<>();
     for (Path keysDir : keyDirs) {
@@ -5124,8 +5182,10 @@ final class ProducerWiring {
                 PREBUILD_STATS,
                 ebPrebuilder,
                 null,
-                sharedPrebuild.get());
+                sharedPrebuild.get(),
+                sharedShadow.get());
         sharedPrebuild.compareAndSet(null, forgeBody.prebuild());
+        sharedShadow.compareAndSet(null, forgeBody.speculative());
         // One boot line for the whole producer, computed from the predicates the wiring above just
         // used; logged below once the schedule provider (the pre-build trigger's input) is known.
         final ForgeBody fastPathsBody = forgeBody;

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -705,6 +706,15 @@ final class Regression_prebuild_forge_body {
   /** Another pool's body over the rig's mempool and tip, reading {@code shared} (null: private). */
   private static ProducerWiring.ForgeBody otherPool(
       Rig rig, long limit, ForgeBodyPrebuild shared, AtomicReference<List<Mempool.Tx>> overflow) {
+    return otherPool(rig, limit, shared, overflow, null);
+  }
+
+  private static ProducerWiring.ForgeBody otherPool(
+      Rig rig,
+      long limit,
+      ForgeBodyPrebuild shared,
+      AtomicReference<List<Mempool.Tx>> overflow,
+      ForgeBodyPrebuild.EbPrebuilder ebPrebuilder) {
     return ProducerWiring.productionForgeBody(
         rig.mempool,
         new AtomicBoolean(),
@@ -721,9 +731,30 @@ final class Regression_prebuild_forge_body {
         rig.reservationToken::get,
         400L,
         rig.stats,
-        null,
+        ebPrebuilder,
         null,
         shared);
+  }
+
+  @Test
+  void theSharedPreparedEbGoesToTheTakingPoolsHolderNotTheFirstPools() {
+    byte[][] txs = manyTxs(6, -1);
+    long limit = txs[0].length * 3L + 8;
+    RecordingEb firstEb = new RecordingEb();
+    RecordingEb secondEb = new RecordingEb();
+    Rig first = new Rig(400L, limit, null, Era.CONWAY.protocolMajorLow(), 6, null, firstEb, txs);
+    ProducerWiring.ForgeBody second =
+        otherPool(first, limit, first.body.prebuild(), new AtomicReference<>(List.of()), secondEb);
+    assertNotNull(second.ebPrebuild(), "the second pool has its own EB holder");
+
+    first.body.prebuild().prebuildNow(10L); // prepared by the first pool's builder
+    assertEquals(1, firstEb.prepares.get());
+    second.supplier().apply(10L); // the second pool takes the hit
+
+    assertEquals("hit", second.prebuild().lastStatus());
+    assertEquals(List.of(firstEb.token), secondEb.delivered, "the taking pool's holder gets it");
+    assertEquals(List.of(), firstEb.delivered, "the first pool's holder is left alone");
+    assertEquals(1, firstEb.prepares.get(), "nothing is prepared again at the slot");
   }
 
   @Test
