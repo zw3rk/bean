@@ -47,6 +47,11 @@ write_fixture_jar() {
   input=$(mktemp -d "$TMP/jar-input.XXXXXX")
   mkdir -p "$input/${entry%/*}"
   printf 'fixture bytecode\n' >"$input/$entry"
+  # Our own jars (not the third-party commons-io fixture) carry the repo LICENSE and NOTICE.
+  if [[ "$archive" != */commons-* ]]; then
+    mkdir -p "$input/META-INF"
+    cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$input/META-INF/"
+  fi
   jar --create --file "$archive" --no-manifest --date=1980-01-01T00:00:02Z \
     -C "$input" .
 }
@@ -74,6 +79,8 @@ fresh_bundle() {
   printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
     >"$bundle/jdk/release"
   printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
+  mkdir -p "$bundle/jdk/legal"
+  printf 'jdk notice\n' >"$bundle/jdk/NOTICE"
   write_fixture_jar "$bundle/lib/node-app-$VERSION.jar" \
     com/zw3rk/bean/node/FullNodeMain.class
   # A third-party runtime dependency must be an exactly pinned artifact of
@@ -86,6 +93,8 @@ fresh_bundle() {
   # A shipped shared library must stay loadable; the pinned Nix libraries are 0555 upstream.
   chmod 0555 "$bundle/lib-native/"*.dylib
   printf '# cardano-bean node distribution\n' >"$bundle/README.md"
+  cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$bundle/"
+  cp "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$bundle/"
   printf '%s\n' "$bundle"
 }
 

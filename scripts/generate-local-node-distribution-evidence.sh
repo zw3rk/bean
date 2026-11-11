@@ -6,10 +6,12 @@ case "${BASH_SOURCE[0]}" in
   /dev/fd/*)
     ROOT=${BEAN_SPLIT_SOURCE_DATA_ROOT:?bound source-data root is required}
     CLOSURE_CHECKER=${BEAN_SPLIT_TOOL_CHECK_NODE_CLOSURE:?bound node closure checker is required}
+    NOTICES_CHECKER=${BEAN_SPLIT_TOOL_CHECK_NODE_NOTICES:?bound node notices checker is required}
     ;;
   *)
     ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
     CLOSURE_CHECKER="$ROOT/scripts/check-local-node-distribution-closure.sh"
+    NOTICES_CHECKER="$ROOT/scripts/check-local-node-distribution-notices.sh"
     ;;
 esac
 MODE=
@@ -177,6 +179,7 @@ if find "$BUNDLE" -print \
   fail "mutable distribution path is forbidden"
 fi
 bash "$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" >/dev/null
 
 perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
 use strict;
@@ -283,6 +286,23 @@ close $again or die "cannot close $ledger_path: $!\n";
 die "JDK release is absent from contents ledger\n" unless defined $jdk_sha;
 push @component, ["framework", "jdk", $jdk_sha, $jdk_version];
 
+# CycloneDX license choice per component, keyed on the shipped file name. An unmapped component is
+# a hard error: a new dependency must be given a license (and a THIRD-PARTY-NOTICES.md entry)
+# before a distribution can be generated.
+sub license_of {
+  my ($name) = @_;
+  return '{"license":{"id":"Apache-2.0"}}'
+    if $name =~ /\A[a-z][a-z0-9-]*-0[.]1[.]0-cut[.][0-9a-f]{12}[.]jar\z/
+    || $name =~ /\Acommons-(?:codec|compress|io|lang3)-[0-9.]+[.]jar\z/
+    || $name =~ /\Alibblst[.]/;
+  return '{"license":{"name":"Bouncy Castle Licence"}}' if $name =~ /\Abcprov-jdk18on-[0-9.]+[.]jar\z/;
+  return '{"license":{"id":"BSD-2-Clause"}}' if $name =~ /\Azstd-jni-[0-9.-]+[.]jar\z/;
+  return '{"license":{"id":"MIT"}}' if $name =~ /\Alibsecp256k1[.]/;
+  return '{"license":{"id":"ISC"}}' if $name =~ /\Alibsodium[.]/;
+  return '{"expression":"GPL-2.0-only WITH Classpath-exception-2.0"}' if $name eq "jdk";
+  die "no SBOM license is declared for shipped component: $name\n";
+}
+
 sub json {
   my ($value) = @_;
   $value =~ s/\\/\\\\/g;
@@ -293,6 +313,7 @@ sub json {
 print '{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,';
 print '"metadata":{"component":{"type":"application","group":"com.zw3rk.bean",';
 print '"name":"cardano-bean-node","version":' . json($version) . ',';
+print '"licenses":[{"license":{"id":"Apache-2.0"}}],';
 print '"properties":[{"name":"cardano-bean:source-sha","value":' . json($source_sha) . '},';
 print '{"name":"cardano-bean:platform","value":' . json("$os/$arch") . '}]}},';
 print '"components":[';
@@ -302,11 +323,14 @@ for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
   print $comma;
   print '{"type":' . json($type) . ',"name":' . json($name);
   print ',"version":' . json($component_version) if defined $component_version;
+  print ',"licenses":[' . license_of($name) . ']';
   print ',"hashes":[{"alg":"SHA-256","content":' . json($sha) . '}]}';
   $comma = ",";
 }
 print "]}\n";
 PERL
+
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
 
 TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
 trap 'remove_tree "$TMP_ARCHIVE"' EXIT

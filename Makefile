@@ -93,6 +93,7 @@ conformance-check:
 
 boundary-check:
 	@scripts/test/node-boundary-check-test.sh
+	@scripts/test/node-distribution-notices-test.sh
 	@scripts/test/node-diagnostics-internal-consumers-test.sh
 	@scripts/check-node-diagnostics-internal-consumers.sh
 	@scripts/test/node-diagnostics-type-visibility-test.sh

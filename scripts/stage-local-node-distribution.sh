@@ -223,6 +223,12 @@ copy_required_native "$CARDANO_BEAN_LIBSECP256K1" "libsecp256k1.$EXT" "libsecp25
 JDK_HOME=$(cd "$(dirname "$(readlink -f "$JAVA_HOME/bin/java")")/.." && pwd -P)
 cp -RL "$JDK_HOME" "$BUNDLE/jdk"
 
+# Apache-2.0 section 4(a)/(d) and the bundled components' own terms: the License, the NOTICE and the
+# third-party notices travel at the distribution root. The JDK keeps its own jdk/legal and jdk/NOTICE.
+install -m 0444 "$ROOT/LICENSE" "$BUNDLE/LICENSE"
+install -m 0444 "$ROOT/NOTICE" "$BUNDLE/NOTICE"
+install -m 0444 "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$BUNDLE/THIRD-PARTY-NOTICES.md"
+
 VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
 {
   printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
@@ -281,7 +287,8 @@ chmod 0555 "$BUNDLE/bin/cardano-bean"
 cat >"$BUNDLE/README.md" <<EOF
 # cardano-bean node $VERSION — $OS/$ARCH
 
-Pinned, self-contained local CUT-04 node distribution. It contains the exact runtime jars, Temurin
+Pinned, self-contained local CUT-04 node distribution (licensed Apache-2.0: see LICENSE, NOTICE and
+THIRD-PARTY-NOTICES.md). It contains the exact runtime jars, Temurin
 JDK, libsodium-vrf, blst, libsecp256k1, and launcher recorded by the adjacent provenance, CycloneDX
 SBOM, and SHA-256 ledgers.
 

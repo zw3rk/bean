@@ -87,6 +87,15 @@ if (hasIntegrationTestSources) {
     }
 }
 
+// Apache-2.0 section 4(a)/(d): every jar we build carries the License and NOTICE, once, here, for
+// all modules that apply this convention plugin.
+tasks.withType<Jar>().configureEach {
+    metaInf {
+        from(rootProject.layout.projectDirectory.file("LICENSE"))
+        from(rootProject.layout.projectDirectory.file("NOTICE"))
+    }
+}
+
 tasks.withType<Test>().configureEach {
     maxHeapSize = System.getProperty("zw3rk.test.maxHeap") ?: "2g"
 }

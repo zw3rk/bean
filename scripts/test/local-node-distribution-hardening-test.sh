@@ -51,6 +51,8 @@ write_fixture_jar() {
   input=$(mktemp -d "$TMP/jar-input.XXXXXX")
   mkdir -p "$input/com/zw3rk/bean/node"
   printf 'fixture bytecode\n' >"$input/com/zw3rk/bean/node/FullNodeMain.class"
+  mkdir -p "$input/META-INF"
+  cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$input/META-INF/"
   jar --create --file "$archive" --no-manifest --date=1980-01-01T00:00:02Z \
     -C "$input" .
 }
@@ -68,12 +70,16 @@ fresh_bundle() {
   printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
     >"$bundle/jdk/release"
   printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
+  mkdir -p "$bundle/jdk/legal"
+  printf 'jdk notice\n' >"$bundle/jdk/NOTICE"
   write_fixture_jar "$bundle/lib/node-app-$VERSION.jar"
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'secp256k1\n' >"$bundle/lib-native/libsecp256k1.dylib"
   chmod 0555 "$bundle/lib-native/"*.dylib
   printf '%s\n' "$sentinel" >"$bundle/README.md"
+  cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$bundle/"
+  cp "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$bundle/"
   printf '%s\n' "$bundle"
 }
 
