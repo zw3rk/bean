@@ -1298,6 +1298,38 @@ public final class LeiosProducerService {
     return !reachable;
   }
 
+  /**
+   * w45a: the bytes the mempool reserves for one endorser block at {@code slot}: upstream's {@code
+   * ebCapacityTxMeasure} / {@code mempoolEbReservation} ({@code
+   * Shelley/Ledger/Mempool.hs:1010-1012}), i.e. {@code sizeEbTx} while a quorum is reachable and 0
+   * (Praos sizing) when the keyed seats cannot reach it. Side-effect free (unlike the forge gate,
+   * no metric moves). A committee not yet derived for the slot's epoch is not judged: the
+   * reservation stands, as at boot.
+   */
+  public long mempoolEbReservationAt(long slot) {
+    LeiosParams p = paramsAt(slot);
+    if (ebRequiresReachableQuorum) {
+      CommitteeState state = committeeState;
+      if (state.validForEpoch(slotToEpoch.applyAsLong(slot))
+          && !keyedSeatsReachQuorum(state, p.tauNum(), p.tauDen())) {
+        return 0L;
+      }
+    }
+    return p.sizeEbTx();
+  }
+
+  /** w45a: the governed ranking-block size at {@code slot}. */
+  public long rankingBlockBytesAt(long slot) {
+    return paramsAt(slot).sizeRb();
+  }
+
+  private volatile Runnable committeeChangeListener = () -> {};
+
+  /** w45a: called after every committee refresh (epoch boundary), outside the committee lock. */
+  public void setCommitteeChangeListener(Runnable listener) {
+    this.committeeChangeListener = java.util.Objects.requireNonNull(listener);
+  }
+
   /** Count the held announcement and say so once per epoch. */
   private void noteEbHeldNoQuorum(long slot, int overflowTxs) {
     ebsHeldNoQuorum.incrementAndGet();
@@ -2665,6 +2697,13 @@ public final class LeiosProducerService {
       }
     } finally {
       committeeLifecycle.writeLock().unlock();
+    }
+    if (!superseded) {
+      try {
+        committeeChangeListener.run();
+      } catch (RuntimeException listenerFailed) {
+        LOG.log(System.Logger.Level.WARNING, "committee change listener failed", listenerFailed);
+      }
     }
     return new RefreshDecision(
         superseded, next.isEmpty(), installed, suspensionImposed, suspensionLifted);

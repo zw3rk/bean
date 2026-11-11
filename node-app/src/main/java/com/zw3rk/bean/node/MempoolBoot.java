@@ -75,6 +75,7 @@ final class MempoolBoot {
             cfg.mempoolCapacityBytes(),
             () -> FullNodeMain.defaultMempoolBytes(cfg, leiosParams, maxBlockBodySize));
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
+    installDynamicCapacity(mempool, cfg, leiosParams, maxBlockBodySize);
     mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Fix 2 (tx-count shed-cap, ops/stress-test knob) — disabled (0, unbounded by count) unless an
     // operator sets -Dcardano.bean.mempool.txcount=<N>; a zero-behaviour-change default.
@@ -151,6 +152,28 @@ final class MempoolBoot {
               + "still never admitted to the forge/diffuse set");
     }
     return mempool;
+  }
+
+  /**
+   * w45a: with no explicit override the budget is upstream's dynamic one, recomputed whenever the
+   * governing parameters (or, under Leios, the quorum) change. An override stays fixed.
+   */
+  static void installDynamicCapacity(
+      Mempool mempool,
+      NodeConfig cfg,
+      LeiosParams leiosParams,
+      java.util.function.LongSupplier maxBlockBodySize) {
+    if (FullNodeMain.mempoolBytesOverridden(cfg.mempoolCapacityBytes())) {
+      return;
+    }
+    boolean leios = cfg.leios() && cfg.leiosWire() != NodeConfig.LeiosWire.NONE;
+    long[] bootBody = {-1};
+    mempool.setDynamicCapacity(
+        new DynamicMempoolCapacity(
+            leios,
+            () -> bootBody[0] < 0 ? (bootBody[0] = maxBlockBodySize.getAsLong()) : bootBody[0],
+            leios ? leiosParams.sizeRb() : 0,
+            leios ? leiosParams.sizeEbTx() : 0));
   }
 
   /**

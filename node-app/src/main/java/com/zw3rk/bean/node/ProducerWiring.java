@@ -5006,6 +5006,17 @@ final class ProducerWiring {
       installEbAdaptive(leios, chainDb, network, forgeSlotClock);
       installEbCapSources(leios);
       leios.registerQuorumGateMetrics();
+      // w45a: the mempool capacity follows the governed Leios parameters and the reachable-quorum
+      // EB reservation (unless an explicit override fixed it).
+      if (mempool != null && mempool.dynamicCapacity() instanceof DynamicMempoolCapacity dyn) {
+        java.util.function.LongSupplier nowSlot =
+            () -> forgeSlotClock.currentSlot(Clock.systemUTC());
+        dyn.attachLeios(
+            () -> leios.rankingBlockBytesAt(nowSlot.getAsLong()),
+            () -> leios.mempoolEbReservationAt(nowSlot.getAsLong()));
+        leios.setCommitteeChangeListener(mempool::recomputeCapacity);
+        mempool.recomputeCapacity();
+      }
       leios.startVotePulse(
           () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
           running,

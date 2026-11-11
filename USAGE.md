@@ -309,11 +309,18 @@ Mempool capacity, in bytes:
 - `--mempool-capacity-bytes <N>` sets it exactly (N ≥ 1). `-Dcardano.bean.mempool.bytes=<N>` is the
   older form and still works; given together, the two must agree. Unlike the stock node's
   `MempoolCapacityBytesOverride`, bean does not round the value up to whole blocks.
-- Default without `--leios`: the stock node's, `2 × (maxBlockBodySize − 1024)` from the ledger's
-  protocol parameters at boot (the snapshot's, else the shelley genesis's). With `maxBlockBodySize =
-  90 112` (mainnet, PreProd, Preview) that is 178 176 bytes. bean fixes it at boot, so a governance
-  change of `maxBlockBodySize` takes effect at the next restart; the stock node follows it live.
-- Default with `--leios` on a Leios wire: the Leios sizing, `max(24 090 112, 2 × (S_RB + S_EB-tx))`.
+- Default (w45a): upstream's dynamic sizing, recomputed live like the stock node's. Without
+  `--leios`: `2 × (maxBlockBodySize − 1024)` from the ledger's protocol parameters (boot: the
+  snapshot's, else the shelley genesis's; then every enacted parameter change). With `--leios` on a
+  Leios wire: `2 × ((S_RB − 1024) + S_EB-tx)` from the governed Leios parameters, the EB part only
+  while the keyed committee seats reach the quorum threshold; otherwise the Praos sizing
+  (`Mempool/Capacity.hs:54-93`, `Shelley/Ledger/Mempool.hs:888-899, 1010-1012`). A producer
+  re-evaluates at each committee refresh. Bytes only: the ex-units and ref-script dimensions are
+  not mirrored. Held transactions above a lowered budget stay; new
+  admissions are refused until the pool drains within it.
+- Either explicit form is an override: the value is fixed, never recomputed, and the boot logs
+  `mempool capacity OVERRIDE` / `byte budget OVERRIDE`. `mempool.txcount` and `mempool.ingest.cap`
+  are independent explicit knobs and are unchanged.
 - The boot logs the value in force and where it came from (`🌿 mempool capacity …`).
 
 Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
@@ -399,7 +406,7 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   | `maxLeiosEbBytesSize` | constant 600 000 | same constant | none |
   | EB reference count | constant 17 142 | 17 142 on receive; the forge caps at 13 888 | `-Dcardano.bean.forge.ebMaxTxs`, `ebTxCountRange` |
   | `LeiosMinOfferLead` | node config, default 3600 | default 3600 | `--leios-min-offer-lead` |
-  | Mempool capacity | `2 × (block + EB capacity)` from the current ledger | `max(24 090 112, 2·(S_RB + S_EB-tx))`, fixed at boot | `--mempool-capacity-bytes` |
+  | Mempool capacity | `2 × (block + EB capacity)` from the current ledger | `2·((S_RB − 1024) + S_EB-tx)`, recomputed live (w45a), Praos sizing while no quorum is reachable | `--mempool-capacity-bytes` |
   | Voting-key max age | derived from the KES genesis constants | same derivation | none |
 
   The remaining differences (key 45 above the ceiling, the forge's reference cap, the mempool fixed
@@ -628,9 +635,9 @@ Validation, the mempool and voting keep the unscaled parameters.
   N: the keyed committee seats hold less than the quorum threshold …`). `/metrics`:
   `bean_leios_eb_held_no_quorum_total` (announcements held back since boot) and
   `bean_leios_eb_quorum_reachable` (1 or 0 at the last EB decision).
-- **Not mirrored:** upstream also sizes its mempool as Praos while the quorum is unreachable
-  (`Mempool/Capacity.hs:79-81`). bean's mempool byte budget is fixed at boot
-  (`--mempool-capacity-bytes`), so there is no counterpart; a larger mempool is harmless.
+- The mempool follows the same gate (w45a): while the quorum is unreachable its default capacity
+  drops the EB reservation (Praos sizing, `Mempool/Capacity.hs:79-81`); an explicit
+  `--mempool-capacity-bytes` stays fixed.
 
 ### N2C LocalChainSync sends a CertRB with its EB's transactions (rc-2026w44)
 
