@@ -41,9 +41,10 @@ import java.util.Map;
  * <p><b>Lifetime.</b> Pinned by the tracker for the last few boundaries it folded and released by
  * eviction after that window; a holder keeps it alive only while it judges. It is immutable.
  *
- * <p><b>Not covered.</b> The credits of an Endorser Block closure folded before the transition
- * (they precede it on the parent state) and of a transition that crossed more than one boundary in
- * one fold: for those no handle exists, and a judge abstains as before.
+ * <p><b>Not covered.</b> A transition whose frame folded an Endorser Block closure first (the
+ * closure's withdrawals drained accounts of the parent state before the transition, so the parent
+ * balances plus these credits would overstate them) and a transition that crossed more than one
+ * boundary in one fold: the tracker pins no handle for those, and a judge abstains as before.
  *
  * @param fromEpoch the epoch the state was in before the transition
  * @param enteredEpoch the epoch the transition entered ({@code fromEpoch + 1})

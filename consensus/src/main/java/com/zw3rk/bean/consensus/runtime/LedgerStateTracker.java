@@ -744,6 +744,8 @@ public final class LedgerStateTracker
       // CertState/σ, its input/output flow into the incremental stake, its fee into the reward pot
       // (#167). Empty off the Leios path (leios-wire NONE), so this loop is inert there.
       if (endorserBlockTxBodies != null) {
+        // D12 review: a frame that folds closure bodies pins no boundary view (see advanceEpochTo).
+        closureFolded = !endorserBlockTxBodies.isEmpty();
         if (decisionLog != null && !endorserBlockTxBodies.isEmpty()) {
           decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
         }
@@ -822,6 +824,7 @@ public final class LedgerStateTracker
       throw e;
     } finally {
       foldingPoint = null;
+      closureFolded = false;
     }
   }
 
@@ -1291,11 +1294,17 @@ public final class LedgerStateTracker
       return;
     }
     // D12: a handle on the transition is kept only for a fold that crosses exactly one boundary,
-    // and never for the dry run of tickedView (that transition is undone: nothing of it happened).
+    // never for the dry run of tickedView (that transition is undone: nothing of it happened), and
+    // never for a frame that folded a certified closure first: the closure's withdrawals drained
+    // accounts of the parent state the handle is addressed by, so parent balances plus the handle's
+    // credits would overstate them. The judge then abstains, as before D12.
     final long fromEpoch = ledgerState.currentEpoch();
     final LedgerPoint boundaryParent = currentPoint;
     final Map<com.zw3rk.bean.ledger.conway.Credential, Long> creditTap =
-        epochs.epochOf(slot) == fromEpoch + 1 && !dryRunning && boundaryParent != null
+        epochs.epochOf(slot) == fromEpoch + 1
+                && !dryRunning
+                && !closureFolded
+                && boundaryParent != null
             ? new java.util.HashMap<>()
             : null;
     RewardsCalculator.Result update;
@@ -1437,6 +1446,9 @@ public final class LedgerStateTracker
 
   /** True while {@link #tickedView} runs its transition, which is undone. Under this monitor. */
   private boolean dryRunning;
+
+  /** True while the open frame has folded closure bodies onto the parent. Under this monitor. */
+  private boolean closureFolded;
 
   private void pinBoundaryView(BoundaryViewHandle handle) {
     BoundaryViewHandle[] held = boundaryViews.get();

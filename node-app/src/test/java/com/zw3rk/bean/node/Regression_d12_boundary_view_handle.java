@@ -300,6 +300,12 @@ final class Regression_d12_boundary_view_handle {
       prev = SyntheticConwayChain.hashOf(raw);
       return fork(raw);
     }
+
+    /** A sibling of the block after {@code parent}: the same parent, another slot. */
+    ReorgCoordinator.ForkBlock forkAfter(ReorgCoordinator.ForkBlock parent, long slot) {
+      return fork(
+          rawBlock(++blockNo, slot, SyntheticConwayChain.hashOf(parent.rawBlock()), new Spec[0]));
+    }
   }
 
   private static ConwayBlockBody bodyOf(ReorgCoordinator.ForkBlock block) {
@@ -585,6 +591,46 @@ final class Regression_d12_boundary_view_handle {
           node.tracker.boundaryView(4 + i, parents.get(i)).isPresent(),
           "boundary into epoch " + (4 + i));
     }
+  }
+
+  // ── review of D12: a frame that folded a certified closure pins no handle ────────────────────
+
+  /** A closure entry the tracker folds like a certified Endorser Block's (it carries no effect). */
+  private static final List<byte[]> CLOSURE = List.of(new byte[] {(byte) 0xA0});
+
+  @Test
+  void aBoundaryBlockThatFoldedAClosurePinsNoHandle() {
+    Node node = new Node();
+    Chain chain = new Chain();
+    ReorgCoordinator.ForkBlock parent = chain.next(399);
+    node.fold(parent);
+    ReorgCoordinator.ForkBlock crossing = chain.next(400);
+    node.tracker.applyBlock(crossing.point(), crossing.rawBlock(), CLOSURE);
+    assertEquals(4, node.tracker.currentEpoch(), "the boundary was crossed");
+    assertTrue(
+        node.tracker.boundaryView(4, parent.point()).isEmpty(),
+        "the closure's withdrawals precede the transition: parent balances plus the credits would"
+            + " overstate them, so no view is handed and the judge abstains");
+  }
+
+  @Test
+  void twoSiblingsOnOneParentCannotShareOrOverwriteAHandle() {
+    Node node = new Node();
+    Chain chain = new Chain();
+    ReorgCoordinator.ForkBlock parent = chain.next(399);
+    node.fold(parent);
+    ReorgCoordinator.ForkBlock plain = chain.next(400);
+    node.fold(plain);
+    BoundaryViewHandle handle = node.tracker.boundaryView(4, parent.point()).orElseThrow();
+    node.tracker.rollbackTo(parent.point());
+    // A sibling on the same parent whose frame folds a closure: another post-state, no handle.
+    ReorgCoordinator.ForkBlock sibling = new Chain().forkAfter(parent, 401);
+    node.tracker.applyBlock(sibling.point(), sibling.rawBlock(), CLOSURE);
+    assertEquals(4, node.tracker.currentEpoch());
+    assertEquals(
+        Optional.of(handle),
+        node.tracker.boundaryView(4, parent.point()),
+        "the closure sibling pinned nothing and did not replace the plain one's handle");
   }
 
   private static AfterBoundary after() {
