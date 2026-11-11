@@ -945,17 +945,22 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
   @Test
   void theMonitorWorkerReportsNoFalseDivergenceForTheFirstBlockOfAnEpoch() throws Exception {
     AfterBoundary after = afterBoundary();
-    Monitored judged = monitorJudges(new Node(), withdraw(K_SEED, 0, after.k()));
+    Node node = new Node();
+    Monitored judged = monitorJudges(node, withdraw(K_SEED, 0, after.k()));
     assertEquals(1, judged.judged());
     assertEquals(0, judged.unjudged());
     assertEquals(1, judged.verdicts().size());
     assertEquals(
         Decision.VALID, judged.verdicts().get(0).decision(), judged.verdicts().get(0).detail());
     assertEquals(
-        1,
+        0,
         judged.abstained(),
-        "the worker judges after the tip moved and cannot be shown the state after the"
-            + " transition: the amount is left unjudged, and counted");
+        "D12: the worker is handed the tracker's own view of the transition, so the amount is"
+            + " judged (the abstain path without a handle: Regression_d12_boundary_view_handle)");
+    assertEquals(
+        1,
+        node.validator.boundaryViewJudged(),
+        "the one withdrawn account was judged against the handed view");
   }
 
   @Test
@@ -981,13 +986,18 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
     long second = 2_000_000L;
     assertTrue(first + second < after.k(), "both are partial withdrawals of what K holds");
 
+    Node node = new Node();
     Monitored judged =
-        monitorJudges(new Node(), withdraw(K_SEED, 0, first), withdraw(K_SEED, 1, second));
+        monitorJudges(node, withdraw(K_SEED, 0, first), withdraw(K_SEED, 1, second));
 
     assertEquals(1, judged.verdicts().size());
     assertEquals(
         Decision.VALID, judged.verdicts().get(0).decision(), judged.verdicts().get(0).detail());
-    assertEquals(1, judged.abstained(), "one account whose amounts were left unjudged");
+    assertEquals(0, judged.abstained(), "D12: the handed view settles the balance: judged");
+    assertEquals(
+        1,
+        node.validator.boundaryViewJudged(),
+        "the one withdrawn account was judged against the handed view");
   }
 
   // ── (8) the pools the boundary retires ───────────────────────────────────────────────────────
