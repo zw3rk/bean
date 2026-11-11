@@ -81,7 +81,7 @@ final class NetworkProviderMigrationLedgerTest {
           "purpose", "base_sha", "provider_top", "provider_source", "provider_state", "wire_state");
 
   private static final String NETWORK_PROTOCOLS = "network-protocols";
-  private static final String CURRENT_BASE = "b948bb5224cfd4f16d944f279bbb5fa95d1b8594";
+  private static final String CURRENT_BASE = "210370e958939a56c6132c1ed9c954e187ae87b0";
   private static final String ARTIFACT_VERSION = "0.0.1-SNAPSHOT";
   private static final String PROVIDER_PACKAGE = "com.zw3rk.bean.";
   /** Rows whose provider is the build itself rather than a module symbol. */

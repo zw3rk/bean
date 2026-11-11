@@ -1,6 +1,6 @@
 # Security
 
-Checklist from the defensive security audit of `cardano-bean` at `master @ 09a64622c67de188a2a16bdffce2bbdd97058059` across three subsystems: Network (`NET-1`–`NET-16`), Consensus and Chain Storage (`CON-1`–`CON-23`), and Plutus/UPLC and Ledger Phase-1/Phase-2 (`PLT-1`–`PLT-8`).
+Checklist from the defensive security audit of `cardano-bean` at `master @ 3ea001875bcde04869a00b5abec867c94b6b2004` across three subsystems: Network (`NET-1`–`NET-16`), Consensus and Chain Storage (`CON-1`–`CON-23`), and Plutus/UPLC and Ledger Phase-1/Phase-2 (`PLT-1`–`PLT-8`).
 
 A confirmed item was checked against the cited source by an independent reader. Every critical and high confirmed item was checked by two readers. Tick a confirmed box only after the fix and both tests are done. Refuted items are closed: do not change the code to match those claims.
 

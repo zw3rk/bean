@@ -74,10 +74,10 @@ while IFS= read -r line; do
 done <"$LIST"
 ((entries >= 4)) || fail "the committed list lost its seed entries (found $entries, expected >= 4)"
 for seed in \
-  ae7dc2661929961d7e1e26558251aac331674713 \
-  8821a8a97a0522295b5ab4011e18d4c0b5841dc0 \
-  5475c0f04049924acac82d82630be6b7ea7453f4 \
-  9b2d44a533d5854d146ae774417eb9f336fdf63a; do
+  e33db39dd9bc9aaeed9babb7704866ecbbc4d15f \
+  84e007a1c8518a947c8235cf76011900e10cf351 \
+  8ac3a809c7a0db8b5a71d75fb1fe21262f04dfa4 \
+  951675d67786d5d085a198697bb741ec47a18a41; do
   grep -q "^${seed}[[:space:]]" "$LIST" \
     || fail "the committed list is missing the seeded closure fix $seed"
 done
