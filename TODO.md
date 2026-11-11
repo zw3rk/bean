@@ -9,10 +9,12 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
 
 ## Follow-ups from the 2026-11-10 waves
 
-- [queue] ZD180: share the pre-built forge body by (slot, parent) across pools (`ForgeBodyPrebuild`); live forge
-  path, needs an Opus review.
-- [queue] w45a: upstream dynamic mempool capacity as the default (`Mempool.hs` sizing); the live producers keep
-  their explicit `-D` overrides.
+- [done] ZD180: all pools of a producer share one forge-body pre-build and the speculative shadow (master
+  3b60c3add, Opus-approved). Not live yet: ships with the next darwin-2 build.
+- [done] w45a: upstream dynamic mempool capacity as the default, recomputed on parameter changes and committee
+  refreshes, quorum-gated EB reservation; a lowered budget refuses admission instead of evicting (master
+  3b60c3add). Open: the quorum gate does not reach relays (no committee tracking there); ex-units and ref-script
+  dimensions.
 - [queue] Indexer Dijkstra (OWNER 2026-11-11; M8 done with it): `LedgerAccountingProvider` folds major 12 with a
   stated certified closure and Dijkstra's EPOCH order (slice 1 + M8 option A, Opus-approved). Consumer: kalxas
   bean-index (`LedgerAccountingProjection`), which reads only frontier, `withdrawals()` and `boundaries()`. Still
@@ -23,8 +25,9 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   `Long::sum`; `txIx` restarts at 0 after the closure. kalxas, when it adds Dijkstra: call
   `apply(block, witnessSets, certifiedClosure)` and map major 12 to the Dijkstra body format (its `bodyFormat` maps
   every major > 8 to CONWAY and falls back to PRE_CONWAY for era DIJKSTRA with an unknown major).
-- [queue] D12 follow-up: hand the MONITOR worker the tracker's boundary reward view by reference (also the
-  primitive ZD8's ENFORCE leg needs, a C5 precondition).
+- [done] D12 follow-up: the MONITOR worker judges first-leg withdrawals against the tracker's boundary view
+  (`BoundaryViewHandle`, newest one kept; none for frames that folded a certified closure) (master 3b60c3add). The
+  same handle is the primitive ZD8's ENFORCE leg needs (C5 precondition, still open).
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only
   decoder/verdict changes (legacy-shape refusal at fetch, F5 structural cert check, M2 key-14 script guard).
 - [queue] C5 preconditions: ZD8 option B (judge the boundary-crossing leg on a ticked view; today ENFORCE adopts a
