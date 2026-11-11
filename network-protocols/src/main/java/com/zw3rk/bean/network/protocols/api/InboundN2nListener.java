@@ -837,7 +837,8 @@ public final class InboundN2nListener {
       Optional<LeiosVoteSource> configuredVoteSource = settings.leiosVoteSource();
       if (configuredVoteSource.isPresent()) {
         server.leiosRelay(
-            votesOnlyServable(configuredVoteSource.get(), settings.leiosWire().limits()), settings.leiosWire().limits());
+            sourceServable(configuredVoteSource.get(), settings.leiosWire().limits()),
+            settings.leiosWire().limits());
       } else if (settings.experimentalLeiosHold()) {
         // The working demo wire remains explicitly pre-freeze. This option only preserves the
         // current protocol-legal empty hold for peers that open ids 18/19. The public signature
@@ -993,10 +994,11 @@ public final class InboundN2nListener {
    * PLAN-RELAY-leios-carriage.md §2.3/§A7: adapt a caller-supplied, owner-neutral {@link
    * LeiosVoteSource} into the {@link LeiosServable} {@link RelayServer#leiosRelay} expects — the
    * demo-wire decode happens HERE, inside the implementation, so no demo-wire type ever appears in
-   * a public {@link InboundN2nListener} signature. The fetch half (mux 19) is always the empty
-   * hold: this facade carries votes only.
+   * a public {@link InboundN2nListener} signature. The fetch half (mux 19) serves whatever bodies
+   * and txs the source offers (none by default). A fault in the source is a miss, never a protocol
+   * violation charged to the peer.
    */
-  private static LeiosServable votesOnlyServable(
+  private static LeiosServable sourceServable(
       LeiosVoteSource source,
       com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration wire) {
     return new LeiosServable() {
@@ -1009,8 +1011,13 @@ public final class InboundN2nListener {
       public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
         // The source encodes on the listener's wire; a body it cannot encode or that does not
         // decode as a MsgLeiosBlock is treated as absent (the serve loop skips a miss).
-        return source
-            .block(point.slot(), point.ebHash())
+        Optional<byte[]> offered;
+        try {
+          offered = source.block(point.slot(), point.ebHash());
+        } catch (RuntimeException sourceFault) {
+          return Optional.empty();
+        }
+        return (offered == null ? Optional.<byte[]>empty() : offered)
             .flatMap(
                 bytes -> {
                   try {
@@ -1029,7 +1036,12 @@ public final class InboundN2nListener {
         for (int i = 0; i < raw.length; i++) {
           raw[i] = new long[] {bitmaps.get(i).chunk(), bitmaps.get(i).bitmap()};
         }
-        return source.txs(point.slot(), point.ebHash(), raw);
+        try {
+          List<byte[]> txs = source.txs(point.slot(), point.ebHash(), raw);
+          return txs == null ? List.of() : txs;
+        } catch (RuntimeException sourceFault) {
+          return List.of();
+        }
       }
 
       @Override

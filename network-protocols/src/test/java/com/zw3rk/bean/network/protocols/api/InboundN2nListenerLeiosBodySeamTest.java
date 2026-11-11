@@ -102,6 +102,24 @@ final class InboundN2nListenerLeiosBodySeamTest {
     }
   }
 
+  /** A broken source: both body calls throw. */
+  private static final class FaultySource implements InboundN2nListener.LeiosVoteSource {
+    @Override
+    public RawSource newSubscription() {
+      return new BodySource().newSubscription();
+    }
+
+    @Override
+    public Optional<byte[]> block(long slot, byte[] ebHash) {
+      throw new IllegalStateException("source fault");
+    }
+
+    @Override
+    public List<byte[]> txs(long slot, byte[] ebHash, long[][] chunkBitmaps) {
+      throw new IllegalStateException("source fault");
+    }
+  }
+
   private static final DemoLeiosFetch.ChunkBitmap CHUNK0 =
       new DemoLeiosFetch.ChunkBitmap(0, 0xC000_0000_0000_0000L);
 
@@ -198,6 +216,30 @@ final class InboundN2nListenerLeiosBodySeamTest {
               assertThrows(
                   MuxException.class, () -> ch.receiveItem(Duration.ofMillis(400).toNanos()));
           assertTrue(timedOut.getMessage().contains("timed out"), timedOut.getMessage());
+          ch.send(
+              new DemoLeiosFetch.BlockTxsRequest(point, List.of(CHUNK0))
+                  .encode(WireGeneration.W42));
+          var txs =
+              assertInstanceOf(
+                  DemoLeiosFetch.BlockTxs.class,
+                  DemoLeiosFetch.decode(ch.receiveItem(), WireGeneration.W42));
+          assertTrue(txs.txs().isEmpty());
+        });
+  }
+
+  @Test
+  @Timeout(30)
+  void aSourceFaultIsAMissNotAViolationChargedToThePeer() throws Exception {
+    withFetchChannel(
+        new FaultySource(),
+        ch -> {
+          var point = new DemoPoint(SLOT, EB.computeEbHash());
+          ch.send(new DemoLeiosFetch.BlockRequest(point).encode(WireGeneration.W42));
+          MuxException timedOut =
+              assertThrows(
+                  MuxException.class, () -> ch.receiveItem(Duration.ofMillis(400).toNanos()));
+          assertTrue(timedOut.getMessage().contains("timed out"), timedOut.getMessage());
+          // The fetch stream survived the faulting block() and answers the next request.
           ch.send(
               new DemoLeiosFetch.BlockTxsRequest(point, List.of(CHUNK0))
                   .encode(WireGeneration.W42));
