@@ -1872,6 +1872,25 @@ public final class LedgerState implements RewardAccountView {
         });
     rewardBalances.merge(c, delta, Long::sum);
     bumpAccountsVersion();
+    if (rewardCreditTap != null && !rewardCreditTapPaused && delta != 0L) {
+      rewardCreditTap.merge(c, delta, Long::sum);
+    }
+  }
+
+  /**
+   * D12: when non-null, every reward credit EXCEPT the epoch reward update's (see {@link
+   * #applyRewardUpdate}) is added here as it is paid. Not journaled and not part of the state: the
+   * tracker sets it around one real epoch transition to learn the few credits the update does not
+   * carry (reaped-pool refunds, returned proposal deposits, enacted treasury withdrawals), then
+   * clears it. The update's own credits, up to one per stake account, are deliberately not copied.
+   */
+  private Map<Credential, Long> rewardCreditTap;
+
+  private boolean rewardCreditTapPaused;
+
+  /** Install ({@code null}: clear) the tap of {@link #rewardCreditTap}. */
+  public void tapRewardCredits(Map<Credential, Long> tap) {
+    this.rewardCreditTap = tap;
   }
 
   /** Capture the pre-block account value once, alongside the existing executable inverse. */
@@ -3559,8 +3578,13 @@ public final class LedgerState implements RewardAccountView {
     // reapRetiredPools does for the POOLREAP deposit refund. Conservation still holds:
     // deltaReserves + fees == deltaTreasury + Σ rewards regardless of routing, so the amount
     // that would have gone to an absent account now lands in the treasury instead of vanishing.
-    for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {
-      creditRewardOrTreasury(e.getKey(), e.getValue());
+    rewardCreditTapPaused = true; // the update's own map is the record of these (D12)
+    try {
+      for (Map.Entry<Credential, Long> e : update.rewards().entrySet()) {
+        creditRewardOrTreasury(e.getKey(), e.getValue());
+      }
+    } finally {
+      rewardCreditTapPaused = false;
     }
   }
 

@@ -799,6 +799,9 @@ final class SnapshotBoot {
       blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
       blockValidator.setParentPinClock(lsm::parentPinStale);
     }
+    // D12: the judged-by-handed-view counter on /metrics.
+    com.zw3rk.bean.node.perf.MetricsSections.shared()
+        .register("boundary-view", blockValidator::boundaryViewMetrics);
     blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
     // unit) so time-checking validators agree with the network.

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.consensus.ConsensusConstants;
+import com.zw3rk.bean.ledger.conway.BoundaryViewHandle;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -743,6 +744,8 @@ public final class LedgerStateTracker
       // CertState/σ, its input/output flow into the incremental stake, its fee into the reward pot
       // (#167). Empty off the Leios path (leios-wire NONE), so this loop is inert there.
       if (endorserBlockTxBodies != null) {
+        // D12 review: a frame that folds closure bodies pins no boundary view (see advanceEpochTo).
+        closureFolded = !endorserBlockTxBodies.isEmpty();
         if (decisionLog != null && !endorserBlockTxBodies.isEmpty()) {
           decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
         }
@@ -821,6 +824,7 @@ public final class LedgerStateTracker
       throw e;
     } finally {
       foldingPoint = null;
+      closureFolded = false;
     }
   }
 
@@ -1289,6 +1293,43 @@ public final class LedgerStateTracker
     if (epochs == null || ledgerState.currentEpoch() < 0) {
       return;
     }
+    // D12: a handle on the transition is kept only for a fold that crosses exactly one boundary,
+    // never for the dry run of tickedView (that transition is undone: nothing of it happened), and
+    // never for a frame that folded a certified closure first: the closure's withdrawals drained
+    // accounts of the parent state the handle is addressed by, so parent balances plus the handle's
+    // credits would overstate them. The judge then abstains, as before D12.
+    final long fromEpoch = ledgerState.currentEpoch();
+    final LedgerPoint boundaryParent = currentPoint;
+    final Map<com.zw3rk.bean.ledger.conway.Credential, Long> creditTap =
+        epochs.epochOf(slot) == fromEpoch + 1
+                && !dryRunning
+                && !closureFolded
+                && boundaryParent != null
+            ? new java.util.HashMap<>()
+            : null;
+    RewardsCalculator.Result update;
+    ledgerState.tapRewardCredits(creditTap);
+    try {
+      update = crossBoundaries(slot, dijkstraBlock);
+    } finally {
+      ledgerState.tapRewardCredits(null);
+    }
+    if (creditTap != null && ledgerState.currentEpoch() == fromEpoch + 1) {
+      pinBoundaryView(
+          new BoundaryViewHandle(
+              fromEpoch,
+              fromEpoch + 1,
+              boundaryParent,
+              slot,
+              update == null
+                  ? Map.of()
+                  : java.util.Collections.unmodifiableMap(update.rewards()),
+              creditTap));
+    }
+  }
+
+  /** The body of {@link #advanceEpochTo}; returns the last reward update it applied, or null. */
+  private RewardsCalculator.Result crossBoundaries(long slot, boolean dijkstraBlock) {
     long target = epochs.epochOf(slot);
     // MEDIUM-07: runaway-loop backstop. A single advance never legitimately crosses many epochs
     // (blocks are minutes apart, so per-call target-currentEpoch is 0..a few; even resuming from a
@@ -1315,6 +1356,7 @@ public final class LedgerStateTracker
     // `HeaderMonitor`'s tick and `BlockProducer` — not the ledger EPOCH rule (upstream's own
     // NEWEPOCH no-ops on multi-epoch jumps rather than single-stepping, so single-stepping here
     // would not be upstream-exact either).
+    RewardsCalculator.Result lastUpdate = null;
     while (ledgerState.currentEpoch() < target) {
       // Compute the epoch's reward update from the pre-tick state (go snapshot + nesBprev + pots),
       // then tick — applying it, freezing the new mark (now reflecting credited rewards) and
@@ -1325,6 +1367,7 @@ public final class LedgerStateTracker
                   .computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply)
                   .orElse(null)
               : null;
+      lastUpdate = update;
       // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
       // counterpart of tickEpoch's expiry return. Either way it is inside this block's undo frame
       // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock).
@@ -1388,6 +1431,57 @@ public final class LedgerStateTracker
         observer.onBoundary(ledgerState.currentEpoch(), slot, update);
       }
     }
+    return lastUpdate;
+  }
+
+  /**
+   * How many boundaries' handles are pinned (D12): only the newest is useful (the judge reads the
+   * boundary just crossed), and each holds a reward map of 80-180 MB at mainnet size.
+   */
+  public static final int BOUNDARY_VIEWS_RETAINED = 1;
+
+  /**
+   * D12: the handles on the real transitions this tracker folded, newest last. Copy-on-write behind
+   * one reference, so {@link #boundaryView} takes no monitor and the fold publishes with one
+   * volatile write; at most {@link #BOUNDARY_VIEWS_RETAINED} entries, so what they hold (the reward
+   * update's map, by reference) is bounded and released by eviction.
+   */
+  private final java.util.concurrent.atomic.AtomicReference<BoundaryViewHandle[]> boundaryViews =
+      new java.util.concurrent.atomic.AtomicReference<>(new BoundaryViewHandle[0]);
+
+  /** True while {@link #tickedView} runs its transition, which is undone. Under this monitor. */
+  private boolean dryRunning;
+
+  /** True while the open frame has folded closure bodies onto the parent. Under this monitor. */
+  private boolean closureFolded;
+
+  private void pinBoundaryView(BoundaryViewHandle handle) {
+    BoundaryViewHandle[] held = boundaryViews.get();
+    java.util.List<BoundaryViewHandle> next = new java.util.ArrayList<>(held.length + 1);
+    for (BoundaryViewHandle h : held) {
+      // The same boundary folded again (a re-apply after a rollback): the newest replaces it.
+      if (!(h.enteredEpoch() == handle.enteredEpoch() && h.parent().equals(handle.parent()))) {
+        next.add(h);
+      }
+    }
+    next.add(handle);
+    while (next.size() > BOUNDARY_VIEWS_RETAINED) {
+      next.remove(0);
+    }
+    boundaryViews.set(next.toArray(new BoundaryViewHandle[0]));
+  }
+
+  @Override
+  public Optional<BoundaryViewHandle> boundaryView(long enteredEpoch, LedgerPoint parent) {
+    if (parent == null) {
+      return Optional.empty();
+    }
+    for (BoundaryViewHandle h : boundaryViews.get()) {
+      if (h.enteredEpoch() == enteredEpoch && h.parent().equals(parent)) {
+        return Optional.of(h);
+      }
+    }
+    return Optional.empty();
   }
 
   @Override
@@ -1521,6 +1615,7 @@ public final class LedgerStateTracker
     afterEpochTick = e -> {};
     epochBoundaryObserver = null;
     Optional<TickedLedgerView> view;
+    dryRunning = true;
     try {
       view =
           ledgerState.dryRun(
@@ -1558,6 +1653,7 @@ public final class LedgerStateTracker
               + failed);
       view = Optional.empty();
     } finally {
+      dryRunning = false;
       enactedIdsForEpoch = enactedIds;
       removedDueToEnactmentForEpoch = removed;
       enactedParameterUpdatesForEpoch = parameterUpdates;

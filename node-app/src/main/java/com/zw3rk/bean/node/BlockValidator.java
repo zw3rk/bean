@@ -22,6 +22,7 @@ import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.BoundaryViewHandle;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
@@ -433,6 +434,45 @@ public final class BlockValidator {
    * changes (retired, or a staged re-registration activated), read when the parent was pinned.
    */
   private Set<String> pinnedChangedPools = Set.of();
+
+  /**
+   * D12, on a pinned validator only: the point it was pinned at, and the source of the handles on
+   * the real transitions folded since (the tracker). With both, a leg that starts in the epoch
+   * after {@link #pinnedEpoch} is judged against the balances the real transition left instead of
+   * abstaining on them (see {@link #boundaryViews}). Read from another thread than the fold's,
+   * without a lock: {@link TickedLedgerView.Source#boundaryView}.
+   */
+  private LedgerPoint pinnedParent;
+
+  private TickedLedgerView.Source boundaryViewSource;
+
+  /** Counter name for {@link #boundaryViewJudged()}. */
+  public static final String BOUNDARY_VIEW_JUDGED = "ledger_judge_boundary_view_judged";
+
+  /** Shared with every validator pinned from this one, so the count survives the fork. */
+  private AtomicLong boundaryViewJudged = new AtomicLong();
+
+  /**
+   * D12: withdrawal amounts judged against a handed boundary view where they would otherwise have
+   * been left out and counted in {@link #boundaryAbstained()}.
+   */
+  public long boundaryViewJudged() {
+    return boundaryViewJudged.get();
+  }
+
+  /** Prometheus text of {@link #boundaryViewJudged()} (HELP/TYPE even at zero). */
+  String boundaryViewMetrics() {
+    return "# HELP "
+        + BOUNDARY_VIEW_JUDGED
+        + " Withdrawal amounts of an epoch's first leg judged against the tracker's handed"
+        + " boundary view instead of abstained (D12)\n# TYPE "
+        + BOUNDARY_VIEW_JUDGED
+        + " counter\n"
+        + BOUNDARY_VIEW_JUDGED
+        + ' '
+        + boundaryViewJudged.get()
+        + '\n';
+  }
 
   /** Counter name for {@link #boundaryAbstained()}. */
   public static final String BOUNDARY_ABSTAINED = "ledger_judge_boundary_abstained";
@@ -1749,6 +1789,10 @@ public final class BlockValidator {
       if (ledger != null) {
         fork.pinnedEpoch = OptionalLong.of(parentEpoch);
         fork.pinnedChangedPools = Set.copyOf(ledger.poolsChangedAtBoundary(parentEpoch + 1));
+        // D12: not read now (the transition has not been folded yet); asked when the worker judges.
+        fork.pinnedParent = parent;
+        fork.boundaryViewSource = ledger;
+        fork.boundaryViewJudged = boundaryViewJudged;
       }
     }
     return fork;
@@ -2340,6 +2384,20 @@ public final class BlockValidator {
     Map<Credential, Long> balances;
     RewardAccountView.Accounts base;
     Set<Credential> amountUnknown;
+    // D12: on a pinned validator, the handle on the real transition the tracker folded (if it has
+    // by now, and still pins it). It is the transition of exactly this leg's parent, so the
+    // balances after it are the pinned ones plus its credits.
+    BoundaryViewHandle handle = null;
+    if (ticked == null && pinnedEpoch.isPresent() && legEpoch == stateEpoch + 1) {
+      TickedLedgerView.Source source = boundaryViewSource;
+      if (source != null && pinnedParent != null) {
+        handle =
+            source
+                .boundaryView(legEpoch, pinnedParent)
+                .filter(h -> h.fromEpoch() == stateEpoch)
+                .orElse(null);
+      }
+    }
     if (ticked != null) {
       base = ticked.accounts();
       amountUnknown = new LinkedHashSet<>();
@@ -2409,7 +2467,27 @@ public final class BlockValidator {
           rewardAccounts == null || withdrawing.isEmpty()
               ? null
               : rewardAccounts.lookup(withdrawing);
-      amountUnknown = withdrawing;
+      Optional<RewardAccountView.Accounts> viewed =
+          handle != null && base != null ? handle.after(base) : Optional.empty();
+      if (viewed.isPresent()) {
+        // D12: every withdrawal amount of the leg is judged: the balance after the transition is
+        // known exactly, so nothing stands in for it. (An overflowing sum is no view: abstain.)
+        base = viewed.get();
+        amountUnknown = Set.of();
+        boundaryViewJudged.addAndGet(declaredTotals.size());
+        LOG.log(
+            System.Logger.Level.INFO,
+            "ledger judge: the leg at slot "
+                + firstSlot
+                + " starts epoch "
+                + legEpoch
+                + ", judged against the reward balances the tracker's own transition left (handed"
+                + " by reference; "
+                + declaredTotals.size()
+                + " withdrawn account(s))");
+      } else {
+        amountUnknown = withdrawing;
+      }
       // The wired treasury holds another epoch and answers empty for this one on its own; said
       // here so that this does not rest on the wired view's manners.
       b.treasury = treasury == null ? null : asked -> OptionalLong.empty();

@@ -152,5 +152,15 @@ public record TickedLedgerView(
      * active ones). Read-only, and cheap: it does not run the transition.
      */
     Set<String> poolsChangedAtBoundary(long epoch);
+
+    /**
+     * D12: the handle on the real transition into {@code enteredEpoch} that ran on the state at
+     * {@code parent}, when this source still pins it (see {@link BoundaryViewHandle}). Read-only
+     * and lock-free: it takes no monitor of the state, so a judge on another thread can ask it
+     * without waiting for a fold. Empty by default and when the boundary is not retained.
+     */
+    default Optional<BoundaryViewHandle> boundaryView(long enteredEpoch, LedgerPoint parent) {
+      return Optional.empty();
+    }
   }
 }
