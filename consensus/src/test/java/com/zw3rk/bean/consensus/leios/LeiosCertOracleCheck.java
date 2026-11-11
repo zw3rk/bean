@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
@@ -94,7 +96,10 @@ final class LeiosCertOracleCheck {
       List<byte[]> bad = new ArrayList<>(com.keys);
       int victim = signers.get(0);
       int other = (victim + 1) % bad.size();
-      while (signers.contains(other) || java.util.Arrays.equals(bad.get(other), bad.get(victim))) {
+      for (int tries = 0;
+          signers.contains(other) || java.util.Arrays.equals(bad.get(other), bad.get(victim));
+          tries++) {
+        assertTrue(tries < bad.size(), "no non-signer seat with a distinct key for the control");
         other = (other + 1) % bad.size();
       }
       bad.set(victim, bad.get(other));
@@ -129,6 +134,8 @@ final class LeiosCertOracleCheck {
     System.out.printf(
         "ORACLE SUMMARY rows=%d verified=%d negControls=%d/%d rejected%n",
         rows, verified, controlsRejected, controls);
+    assertEquals(rows, verified, "every shadow certificate verifies against the Haskell committee");
+    assertEquals(controls, controlsRejected, "every negative control is rejected");
   }
 
   private static String join(List<Integer> ids) {
