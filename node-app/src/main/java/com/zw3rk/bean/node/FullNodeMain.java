@@ -128,9 +128,8 @@ public final class FullNodeMain {
    * bytes only, so the stock node's two other dimensions (twice {@code maxBlockExUnits} and twice
    * {@code maxRefScriptSizePerBlock}, {@code Mempool.hs:566-577, 732-747}) are not applied; bean
    * counts a transaction's own size, without the stock node's 4-byte {@code perTxOverhead}; and the
-   * capacity is fixed when the mempool is built at boot, where the stock node recomputes it
-   * whenever the ledger's parameters change ({@code Mempool/Impl/Common.hs:214, 439}). A governance
-   * change of {@code maxBlockBodySize} therefore takes effect at bean's next restart.
+   * capacity is, since w45a, recomputed like the stock node's whenever the ledger's parameters
+   * change ({@code Mempool/Impl/Common.hs:214, 439}); see {@link DynamicMempoolCapacity}.
    */
   static long stockMempoolCapacityBytes(long maxBlockBodySize) {
     if (maxBlockBodySize <= FIXED_BLOCK_BODY_OVERHEAD) {
@@ -158,8 +157,9 @@ public final class FullNodeMain {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
-              "🌿 mempool capacity default: %d bytes (source: Leios prototype formula 2 × ((sizeRb %d"
-                  + " − %d) + sizeEbTx %d), --leios; override with --mempool-capacity-bytes)",
+              "🌿 mempool capacity default: %d bytes (source: upstream dynamic sizing, Leios 2 ×"
+                  + " ((sizeRb %d − %d) + sizeEbTx %d), recomputed on parameter/quorum"
+                  + " change; override with --mempool-capacity-bytes)",
               bytes, leiosParams.sizeRb(), FIXED_BLOCK_BODY_OVERHEAD, leiosParams.sizeEbTx()));
       return bytes;
     }
@@ -168,10 +168,20 @@ public final class FullNodeMain {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "🌿 mempool capacity default: %d bytes (the stock node's: 2 × (maxBlockBodySize %d −"
-                + " %d))",
+            "🌿 mempool capacity default: %d bytes (source: upstream dynamic sizing, 2 ×"
+                + " (maxBlockBodySize %d − %d), recomputed on parameter change)",
             bytes, body, FIXED_BLOCK_BODY_OVERHEAD));
     return bytes;
+  }
+
+  /**
+   * w45a: whether the operator fixed the mempool byte budget ({@code --mempool-capacity-bytes} or
+   * {@code -Dcardano.bean.mempool.bytes}). If so the budget stays fixed; otherwise it follows
+   * upstream's dynamic sizing.
+   */
+  static boolean mempoolBytesOverridden(long cliBytes) {
+    String property = System.getProperty(MEMPOOL_BYTES_PROP);
+    return cliBytes > 0 || (property != null && !property.isBlank());
   }
 
   /**
@@ -200,7 +210,10 @@ public final class FullNodeMain {
     }
     LOG.log(
         System.Logger.Level.INFO,
-        String.format("🌿 mempool capacity: %d bytes (--mempool-capacity-bytes)", cliBytes));
+        String.format(
+            "🌿 mempool capacity OVERRIDE: %d bytes (--mempool-capacity-bytes): fixed, the"
+                + " dynamic upstream sizing is not applied",
+            cliBytes));
     return cliBytes;
   }
 
@@ -230,8 +243,9 @@ public final class FullNodeMain {
    * larger budget sets it explicitly ({@code --mempool-capacity-bytes} or {@code
    * -Dcardano.bean.mempool.bytes}, which win over this default). The live Leios producer on
    * darwin-2 runs exactly such an explicit override ({@code mempool.bytes=134217728}), so this
-   * default does not touch it. Fixed at boot, like the stock sizing ({@link
-   * #stockMempoolCapacityBytes}).
+   * default does not touch it. This is the boot value; w45a recomputes it on a parameter or quorum
+   * change ({@link DynamicMempoolCapacity}), with the EB reservation only while a quorum is
+   * reachable.
    */
   static long leiosMempoolBytes(LeiosParams params) {
     return 2L * ((params.sizeRb() - FIXED_BLOCK_BODY_OVERHEAD) + params.sizeEbTx());
@@ -255,12 +269,12 @@ public final class FullNodeMain {
     if (v <= 0) {
       throw new IllegalArgumentException(MEMPOOL_BYTES_PROP + " must be positive, got " + v);
     }
-    if (v != pinned) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "🧪 mempool byte budget overridden %d → %d via -D%s", pinned, v, MEMPOOL_BYTES_PROP));
-    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool byte budget OVERRIDE %d (was %d by default) via -D%s: fixed, the dynamic"
+                + " upstream sizing is not applied",
+            v, pinned, MEMPOOL_BYTES_PROP));
     return v;
   }
 

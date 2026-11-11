@@ -1208,7 +1208,55 @@ public final class Mempool {
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
   // when not wired (relaxed mode / tests). See setFullValidation.
   private SlotTime slotTime;
-  private final long maxBytes;
+  private volatile long maxBytes;
+
+  /**
+   * w45a: the latest enacted parameters offered to {@link #setProtocolParams} /
+   * {@link #setProtocolParamsAndMajor}, kept even while the pool is still relaxed (where {@code
+   * pparams} is not updated), so a dynamic capacity can follow a relay's governance changes.
+   */
+  private volatile ProtocolParams latestEnactedParams;
+
+  /** w45a: the dynamic capacity rule, or null when the byte budget is fixed (an override). */
+  private volatile DynamicCapacity dynamicCapacity;
+
+  /**
+   * w45a: upstream's dynamic mempool capacity ({@code Mempool/Capacity.hs:54-93}). The node
+   * supplies the rule; the pool re-asks it whenever the governing parameters change ({@link
+   * #recomputeCapacity}). Absent for a fixed budget (an operator override).
+   */
+  @FunctionalInterface
+  public interface DynamicCapacity {
+    /** The byte budget now, given the latest enacted parameters (null before any enactment). */
+    long capacityBytes(ProtocolParams enacted);
+  }
+
+  /** Install (or, with null, remove) the dynamic capacity rule and apply it once. */
+  public void setDynamicCapacity(DynamicCapacity rule) {
+    this.dynamicCapacity = rule;
+    recomputeCapacity();
+  }
+
+  /** The dynamic capacity rule in force, or null for a fixed budget. */
+  public DynamicCapacity dynamicCapacity() {
+    return dynamicCapacity;
+  }
+
+  /**
+   * Re-apply the dynamic capacity rule to the latest enacted parameters; a no-op for a fixed
+   * budget. Transactions already held above a lowered budget stay until ordinary capacity pressure
+   * evicts them, as upstream (capacity only gates admission).
+   */
+  public void recomputeCapacity() {
+    DynamicCapacity rule = dynamicCapacity;
+    if (rule == null) {
+      return;
+    }
+    long bytes = rule.capacityBytes(latestEnactedParams);
+    if (bytes > 0) {
+      this.maxBytes = bytes;
+    }
+  }
   private volatile boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
 
   /**
@@ -2201,6 +2249,8 @@ public final class Mempool {
    * made a producer forge empty for that whole gap.
    */
   public void setProtocolParams(ProtocolParams updated) {
+    this.latestEnactedParams = updated;
+    recomputeCapacity(); // w45a: the capacity follows the parameters, relaxed or not
     synchronized (this) {
       if (!fullValidation) {
         return;
@@ -2230,6 +2280,8 @@ public final class Mempool {
    * / tests), matching {@link #setProtocolParams}.
    */
   public void setProtocolParamsAndMajor(ProtocolParams updated, int enactedMajor) {
+    this.latestEnactedParams = updated;
+    recomputeCapacity(); // w45a: the capacity follows the parameters, relaxed or not
     synchronized (this) {
       if (!fullValidation) {
         return;
