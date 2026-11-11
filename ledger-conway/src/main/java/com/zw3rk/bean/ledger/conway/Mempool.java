@@ -1244,19 +1244,34 @@ public final class Mempool {
 
   /**
    * Re-apply the dynamic capacity rule to the latest enacted parameters; a no-op for a fixed
-   * budget. Transactions already held above a lowered budget stay until ordinary capacity pressure
-   * evicts them, as upstream (capacity only gates admission).
+   * budget. Transactions already held above a lowered budget are KEPT (as upstream, where capacity
+   * only gates admission): while the pool is over the lowered budget, new admissions are refused
+   * with the ordinary mempool-full rejection instead of evicting, and a rebuild ({@code readd})
+   * keeps the survivors. Once the pool drains to the budget, ordinary behaviour resumes. The rule
+   * is evaluated and the result written under a small dedicated lock, so two concurrent
+   * recomputes cannot leave the older value in force.
    */
   public void recomputeCapacity() {
     DynamicCapacity rule = dynamicCapacity;
     if (rule == null) {
       return;
     }
-    long bytes = rule.capacityBytes(latestEnactedParams);
-    if (bytes > 0) {
-      this.maxBytes = bytes;
+    synchronized (capacityLock) {
+      long bytes = rule.capacityBytes(latestEnactedParams);
+      if (bytes > 0) {
+        if (bytes < this.maxBytes) {
+          this.loweredBudget = true;
+        }
+        this.maxBytes = bytes;
+      }
     }
   }
+
+  /** w45a: guards the compute-and-write in {@link #recomputeCapacity}. */
+  private final Object capacityLock = new Object();
+
+  /** w45a: set when a recompute lowered the budget; cleared once the pool is back within it. */
+  private volatile boolean loweredBudget;
   private volatile boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
 
   /**
@@ -3954,6 +3969,18 @@ public final class Mempool {
     // exceeded. When it IS exceeded, the fast fits-without-eviction path is skipped so both
     // eviction
     // branches below (full-validation and relaxed) get a chance to shed a non-local tx for room.
+    if (loweredBudget) {
+      if (bytes <= maxBytes) {
+        loweredBudget = false; // drained back within the lowered budget: ordinary rules resume
+      } else {
+        // w45a: held txs above a recompute-lowered budget stay; admission is refused, not evicting.
+        return observed(
+            standaloneTxCbor,
+            txId,
+            new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+            TxObserver.Verdict.RESOURCE);
+      }
+    }
     boolean overCountCap = maxTxCount > 0 && accepted.size() >= maxTxCount;
     if (bytes + tx.size() <= maxBytes && !overCountCap) {
       // Fits without eviction. validate() runs every check before mutating the working overlay, so
@@ -5791,7 +5818,7 @@ public final class Mempool {
     // fork (Dijkstra/Translation.hs:53-67, translateEraThroughCBOR), so a Conway-shaped tx held
     // across the fork must not keep reaching Dijkstra peers as four elements.
     tx = tx.asCanonicalShape(dijkstraTip.getAsBoolean());
-    if (bytes + tx.size() > maxBytes) {
+    if (!loweredBudget && bytes + tx.size() > maxBytes) { // w45a: a lowered budget keeps survivors
       if (TRACE && (localOrigin || relayedDropTraces.due())) {
         trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");
       }

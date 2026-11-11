@@ -316,7 +316,8 @@ Mempool capacity, in bytes:
   while the keyed committee seats reach the quorum threshold; otherwise the Praos sizing
   (`Mempool/Capacity.hs:54-93`, `Shelley/Ledger/Mempool.hs:888-899, 1010-1012`). A producer
   re-evaluates at each committee refresh. Bytes only: the ex-units and ref-script dimensions are
-  not mirrored. Held transactions above a lowered budget stay until capacity pressure evicts them.
+  not mirrored. Held transactions above a lowered budget stay; new
+  admissions are refused until the pool drains within it.
 - Either explicit form is an override: the value is fixed, never recomputed, and the boot logs
   `mempool capacity OVERRIDE` / `byte budget OVERRIDE`. `mempool.txcount` and `mempool.ingest.cap`
   are independent explicit knobs and are unchanged.
