@@ -45,4 +45,12 @@
 # replay/ImportFoldSpanMain 10, sync/FromGenesisSyncMain +4, sync/TurboChunkSyncMain +3) print their
 # parity verdict, span phase timings, and certified-chunk end summaries to stdout/stderr — each is a
 # standalone command-line program's own result output. No library code gained a site.
-141
+#
+# Raised 141 -> 163 on 2026-11-12: standalone command-line mains whose stdout/stderr IS the program's
+# result output, as for the other CLI mains. benchmark E70ClosureProfile (1) and E70ValidationProfile
+# (2) print their measurement tables; node-app bench/TxStreamImportMain (6) prints its summary JSON
+# and usage errors; bench/WbBootDryRunMain (12) prints the resolved argv, warnings and blocked-input
+# verdict; replay/GenesisReplayMain (+1) prints one more per-chunk progress line. The one library
+# site found (mithril/history/MithrilCdnClient, watchdog thread death) was converted to System.Logger
+# instead of being counted (net +22 after that conversion).
+163

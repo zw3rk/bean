@@ -86,6 +86,8 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
    */
   static final Duration BODY_IDLE_TIMEOUT = Duration.ofMinutes(2);
 
+  private static final System.Logger LOG = System.getLogger(MithrilCdnClient.class.getName());
+
   private static final ScheduledExecutorService WATCHDOG =
       Executors.newSingleThreadScheduledExecutor(
           Thread.ofPlatform()
@@ -94,7 +96,8 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
               // Tool thread (the history CLIs): a scheduled task's failure is captured in its
               // future, so this only fires on an Error; say so rather than die silently.
               .uncaughtExceptionHandler(
-                  (t, e) -> System.err.println("mithril-cdn-body-watchdog died: " + e))
+                  (t, e) ->
+                      LOG.log(System.Logger.Level.ERROR, "mithril-cdn-body-watchdog died", e))
               .factory());
 
   private final Duration bodyIdleTimeout;

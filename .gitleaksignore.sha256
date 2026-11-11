@@ -45,3 +45,4 @@ conformance/vectors/praos/PRA-26.json:generic-api-key:42	34a69c63a92d97a392a0988
 conformance/vectors/praos/PRA-26.json:generic-api-key:50	34a69c63a92d97a392a0988518c5eb8141899befbcbe4cba74f1fbdb17ee85d5
 conformance/vectors/praos/PRA-26.json:generic-api-key:53	62c6b38b391bcc589e9137df773c3bba8b955b8f83649e55722308c759b7b89d
 conformance/vectors/praos/PRA-26.json:generic-api-key:54	34a69c63a92d97a392a0988518c5eb8141899befbcbe4cba74f1fbdb17ee85d5
+node-app/src/test/resources/genesis/live-d68984be/shelley-genesis.json:generic-api-key:21	040788f2381c096d4de0a1cd289033128b5a6950cca1e1f4a9fa09cd4a3c9e69
