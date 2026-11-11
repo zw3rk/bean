@@ -66,9 +66,10 @@ while IFS= read -r jar; do
   stem=${jar_name%.jar}
   ((jar_count += 1))
   if [[ "$stem" =~ ^[a-z][a-z0-9-]*-0\.1\.0-cut\.[0-9a-f]{12}$ ]]; then
+    # List into a variable: `grep -q` closing the pipe early would SIGPIPE unzip under pipefail.
+    entries=$(unzip -Z1 "$jar")
     for pair in LICENSE NOTICE; do
-      unzip -Z1 "$jar" | grep -Fxq "META-INF/$pair" \
-        || fail "$jar_name lacks META-INF/$pair"
+      grep -Fxq "META-INF/$pair" <<<"$entries" || fail "$jar_name lacks META-INF/$pair"
       unzip -p "$jar" "META-INF/$pair" | cmp -s - "$BUNDLE/$pair" \
         || fail "$jar_name META-INF/$pair differs from the distribution $pair"
     done
