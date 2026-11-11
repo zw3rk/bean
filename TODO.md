@@ -13,8 +13,12 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   path, needs an Opus review.
 - [queue] w45a: upstream dynamic mempool capacity as the default (`Mempool.hs` sizing); the live producers keep
   their explicit `-D` overrides.
-- [queue] M8 + indexer Dijkstra support (OWNER 2026-11-11: add it): the indexer refuses protocol major 12
-  (`LedgerAccountingProvider.eraForProtocol`); design first (branch followup/indexer-dijkstra), then M8 option A.
+- [queue] M8 + indexer Dijkstra support (OWNER 2026-11-11: add it). Slice 1 + M8 option A on
+  followup/indexer-dijkstra b9bb8c0df (pending review). Consumer: kalxas bean-index (`LedgerAccountingProjection`),
+  which reads only frontier, `withdrawals()` and `boundaries()`. Next slices: Dijkstra body decoding (decoder v12,
+  needs a history scan) and transaction hierarchies with per-level views whose withdrawals all reach
+  `withdrawals()`; kalxas must then call `apply(block, witnessSets, certifiedClosure)` and map major 12 to the
+  Dijkstra body format (its `bodyFormat` maps every major > 8 to CONWAY).
 - [queue] D12 follow-up: hand the MONITOR worker the tracker's boundary reward view by reference (also the
   primitive ZD8's ENFORCE leg needs, a C5 precondition).
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only
