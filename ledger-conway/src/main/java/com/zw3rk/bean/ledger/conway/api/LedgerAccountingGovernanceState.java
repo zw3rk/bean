@@ -748,9 +748,71 @@ final class LedgerAccountingGovernanceState {
       boolean install,
       long ratifyTreasury) {
     Objects.requireNonNull(ledger, "ledger");
+    BoundaryPlan plan = plan(rawProtocol, enteredEpoch, ratifyTreasury);
+    // Conway's order: the returns and the withdrawals land after the tick that already froze SNAP.
+    plan.applyTo(ledger);
+    return complete(plan, ledger, install);
+  }
+
+  /**
+   * What RATIFY decided at the boundary into {@code enteredEpoch}, before any ledger effect: the
+   * outcome, the whole removal set whose deposits return, and the enacted treasury withdrawals in
+   * enactment order. Reads only this state's frozen pulser inputs, never a {@link LedgerState}, so
+   * a Dijkstra boundary can hand it to the tick (M8: Dijkstra's EPOCH applies the withdrawals and
+   * returns the deposits before SNAP, {@code Dijkstra/Rules/Epoch.hs:176-177,191-214}).
+   *
+   * @param skipped {@code true} when this state has no supplemental governance: nothing is ratified
+   *     and the other fields are empty
+   */
+  record BoundaryPlan(
+      boolean skipped,
+      byte[] rawProtocol,
+      long enteredEpoch,
+      RatifyLoop.Outcome outcome,
+      java.util.LinkedHashSet<GovActionId> removed,
+      List<Governance.GovAction.TreasuryWithdrawals> withdrawals) {
+
+    /** The deposits to return: every enacted, expired or enactment-removed action. */
+    java.util.Collection<GovActionId> removedIds() {
+      return removed;
+    }
+
+    /**
+     * The enacted withdrawals summed per reward-account credential (network id stripped, {@code
+     * Enact.hs:97-103}), in enactment order: the form {@code LedgerState.tickEpoch} takes.
+     */
+    Map<Credential, Long> withdrawalsByCredential() {
+      Map<Credential, Long> sums = new LinkedHashMap<>();
+      for (Governance.GovAction.TreasuryWithdrawals w : withdrawals) {
+        for (int i = 0; i < w.rewardAccounts().size(); i++) {
+          sums.merge(
+              Addresses.rewardAccountCredential(w.rewardAccounts().get(i)),
+              w.coins().get(i),
+              Long::sum);
+        }
+      }
+      return sums;
+    }
+
+    /** Conway's order: return the deposits and pay the withdrawals on a ledger already ticked. */
+    void applyTo(LedgerState ledger) {
+      if (skipped) {
+        return;
+      }
+      ledger.returnEnactedProposalDeposits(removed);
+      // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA.
+      for (Governance.GovAction.TreasuryWithdrawals w : withdrawals) {
+        ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
+      }
+    }
+  }
+
+  /** RATIFY at the boundary into {@code enteredEpoch}; see {@link BoundaryPlan}. */
+  BoundaryPlan plan(byte[] rawProtocol, long enteredEpoch, long ratifyTreasury) {
     Objects.requireNonNull(rawProtocol, "rawProtocol");
     if (!supplementalAvailable) {
-      return new Boundary(this, rawProtocol, List.of(), List.of());
+      return new BoundaryPlan(
+          true, rawProtocol, enteredEpoch, null, new java.util.LinkedHashSet<>(), List.of());
     }
     if (enteredEpoch < 0) {
       throw new IllegalArgumentException("enteredEpoch must be non-negative");
@@ -794,10 +856,10 @@ final class LedgerAccountingGovernanceState {
     // its own (later) expiry.
     java.util.LinkedHashSet<GovActionId> removed =
         govState.idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
-    ledger.returnEnactedProposalDeposits(removed);
-    // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA. Applied HERE, before
-    // the proposals are removed below, because this is the last point at which the enacted ids can
-    // still be resolved back to their actions.
+    List<Governance.GovAction.TreasuryWithdrawals> withdrawals = new ArrayList<>();
+    // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA. Resolved HERE,
+    // before the proposals are removed, because this is the last point at which the enacted ids
+    // can still be resolved back to their actions.
     for (GovActionId id : outcome.enactedIds()) {
       // LED12-1: an adopted snapshot verdict resolves even when a test populates govState with the
       // snapshot's ratified set while frozenProposals holds the pulser's subset.
@@ -806,9 +868,26 @@ final class LedgerAccountingGovernanceState {
       if (proposal.isPresent()
           && proposal.orElseThrow().action()
               instanceof Governance.GovAction.TreasuryWithdrawals w) {
-        ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
+        withdrawals.add(w);
       }
     }
+    return new BoundaryPlan(false, rawProtocol, enteredEpoch, outcome, removed, withdrawals);
+  }
+
+  /**
+   * Evolve the state across the boundary {@code plan} decided. The ledger must already carry the
+   * plan's deposit returns and withdrawals ({@link BoundaryPlan#applyTo}, or a Dijkstra tick that
+   * took them): the pulser frozen here reads the ledger as the boundary leaves it.
+   */
+  Boundary complete(BoundaryPlan plan, LedgerState ledger, boolean install) {
+    Objects.requireNonNull(ledger, "ledger");
+    if (plan.skipped()) {
+      return new Boundary(this, plan.rawProtocol(), List.of(), List.of());
+    }
+    byte[] rawProtocol = plan.rawProtocol();
+    long enteredEpoch = plan.enteredEpoch();
+    RatifyLoop.Outcome outcome = plan.outcome();
+    java.util.LinkedHashSet<GovActionId> removed = plan.removed();
     GovState nextGov = govState.removeProposals(removed);
     Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
     removed.forEach(nextProposalExpiry::remove);

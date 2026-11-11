@@ -13,12 +13,16 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   path, needs an Opus review.
 - [queue] w45a: upstream dynamic mempool capacity as the default (`Mempool.hs` sizing); the live producers keep
   their explicit `-D` overrides.
-- [queue] M8 + indexer Dijkstra support (OWNER 2026-11-11: add it). Slice 1 + M8 option A on
-  followup/indexer-dijkstra b9bb8c0df (pending review). Consumer: kalxas bean-index (`LedgerAccountingProjection`),
-  which reads only frontier, `withdrawals()` and `boundaries()`. Next slices: Dijkstra body decoding (decoder v12,
-  needs a history scan) and transaction hierarchies with per-level views whose withdrawals all reach
-  `withdrawals()`; kalxas must then call `apply(block, witnessSets, certifiedClosure)` and map major 12 to the
-  Dijkstra body format (its `bodyFormat` maps every major > 8 to CONWAY).
+- [queue] Indexer Dijkstra (OWNER 2026-11-11; M8 done with it): `LedgerAccountingProvider` folds major 12 with a
+  stated certified closure and Dijkstra's EPOCH order (slice 1 + M8 option A, Opus-approved). Consumer: kalxas
+  bean-index (`LedgerAccountingProjection`), which reads only frontier, `withdrawals()` and `boundaries()`. Still
+  open: sub_transactions levels (per-level views; every level's withdrawals must reach `withdrawals()`) and
+  direct_deposits (refused fail-closed today); decoder version 12 for Dijkstra bodies (needs a history scan); a real
+  magic-164 differential oracle (needs a DB fixture). Review nits: the order switch hangs on the process-global
+  `LeiosPrototype` (fail closed or document); Dijkstra treasury floors at 0 and `withdrawalsByCredential` sums with
+  `Long::sum`; `txIx` restarts at 0 after the closure. kalxas, when it adds Dijkstra: call
+  `apply(block, witnessSets, certifiedClosure)` and map major 12 to the Dijkstra body format (its `bodyFormat` maps
+  every major > 8 to CONWAY and falls back to PRE_CONWAY for era DIJKSTRA with an unknown major).
 - [queue] D12 follow-up: hand the MONITOR worker the tracker's boundary reward view by reference (also the
   primitive ZD8's ENFORCE leg needs, a C5 precondition).
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only
