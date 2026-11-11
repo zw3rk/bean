@@ -134,4 +134,15 @@ final class Regression_w45a_dynamic_mempool_capacity {
     assertEquals(134_217_728L, prop.capacityBytes());
     assertTrue(FullNodeMain.mempoolBytesOverridden(0));
   }
+
+  /** (+) On a --leios node a governed maxBlockBodySize change moves the block part. */
+  @Test
+  void aGovernedBodySizeMovesTheLeiosCapacity() {
+    DynamicMempoolCapacity dyn = new DynamicMempoolCapacity(true, () -> 0, 90_112, 1_000_000);
+    Mempool m = Mempool.witnessesValid(1);
+    m.setDynamicCapacity(dyn);
+    assertEquals(2_178_176L, m.capacityBytes(), "before enactment: sizeRb");
+    m.setProtocolParams(withBody(131_072));
+    assertEquals(2L * ((131_072 - 1024) + 1_000_000), m.capacityBytes());
+  }
 }

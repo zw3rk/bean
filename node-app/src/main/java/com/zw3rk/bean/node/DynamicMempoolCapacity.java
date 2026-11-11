@@ -25,8 +25,9 @@ import java.util.function.LongSupplier;
  * {@code computeMempoolCapacity} with {@code NoMempoolCapacityBytesOverride}): {@code 2 × (block
  * capacity + endorser-block reservation)}, recomputed whenever the governing parameters change.
  *
- * <p>The block capacity is {@code maxBlockBodySize − 1024} (stock) or the Leios {@code sizeRb −
- * 1024}. The EB reservation exists only under Leios and only while a quorum is reachable
+ * <p>The block capacity is the governed {@code maxBlockBodySize − 1024}, under Leios too (the
+ * Leios {@code sizeRb} only before any enactment). The EB reservation exists only under Leios and
+ * only while a quorum is reachable
  * ({@code ebCapacityTxMeasure} is zero otherwise, {@code Shelley/Ledger/Mempool.hs:1010-1012},
  * {@code leiosQuorumPossible :888-899}): with no reachable quorum the sizing falls back to Praos.
  * Bytes only: upstream's ex-units and ref-script dimensions are not mirrored (C, deferred).
@@ -87,7 +88,13 @@ final class DynamicMempoolCapacity implements Mempool.DynamicCapacity {
     try {
       if (leios) {
         long eb = ebReservation.getAsLong();
-        bytes = capacity(rankingBlockBytes.getAsLong(), eb);
+        // The governed maxBlockBodySize wins over the fixed Shelley-genesis sizeRb (upstream's
+        // Dijkstra block part is ppMaxBBSize − overhead); sizeRb only before any enactment.
+        long rb =
+            enacted != null && enacted.maxBlockBodySize() > 0
+                ? enacted.maxBlockBodySize()
+                : rankingBlockBytes.getAsLong();
+        bytes = capacity(rb, eb);
         source = eb > 0 ? "Leios: 2 × (block + EB)" : "Praos fallback, no EB reservation";
       } else {
         long body = enacted != null ? enacted.maxBlockBodySize() : bootBlockBytes.getAsLong();
