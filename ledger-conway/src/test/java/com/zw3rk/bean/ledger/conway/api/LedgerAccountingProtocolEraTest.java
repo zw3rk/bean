@@ -36,7 +36,10 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 final class LedgerAccountingProtocolEraTest {
 
-  /** − A Dijkstra (major 12) block is not a Conway block: the provider refuses it, unchanged. */
+  /**
+   * − A Dijkstra (major 12) block is not a Conway block: the provider refuses a major-12 block
+   * without a stated certified closure, and is left unchanged.
+   */
   @Test
   void protocolMajorTwelveIsNotFoldedAsConway() {
     LedgerAccountingProvider provider = genesisProvider();
@@ -76,8 +79,8 @@ final class LedgerAccountingProtocolEraTest {
 
   /**
    * The provider's table cannot drift from the canonical era registry: for every major, it names
-   * the registry's era when that era is one the provider implements (Byron..Conway), and refuses
-   * otherwise (Dijkstra, or no era at all).
+   * the registry's era when that era is one the provider implements (Byron..Dijkstra), and refuses
+   * otherwise (no era at all).
    */
   @Test
   void protocolMajorTableMatchesTheCanonicalEraRegistry() {
@@ -85,7 +88,7 @@ final class LedgerAccountingProtocolEraTest {
       int m = major;
       Optional<Era> canonical = Era.forProtocolMajor(m);
       boolean implemented =
-          canonical.isPresent() && canonical.get().compareTo(Era.CONWAY) <= 0;
+          canonical.isPresent() && canonical.get().compareTo(Era.DIJKSTRA) <= 0;
       if (implemented) {
         assertEquals(
             canonical.get().name(),
