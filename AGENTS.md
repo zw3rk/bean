@@ -18,8 +18,10 @@ change inside that family; work on any other subject belongs in the repository t
 - Never commit keys, wallets, databases, captures, raw evidence, state, build output, or secrets.
 - Preserve protocol, consensus, ledger, rollback and chain-sync/checkpoint integrity;
   never weaken their semantic checks to accept a candidate.
-- Copyright is zw3rk pte. ltd. and Moritz Angermann <moritz@zw3rk.com>
-  under Apache-2.0 (`NOTICE`).
+- Copyright is zw3rk pte. ltd. and Moritz Angermann <moritz@zw3rk.com> under Apache-2.0
+  (`NOTICE`, `config/license-header.txt`). New files carry exactly that two-line header, and the
+  git author and committer is `Moritz Angermann <moritz@zw3rk.com>`. `scripts/check-license-headers.sh`
+  rejects a header that still names the previous holder or its e-mail domain.
 - Do not run repository-wide formatters from feature worktrees. Format only edited files and verify
   that no unrelated path changed.
 
@@ -51,9 +53,3 @@ In HARDEN, configure the exact immutable artifact environment and run the full i
 Independently review consequential consensus, ledger, persistence and security changes.
 Rerun checks invalidated by later changes. Publication, release, deployment, and
 materialization targets remain fail-closed and require the authority stated above.
-
-## Next step
-
-After the open NDC, ledger phase-2, and plutus-uplc work is committed and the other worktrees are quiet, run the naming and history remediation in `lode/plan/2026-10-29-iohk-iog-naming-and-history-remediation.md`. Do not start it while those branches are still committing. Do not force-push or publish.
-
-When that work is verified, delete that plan file and delete this section. The finished tree must not name the plan.

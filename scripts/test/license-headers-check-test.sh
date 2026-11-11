@@ -65,6 +65,81 @@ else
   note_fail "rejected but without naming the offending file: $out"
 fi
 
+# The previous holder's strings, built from parts so this test's own text never names them.
+OLD_HOLDER='Input Output'' Group'
+OLD_MAIL='someone@iohk''.io'
+
+# 3) NEGATIVE: a header (any tracked text file) that still names the previous holder -> REJECTED.
+repo="$TMP/old-holder"
+new_fixture_repo "$repo"
+cat >"$repo/src/OldHolder.java" <<EOF
+/*
+ * Copyright 2026 $OLD_HOLDER
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ */
+package example;
+class OldHolder {}
+EOF
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/check-license-headers.sh 2>&1); then
+  note_fail "a header naming the previous holder should be REJECTED but passed"
+elif [[ "$out" == *"OldHolder.java"* ]]; then
+  note_pass "a header naming the previous holder is rejected, naming the file"
+else
+  note_fail "rejected but without naming the offending file: $out"
+fi
+
+# 4) NEGATIVE: a non-Java header (a shell script) with the previous e-mail domain -> REJECTED.
+repo="$TMP/old-mail"
+new_fixture_repo "$repo"
+printf '#!/bin/sh\n# Copyright 2026 Moritz Angermann <%s>\necho hi\n' "$OLD_MAIL" >"$repo/src/run.sh"
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/check-license-headers.sh 2>&1); then
+  note_fail "a header with the previous e-mail domain should be REJECTED but passed"
+elif [[ "$out" == *"run.sh"* ]]; then
+  note_pass "a header with the previous e-mail domain is rejected, naming the file"
+else
+  note_fail "rejected but without naming the offending file: $out"
+fi
+
+# 5) POSITIVE: the same strings below line 20 (a quoted notice in a document body) pass, and the
+#    successor header passes.
+repo="$TMP/body-quote"
+new_fixture_repo "$repo"
+{
+  printf '# Notes\n'
+  for _ in $(seq 1 25); do printf 'filler\n'; done
+  printf 'Upstream notice: Copyright 2019 %s, contact %s\n' "$OLD_HOLDER" "$OLD_MAIL"
+} >"$repo/src/NOTES.md"
+cat >"$repo/src/New.java" <<'EOF'
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ */
+package example;
+class New {}
+EOF
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/check-license-headers.sh 2>&1); then
+  note_pass "a body quotation below the header and the successor header pass"
+else
+  note_fail "a body quotation or the successor header was rejected: $out"
+fi
+
+# 6) NEGATIVE: a Kotlin script without the Apache header -> REJECTED (headers now cover *.kt/*.kts).
+repo="$TMP/kts"
+new_fixture_repo "$repo"
+printf 'plugins { java }\n' >"$repo/src/build.gradle.kts"
+commit_all "$repo"
+if out=$(cd "$repo" && ./scripts/check-license-headers.sh 2>&1); then
+  note_fail "a header-less .kts should be REJECTED but passed"
+elif [[ "$out" == *"build.gradle.kts"* ]]; then
+  note_pass "a header-less .kts is rejected, naming the file"
+else
+  note_fail "rejected but without naming the offending file: $out"
+fi
+
 if [ "$fails" -ne 0 ]; then
   printf 'FAIL: license-headers-check self-test: %d failure(s)\n' "$fails" >&2
   exit 1

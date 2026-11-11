@@ -1,5 +1,6 @@
 /*
- * Copyright 2026 zw3rk pte. ltd. and Moritz Angermann <moritz@zw3rk.com>
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,6 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 package com.zw3rk.bean.ledger.dijkstra;
 
 import static com.zw3rk.bean.ledger.dijkstra.DijkstraTestWire.bodyId;
