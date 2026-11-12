@@ -49,6 +49,13 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   replayed 300,032 settled blocks for ~20 min (done 13:08:54Z) and missed its 13:01 and ~13:07 leader slots. The
   ">400 s leader gap" deploy rule assumes a fast restart: size the gap to the replay (measure it per network; node-1's
   replay is longer) or make the replay cheaper (checkpoint the live UTxO/sigma so a restart does not refold ~300k blocks).
+- [queue] `-Dcardano.bean.plutus.shadow=true` hangs phase-2 (found by the node-1 phase-2 gate, 2026-11-12):
+  `Phase2Validator.compareTierToBaseline` compares two closure results structurally through their nested
+  environments (`CekMachine.java:564-569`) with no memo, so the cost is exponential (one mainnet script at 100% CPU
+  for >12 min; thread dumps in bean-agent-work/claude/gates/p2gate/logs/P2-threads-{1,2}.txt). The same compare
+  reports equal bytestring / data / BLS results as different (array identity, 3 false lines). Verdicts are
+  unaffected and production runs shadow off, but the switch cannot serve as a rollout backstop until fixed:
+  compare by value with a visited set / depth bound, and a regression on a deep-closure script.
 - [queue] Review nits left open: ZD58 header bound per slot (lags a governance increase) and cached follower reads;
   HeaderMonitor lacks HDR27-1; ZD8 closure leg cut by announce-slot epoch; ZD9 end-to-end test; ZD61 persistUpTo
   serves a possibly inexact settled handle; ZD130 shadow compares outside the lock; `SnapshotGovStateLoader:846`
