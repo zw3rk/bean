@@ -465,7 +465,7 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
     byte[] checkpoint = resource(PROVIDER_V2_FIXTURE);
     Properties metadata = properties(PROVIDER_V2_METADATA);
 
-    assertEquals("6e60fbd08e4a7c9c035df17888ddc7985d7beb63", metadata.getProperty("sourceSha"));
+    assertEquals("98df102bb951d5b434a77546f09a4fc9b5e51000", metadata.getProperty("sourceSha"));
     assertEquals(metadata.getProperty("sha256"), HexFormat.of().formatHex(sha256(checkpoint)));
     CborReader wrapper = new CborReader(MemorySegment.ofArray(checkpoint));
     assertEquals(4L, wrapper.readArrayHeader());

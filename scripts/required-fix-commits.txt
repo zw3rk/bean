@@ -14,7 +14,7 @@
 # Seed (2026-08-30 incident: a certified Leios EB closure fetch failed, the CertRB folded
 # BODY-ONLY, the ledger diverged and a from-genesis rebuild was needed — these four commits
 # existed but were absent from every deployed bundle for four days):
-e33db39dd9bc9aaeed9babb7704866ecbbc4d15f multi-source EB closure fetch: one transient miss against the sole --target no longer folds a CertRB body-only
-84e007a1c8518a947c8235cf76011900e10cf351 stall before conceding a closure + repair queue: latency is spent instead of ledger correctness
-8ac3a809c7a0db8b5a71d75fb1fe21262f04dfa4 closure stall can dial after the shared budget is spent: without it the stall was a silent no-op
-951675d67786d5d085a198697bb741ec47a18a41 shared FOLD decision across UTxO and sigma sinks: prevents the split-verdict divergence between bean's two ledger halves
+4f8cec4919a2361ebb279c44789b39b406ee48f4 multi-source EB closure fetch: one transient miss against the sole --target no longer folds a CertRB body-only
+837b0af751bd1a8a4912bd17750b46ec60bae4b5 stall before conceding a closure + repair queue: latency is spent instead of ledger correctness
+5e45d1e909f5cb8e45204d8e923dad66bf3ff893 closure stall can dial after the shared budget is spent: without it the stall was a silent no-op
+6d4a1a18fcf929deba21a58db62cca4a302213df shared FOLD decision across UTxO and sigma sinks: prevents the split-verdict divergence between bean's two ledger halves
