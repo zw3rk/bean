@@ -443,6 +443,73 @@ final class MultiForkUtxoSinkTest {
     assertTrue(r.flushedSlot() >= 300 - 2 * k, "the frontier follows the trailing durable tip");
   }
 
+  /**
+   * A rollback inside the window after the inline fold fired: 40 blocks with the durable tip
+   * trailing by k fold the prefix from the apply path; rolling back 7 blocks (< k) lands on a
+   * still-volatile point, so {@code handleAt} is exact and the view equals the unbounded sink's.
+   */
+  @Test
+  void aRollbackWithinTheWindowAfterAnInlineFoldIsExact(@TempDir Path dir) throws Exception {
+    int k = 8;
+    Refold bounded = refold(dir.resolve("bounded"), k, 40, slot -> slot - k, 7, null, null);
+    assertTrue(bounded.flushedSlot() > 100, "the inline fold fired before the rollback");
+    Refold unbounded = refold(dir.resolve("unbounded"), k, 40, null, 7, null, null);
+    assertEquals(unbounded.view(), bounded.view(), "rollback after an inline fold is exact");
+  }
+
+  /**
+   * A failing checkpoint on the inline fold must not fail {@code applyBlock}: the pointer file's
+   * directory is made read-only so {@code checkpointResume} throws UncheckedIOException. Every
+   * block still applies; the durable-tip supplier (read once per bound check) shows the retry
+   * happens only per quarter bound, not per block; once the fault clears the window is bounded
+   * again.
+   */
+  @Test
+  void aFailingInlineFoldDoesNotFailApplyBlockAndIsRetriedOnlyAtTheNextBoundCheck(
+      @TempDir Path dir) throws Exception {
+    int k = 8;
+    Path pointDir = dir.resolve("pt");
+    Files.createDirectories(pointDir);
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        pointDir.toFile().setWritable(false) && !Files.isWritable(pointDir),
+        "directory permissions not enforced (root?)");
+    int[] checks = {0};
+    int[] checksWhileFaulty = {-1};
+    Refold r;
+    try {
+      // Faulty for slots 101..140 (40 blocks), cleared before slot 141; 80 blocks in all.
+      r =
+          refold(
+              dir,
+              k,
+              80,
+              slot -> {
+                checks[0]++;
+                return slot - k;
+              },
+              0,
+              pointDir,
+              slot -> {
+                if (slot == 141) {
+                  checksWhileFaulty[0] = checks[0];
+                  pointDir.toFile().setWritable(true);
+                }
+              });
+    } finally {
+      pointDir.toFile().setWritable(true);
+    }
+    // applyBlock never threw (refold would have propagated it). A retry per bound check, not per
+    // block: 40 faulty blocks, bound 2k = 16 then every k/2 = 4 blocks => about 10 checks, far
+    // below the 40 a per-block retry would make.
+    assertTrue(checksWhileFaulty[0] >= 2, "retried after the fault, was " + checksWhileFaulty[0]);
+    assertTrue(
+        checksWhileFaulty[0] <= 12, "not retried on every block, was " + checksWhileFaulty[0]);
+    // After the fault clears the window is bounded again and the checkpoint lands.
+    assertTrue(r.finalDepth() <= 2 * k, "the window is bounded again, was " + r.finalDepth());
+    assertTrue(r.flushedSlot() >= 100 + 80 - 2 * k, "the frontier follows once the fault clears");
+    assertTrue(Files.exists(pointDir.resolve("overlay-point")), "the checkpoint was written");
+  }
+
   /** The outcome of {@link #refold}. */
   private record Refold(
       int maxDepth, int finalDepth, long flushedSlot, Map<Transaction.Input, String> view) {}
@@ -455,6 +522,22 @@ final class MultiForkUtxoSinkTest {
   private static Refold refold(
       Path dir, int k, int blocks, java.util.function.LongUnaryOperator durableTipAt)
       throws Exception {
+    return refold(dir, k, blocks, durableTipAt, 0, null, null);
+  }
+
+  /**
+   * As above; then roll back {@code rollBack} blocks (asserting the target point is exactly
+   * available) and read the view there. A non-null {@code pointDir} hosts the checkpoint file.
+   */
+  private static Refold refold(
+      Path dir,
+      int k,
+      int blocks,
+      java.util.function.LongUnaryOperator durableTipAt,
+      int rollBack,
+      Path pointDir,
+      java.util.function.LongConsumer beforeBlock)
+      throws Exception {
     Files.createDirectories(dir);
     Path tables = writeTables(dir);
     byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
@@ -465,7 +548,10 @@ final class MultiForkUtxoSinkTest {
             LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
       SnapshotUtxoLsm liveView =
           new SnapshotUtxoLsm(
-              tables, NET, base, overlay, basePoint, k, 1000, dir.resolve("overlay-point"));
+              tables, NET, base, overlay, basePoint,
+              k,
+              1000,
+              (pointDir == null ? dir : pointDir).resolve("overlay-point"));
       MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
       long[] applied = {basePoint.slot()};
       MultiForkUtxoSink sink =
@@ -485,9 +571,19 @@ final class MultiForkUtxoSinkTest {
         byte[] body = txBody(List.of(spend), List.of(out));
         spend = new Transaction.Input(com.zw3rk.bean.ledger.conway.ConwayTx.txId(body), 0);
         created.add(spend);
+        if (beforeBlock != null) {
+          beforeBlock.accept(slot);
+        }
         applied[0] = slot;
         sink.applyBlock(new LedgerPoint(slot, hashFor(slot)), conwayBlockWithTx(body));
         maxDepth = Math.max(maxDepth, sink.volatileDepth());
+      }
+      if (rollBack > 0) {
+        long targetSlot = 100 + blocks - rollBack;
+        LedgerPoint target = new LedgerPoint(targetSlot, hashFor(targetSlot));
+        assertTrue(sink.handleAt(target).isPresent(), "the rollback target is exactly available");
+        sink.rollbackTo(target);
+        assertTrue(sink.handleAt(target).isPresent(), "handleAt exact after the rollback");
       }
       created.add(new Transaction.Input(txid(0xAA), 0)); // spent by the first block
       created.add(new Transaction.Input(txid(0xBB), 1)); // untouched snapshot entry

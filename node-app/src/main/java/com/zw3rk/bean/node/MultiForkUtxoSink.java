@@ -85,6 +85,8 @@ import java.util.function.LongSupplier;
  */
 public final class MultiForkUtxoSink implements BlockSink {
 
+  private static final System.Logger LOG = System.getLogger(MultiForkUtxoSink.class.getName());
+
   /**
    * The default {@code foldEvery} value the 4-arg constructor passes for call-site parity with
    * {@link SnapshotUtxoLsm}; this sink no longer runs a depth-triggered inline fold (folding is
@@ -307,8 +309,24 @@ public final class MultiForkUtxoSink implements BlockSink {
     if (durableTip == null || volatilePoints.size() < nextBoundCheckAt) {
       return;
     }
-    persistUpTo(durableTip.getAsLong());
-    nextBoundCheckAt = Math.max(maxVolatileBlocks, volatilePoints.size() + maxVolatileBlocks / 4);
+    long tip = durableTip.getAsLong();
+    try {
+      persistUpTo(tip);
+    } catch (RuntimeException e) {
+      // An IO fault in the checkpoint/compaction (disk full, ...) must not fail the block apply:
+      // the periodic caller logs and retries the same way, and a throw here would make
+      // ReorgCoordinator roll back and halt a catch-up / boot replay for the whole fault. Errors
+      // (OutOfMemoryError, ...) still propagate.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "UTxO window bound: persistUpTo(durableTip="
+              + tip
+              + ") failed; retrying at the next check",
+          e);
+    } finally {
+      // Always advance, so a persistent fault retries once per quarter bound, not on every block.
+      nextBoundCheckAt = Math.max(maxVolatileBlocks, volatilePoints.size() + maxVolatileBlocks / 4);
+    }
   }
 
   /** The number of volatile layers on the selected fork (the window the bound keeps small). */
