@@ -38,6 +38,13 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   decoder/verdict changes (legacy-shape refusal at fetch, F5 structural cert check, M2 key-14 script guard).
 - [queue] C5 preconditions: ZD8 option B (judge the boundary-crossing leg on a ticked view; today ENFORCE adopts a
   fork wholly past an epoch boundary with no block judged) and stop counting BOUNDARY_UNJUDGED as validated.
+- [queue] Forge-gate log wording: `ProducerWiring` logs `⚒️  not leading slot S: … behind a validated peer chain …`
+  from `mayForge`, the per-slot chain gate that runs BEFORE the leadership check, so it fires on ordinary slots
+  (node-1: 5,275 lines in 8 days next to 5/5 forged; preview 183 / preprod 68 per ~day). Reads as missed leader
+  slots. Reword to "forge gate: …" (or log it only on a leader slot) and count gate verdicts on /metrics.
+- [queue] Producer heap at restart: preprod crash-looped on 2026-11-12 at -Xmx3g (fast-restart replay of ~465k blocks
+  pushes the heap past 3 GB); -Xmx5g is stable (~3 GB heap / ~4 GB RSS). Measure the replay peak and size the
+  darwin-2 producers (and the node-1 unit) from the measurement; or bound the replay's heap use.
 - [queue] Review nits left open: ZD58 header bound per slot (lags a governance increase) and cached follower reads;
   HeaderMonitor lacks HDR27-1; ZD8 closure leg cut by announce-slot epoch; ZD9 end-to-end test; ZD61 persistUpTo
   serves a possibly inexact settled handle; ZD130 shadow compares outside the lock; `SnapshotGovStateLoader:846`
