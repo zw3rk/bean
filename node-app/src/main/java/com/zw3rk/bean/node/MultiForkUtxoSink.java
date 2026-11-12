@@ -31,6 +31,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.LongSupplier;
 
 /**
  * The L2.3 A1 follow-path bridge (ADR-0023): a {@link BlockSink} that drives a {@link
@@ -57,6 +58,17 @@ import java.util.Optional;
  * durable tip is only ever advanced by committed history, so an un-committed (private/orphaned)
  * fork's blocks are never folded and a deep re-anchor's {@code truncateTo} fully reverts them. The
  * durable tip lags the live tip by ~k, so the volatile window persistUpTo folds away stays bounded.
+ *
+ * <p><b>Window bound (VERIFY-refold OOM, 2026-11-13).</b> That bound holds only while something
+ * calls {@link #persistUpTo(long)}. Its one periodic caller, the 60 s {@code overlay-checkpoint}
+ * task, runs the settled σ+gov checkpointer pass on the same thread right after, and a pass over a
+ * long settled residue takes minutes. A boot replay applies hundreds of blocks a second, all at or
+ * below the durable tip, so the layers grew with the span: a mainnet VERIFY second boot held 88,983
+ * layers (11.8 M UTxO keys) at -Xmx12g and died of heap exhaustion. Given a durable-tip supplier,
+ * the sink therefore makes the same {@code persistUpTo(durableTip)} call from the apply path once
+ * the window holds {@code 2 × maxHistory} layers. It folds exactly what the periodic call would
+ * fold — never above the durable tip — so the fold contract above is unchanged. At the live tip the
+ * window is about k layers, so the bound never triggers there.
  *
  * <p><b>Single-chain mode (A1).</b> The sink tracks one fork — {@code mainId} — exactly mirroring
  * the chain the {@link ReorgCoordinator} commits. The eager all-candidate fork set (A2/A3) lives in
@@ -117,7 +129,25 @@ public final class MultiForkUtxoSink implements BlockSink {
 
   /** The highest point folded into the shared backing (the durable settled point of this fork). */
   private volatile LedgerPoint settledPoint;
+
   private volatile LedgerHandle settledHandle;
+
+  /**
+   * The chain store's durable (immutable) tip slot, the same bound the periodic caller passes to
+   * {@link #persistUpTo(long)}; {@code null} turns the window bound off (no fold from the apply
+   * path).
+   */
+  private final LongSupplier durableTip;
+
+  /** The volatile-window size at which the apply path folds: {@code 2 × maxHistory}. */
+  private final int maxVolatileBlocks;
+
+  /**
+   * The window size at which the apply path next tries a fold. Raised past {@link
+   * #maxVolatileBlocks} when a try could not fold (the durable tip lags), so the window is not
+   * rescanned on every block.
+   */
+  private int nextBoundCheckAt;
 
   /**
    * @param forks the multi-fork ledger, rooted on {@code snapshotUtxo.settledBacking()} at {@code
@@ -125,12 +155,14 @@ public final class MultiForkUtxoSink implements BlockSink {
    * @param mainId the selected/main fork id this sink extends in lock-step with the chain store.
    * @param snapshotUtxo the live N2C query view; its selected-fork handle is republished here.
    * @param basePoint the snapshot/genesis anchor the volatile window extends (may be {@code null}).
-   * @param maxHistory retained for call-site/API parity with the {@link SnapshotUtxoLsm} fold
-   *     cadence constructed alongside this sink; the sink itself no longer folds autonomously (see
-   *     the class Javadoc — folding is delegated to {@link #persistUpTo(long)} bounded by the
-   *     ChainDb's durable tip), so this value does not drive any fold here.
-   * @param foldEvery retained for call-site/API parity with {@link SnapshotUtxoLsm} (as above); the
-   *     sink no longer runs a depth-triggered inline fold, so this value is unused here.
+   * @param maxHistory the security parameter k. With a {@code durableTip} it sets the window bound
+   *     ({@code 2 × maxHistory} layers, see the class Javadoc); without one it is unused. It never
+   *     drives a depth-triggered fold: every fold goes through {@link #persistUpTo(long)}, bounded
+   *     by the ChainDb's durable tip.
+   * @param foldEvery retained for call-site/API parity with {@link SnapshotUtxoLsm}; the sink runs
+   *     no depth-triggered inline fold, so this value is unused here.
+   * @param durableTip the chain store's durable (immutable) tip slot, as the periodic caller of
+   *     {@link #persistUpTo(long)} reads it, or {@code null} for no window bound.
    */
   public MultiForkUtxoSink(
       MultiForkUtxo forks,
@@ -138,13 +170,17 @@ public final class MultiForkUtxoSink implements BlockSink {
       SnapshotUtxoLsm snapshotUtxo,
       LedgerPoint basePoint,
       int maxHistory,
-      int foldEvery) {
+      int foldEvery,
+      LongSupplier durableTip) {
+    if (durableTip != null && maxHistory < 1) {
+      throw new IllegalArgumentException("maxHistory must be positive: " + maxHistory);
+    }
     this.forks = forks;
     this.mainId = mainId;
     this.snapshotUtxo = snapshotUtxo;
-    // maxHistory / foldEvery are accepted for call-site parity with SnapshotUtxoLsm but are
-    // intentionally not stored: this sink never folds on its own — only persistUpTo (bounded by
-    // the durable tip) folds.
+    this.durableTip = durableTip;
+    this.maxVolatileBlocks = durableTip == null ? Integer.MAX_VALUE : 2 * maxHistory;
+    this.nextBoundCheckAt = maxVolatileBlocks;
     this.currentPoint = basePoint;
     this.settledPoint = basePoint;
     this.settledHandle = forks.selected();
@@ -155,14 +191,38 @@ public final class MultiForkUtxoSink implements BlockSink {
     }
   }
 
+  /** As the 7-argument constructor, without a window bound (no fold from the apply path). */
+  public MultiForkUtxoSink(
+      MultiForkUtxo forks,
+      Object mainId,
+      SnapshotUtxoLsm snapshotUtxo,
+      LedgerPoint basePoint,
+      int maxHistory,
+      int foldEvery) {
+    this(forks, mainId, snapshotUtxo, basePoint, maxHistory, foldEvery, null);
+  }
+
   /**
-   * Production wiring: passes the k = 2160 / fold-every-500 defaults for call-site parity with
-   * {@link SnapshotUtxoLsm}. Those values no longer drive any fold in this sink (folding is
-   * delegated to {@link #persistUpTo(long)}, bounded by the ChainDb's durable tip).
+   * Production wiring: k = 2160 (window bound 4320 layers) and the fold-every-500 default for
+   * call-site parity with {@link SnapshotUtxoLsm}.
+   *
+   * @param durableTip the chain store's durable (immutable) tip slot ({@link Long#MIN_VALUE} for
+   *     none yet), the same value the periodic {@code overlay-checkpoint} task passes to {@link
+   *     #persistUpTo(long)}
    */
   public MultiForkUtxoSink(
+      MultiForkUtxo forks,
+      Object mainId,
+      SnapshotUtxoLsm snapshotUtxo,
+      LedgerPoint basePoint,
+      LongSupplier durableTip) {
+    this(forks, mainId, snapshotUtxo, basePoint, 2160, FOLD_EVERY, durableTip);
+  }
+
+  /** As the production constructor, without a window bound. */
+  public MultiForkUtxoSink(
       MultiForkUtxo forks, Object mainId, SnapshotUtxoLsm snapshotUtxo, LedgerPoint basePoint) {
-    this(forks, mainId, snapshotUtxo, basePoint, 2160, FOLD_EVERY);
+    this(forks, mainId, snapshotUtxo, basePoint, 2160, FOLD_EVERY, null);
   }
 
   @Override
@@ -234,6 +294,26 @@ public final class MultiForkUtxoSink implements BlockSink {
     // truncateTo fully reverts them — restoring the "no value-undo needed" invariant. The durable
     // tip lags the live tip by ~k, so the volatile window folded away by persistUpTo stays bounded.
     publish();
+    boundVolatileWindow();
+  }
+
+  /**
+   * The window bound (class Javadoc): once the volatile window holds {@link #maxVolatileBlocks}
+   * layers, make the periodic caller's own {@code persistUpTo(durableTip)} call here. It folds only
+   * at or below the durable tip, exactly as the periodic call would. When it could fold nothing
+   * (the durable tip lags the window), the next try waits for another quarter bound of blocks.
+   */
+  private void boundVolatileWindow() {
+    if (durableTip == null || volatilePoints.size() < nextBoundCheckAt) {
+      return;
+    }
+    persistUpTo(durableTip.getAsLong());
+    nextBoundCheckAt = Math.max(maxVolatileBlocks, volatilePoints.size() + maxVolatileBlocks / 4);
+  }
+
+  /** The number of volatile layers on the selected fork (the window the bound keeps small). */
+  synchronized int volatileDepth() {
+    return volatilePoints.size();
   }
 
   /**

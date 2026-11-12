@@ -164,7 +164,14 @@ final class FoldSinkStage {
       LedgerPoint forkBase = lsm.currentPoint() != null ? lsm.currentPoint() : basePoint;
       com.zw3rk.bean.storage.MultiForkUtxo forks =
           new com.zw3rk.bean.storage.MultiForkUtxo(lsm.settledBacking(), "main");
-      multiForkSink = new MultiForkUtxoSink(forks, "main", lsm, forkBase);
+      // The window bound reads the same durable tip the periodic overlay-checkpoint persist uses.
+      multiForkSink =
+          new MultiForkUtxoSink(
+              forks,
+              "main",
+              lsm,
+              forkBase,
+              () -> chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE));
       utxoSink = multiForkSink;
       multiForkSinkRef.set(multiForkSink); // the periodic + shutdown checkpoint persist via it
       // Gate B validates against MultiForkUtxo handles rooted on lsm.settledBacking(); its

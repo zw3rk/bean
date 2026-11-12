@@ -387,6 +387,117 @@ final class MultiForkUtxoSinkTest {
     }
   }
 
+  /**
+   * VERIFY-refold OOM (2026-11-13): a boot replay applies a long settled residue, every block at or
+   * below the durable tip, while the periodic {@code persistUpTo} caller is held up by the settled
+   * σ+gov checkpointer pass on the same thread. Before the window bound the volatile layers grew
+   * with the span (88,983 layers at -Xmx12g on mainnet, then OOM). Here {@code persistUpTo} is
+   * never called from outside: with a durable-tip supplier the window stays within {@code 2k}
+   * layers for the whole refold, the settled frontier follows the replay, and the view is the one
+   * the unbounded sink publishes.
+   */
+  @Test
+  void aLongRefoldWithoutAPeriodicPersistKeepsTheVolatileWindowBounded(@TempDir Path dir)
+      throws Exception {
+    int k = 8;
+    int blocks = 200;
+    Refold bounded = refold(dir.resolve("bounded"), k, blocks, slot -> Long.MAX_VALUE / 2);
+    assertTrue(
+        bounded.maxDepth() <= 2 * k,
+        "the volatile window stays within 2k = " + 2 * k + " layers, was " + bounded.maxDepth());
+    assertTrue(
+        bounded.flushedSlot() >= 100 + blocks - 2 * k,
+        "the settled frontier follows the refold, was " + bounded.flushedSlot());
+
+    // (-) the same refold without the bound: the window holds every replayed block (the defect).
+    Refold unbounded = refold(dir.resolve("unbounded"), k, blocks, null);
+    assertEquals(blocks, unbounded.maxDepth(), "without the bound every block stays a layer");
+    assertEquals(
+        unbounded.view(), bounded.view(), "folding from the apply path changes no UTxO view");
+  }
+
+  /**
+   * (-) the window bound never folds above the durable tip: with the durable tip held at slot 150
+   * the frontier stops there and the layers above it stay volatile (truncatable by a rollback).
+   */
+  @Test
+  void theWindowBoundNeverFoldsAboveTheDurableTip(@TempDir Path dir) throws Exception {
+    int k = 8;
+    Refold r = refold(dir, k, 200, slot -> 150L);
+    assertEquals(150, r.flushedSlot(), "the frontier stops at the durable tip");
+    assertEquals(150, r.finalDepth(), "the 150 blocks above the durable tip stay volatile layers");
+  }
+
+  /**
+   * A durable tip that trails the applied tip by k (the follow at the tip, or a catch-up): the
+   * bound folds only up to the trailing tip, so the window stays between k and 2k layers and the k
+   * newest blocks always remain truncatable.
+   */
+  @Test
+  void aTrailingDurableTipKeepsTheNewestKBlocksVolatile(@TempDir Path dir) throws Exception {
+    int k = 8;
+    Refold r = refold(dir, k, 200, slot -> slot - k);
+    assertTrue(r.maxDepth() <= 2 * k, "bounded at 2k, was " + r.maxDepth());
+    assertTrue(r.finalDepth() >= k, "the k newest blocks stay volatile, was " + r.finalDepth());
+    assertTrue(r.flushedSlot() <= 300 - k, "never above the trailing durable tip");
+    assertTrue(r.flushedSlot() >= 300 - 2 * k, "the frontier follows the trailing durable tip");
+  }
+
+  /** The outcome of {@link #refold}. */
+  private record Refold(
+      int maxDepth, int finalDepth, long flushedSlot, Map<Transaction.Input, String> view) {}
+
+  /**
+   * Apply {@code blocks} chained one-tx blocks from slot 101 on, never calling {@code persistUpTo}
+   * from outside; {@code durableTipAt} maps the slot just applied to the durable tip slot the
+   * supplier reports ({@code null}: no window bound).
+   */
+  private static Refold refold(
+      Path dir, int k, int blocks, java.util.function.LongUnaryOperator durableTipAt)
+      throws Exception {
+    Files.createDirectories(dir);
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    try (RawUtxoStore base = seedBase(dir.resolve("base"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      SnapshotUtxoLsm liveView =
+          new SnapshotUtxoLsm(
+              tables, NET, base, overlay, basePoint, k, 1000, dir.resolve("overlay-point"));
+      MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+      long[] applied = {basePoint.slot()};
+      MultiForkUtxoSink sink =
+          new MultiForkUtxoSink(
+              forks,
+              "main",
+              liveView,
+              basePoint,
+              k,
+              1000,
+              durableTipAt == null ? null : () -> durableTipAt.applyAsLong(applied[0]));
+      List<Transaction.Input> created = new ArrayList<>();
+      Transaction.Input spend = new Transaction.Input(txid(0xAA), 0);
+      int maxDepth = 0;
+      for (long slot = 101; slot < 101 + blocks; slot++) {
+        byte[] out = conwayTxOut(enterpriseAddr((int) slot), 1000 + slot);
+        byte[] body = txBody(List.of(spend), List.of(out));
+        spend = new Transaction.Input(com.zw3rk.bean.ledger.conway.ConwayTx.txId(body), 0);
+        created.add(spend);
+        applied[0] = slot;
+        sink.applyBlock(new LedgerPoint(slot, hashFor(slot)), conwayBlockWithTx(body));
+        maxDepth = Math.max(maxDepth, sink.volatileDepth());
+      }
+      created.add(new Transaction.Input(txid(0xAA), 0)); // spent by the first block
+      created.add(new Transaction.Input(txid(0xBB), 1)); // untouched snapshot entry
+      Map<Transaction.Input, String> view =
+          hexValues(decodeUtxoMap(liveView.byTxIn(txInSetOf(created))));
+      assertEquals(2, view.size(), "the chain tip output and the untouched entry are live");
+      return new Refold(maxDepth, sink.volatileDepth(), liveView.highestFlushedSlot(), view);
+    }
+  }
+
   // ------------------------------------------------------------- block builders
 
   /** A raw Conway block [7, [header, [tx_body], [{}], {}, []]] carrying one valid transaction. */
