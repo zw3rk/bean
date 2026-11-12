@@ -45,6 +45,10 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
 - [queue] Producer heap at restart: preprod crash-looped on 2026-11-12 at -Xmx3g (fast-restart replay of ~465k blocks
   pushes the heap past 3 GB); -Xmx5g is stable (~3 GB heap / ~4 GB RSS). Measure the replay peak and size the
   darwin-2 producers (and the node-1 unit) from the measurement; or bound the replay's heap use.
+- [queue] Restart cost = fast-restart replay, not boot: preview on a2ad0ae51 (2026-11-12 12:49Z) listened after ~40 s but
+  replayed 300,032 settled blocks for ~20 min (done 13:08:54Z) and missed its 13:01 and ~13:07 leader slots. The
+  ">400 s leader gap" deploy rule assumes a fast restart: size the gap to the replay (measure it per network; node-1's
+  replay is longer) or make the replay cheaper (checkpoint the live UTxO/sigma so a restart does not refold ~300k blocks).
 - [queue] Review nits left open: ZD58 header bound per slot (lags a governance increase) and cached follower reads;
   HeaderMonitor lacks HDR27-1; ZD8 closure leg cut by announce-slot epoch; ZD9 end-to-end test; ZD61 persistUpTo
   serves a possibly inexact settled handle; ZD130 shadow compares outside the lock; `SnapshotGovStateLoader:846`
