@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.forge;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ChainOrder;
@@ -449,20 +450,30 @@ final class ForgePendingWaitTest {
     ForgeLoop loop = loop(dir);
     loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
     ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    java.util.concurrent.atomic.AtomicInteger candidateQueries =
+        new java.util.concurrent.atomic.AtomicInteger();
     ForgeLoop.ForgeableGate gate =
         ForgePendingWait.wrap(
             null,
             loop.chainDb(),
-            () -> candidate(1, PENDING_SLOT),
+            () -> {
+              candidateQueries.incrementAndGet();
+              return candidate(1, PENDING_SLOT);
+            },
             s -> NO_LIMIT,
             () -> 0L,
             null,
             150,
             stats);
     assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge());
-    long t0 = System.nanoTime();
-    assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge());
-    assertTrue((System.nanoTime() - t0) / 1_000_000L < 50, "the retry consult does not wait");
+    int queriesAfterFirst = candidateQueries.get();
+    assertTrue(queriesAfterFirst > 0, "the first consult took the wait path");
+    // Deterministic, not timing-based: a retry must never query the wait-path candidate supplier.
+    assertTimeoutPreemptively(
+        java.time.Duration.ofSeconds(30),
+        () -> assertTrue(gate.decide(LED_SLOT, loop.chainDb().tip()).forge()));
+    assertEquals(
+        queriesAfterFirst, candidateQueries.get(), "the retry consult does not enter the wait path");
     assertEquals(1, stats.timeout(), "counted once per led slot");
   }
 
