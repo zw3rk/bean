@@ -31,7 +31,7 @@ jobs:
         run: nix develop -c make bench-nightly 2>&1 | tee /tmp/bench-nightly.out
       - name: Compare with the stored baseline (fails only on a large regression)
         run: nix develop -c make bench-compare 2>&1 | tee /tmp/bench-compare.out
-      # Always publish the numbers, also when the comparison failed.
+      # Always upload the numbers, also when the comparison failed.
       - name: Upload JMH JSON and report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

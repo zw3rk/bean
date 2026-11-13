@@ -145,8 +145,19 @@ policy-check: boundary-check conformance-check
 	@test -f gradle.properties
 	@scripts/policy-check-forbidden-pattern.sh \
 	  '(^|[[:space:]])(deploy|publish)([[:space:]]|:)' .github/workflows
+	@# Write permission: forbidden everywhere EXCEPT the one audited release workflow, which needs
+	@# `contents: write` in exactly one job to create a DRAFT GitHub Release. The draft-only
+	@# invariants of that file are asserted below; un-drafting stays a manual owner action.
 	@scripts/policy-check-forbidden-pattern.sh \
-	  'permissions:[[:space:]]*write-all|contents:[[:space:]]*write' .github/workflows
+	  'permissions:[[:space:]]*write-all|contents:[[:space:]]*write' \
+	  $$(ls .github/workflows/*.yml | grep -v '/release[.]yml$$') .github/actions
+	@scripts/policy-check-forbidden-pattern.sh 'permissions:[[:space:]]*write-all' .github/workflows/release.yml
+	@test "$$(grep -cE 'contents:[[:space:]]*write' .github/workflows/release.yml)" = 1 \
+	  || { echo 'release.yml must grant contents: write exactly once (the draft-release job)' >&2; exit 1; }
+	@grep -Eq 'gh release create .*--draft' .github/workflows/release.yml \
+	  || { echo 'release.yml must create releases with --draft' >&2; exit 1; }
+	@scripts/policy-check-forbidden-pattern.sh \
+	  'gh release (edit|upload)|--draft=false|--latest|--prerelease=false|git push' .github/workflows/release.yml
 	@scripts/policy-check-forbidden-pattern.sh \
 	  'SNAPSHOT|mavenLocal\(\)|includeBuild\(|sourceControl|flatDir|files\(|useTarget|substitute[[:space:]]*\(|\.\./' \
 	  settings.gradle.kts build.gradle.kts gradle.properties \
