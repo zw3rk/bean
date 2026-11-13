@@ -274,7 +274,9 @@ final class RollbackUtxoStoreSupport {
     final Path root;
     final Object fileKey;
     private final SecureDirectoryStream<Path> directory;
-    private final FileChannel directoryChannel;
+    // Volatile and replaceable (E43): the JDK closes a FileChannel for every user when a thread is
+    // interrupted inside an operation on it, so a store-lifetime handle must be reopenable.
+    private volatile FileChannel directoryChannel;
     private final Map<String, Object> liveFileKeys = new HashMap<>();
     // Volatile: a handle may be closed on a thread other than the one that opened it.
     private volatile boolean closed;
@@ -399,17 +401,79 @@ final class RollbackUtxoStoreSupport {
       }
     }
 
+    /**
+     * fsync the directory so renames and creations inside it are durable.
+     *
+     * <p>E43: the handle is shared for the life of the store, and a {@code FileChannel} is
+     * interruptible: a thread interrupted inside {@code force} (the shutdown interrupt of a flush
+     * or compaction worker) gets {@code ClosedByInterruptException} and the JDK closes the channel
+     * for everyone. That is not corruption, and it must not leave the store with a dead handle. So
+     * an interrupt already pending is held back for the call and restored after it; an interrupt
+     * that lands during {@code force} leaves durability unproven, so it is reported as an interrupted
+     * fsync (not as a corrupt store), the interrupt status is kept, and the next call reopens the
+     * handle.
+     */
     void forceDirectory() {
+      boolean interrupted = Thread.interrupted();
       try {
-        directoryChannel.force(true);
+        try {
+          directoryChannel().force(true);
+        } catch (java.nio.channels.ClosedByInterruptException ours) {
+          throw ours; // this thread was interrupted mid-force: handled below
+        } catch (java.nio.channels.ClosedChannelException closedUnderUs) {
+          // another thread's interrupt closed the shared handle while we forced it: reopen, retry
+          directoryChannel().force(true);
+        }
         DurabilityModel model = DURABILITY_MODEL.get();
         if (model != null) {
           model.markDurable(this);
         }
+      } catch (java.nio.channels.ClosedByInterruptException interruptedMidForce) {
+        interrupted = true; // the status is restored below
+        // A StorageException (a classified storage failure), not corruption: durability is unproven.
+        throw new StorageException(
+            "fsync of the provider directory was interrupted; durability is unproven",
+            interruptedMidForce);
       } catch (IOException failure) {
         throw new RollbackUtxoStore.CorruptStoreException(
             "fsyncing provider directory handle failed", failure);
+      } finally {
+        if (interrupted) {
+          Thread.currentThread().interrupt();
+        }
       }
+    }
+
+    /** The directory handle; reopened handle-relative if an interrupted thread closed it. */
+    private FileChannel directoryChannel() throws IOException {
+      FileChannel c = directoryChannel;
+      if (c.isOpen()) {
+        return c;
+      }
+      synchronized (this) {
+        c = directoryChannel;
+        if (c.isOpen()) {
+          return c;
+        }
+        if (closed) {
+          throw new RollbackUtxoStore.CorruptStoreException("provider root handle is closed");
+        }
+        SeekableByteChannel again =
+            directory.newByteChannel(
+                Path.of("."), Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
+        if (!(again instanceof FileChannel fileChannel)) {
+          again.close();
+          throw new RollbackUtxoStore.CorruptStoreException(
+              "provider filesystem cannot fsync its handle-relative directory");
+        }
+        directoryChannel = fileChannel;
+        return fileChannel;
+      }
+    }
+
+    /** Test seam (E43): close the directory handle the way an interrupted thread does. */
+    void closeDirectoryChannelForTest() throws IOException {
+      directoryChannel.close();
     }
 
     boolean exists(String name) {
@@ -690,20 +754,24 @@ final class RollbackUtxoStoreSupport {
 
     @Override
     public void close() {
-      if (closed) {
-        return;
-      }
-      closed = true;
-      OPEN_DIRECTORIES.remove(this);
-      try {
-        directoryChannel.close();
-      } catch (IOException ignored) {
-        // release every held handle best effort
-      }
-      try {
-        directory.close();
-      } catch (IOException ignored) {
-        // release every held handle best effort
+      // Under the monitor the handle reopen in directoryChannel() takes: a reopen can then neither
+      // leak a channel past this close nor race the directory stream's close.
+      synchronized (this) {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        OPEN_DIRECTORIES.remove(this);
+        try {
+          directoryChannel.close();
+        } catch (IOException ignored) {
+          // release every held handle best effort
+        }
+        try {
+          directory.close();
+        } catch (IOException ignored) {
+          // release every held handle best effort
+        }
       }
     }
   }

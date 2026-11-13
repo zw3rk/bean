@@ -22,6 +22,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.ClosedChannelException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -158,7 +160,7 @@ final class Segment implements AutoCloseable {
    */
   private FileChannel channel() {
     FileChannel c = channel;
-    if (c != null) {
+    if (c != null && c.isOpen()) {
       return c;
     }
     return openChannelSynchronized();
@@ -166,8 +168,17 @@ final class Segment implements AutoCloseable {
 
   private synchronized FileChannel openChannelSynchronized() {
     FileChannel c = channel;
-    if (c != null) {
+    if (c != null && c.isOpen()) {
       return c;
+    }
+    if (c != null) {
+      // E43: a cached channel that is no longer open was closed by the JDK, not by us (close() and
+      // releaseChannel() both clear the field first): some thread was interrupted inside a read
+      // or write on this shared FileChannel, which closes the channel for every user
+      // (ClosedByInterruptException). Drop the dead one and reopen, so one interrupted reader
+      // (shutdown, a cancelled fetch task) does not fail every later read of this segment.
+      channel = null;
+      CHANNELS_REOPENED_AFTER_INTERRUPT.incrementAndGet();
     }
     if (retired) {
       // S-PRUNE: a retired segment's file is about to be (or already is) unlinked. A reader that
@@ -318,6 +329,18 @@ final class Segment implements AutoCloseable {
     java.util.function.IntConsumer recorder = forceRecorderForTest;
     if (recorder != null) {
       recorder.accept(id);
+    }
+  }
+
+  /** How many times a channel closed by an interrupted thread had to be reopened (E43). */
+  static final java.util.concurrent.atomic.AtomicLong CHANNELS_REOPENED_AFTER_INTERRUPT =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Test seam (E43): close the cached channel the way an interrupted reader does. */
+  synchronized void closeChannelForTest() throws IOException {
+    FileChannel c = channel;
+    if (c != null) {
+      c.close();
     }
   }
 
@@ -933,8 +956,35 @@ final class Segment implements AutoCloseable {
     return p;
   }
 
+  /**
+   * Read {@code dst} fully at {@code position} through the shared channel without letting a
+   * reader's interrupt close it for everyone (E43). A thread whose interrupt flag is set would get
+   * {@code ClosedByInterruptException} and the JDK would close the channel under every other
+   * reader, so the flag is cleared for the read and restored after it: the read of an already
+   * interrupted thread completes and the interrupt is still delivered to its caller. An interrupt
+   * that lands during the read, or another thread's, can still close the channel; a reader that
+   * finds it closed (and the segment not retired) reopens it and retries once.
+   */
   private void readFullyAt(ByteBuffer dst, long position) throws IOException {
-    readFullyAt(channel(), dst, position);
+    boolean interrupted = Thread.interrupted();
+    try {
+      int start = dst.position();
+      try {
+        readFullyAt(channel(), dst, position);
+      } catch (ClosedByInterruptException ourOwn) {
+        throw ourOwn; // this thread was interrupted mid-read: it is the one that is cancelled
+      } catch (ClosedChannelException closedUnderUs) {
+        if (retired) {
+          throw closedUnderUs; // pruned or closed: the callers treat that as absent
+        }
+        dst.position(start);
+        readFullyAt(channel(), dst, position); // reopens: another reader's interrupt closed it
+      }
+    } finally {
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   private static void readFullyAt(FileChannel ch, ByteBuffer dst, long position)
