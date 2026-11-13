@@ -171,6 +171,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   public static final String BOUNDARY_UNJUDGED = "multipeer_gate_boundary_unjudged";
 
   /**
+   * Prometheus-free counter name. Chunks and branches that came back clean but had blocks left
+   * unjudged by an epoch boundary ({@link #BOUNDARY_UNJUDGED}). They are NOT counted in {@link
+   * #validatedBranches()}: a branch with unjudged blocks was not validated, and the owner reads the
+   * validated count as the C5 evidence. Counted in chunks/branches, not blocks.
+   */
+  public static final String VALIDATED_PARTIAL = "multipeer_gate_validated_partial";
+
+  /**
    * The default budget: mainnet k ({@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}) over four.
    * Used only by the overloads and constructors that are not told the network's actual k (tests,
    * and a harness with no genesis). K-KPARAM (WS33 stale-pin review): production installs the queue
@@ -195,6 +203,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final int queueBlockBudget;
 
   private final AtomicLong validated = new AtomicLong();
+  private final AtomicLong validatedPartial = new AtomicLong();
   private final AtomicLong divergent = new AtomicLong();
   private final AtomicLong phase2Divergent = new AtomicLong();
   private final AtomicLong unavailable = new AtomicLong();
@@ -440,6 +449,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   public long validatedBranches() {
     return validated.get();
+  }
+
+  /**
+   * Clean verdicts that left blocks unjudged past an epoch boundary; excluded from {@link
+   * #validatedBranches()}. The counter name is {@link #VALIDATED_PARTIAL}.
+   */
+  public long validatedPartialBranches() {
+    return validatedPartial.get();
   }
 
   public long divergentBranches() {
@@ -969,7 +986,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return;
     }
     judged.addAndGet(judgedCount);
-    publishVerdict(verdictOf(result.judgement(), use, true));
+    publishVerdict(verdictOf(result.judgement(), use, true, pastBoundary > 0));
   }
 
   private void publishVerdict(Verdict verdict) {
@@ -1079,8 +1096,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             async);
       }
       noteBoundaryUnjudged(judgement.pastBoundary(), blocks.size(), judgement.unjudgeable());
+      return verdictOf(judgement, use, async, true);
     }
-    return verdictOf(judgement, use, async);
+    return verdictOf(judgement, use, async, false);
   }
 
   /**
@@ -1225,7 +1243,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + " the wrong state",
           async);
     }
-    if (outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED) {
+    boolean partial = outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED;
+    if (partial) {
       // ZD8: the blocks past the first epoch boundary after the ancestor are not judged (the
       // transition is not run on a candidate), exactly as the forward path leaves them. Divergences
       // already found in the leading blocks are reported as such. A boundary-unjudged block is
@@ -1247,7 +1266,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + "); the blocks past it need the state after the transition, which is not run on a"
               + " candidate");
     }
-    return verdictOf(new BlockValidator.BranchJudgement(phase1, phase2), validator, async);
+    return verdictOf(
+        new BlockValidator.BranchJudgement(phase1, phase2), validator, async, partial);
   }
 
   /**
@@ -1257,9 +1277,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * -Dcardano.bean.phase2.enforce=false} is the phase-2 kill-switch here too.
    */
   private Verdict verdictOf(
-      BlockValidator.BranchJudgement judgement, BlockValidator judged, boolean async) {
+      BlockValidator.BranchJudgement judgement,
+      BlockValidator judged,
+      boolean async,
+      boolean partial) {
     if (judgement.clean()) {
-      validated.incrementAndGet();
+      // A clean verdict over a branch with blocks left unjudged by an epoch boundary is not a
+      // validation: it has its own counter (VALIDATED_PARTIAL).
+      (partial ? validatedPartial : validated).incrementAndGet();
       return Verdict.valid();
     }
     if (!judgement.phase2().isEmpty()) {

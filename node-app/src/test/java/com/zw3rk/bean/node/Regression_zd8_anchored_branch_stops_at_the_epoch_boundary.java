@@ -155,7 +155,19 @@ final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
       assertFalse(verdict.refuse(), mode + ": a boundary-unjudged block is never refused");
       assertEquals(1, g.boundaryUnjudged(), mode + ": one block lies past the boundary");
       assertEquals(0, g.divergentBranches(), mode + ": no false divergence");
+      // C5: a branch with an unjudged block is not "validated"; it has its own counter.
+      assertEquals(0, g.validatedBranches(), mode + ": not counted as validated");
+      assertEquals(1, g.validatedPartialBranches(), mode + ": counted as validated-partial");
     }
+  }
+
+  /** (+) a fork wholly before the boundary is a plain validation (the partial counter stays 0). */
+  @Test
+  void aForkBeforeTheBoundaryIsStillCountedValidated() {
+    MultiPeerBranchLedgerGate g = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, true);
+    g.validate(b1.point(), false, List.of(doubleSpendOfOurSpend().forkBlock()));
+    assertEquals(1, g.validatedBranches());
+    assertEquals(0, g.validatedPartialBranches());
   }
 
   /** (-) without the cut the same fork is judged against pre-boundary state (the old behaviour). */
