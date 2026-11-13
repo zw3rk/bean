@@ -268,10 +268,10 @@ forge-slo-test:
 	@cd scripts && python3 -I -m unittest discover -s test -p 'forge_slo_test.py' -v
 
 # Offline check of the RATIFY-enact shadow CSV against Koios (USAGE.md "RATIFY-enact shadow"):
-#   make ratify-shadow-check CSV=<db>/ratify-enact-shadow.csv NET=mainnet [KOIOS_DIR=<saved responses>]
+#   make ratify-shadow-check CSV=<db>/ratify-enact-shadow.csv NET=mainnet [KOIOS_DIR=<saved responses>] [FROM_EPOCH=<first epoch>]
 ratify-shadow-check:
 	@test -n "$(CSV)" -a -n "$(NET)" || { printf 'set CSV=<ratify-enact-shadow.csv> NET=<mainnet|preprod|preview>\n' >&2; exit 2; }
-	@python3 -I scripts/ratify-shadow-check.py --csv '$(CSV)' --network '$(NET)' $(if $(KOIOS_DIR),--koios-dir '$(KOIOS_DIR)')
+	@python3 -I scripts/ratify-shadow-check.py --csv '$(CSV)' --network '$(NET)' $(if $(KOIOS_DIR),--koios-dir '$(KOIOS_DIR)') $(if $(FROM_EPOCH),--from-epoch '$(FROM_EPOCH)')
 
 ratify-shadow-check-test:
 	@python3 -I scripts/test/ratify_shadow_check_test.py

@@ -29,8 +29,8 @@ import java.util.List;
  * The RATIFY-enact shadow's per-epoch CSV: one row per epoch, keyed by the first cell. Writing an
  * epoch that already has a row replaces it (a rollback re-crossing a boundary, or a restart that
  * replays an epoch the file already holds), so the file never counts an epoch twice. Rows are kept
- * in epoch order. A file whose header is not this build's is moved to {@code <name>.1} and a fresh
- * one started. The file is rewritten through a sibling and an atomic rename: one row per epoch
+ * in epoch order. A file whose header is not this build's is moved to the first free {@code
+ * <name>.N} (N = 1, 2, ...; an earlier backup is never overwritten) and a fresh one started. The file is rewritten through a sibling and an atomic rename: one row per epoch
  * keeps it small (about 10 KB a row with the full array).
  */
 final class RatifyShadowCsv {
@@ -54,8 +54,7 @@ final class RatifyShadowCsv {
           }
         }
       } else {
-        Files.move(
-            csv, csv.resolveSibling(csv.getFileName() + ".1"), StandardCopyOption.REPLACE_EXISTING);
+        Files.move(csv, firstFreeBackup(csv)); // never clobbers an earlier backup
       }
     }
     rows.add(row);
@@ -67,6 +66,16 @@ final class RatifyShadowCsv {
     Path tmp = csv.resolveSibling(csv.getFileName() + ".tmp");
     Files.writeString(tmp, out, StandardCharsets.UTF_8);
     Files.move(tmp, csv, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /** {@code <name>.1}, or the first {@code <name>.N} that does not exist yet. */
+  static Path firstFreeBackup(Path csv) {
+    for (int n = 1; ; n++) {
+      Path candidate = csv.resolveSibling(csv.getFileName() + "." + n);
+      if (!Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        return candidate;
+      }
+    }
   }
 
   private static long epochOf(String row) {

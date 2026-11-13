@@ -1248,13 +1248,13 @@ unless the flag is set).
   at ERROR with the stack, and sets `disabled 1`. The node carries on; the shadow counts nothing more
   until a restart.
 - CSV: one row per epoch (a re-closed epoch, after a rollback or a restart, replaces its row; a file
-  with another header is moved to `<name>.1`) with the verdicts, the evidence counts, the hashes,
+  with another header is moved to the first free `<name>.N`, never over an earlier backup) with the verdicts, the evidence counts, the hashes,
   `flip_changes`, `flip_changes_columns`, `flip_offline_only`, `flip_encoding_only`, `uncovered`,
   the enacted ids, the treasury, every parameter in its Koios `epoch_params` column (rationals as
   `n/d`, cost models as space-separated coefficients) and the full array as `pparams_cbor`.
 - Offline check against Koios (run by an operator, never by the node):
   `make ratify-shadow-check CSV=<db>/ratify-enact-shadow.csv NET=<mainnet|preprod|preview>`
-  (`KOIOS_DIR=<dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and `proposal_list.json`
+  (`FROM_EPOCH=<e>` skips earlier epochs; `KOIOS_DIR=<dir>` reads saved `epoch_params-<e>.json`, `totals-<e>.json` and `proposal_list.json`
   instead; tests: `make ratify-shadow-check-test`). Per epoch it prints `AGREE`, `DISAGREE` (a
   compared column or the enacted ids differ) or `UNCHECKED` (nothing differs, but a column the flip
   changes was not compared), with the differing columns and every parameter column Koios did not

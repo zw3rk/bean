@@ -131,6 +131,12 @@ class CheckRowTest(unittest.TestCase):
         _, _, unchecked, _ = rsc.check_row(row(), HEADER, k, None, set())
         self.assertEqual(["cost_model_plutusv1"], unchecked)
 
+    def test_a_map_with_gaps_in_its_numeric_keys_is_unchecked_not_reordered(self):
+        for keys in ({"0": 1, "2": 3}, {"1": 1, "2": 2}, {"0": 1, "1": 2, "03": 3}):
+            k = koios(cost_models={"PlutusV1": keys, "PlutusV2": [4, 5]})
+            _, _, unchecked, _ = rsc.check_row(row(), HEADER, k, None, set())
+            self.assertEqual(["cost_model_plutusv1"], unchecked, keys)
+
     def test_a_rational_compares_with_the_decimal(self):
         verdict, _, _, _ = rsc.check_row(row(influence="3/10"), HEADER, koios(influence="0.3"), None, set())
         self.assertEqual("AGREE", verdict)
@@ -166,6 +172,28 @@ class MainTest(unittest.TestCase):
             with redirect_stdout(out):
                 code = rsc.main(["--csv", path, "--network", "mainnet", "--koios-dir", kd])
             return code, out.getvalue()
+
+    def test_from_epoch_skips_earlier_rows(self):
+        files = {"epoch_params-600.json": [koios()], "proposal_list.json": []}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.csv")
+            with open(path, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=HEADER)
+                w.writeheader()
+                w.writerow(row(epoch="599", min_fee_a="1"))  # would DISAGREE (and has no Koios file)
+                w.writerow(row())
+            kd = os.path.join(d, "k")
+            os.mkdir(kd)
+            for name, body in files.items():
+                with open(os.path.join(kd, name), "w", encoding="utf-8") as f:
+                    json.dump(body, f)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = rsc.main(
+                    ["--csv", path, "--network", "mainnet", "--koios-dir", kd, "--from-epoch", "600"]
+                )
+            self.assertEqual(0, code)
+            self.assertNotIn("epoch 599", out.getvalue())
 
     def test_exit_codes(self):
         files = {"epoch_params-600.json": [koios()], "proposal_list.json": []}

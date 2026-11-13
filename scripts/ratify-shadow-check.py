@@ -79,9 +79,20 @@ def koios_model(cost_models, language):
         if isinstance(value, list):
             return [int(v) for v in value]
         if isinstance(value, dict):
-            if all(re.fullmatch(r"\d+", str(k)) for k in value):
-                return [int(value[k]) for k in sorted(value, key=int)]
-            return None  # named parameters: their positional order is not known here
+            # A map has no position of its own: it is ordered by its numeric keys, and only when
+            # those keys are exactly 0..n-1 (no gap, no duplicate, no name). Anything else fails
+            # closed (unchecked) with a message, never a guessed order.
+            keys = [str(k) for k in value]
+            if all(re.fullmatch(r"\d+", k) for k in keys):
+                ordered = sorted(keys, key=int)
+                if [int(k) for k in ordered] == list(range(len(ordered))):
+                    return [int(value[k]) for k in ordered]
+            print(
+                "ratify-shadow-check: Koios cost model %s is a map whose keys are not exactly "
+                "0..n-1; its order is unknown, so it is unchecked" % key,
+                file=sys.stderr,
+            )
+            return None
         return None
     return None
 
