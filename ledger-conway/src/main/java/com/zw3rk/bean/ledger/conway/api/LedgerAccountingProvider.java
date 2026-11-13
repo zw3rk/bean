@@ -1717,17 +1717,27 @@ public final class LedgerAccountingProvider {
    * level's reach {@code withdrawals()}, once, in fold order), its own certificates and governance
    * (the state threads from level to level), its own projection. Only the parent carries the fee.
    *
-   * <p>A hierarchy marked phase-2 invalid is refused: the invalid arm consumes the collateral of
-   * the parent alone and applies no sub level, which this fold does not model; a silent partial
-   * fold would be worse than a refusal.
+   * <p>A hierarchy marked phase-2 invalid is refused (the invalid arm applies no sub level, which
+   * this fold does not model); a single-level body marked invalid takes the ordinary collateral
+   * arm. Levels need the W42 generation.
    */
   private List<DecodedEffects> decodeLevels(BodyTransaction body) {
-    if (!body.phase2Valid()) {
-      throw new IllegalArgumentException(
-          "a phase-2-invalid Dijkstra transaction with levels is not supported by the accounting"
-              + " fold");
+    // The level rules (a sub level's withdrawal subtracts the declared amount, direct deposits) are
+    // the W42 generation's. A projection armed under an earlier generation would fold them with
+    // Conway's arithmetic, silently: refuse instead.
+    if (!ledger.leiosPrototype().atLeast(LeiosPrototype.W42)) {
+      throw new IllegalStateException(
+          "a Dijkstra body with levels needs the W42 generation, but this provider was built under "
+              + ledger.leiosPrototype());
     }
     List<TxLevelProjection.TxLevel> projected = levels.levelsOf(body.bodyCbor());
+    if (!body.phase2Valid() && projected.size() != 1) {
+      // The invalid arm consumes the collateral of the parent alone and applies no sub level,
+      // which this fold does not model; a silent partial fold would be worse than a refusal.
+      throw new IllegalArgumentException(
+          "a phase-2-invalid Dijkstra hierarchy is not supported by the accounting fold");
+    }
+    boolean valid = body.phase2Valid();
     List<DecodedEffects> decodedLevels = new ArrayList<>(projected.size());
     for (TxLevelProjection.TxLevel level : projected) {
       Transaction transaction = level.tx();
@@ -1735,12 +1745,14 @@ public final class LedgerAccountingProvider {
       decodedLevels.add(
           new DecodedEffects(
               transaction,
-              true,
-              LedgerTransactionProjection.fromDecodedBody(transaction, rawBody, true),
+              valid,
+              LedgerTransactionProjection.fromDecodedBody(transaction, rawBody, valid),
               StakeDelegationCerts.fromTxBody(rawBody),
               DelegationCerts.fromTxBody(rawBody),
               Governance.fromTxBody(rawBody),
-              LedgerStateEventProjection.fromTransaction(transaction),
+              valid
+                  ? LedgerStateEventProjection.fromTransaction(transaction)
+                  : LedgerStateEventProjection.Events.EMPTY,
               body.bodyFormat(),
               explicitTotalCollateral(rawBody),
               withdrawalDeltas(transaction),

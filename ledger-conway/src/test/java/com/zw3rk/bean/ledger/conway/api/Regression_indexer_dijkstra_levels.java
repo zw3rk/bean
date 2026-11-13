@@ -276,6 +276,22 @@ final class Regression_indexer_dijkstra_levels {
     assertEquals(before, provider.state());
   }
 
+  /** - A projection armed while the provider's generation is NONE is refused, not folded as Conway. */
+  @Test
+  @DisplayName("levels under a pre-W42 generation are refused")
+  void levelsNeedTheW42Generation() {
+    Hierarchy h = hierarchy(false);
+    TxLevelProjection.arm(h.stub());
+    LedgerAccountingProvider provider = providerAtSeedEpoch(); // nothing armed: NONE
+    LedgerAccountingProvider.StateView before = provider.state();
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            provider.apply(dijkstraBlock(RETIRE_EPOCH, List.of()), List.of(), List.of(blockTx(h))));
+    assertEquals(before, provider.state());
+  }
+
   /**
    * + The Dijkstra order follows the generation the provider was built with: a provider built under
    * W42 keeps Dijkstra's order after the process disarms. It used to read the process-wide value on
