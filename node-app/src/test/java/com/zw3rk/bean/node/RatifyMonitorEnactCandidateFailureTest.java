@@ -151,4 +151,60 @@ final class RatifyMonitorEnactCandidateFailureTest {
     assertTrue(log.contains("enacted parameter updates for epoch 1001 not delivered"), log);
     assertTrue(log.contains("schedule rejected update"), log);
   }
+
+  /** C4: counted per boundary: a re-crossing (reorg, refold) of a failed epoch is not counted again. */
+  @Test
+  void aRecrossingOfTheSameFailedBoundaryIsCountedOnce() {
+    RatifyMonitor m =
+        monitor(
+            EpochSchedule.forNetwork("preview"),
+            () -> {
+              throw new IllegalStateException("boom");
+            });
+    m.enactedIdsForEpoch(1001);
+    m.enactedIdsForEpoch(1001);
+    m.enactedParameterUpdatesForEpoch(1001); // σ's path asks for the same boundary
+    assertEquals(1L, m.enactCandidateFailures(), "one boundary, one count");
+    m.enactedIdsForEpoch(1002);
+    assertEquals(2L, m.enactCandidateFailures());
+  }
+
+  /** C4: σ's path (enactedParameterUpdatesForEpoch) no longer swallows the throw silently. */
+  @Test
+  void theSigmaPathCountsAndLogsAFailedCandidate() {
+    RatifyMonitor m =
+        monitor(
+            EpochSchedule.forNetwork("preview"),
+            () -> {
+              throw new IllegalStateException("sigma-boom");
+            });
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream saved = System.err;
+    List<byte[]> updates;
+    try {
+      System.setErr(new PrintStream(err, true));
+      updates = m.enactedParameterUpdatesForEpoch(1001);
+    } finally {
+      System.setErr(saved);
+    }
+    assertTrue(updates.isEmpty(), "the answer stays empty");
+    assertEquals(1L, m.enactCandidateFailures());
+    assertTrue(err.toString().contains("sigma-boom"), err.toString());
+  }
+
+  /** C4: a node with no governed schedule (non-Leios) still exports the candidate-failure counter. */
+  @Test
+  void theCounterIsExportedWithoutAScheduleToo() {
+    RatifyMonitor m =
+        monitor(
+            EpochSchedule.forNetwork("preview"),
+            () -> {
+              throw new IllegalStateException("boom");
+            });
+    m.enactedIdsForEpoch(1001);
+    ParamScheduleAuthority.exportCandidateFailures(m);
+    String metrics = com.zw3rk.bean.node.perf.MetricsSections.shared().render();
+    assertTrue(metrics.contains("bean_ratify_enact_candidate_failed_total 1"), metrics);
+    assertTrue(!metrics.contains("bean_param_schedule_authoritative"), metrics);
+  }
 }

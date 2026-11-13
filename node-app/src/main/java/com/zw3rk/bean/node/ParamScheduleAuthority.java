@@ -171,6 +171,29 @@ final class ParamScheduleAuthority {
       long refoldedBlocks,
       long candidateFailures,
       ParamRestore.Seeded seed) {
+    return decide(
+        snapshotBoot,
+        monitorPresent,
+        refoldComplete,
+        refoldedBlocks,
+        candidateFailures,
+        seed,
+        true);
+  }
+
+  /**
+   * As above; {@code refoldAttempted} false (C4): the from-genesis re-fold did not run on this boot
+   * at all (no shelley genesis, or no ledger state tracker), which the reason of a fallback says
+   * instead of blaming the store or the monitor.
+   */
+  static Decision decide(
+      boolean snapshotBoot,
+      boolean monitorPresent,
+      boolean refoldComplete,
+      long refoldedBlocks,
+      long candidateFailures,
+      ParamRestore.Seeded seed,
+      boolean refoldAttempted) {
     if (!monitorPresent) {
       return new Decision(
           Source.GENESIS_FALLBACK,
@@ -192,6 +215,14 @@ final class ParamScheduleAuthority {
       return candidateFailures > 0
           ? new Decision(source, false, failureReason(candidateFailures, "fold"), candidateFailures)
           : new Decision(source, true, "", 0L);
+    }
+    if (!refoldAttempted) {
+      return new Decision(
+          Source.GENESIS_FALLBACK,
+          false,
+          "the from-genesis re-fold did not run on this boot (no shelley genesis or no ledger"
+              + " state tracker), so the schedules hold genesis values only",
+          candidateFailures);
     }
     if (!refoldComplete) {
       return new Decision(
@@ -296,6 +327,21 @@ final class ParamScheduleAuthority {
         schedule,
         d.source().label(),
         value);
+  }
+
+  /**
+   * C4: export {@code bean_ratify_enact_candidate_failed_total} for a node with no governed
+   * schedule (a non-Leios node never reaches {@link #report}). No-op without a monitor.
+   */
+  static synchronized void exportCandidateFailures(RatifyMonitor monitor) {
+    if (monitor == null) {
+      return;
+    }
+    if (registration != null) {
+      registration.close();
+    }
+    registration =
+        MetricsSections.shared().register("param-schedule", () -> prometheus(null, null, null, monitor));
   }
 
   /** The previous registration, so a second boot in one JVM (a test) does not double the lines. */

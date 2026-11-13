@@ -423,4 +423,28 @@ final class ParamScheduleAuthorityTest {
         .findFirst()
         .orElseThrow(() -> new AssertionError("no line with '" + needle + "' in:\n" + text));
   }
+
+  /** C4: no re-fold attempted (no shelley genesis or no ledger tracker): the reason says so. */
+  @Test
+  void aBootThatNeverAttemptedTheRefoldSaysSoAndDoesNotBlameTheStore() {
+    Decision d =
+        ParamScheduleAuthority.decide(false, true, false, 500, 0L, ParamRestore.Seeded.NONE, false);
+    assertEquals(Source.GENESIS_FALLBACK, d.source());
+    assertFalse(d.authoritative());
+    assertTrue(d.reason().contains("did not run"), d.reason());
+    assertFalse(d.reason().contains("genesis block"), d.reason());
+    // an attempted-but-refused re-fold keeps the store reason
+    Decision refused =
+        ParamScheduleAuthority.decide(false, true, false, 500, 0L, ParamRestore.Seeded.NONE, true);
+    assertTrue(refused.reason().contains("genesis block"), refused.reason());
+  }
+
+  /** C4: the re-fold verdict comes from what the replay folded, not from asking the store again. */
+  @Test
+  void theRefoldVerdictFollowsWhatTheReplayFolded() {
+    assertTrue(LedgerStage.refoldRan(true, 0, 0), "an empty store is a cold start");
+    assertTrue(LedgerStage.refoldRan(true, 500, 500));
+    assertFalse(LedgerStage.refoldRan(true, 500, 0), "the replay refused a front-pruned store");
+    assertFalse(LedgerStage.refoldRan(false, 500, 500), "no monitor armed");
+  }
 }

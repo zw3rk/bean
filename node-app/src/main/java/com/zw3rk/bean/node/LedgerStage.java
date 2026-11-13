@@ -90,6 +90,9 @@ final class LedgerStage {
       // a store that holds block 0 with the monitor armed), and how many blocks it started with.
       boolean refoldComplete,
       long refoldedBlocks,
+      // C4: the re-fold was tried at all (a snapshot-less boot with a shelley genesis and a ledger
+      // tracker); false makes the authority say so instead of blaming the store or the monitor.
+      boolean refoldAttempted,
       // PARAM-RESTORE (phase 2): what seeding the schedules from the snapshot array and the
       // checkpoint's parameter history did on this boot.
       ParamRestore.Seeded paramSeed,
@@ -430,6 +433,51 @@ final class LedgerStage {
           leiosParamsForEpoch,
       EpochSchedule leiosEpochs,
       java.util.function.Consumer<RatifyMonitor> onArmed) {
+    return rebuildFromGenesis(
+        chainDb,
+        sigma,
+        govWiring,
+        blockValidatorForEnact,
+        mempoolForEnact,
+        enactedUpdatesSink,
+        ebTxStore,
+        wire,
+        target,
+        peerRoots,
+        collateralFees,
+        genesisUtxo,
+        networkId,
+        scratchDir,
+        leiosParamsForEpoch,
+        leiosEpochs,
+        onArmed,
+        null);
+  }
+
+  /**
+   * As above; {@code onFolded} (C4) receives the number of blocks the replay folded, so the caller
+   * judges whether the re-fold ran from what the replay did, not by asking the store again.
+   */
+  static RatifyMonitor rebuildFromGenesis(
+      ChainDb chainDb,
+      LedgerStateTracker sigma,
+      GovernanceWiring govWiring,
+      BlockValidator blockValidatorForEnact,
+      Mempool mempoolForEnact,
+      java.util.function.BiConsumer<Long, List<byte[]>> enactedUpdatesSink,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir,
+      java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+          leiosParamsForEpoch,
+      EpochSchedule leiosEpochs,
+      java.util.function.Consumer<RatifyMonitor> onArmed,
+      java.util.function.LongConsumer onFolded) {
     GovernanceTracker governance = govWiring.governanceTracker();
     RatifyMonitor monitor = null;
     if (governance != null) {
@@ -450,21 +498,25 @@ final class LedgerStage {
         onArmed.accept(monitor);
       }
     }
-    rebuildFromGenesisCertState(
-        chainDb,
-        sigma,
-        ebTxStore,
-        wire,
-        target,
-        peerRoots,
-        collateralFees,
-        genesisUtxo,
-        networkId,
-        scratchDir,
-        governance,
-        monitor,
-        leiosParamsForEpoch,
-        leiosEpochs);
+    long folded =
+        rebuildFromGenesisCertState(
+            chainDb,
+            sigma,
+            ebTxStore,
+            wire,
+            target,
+            peerRoots,
+            collateralFees,
+            genesisUtxo,
+            networkId,
+            scratchDir,
+            governance,
+            monitor,
+            leiosParamsForEpoch,
+            leiosEpochs);
+    if (onFolded != null) {
+      onFolded.accept(folded);
+    }
     return monitor;
   }
 
@@ -783,7 +835,11 @@ final class LedgerStage {
     boolean ratifyMonitorArmed = false;
     final long refoldedBlocks = chainDb.size();
     boolean refoldComplete = false;
-    if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
+    final boolean refoldAttempted =
+        snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null;
+    final java.util.concurrent.atomic.AtomicLong replayFolded =
+        new java.util.concurrent.atomic.AtomicLong();
+    if (refoldAttempted) {
       // WS93 diagnostic (default off): with the certificate journal on, the replay consults a
       // ledger certificate verifier on this tracker, warmed in-fold at each boundary, so every
       // historical certificate is journaled with a real verdict. Cleared after the replay; the
@@ -844,7 +900,8 @@ final class LedgerStage {
               dbDir.resolve("collateral-fee-backfill.tmp"),
               bootConfig.leiosParamsForEpoch(),
               FullNodeMain.followEpochSchedule(true, shelleyGenesis, network),
-              versionTap(follower, shadow));
+              versionTap(follower, shadow),
+              replayFolded::set);
       FromGenesisCertStateReplay.setReplayCertObserver(null);
       if (shadow != null) {
         shadow.endRefold();
@@ -861,8 +918,7 @@ final class LedgerStage {
       // The same question the replay asked of the store (STO25-1): a front-pruned store was not
       // folded, so the schedules hold genesis values only.
       refoldComplete =
-          fromGenesisRatifyMonitor != null
-              && FromGenesisCertStateReplay.holdsFromGenesis(chainDb);
+          refoldRan(fromGenesisRatifyMonitor != null, refoldedBlocks, replayFolded.get());
     } else if (bootStorage.fromGenesisMempoolBase() != null) {
       // A mempool armed from genesis with no ledger tracker to fold enactments: say it is frozen.
       FromGenesisParamFollower.arm(
@@ -911,9 +967,20 @@ final class LedgerStage {
         ratifyMonitorArmed,
         refoldComplete,
         refoldedBlocks,
+        refoldAttempted,
         paramSeed,
         genesisParams,
         paramFollower);
+  }
+
+  /**
+   * C4: whether the from-genesis re-fold really rebuilt the governed schedules, from what the
+   * replay did. An empty store folds nothing and is complete (a cold boot). A non-empty store
+   * folds at least its genesis block; a replay that folded none of {@code storedBlocks} refused it
+   * (front-pruned, STO25-1), so the schedules hold genesis values only.
+   */
+  static boolean refoldRan(boolean monitorArmed, long storedBlocks, long replayFolded) {
+    return monitorArmed && (storedBlocks == 0 || replayFolded > 0);
   }
 
   /**

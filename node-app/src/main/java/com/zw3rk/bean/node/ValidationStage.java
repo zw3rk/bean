@@ -267,6 +267,8 @@ final class ValidationStage {
     var leios = bootConfig.leiosParamsSchedule();
     var caps = bootConfig.refScriptCapSchedule();
     if (leios == null && caps == null) {
+      // C4: a node with no governed schedule (non-Leios) still counts candidate failures.
+      ParamScheduleAuthority.exportCandidateFailures(ratifyMonitor);
       return;
     }
     boolean snapshotBoot = bootStorage.snapshotStateBytes() != null;
@@ -277,7 +279,8 @@ final class ValidationStage {
             ledgerContext.refoldComplete(),
             ledgerContext.refoldedBlocks(),
             ratifyMonitor == null ? 0L : ratifyMonitor.enactCandidateFailures(),
-            ledgerContext.paramSeed());
+            ledgerContext.paramSeed(),
+            ledgerContext.refoldAttempted());
     long tipEpoch = -1L;
     try {
       var tip = bootStorage.chainDb().tip();

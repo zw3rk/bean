@@ -2049,15 +2049,23 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /** Boundaries whose enacted-set candidate threw in {@link #enactedIdsForEpoch}. */
-  private final java.util.concurrent.atomic.AtomicLong enactCandidateFailures =
-      new java.util.concurrent.atomic.AtomicLong();
+  private final java.util.Set<Long> enactCandidateFailedEpochs =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
 
   /**
-   * How many times {@link #enactedIdsForEpoch} could not compute its candidate and answered empty,
-   * so the enacted parameter updates of that boundary did not reach the governed schedules.
+   * How many boundaries (distinct entering epochs) {@link #enactedIdsForEpoch} or {@link
+   * #enactedParameterUpdatesForEpoch} could not compute their candidate for, and answered empty, so
+   * the enacted parameter updates of that boundary did not reach the governed schedules. Counted
+   * per boundary (C4): a reorg or the boot refold that re-crosses a failed epoch, and the σ path
+   * asking for the same epoch, do not count it again. The count never decreases: a failure on a
+   * rolled-back fork stays counted until restart (one extra fresh fold).
    */
   public long enactCandidateFailures() {
-    return enactCandidateFailures.get();
+    return enactCandidateFailedEpochs.size();
+  }
+
+  private void countCandidateFailure(long epoch) {
+    enactCandidateFailedEpochs.add(epoch);
   }
 
   /**
@@ -2076,7 +2084,7 @@ public final class RatifyMonitor implements BlockSink {
     } catch (RuntimeException e) {
       // PARAM-RESTORE: the schedules fed by the sink below keep their previous entry for this
       // epoch, and until now nothing said so. Count and log it; the answer stays empty.
-      enactCandidateFailures.incrementAndGet();
+      countCandidateFailure(epoch);
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: enacted-set candidate for epoch "
@@ -2092,7 +2100,7 @@ public final class RatifyMonitor implements BlockSink {
     try {
       enactedParameterUpdates.accept(epoch, parameterUpdatesOf(ids));
     } catch (RuntimeException e) {
-      enactCandidateFailures.incrementAndGet();
+      countCandidateFailure(epoch);
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not delivered: " + e);
@@ -2112,11 +2120,20 @@ public final class RatifyMonitor implements BlockSink {
     try {
       ids = candidateForEpoch(epoch).enactedIds();
     } catch (RuntimeException e) {
+      // C4: σ's path used to swallow this silently. Same boundary, same count (once per epoch).
+      countCandidateFailure(epoch);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: enacted-set candidate for epoch "
+              + epoch
+              + " failed (σ's enacted parameter updates read): "
+              + e);
       return List.of();
     }
     try {
       return parameterUpdatesOf(ids);
     } catch (RuntimeException e) {
+      countCandidateFailure(epoch);
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not read: " + e);

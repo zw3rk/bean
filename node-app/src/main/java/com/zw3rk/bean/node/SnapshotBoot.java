@@ -364,14 +364,14 @@ final class SnapshotBoot {
    * that persists through to the sidecar. Extracted verbatim from the boot sequence (GOD-2);
    * behaviour-identical. The from-genesis guard stays at the call site.
    */
-  static void rebuildFromGenesisCertState(
+  static long rebuildFromGenesisCertState(
       ChainDb chainDb,
       LedgerStateTracker ledgerStateTracker,
       EbTxStore ebTxStore,
       NodeConfig.LeiosWire wire,
       NetworkTarget target,
       List<String> peerRoots) {
-    rebuildFromGenesisCertState(
+    return rebuildFromGenesisCertState(
         chainDb, ledgerStateTracker, ebTxStore, wire, target, peerRoots, null, null, 0, null);
   }
 
@@ -388,7 +388,7 @@ final class SnapshotBoot {
    * then lacks, and the store stays incomplete so the next boot tries again. A cold boot (an empty
    * chain store) is complete by construction: the live UTxO sink records every block from genesis.
    */
-  static void rebuildFromGenesisCertState(
+  static long rebuildFromGenesisCertState(
       ChainDb chainDb,
       LedgerStateTracker ledgerStateTracker,
       EbTxStore ebTxStore,
@@ -399,7 +399,7 @@ final class SnapshotBoot {
       RawUtxoStore genesisUtxo,
       int networkId,
       Path scratchDir) {
-    rebuildFromGenesisCertState(
+    return rebuildFromGenesisCertState(
         chainDb,
         ledgerStateTracker,
         ebTxStore,
@@ -424,7 +424,7 @@ final class SnapshotBoot {
    * backfill walk folds its scratch UTxO in front of the same three. Both {@code null} is the
    * σ-only rebuild.
    */
-  static void rebuildFromGenesisCertState(
+  static long rebuildFromGenesisCertState(
       ChainDb chainDb,
       LedgerStateTracker ledgerStateTracker,
       EbTxStore ebTxStore,
@@ -541,20 +541,23 @@ final class SnapshotBoot {
               + " quarantines at the first phase-2-invalid transaction it cannot read");
       backfill = false;
     }
+    final long folded;
     if (backfill) {
-      backfillCollateralFees(
-          chainDb,
-          fold,
-          bootEbTxs,
-          bootFetcher,
-          collateralFees,
-          genesisUtxo,
-          networkId,
-          scratchDir);
+      folded =
+          backfillCollateralFees(
+              chainDb,
+              fold,
+              bootEbTxs,
+              bootFetcher,
+              collateralFees,
+              genesisUtxo,
+              networkId,
+              scratchDir);
     } else {
-      FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
+      folded = FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
     }
     markCertifiedSetAfterReplay(chainDb, ebTxStore);
+    return folded;
   }
 
   /**
@@ -580,7 +583,7 @@ final class SnapshotBoot {
    * when the boot has them — WS56). Marks the store complete only if the scratch UTxO folded every
    * block.
    */
-  private static void backfillCollateralFees(
+  private static long backfillCollateralFees(
       ChainDb chainDb,
       BlockSink fold,
       EbFoldingBlockSink.ClosureResolver bootEbTxs,
@@ -611,8 +614,7 @@ final class SnapshotBoot {
               + " (σ quarantines on the records it lacks): "
               + e);
       deleteRecursively(scratchDir);
-      FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
-      return;
+      return FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
     }
     boolean intact;
     long folded;
@@ -653,6 +655,7 @@ final class SnapshotBoot {
             folded,
             collateralFees.blockCount(),
             (System.nanoTime() - started) / 1e9));
+    return folded;
   }
 
   /**
