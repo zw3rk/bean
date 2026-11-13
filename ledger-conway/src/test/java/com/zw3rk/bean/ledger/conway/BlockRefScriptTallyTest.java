@@ -158,6 +158,61 @@ final class BlockRefScriptTallyTest {
     assertEquals(memoised, later.sizeOf(t2, memo));
   }
 
+  /**
+   * The tally keeps only reference-script sizes for in-block outputs. Its total must equal an
+   * oracle that builds a whole {@link UtxoEntry} per produced output with {@link
+   * LedgerValidator#entryOf} (the earlier overlay), at pv<=10 and pv>=11, with sizes from the base
+   * (100..400 and the script's 17), an unscripted output, a spent-in-overlay input, a missing input
+   * and an invalid transaction.
+   */
+  @Test
+  void overlaySizesMatchAnEntryOfOracle() {
+    seedBase();
+    Transaction t0 = baseTx(0);
+    Transaction t1 = baseTx(1);
+    Transaction c0 = chained(t0);
+    Transaction plain = decode(tx(id(3), 0, null, 0, false));
+    Transaction fromUnscripted = chained(plain);
+    Transaction missing = decode(tx(filled(0x77), 0, filled(0x78), 0, true));
+    Transaction invalid = decode(tx(id(2), 0, id(3), 0, true));
+    List<Transaction> seq =
+        List.of(t0, t1, c0, plain, fromUnscripted, missing, chained(c0), invalid, chained(missing));
+    for (int major : new int[] {10, 11, 12}) {
+      LedgerValidator.BlockRefScriptTally tally =
+          new LedgerValidator.BlockRefScriptTally(major, base::get);
+      Map<Transaction.Input, UtxoEntry> overlay = new HashMap<>();
+      long expected = 0;
+      for (int k = 0; k < seq.size(); k++) {
+        Transaction t = seq.get(k);
+        boolean valid = t != invalid;
+        long size = 0;
+        java.util.Set<Transaction.Input> counted = new java.util.HashSet<>();
+        for (List<Transaction.Input> group : List.of(t.inputs(), t.referenceInputs())) {
+          for (Transaction.Input in : group) {
+            if (counted.add(in)) {
+              UtxoEntry e = base.get(in);
+              if (e == null && major > 10) {
+                e = overlay.get(in);
+              }
+              size += e == null ? 0 : e.refScriptSize();
+            }
+          }
+        }
+        assertEquals(size, tally.sizeOf(t), "size of tx " + k + " at protocol " + major);
+        expected += size;
+        assertEquals(
+            expected, tally.add(t, valid), "running total after tx " + k + ", pv " + major);
+        if (valid) {
+          for (int i = 0; i < t.outputs().size(); i++) {
+            overlay.putIfAbsent(
+                new Transaction.Input(t.txId(), i), LedgerValidator.entryOf(t.outputs().get(i)));
+          }
+        }
+      }
+      assertTrue(expected > 0, "fixture: the sequence carries reference scripts");
+    }
+  }
+
   // ── fixture ─────────────────────────────────────────────────────────────────────────────────
 
   private static Transaction decode(byte[] raw) {

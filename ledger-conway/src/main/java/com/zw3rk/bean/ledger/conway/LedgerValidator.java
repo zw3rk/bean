@@ -3574,6 +3574,12 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
+  /** The reference-script size of the UTxO entry at {@code in}; an unresolved input is 0. */
+  private long refScriptSizeOf(Transaction.Input in) {
+    UtxoEntry e = utxo.get(in);
+    return e == null ? 0 : e.refScriptSize();
+  }
+
   /**
    * TX-3: the total {@code originalBytes} size of the reference scripts on the resolved outputs of
    * this tx's spending inputs ∪ reference inputs — the base for the Conway reference-script min-fee
@@ -3583,7 +3589,7 @@ public final class LedgerValidator implements AdmissionRules {
    * no reference-script size, so bean under-charged a script-referencing tx the node rejects.
    */
   private long totalReferenceScriptsSize(Transaction tx) {
-    return nonDistinctRefScriptsSize(tx, utxo::get);
+    return nonDistinctRefScriptsSize(tx, this::refScriptSizeOf);
   }
 
   /**
@@ -3592,16 +3598,13 @@ public final class LedgerValidator implements AdmissionRules {
    * through {@code lookup}, each input counted once and each script as often as it appears.
    */
   private static long nonDistinctRefScriptsSize(
-      Transaction tx, java.util.function.Function<Transaction.Input, UtxoEntry> lookup) {
+      Transaction tx, java.util.function.ToLongFunction<Transaction.Input> sizeOf) {
     long total = 0;
     Set<Transaction.Input> counted = new HashSet<>();
     for (List<Transaction.Input> group : List.of(tx.inputs(), tx.referenceInputs())) {
       for (Transaction.Input in : group) {
         if (counted.add(in)) {
-          UtxoEntry e = lookup.apply(in);
-          if (e != null) {
-            total += e.refScriptSize();
-          }
+          total += sizeOf.applyAsLong(in);
         }
       }
     }
@@ -3748,7 +3751,9 @@ public final class LedgerValidator implements AdmissionRules {
   public static final class BlockRefScriptTally {
     private final boolean accumulate;
     private final java.util.function.Function<Transaction.Input, UtxoEntry> parent;
-    private final Map<Transaction.Input, UtxoEntry> added = new HashMap<>();
+    // Only the reference-script size of each in-block output is ever read back, so the overlay
+    // keeps that, not a whole UtxoEntry built by entryOf (address decode, credentials, datum).
+    private final Map<Transaction.Input, Long> added = new HashMap<>();
     private long total;
 
     public BlockRefScriptTally(
@@ -3757,14 +3762,18 @@ public final class LedgerValidator implements AdmissionRules {
       this.parent = java.util.Objects.requireNonNull(parent, "parent");
     }
 
-    private UtxoEntry resolve(Transaction.Input in) {
+    private long resolveSize(Transaction.Input in) {
       UtxoEntry e = parent.apply(in);
-      return e != null || !accumulate ? e : added.get(in);
+      if (e != null) {
+        return e.refScriptSize();
+      }
+      Long a = accumulate ? added.get(in) : null;
+      return a == null ? 0 : a;
     }
 
     /** What {@code tx} would add to the total if it came next; changes nothing. */
     public long sizeOf(Transaction tx) {
-      return nonDistinctRefScriptsSize(tx, this::resolve);
+      return nonDistinctRefScriptsSize(tx, this::resolveSize);
     }
 
     /**
@@ -3808,10 +3817,11 @@ public final class LedgerValidator implements AdmissionRules {
               in -> {
                 UtxoEntry e = parent.apply(in);
                 if (e != null) {
-                  return e;
+                  return e.refScriptSize();
                 }
                 parentOnly[0] = false;
-                return accumulate ? added.get(in) : null;
+                Long a = accumulate ? added.get(in) : null;
+                return a == null ? 0 : a;
               });
       if (parentOnly[0]) {
         parentOnlyMemo.put(key, size);
@@ -3851,10 +3861,11 @@ public final class LedgerValidator implements AdmissionRules {
               in -> {
                 UtxoEntry e = parent.apply(in);
                 if (e != null) {
-                  return e;
+                  return e.refScriptSize();
                 }
                 parentOnly[0] = false;
-                return accumulate ? added.get(in) : null;
+                Long a = accumulate ? added.get(in) : null;
+                return a == null ? 0 : a;
               });
       if (parentOnly[0]) {
         parentOnlyMemo.put(key, size);
@@ -3878,12 +3889,13 @@ public final class LedgerValidator implements AdmissionRules {
       if (accumulate) {
         if (valid) {
           for (int i = 0; i < tx.outputs().size(); i++) {
-            added.putIfAbsent(new Transaction.Input(tx.txId(), i), entryOf(tx.outputs().get(i)));
+            added.putIfAbsent(
+                new Transaction.Input(tx.txId(), i), (long) tx.outputs().get(i).refScriptSize());
           }
         } else if (tx.collateral().returnOutput() != null) {
           added.putIfAbsent(
               new Transaction.Input(tx.txId(), tx.outputs().size()),
-              entryOf(tx.collateral().returnOutput()));
+              (long) tx.collateral().returnOutput().refScriptSize());
         }
       }
       return total;
