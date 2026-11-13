@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BytesKey;
 import com.zw3rk.bean.plutus.uplc.CekMachine;
+import com.zw3rk.bean.plutus.uplc.CekValueComparator;
 import com.zw3rk.bean.plutus.uplc.CompiledCek;
 import com.zw3rk.bean.plutus.uplc.CompiledProgram;
 import com.zw3rk.bean.plutus.uplc.CostModel;
@@ -1607,9 +1608,10 @@ public final class Phase2Validator {
   /**
    * Compare a tiered outcome against its shadow baseline and log any divergence: result value class
    * and equality, final budget, exception class/message, and the failure spend. A mismatch is
-   * evidence of tier drift, never a verdict change — the baseline is always returned.
+   * evidence of tier drift, never a verdict change — the baseline is always returned. Returns
+   * whether a divergence was reported.
    */
-  private static void compareTierToBaseline(
+  static boolean compareTierToBaseline(
       CekMachine.EvalResult tier,
       RuntimeException tierEx,
       ExBudget tierSpent,
@@ -1640,10 +1642,18 @@ public final class Phase2Validator {
               + " spent="
               + baseSpent;
     } else {
+      // By value with a visited set and bounds (CekValueComparator): the record equals of a
+      // closure walks its environment without a memo (exponential on shared tails) and compares
+      // byte-array results by identity. An exceeded bound is "undecided", never "different".
+      CekValueComparator.Outcome outcome = CekValueComparator.compare(tier.value(), base.value());
       mismatch =
-          !tier.value().getClass().equals(base.value().getClass())
-              || !tier.value().equals(base.value())
-              || !tier.budget().equals(base.budget());
+          outcome == CekValueComparator.Outcome.DIFFERENT || !tier.budget().equals(base.budget());
+      if (!mismatch && outcome == CekValueComparator.Outcome.UNDECIDED) {
+        TIER_LOG.log(
+            System.Logger.Level.INFO,
+            "[plutus-tier-shadow] UNDECIDED value comparison exceeded its bound; budget equal "
+                + tier.budget());
+      }
       detail =
           "tierValue="
               + tier.value().getClass().getSimpleName()
@@ -1657,6 +1667,7 @@ public final class Phase2Validator {
     if (mismatch) {
       TIER_LOG.log(System.Logger.Level.WARNING, "[plutus-tier-shadow] DIVERGENCE " + detail);
     }
+    return mismatch;
   }
 
   /**
