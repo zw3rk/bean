@@ -582,7 +582,9 @@ public final class LedgerAccountingProvider {
    * <p>Without witness sets the fold cannot judge who signed a transaction. A pre-Conway block with
    * a valid transaction that proposes a protocol-parameter update or carries a genesis-key
    * delegation certificate is therefore refused here, with an {@link IllegalArgumentException} that
-   * says so: fold it with {@link #apply(Block, List)}. Every other block folds as before.
+   * says so: fold it with {@link #apply(Block, List)}. Every other block folds as before. A
+   * Dijkstra block under a Leios generation below W42 is refused with an {@link
+   * IllegalStateException} ({@link #apply(Block, List, List)}).
    */
   public ApplyResult apply(Block block) {
     return apply(block, List.of());
@@ -603,6 +605,8 @@ public final class LedgerAccountingProvider {
    *
    * @throws IllegalArgumentException if the list is neither empty nor one witness set per
    *     transaction, or is given for a block of Byron transactions
+   * @throws IllegalStateException for a Dijkstra block under a Leios generation below W42 ({@link
+   *     #apply(Block, List, List)})
    */
   public ApplyResult apply(Block block, List<byte[]> transactionWitnessSets) {
     return apply(block, transactionWitnessSets, null);
@@ -624,6 +628,10 @@ public final class LedgerAccountingProvider {
    * @param certifiedClosure the closure's transactions in closure order, or {@code null}
    * @throws IllegalArgumentException as {@link #apply(Block, List)}, and for an unstated closure on
    *     a Dijkstra block or a non-empty one on any earlier era's block
+   * @throws IllegalStateException if the block is a Dijkstra block (protocol major 12) and this
+   *     provider's Leios generation is below W42: the Dijkstra EPOCH order and withdrawal
+   *     arithmetic are the W42 generation's, so the block is refused before any state is touched
+   *     rather than folded with Conway's order
    */
   public ApplyResult apply(
       Block block, List<byte[]> transactionWitnessSets, List<BlockTransaction> certifiedClosure) {
