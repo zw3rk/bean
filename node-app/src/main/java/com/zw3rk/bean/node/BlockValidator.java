@@ -480,6 +480,35 @@ public final class BlockValidator {
   /** FS-J2: see {@link #boundaryAbstained()}. */
   private final AtomicLong boundaryAbstained = new AtomicLong();
 
+  /** Property name of {@link #judgeGovernanceCreditedAccounts}. */
+  static final String JUDGE_GOVERNANCE_CREDITED_PROPERTY =
+      "cardano.bean.judge.governanceCreditedAccounts";
+
+  /**
+   * Q6 (default off, count first): judge a first-leg withdrawal from an account the boundary's
+   * governance outcome can credit (the return account of a pending proposal, the target of a
+   * tabled treasury withdrawal) when the view was run with that outcome (A14). Off keeps the
+   * abstention, so the default behaviour is unchanged; flip only after the {@link
+   * #governanceCreditedJudged()} count shows no disagreement on real data.
+   */
+  private volatile boolean judgeGovernanceCreditedAccounts =
+      Boolean.getBoolean(JUDGE_GOVERNANCE_CREDITED_PROPERTY);
+
+  private final AtomicLong governanceCreditedJudged = new AtomicLong();
+
+  /** Q6: arm or disarm {@link #judgeGovernanceCreditedAccounts} (tests; production uses the property). */
+  void setJudgeGovernanceCreditedAccounts(boolean on) {
+    this.judgeGovernanceCreditedAccounts = on;
+  }
+
+  /**
+   * Q6: accounts (pending return accounts and tabled proposals) whose withdrawal amount was judged
+   * under the view's governance outcome instead of abstained on. Zero while the flag is off.
+   */
+  public long governanceCreditedJudged() {
+    return governanceCreditedJudged.get();
+  }
+
   /**
    * FS-J2: rule judgements this validator did NOT make, for the first leg of an epoch, because they
    * read state the epoch transition changes and that state was not available after the transition
@@ -2403,22 +2432,42 @@ public final class BlockValidator {
       amountUnknown = new LinkedHashSet<>();
       boolean treasurySettled = true;
       if (ticked.governanceInputs()) {
-        amountUnknown.addAll(ticked.governancePendingAccounts());
-        if (gov == null) {
-          // The targets of the tabled treasury withdrawals cannot be read: any account may be one.
-          amountUnknown.addAll(withdrawing);
-          treasurySettled = false;
-        } else {
-          for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
-            addCredential(amountUnknown, proposal.rewardAccount());
-            if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals paid) {
-              for (byte[] target : paid.rewardAccounts()) {
-                addCredential(amountUnknown, target);
+        if (ticked.governanceOutcome() && judgeGovernanceCreditedAccounts) {
+          // Q6 (default off): the view ran the transition with the governance outcome the fold
+          // will take (A14), so the returned proposal deposits and the enacted treasury
+          // withdrawals are already in the balances it shows. No account is left unjudged for
+          // being one an enactment can still credit; the amounts are judged exactly.
+          Set<Credential> creditable = new LinkedHashSet<>(ticked.governancePendingAccounts());
+          if (gov != null) {
+            for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
+              addCredential(creditable, proposal.rewardAccount());
+              if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals paid) {
+                for (byte[] target : paid.rewardAccounts()) {
+                  addCredential(creditable, target);
+                }
               }
             }
           }
-          treasurySettled =
-              ticked.governancePendingAccounts().isEmpty() && gov.tabledProposals().isEmpty();
+          creditable.retainAll(withdrawing);
+          governanceCreditedJudged.addAndGet(creditable.size());
+        } else {
+          amountUnknown.addAll(ticked.governancePendingAccounts());
+          if (gov == null) {
+            // The targets of the tabled treasury withdrawals cannot be read: any account may be one.
+            amountUnknown.addAll(withdrawing);
+            treasurySettled = false;
+          } else {
+            for (Governance.ProposalProcedure proposal : gov.tabledProposals().values()) {
+              addCredential(amountUnknown, proposal.rewardAccount());
+              if (proposal.action() instanceof Governance.GovAction.TreasuryWithdrawals paid) {
+                for (byte[] target : paid.rewardAccounts()) {
+                  addCredential(amountUnknown, target);
+                }
+              }
+            }
+            treasurySettled =
+                ticked.governancePendingAccounts().isEmpty() && gov.tabledProposals().isEmpty();
+          }
         }
         // A14: the view ran the transition with the governance outcome the fold will take, so its
         // treasury is the one the boundary leaves, whatever is pending.

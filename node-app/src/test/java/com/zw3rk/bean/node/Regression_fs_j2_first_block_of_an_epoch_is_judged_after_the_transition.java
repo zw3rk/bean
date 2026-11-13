@@ -851,6 +851,43 @@ final class Regression_fs_j2_first_block_of_an_epoch_is_judged_after_the_transit
         judge(withGovernance(K), List.of(new Chain().next(400, withdraw(R_SEED, 0, after.r())))));
   }
 
+  /**
+   * Q6 (default off): the view of the judge was run with the boundary's governance outcome (A14),
+   * so the balance of an account a pending proposal returns to is final and its withdrawal amount
+   * is judged exactly instead of abstained on. The default (flag off) is the test above.
+   */
+  @Test
+  void withTheCreditedAccountsFlagAWithdrawalFromAPendingReturnAccountIsJudgedExactly() {
+    AfterBoundary after = afterBoundary();
+    Node right = withGovernance(K);
+    right.validator.setJudgeGovernanceCreditedAccounts(true);
+    MultiPeerBranchLedgerGate gate = right.gate(MultiPeerBranchLedgerGate.Mode.ENFORCE);
+    Verdict verdict =
+        gate.validate(true, List.of(new Chain().next(400, withdraw(K_SEED, 0, after.k()))));
+    assertFalse(verdict.refuse(), verdict.detail());
+    assertEquals(0, gate.boundaryAbstained(), "nothing is left unjudged");
+    assertEquals(1, right.validator.governanceCreditedJudged());
+
+    // (-) the boundary enacts nothing, so K does not hold the proposal deposit: refused, where the
+    // abstaining default lets it through.
+    Node wrong = withGovernance(K);
+    wrong.validator.setJudgeGovernanceCreditedAccounts(true);
+    assertRefused(
+        judge(wrong, List.of(new Chain().next(400, withdraw(K_SEED, 0, after.k() + PROPOSAL_DEPOSIT)))),
+        "IncompleteWithdrawals");
+
+    // (-) with no answer for the boundary's outcome the flag changes nothing: still abstained.
+    Node unanswered = withGovernance(K);
+    unanswered.validator.setJudgeGovernanceCreditedAccounts(true);
+    unanswered.tracker.setBoundaryGovernance(null);
+    MultiPeerBranchLedgerGate g2 = unanswered.gate(MultiPeerBranchLedgerGate.Mode.ENFORCE);
+    assertFalse(
+        g2.validate(true, List.of(new Chain().next(400, withdraw(K_SEED, 0, after.k() + PROPOSAL_DEPOSIT))))
+            .refuse());
+    assertEquals(1, g2.boundaryAbstained());
+    assertEquals(0, unanswered.validator.governanceCreditedJudged());
+  }
+
   @Test
   void theTreasuryIsJudgedWhileAProposalIsPendingAndWhenNoneIs() {
     // A14: the view is run with the boundary's governance outcome, so a pending proposal no longer
