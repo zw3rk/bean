@@ -1224,6 +1224,9 @@ LIVE, (ii). Default off (boolean); lets script\-bearing txs into from\-genesis r
 \fBcardano.bean.genesisparams.shadow\fR
 LIVE (once, boot), (i). Default on; only the value false (case\-insensitive) turns off the genesis\-parameter shadow comparison of the parameter consumers (read by LedgerStage at ledger boot). Shadow only, it does not change ledger decisions.
 .TP
+\fBcardano.bean.judge.governanceCreditedAccounts\fR
+LIVE (volatile), (i). Default false (count first, then flip). Q6: judge a first\-leg withdrawal from an account the boundary's governance outcome can credit (a pending proposal's return account, a tabled treasury withdrawal's target) when the boundary view ran with that outcome (A14); off keeps the FS\-J2 abstention. BlockValidator.governanceCreditedJudged() counts the judged cases (not yet exported on /metrics); flip only after that count shows no disagreement on real data.
+.TP
 \fBcardano.bean.leios.announce.fromHeader\fR
 FROZEN, (i). Boolean, default false (off): register a Leios announcement at header\-validation time, before the RB is adopted. Opt\-in because the RB may still lose a fork.
 .TP

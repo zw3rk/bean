@@ -53,4 +53,6 @@
 # verdict; replay/GenesisReplayMain (+1) prints one more per-chunk progress line. The one library
 # site found (mithril/history/MithrilCdnClient, watchdog thread death) was converted to System.Logger
 # instead of being counted (net +22 after that conversion).
-163
+# Raised 163 -> 165 on 2026-11-14: CLI output, not library code: FullNodeMain prints the registry-generated
+# `bean-node --help` option list (1), and cli/ManPageGenerator is the build-time man-page generator main (1).
+165
