@@ -689,9 +689,39 @@ final class ProducerWiring {
       com.zw3rk.bean.node.forge.ForgePendingWait.Readiness readiness,
       long waitMs,
       com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats) {
+    return pendingWaitGatePerPool(
+        inner,
+        chainDb,
+        candidate,
+        slotRemainingNanos,
+        buildNanos,
+        readiness,
+        waitMs,
+        stats,
+        false);
+  }
+
+  static java.util.function.Supplier<ForgeLoop.ForgeableGate> pendingWaitGatePerPool(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      java.util.function.LongUnaryOperator slotRemainingNanos,
+      java.util.function.LongSupplier buildNanos,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Readiness readiness,
+      long waitMs,
+      com.zw3rk.bean.node.forge.ForgePendingWait.Stats stats,
+      boolean innerWaitsForGap) {
     return () ->
         com.zw3rk.bean.node.forge.ForgePendingWait.wrap(
-            inner, chainDb, candidate, slotRemainingNanos, buildNanos, readiness, waitMs, stats);
+            inner,
+            chainDb,
+            candidate,
+            slotRemainingNanos,
+            buildNanos,
+            readiness,
+            waitMs,
+            stats,
+            innerWaitsForGap);
   }
 
   /**
@@ -4918,7 +4948,8 @@ final class ProducerWiring {
             lastBuildNanos::get,
             mempoolReadiness(mempool),
             pendingWaitMs,
-            PENDING_WAIT_STATS);
+            PENDING_WAIT_STATS,
+            forgeVetoMode == NodeConfig.ForgeVetoMode.ENFORCE);
     if (pendingWaitMs > 0 && PENDING_WAIT_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-pending-wait", PENDING_WAIT_STATS::prometheus);

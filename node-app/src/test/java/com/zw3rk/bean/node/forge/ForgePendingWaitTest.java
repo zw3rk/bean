@@ -358,6 +358,89 @@ final class ForgePendingWaitTest {
     assertEquals(2, stats.skipped());
   }
 
+  /**
+   * E15 (f): under ENFORCE the inner gate's late-spin can catch a two-block gap up, so the pending
+   * wait hands the slot over instead of skipping before the spin runs. Without the flag (OFF and
+   * MONITOR have no late-spin) the skip stays.
+   */
+  @Test
+  void aGapOfTwoIsHandedToTheInnerGateWhenItOwnsTheWait(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    List<Long> innerSlots = new ArrayList<>();
+    ForgeLoop.ForgeableGate inner =
+        (slot, tip) -> {
+          innerSlots.add(slot);
+          return ForgeLoop.Verdict.forgeOn(tip);
+        };
+
+    ForgeLoop.ForgeableGate enforce =
+        ForgePendingWait.wrap(
+            inner,
+            loop.chainDb(),
+            () -> candidate(2, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            true);
+    long t0 = System.nanoTime();
+    assertTrue(enforce.decide(LED_SLOT, loop.chainDb().tip()).forge());
+    assertTrue((System.nanoTime() - t0) / 1_000_000L < 1_000, "the pending wait did not wait");
+    assertEquals(List.of(LED_SLOT), innerSlots, "the late-spin gate got the slot");
+    assertEquals(0, stats.skipped());
+
+    ForgeLoop.ForgeableGate legacy =
+        ForgePendingWait.wrap(
+            inner,
+            loop.chainDb(),
+            () -> candidate(2, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            2_000,
+            stats,
+            false);
+    assertTrue(!legacy.decide(LED_SLOT + 1, loop.chainDb().tip()).forge());
+    assertEquals(1, stats.skipped(), "without a late-spin the skip stays");
+    assertEquals(List.of(LED_SLOT), innerSlots, "the skip never reached the inner gate");
+  }
+
+  /** E15 (g): an interrupted wait returns at once instead of busy-spinning to its deadline. */
+  @Test
+  void anInterruptedWaitReturnsAtOnceNotAtTheDeadline(@TempDir Path dir) throws Exception {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    ForgePendingWait.Stats stats = new ForgePendingWait.Stats();
+    ForgeLoop.ForgeableGate gate =
+        ForgePendingWait.wrap(
+            null,
+            loop.chainDb(),
+            () -> candidate(1, PENDING_SLOT),
+            s -> NO_LIMIT,
+            () -> 0L,
+            null,
+            5_000,
+            stats);
+
+    Thread.currentThread().interrupt();
+    long t0 = System.nanoTime();
+    ForgeLoop.Verdict v;
+    try {
+      v = gate.decide(LED_SLOT, loop.chainDb().tip());
+      assertTrue(Thread.currentThread().isInterrupted(), "the interrupt flag is left set");
+    } finally {
+      Thread.interrupted(); // clear it for the rest of the suite
+    }
+    long ms = (System.nanoTime() - t0) / 1_000_000L;
+
+    assertTrue(v.forge(), "no skip: the slot is handed on as with a closed store");
+    assertTrue(ms < 500, "returned in " + ms + " ms, not at the 5 s deadline");
+    assertEquals(1, stats.closed());
+  }
+
   @Test
   void aRetryOfTheSameSlotDoesNotWaitOrCountAgain(@TempDir Path dir) throws Exception {
     ForgeLoop loop = loop(dir);

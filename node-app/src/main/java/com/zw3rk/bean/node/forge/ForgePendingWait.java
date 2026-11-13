@@ -174,6 +174,27 @@ public final class ForgePendingWait {
       Readiness readiness,
       long waitMs,
       Stats stats) {
+    return wrap(
+        inner, chainDb, candidate, slotRemainingNanos, buildNanos, readiness, waitMs, stats, false);
+  }
+
+  /**
+   * As above. With {@code innerWaitsForGap} (the ENFORCE forge veto) a validated candidate two or
+   * more blocks above the tip at entry is not skipped here: the wait cannot catch that up, but the
+   * inner gate's bounded late-spin ({@code LateForgeSpinner}) can, and it decides on the tip it
+   * finds. Without it (OFF/MONITOR have no late-spin) this gate is the only thing that stops a
+   * born-orphan forge on such a tip, so the skip stays.
+   */
+  public static ForgeLoop.ForgeableGate wrap(
+      ForgeLoop.ForgeableGate inner,
+      ChainDb chainDb,
+      Supplier<ForgeSyncGate.BestCandidateTip> candidate,
+      LongUnaryOperator slotRemainingNanos,
+      LongSupplier buildNanos,
+      Readiness readiness,
+      long waitMs,
+      Stats stats,
+      boolean innerWaitsForGap) {
     if (!active(waitMs)) {
       return inner;
     }
@@ -191,7 +212,8 @@ public final class ForgePendingWait {
                 buildNanos,
                 readiness,
                 waitMs,
-                stats);
+                stats,
+                innerWaitsForGap);
         if (o.skip()) {
           return ForgeLoop.Verdict.skip();
         }
@@ -216,7 +238,8 @@ public final class ForgePendingWait {
       LongSupplier buildNanos,
       Readiness readiness,
       long waitMs,
-      Stats stats) {
+      Stats stats,
+      boolean innerWaitsForGap) {
     ForgeSyncGate.BestCandidateTip best = candidate.get();
     long tipBlock = blockNo(tip);
     if (best == null || tip.isEmpty() || best.view().blockNo() <= tipBlock) {
@@ -224,6 +247,12 @@ public final class ForgePendingWait {
       return new Outcome(tip, false);
     }
     long target = best.view().blockNo();
+    if (target > tipBlock + 1 && innerWaitsForGap) {
+      // E15 (f): the ENFORCE late-spin owns this case and can wait for the tip to catch up; hand
+      // it the slot instead of skipping before it ever runs.
+      stats.none.incrementAndGet();
+      return new Outcome(tip, false);
+    }
     if (target > tipBlock + 1) {
       // Waiting cannot catch up: a block on this tip is a sure orphan (the #101/#177 class).
       stats.skipped.incrementAndGet();
@@ -263,6 +292,7 @@ public final class ForgePendingWait {
     Optional<StoredBlock> cur;
     boolean adopted = false;
     boolean closed = false;
+    boolean interrupted = false;
     boolean ready = false;
     long adoptedAfterMs = -1;
     while (true) {
@@ -295,11 +325,26 @@ public final class ForgePendingWait {
       } else {
         chainDb.awaitTipChange(tipVersion, Duration.ofNanos(left));
       }
+      if (Thread.currentThread().isInterrupted()) {
+        // E15 (g): the awaits re-set the flag and return at once, so without this check the loop
+        // busy-spins to the deadline at shutdown. Leave the flag set for the caller.
+        interrupted = true;
+        break;
+      }
     }
     long waitedNanos = System.nanoTime() - startNanos;
     long waited = waitedNanos / 1_000_000L;
     stats.waitedMs.addAndGet(waited);
     stats.slotWait.add(leaderSlot, waitedNanos);
+    if (interrupted) {
+      stats.closed.incrementAndGet(); // a shutdown, like a closed store
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚒️  slot %d: interrupted after %d ms while waiting for pending block %d",
+              leaderSlot, waited, target));
+      return new Outcome(cur, false);
+    }
     if (closed) {
       stats.closed.incrementAndGet();
       LOG.log(
