@@ -1039,7 +1039,9 @@ final class LedgerStage {
             "🛡️  ZD58 header envelope armed from the from-genesis parameter follower: K-OBSOLETE"
                 + " enacted major source=enacted-array (currently "
                 + HeaderMonitor.enactedMajorOrUnknown(major)
-                + "), HDR27-1 max header size source=current-pparams (currently "
+                + "), HDR27-1 max header size source="
+                + (blockValidator != null ? "per-slot-block-validator" : "current-pparams")
+                + " (currently "
                 + maxHeader.getAsLong()
                 + ")");
   }
