@@ -163,7 +163,11 @@ public final class MultiPeerSelection {
     // still be the evidence-based convergence target.
     String abandonPeer = null;
     SelectView abandonView = null;
-    for (Map.Entry<String, SelectView> e : candidateTips.entrySet()) {
+    // E41: walk the candidates sorted by key, like phase 1: on a tie in the unrestricted order the
+    // first entry is kept, so the pick must not depend on the map's iteration order.
+    List<Map.Entry<String, SelectView>> abandonCandidates = new ArrayList<>(candidateTips.entrySet());
+    abandonCandidates.sort(Map.Entry.comparingByKey());
+    for (Map.Entry<String, SelectView> e : abandonCandidates) {
       SelectView v = e.getValue();
       if (v == null || v.blockNo() != ourTip.blockNo() || !order.withinVrfWindow(ourTip, v)) {
         continue;

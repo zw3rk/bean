@@ -96,6 +96,25 @@ final class MultiPeerSelectionTest {
       new MultiPeerSelection(ChainOrder.conway(), /* abandonOwnForkAtEqualHeight= */ true);
 
   @Test
+  void abandonPicksTheSameTiedPeerWhateverTheInsertionOrder() {
+    // E41: two peers serve the identical competing equal-height tip, so the unrestricted order
+    // cannot separate them. The abandon target must then be the lowest key, not whichever entry the
+    // map happens to yield first.
+    SelectView ours = view(100, 100, 0xA0, 0x10);
+    SelectView theirs = view(100, 101, 0xB0, 0x80); // same height, in-window, loses nothing to ours
+    Map<String, SelectView> ab = new LinkedHashMap<>();
+    ab.put("a-peer", theirs);
+    ab.put("b-peer", theirs);
+    Map<String, SelectView> ba = new LinkedHashMap<>();
+    ba.put("b-peer", theirs);
+    ba.put("a-peer", theirs);
+    Optional<String> first = producer.bestPeer(ours, ab);
+    Optional<String> second = producer.bestPeer(ours, ba);
+    assertEquals(Optional.of("a-peer"), first, "the lowest key wins the tie");
+    assertEquals(first, second, "the pick does not depend on the insertion order");
+  }
+
+  @Test
   void strictKeepsOurEqualHeightForkButProducerAbandonsIt() {
     // Our tip is our own forge that WINS the strict VRF tiebreak (lower VRF, in-window); a peer
     // offers a DIFFERENT block at equal height (higher VRF) — the network's competing branch.
