@@ -42,11 +42,19 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Finding 1, test 11 — the production-shape gate, in the {@code SyntheticEnforceSoakIT} pattern
- * the "prefer synthetic soaks" directive asks for: replay a synthetic span through the SAME
- * boundary driver the from-genesis replay uses ({@link GenesisStakingReplay#advanceEpochTo}), cross
- * two boundaries with a pool retirement and an expiring gov action due at the second, and diff the
- * resulting leader-check distribution against a hand oracle for BOTH generations.
+ * Finding 1, test 11 — the production-shape gate, in the {@code SyntheticEnforceSoakIT} pattern the
+ * "prefer synthetic soaks" directive asks for: replay a synthetic span through the SAME boundary
+ * driver the from-genesis replay uses ({@link GenesisStakingReplay#advanceEpochTo}), cross two
+ * boundaries with a pool retirement and an expiring gov action due at the second, and diff the
+ * resulting leader-check distribution against a hand oracle for BOTH epoch rules.
+ *
+ * <p><b>The two arms.</b> {@link LeiosPrototype#W42} takes Dijkstra's own EPOCH order (POOLREAP and
+ * the deposit returns before SNAP); {@link LeiosPrototype#NONE} keeps Conway's (SNAP first). The
+ * Dijkstra order was introduced with the retired {@code prototype-2026w36} generation, which this
+ * suite was first written for; {@code d3c53d17d} (clean4, W42-only world) dropped that generation
+ * and moved every {@code atLeast(W36)} gate to {@code atLeast(W42)}, so W42 is now the only arm
+ * that runs the Dijkstra order ({@code LedgerState#tickEpoch}). The hand oracle below is the
+ * arithmetic of that order, not of a generation, so it carries over unchanged.
  *
  * <p>This is the offline layer-1 acceptance test for the Dijkstra EPOCH reorder. Layer 2 — the
  * settled magic-164 from-genesis replay, diffed per pool per boundary with {@code
@@ -66,10 +74,11 @@ import org.junit.jupiter.api.Test;
  * </pre>
  *
  * <p>Hand oracle for the mark frozen entering epoch 2, which governs leader election in epoch 3:
- * {@code 1100 − 300 + 500 + 1000 = 2300} under w36 (Dijkstra {@code Rules/Epoch.hs:169-236}) and
- * the untouched {@code 1100} under w35 (Conway {@code Rules/Epoch.hs:289-359}).
+ * {@code 1100 − 300 + 500 + 1000 = 2300} under the Dijkstra order (W42; Dijkstra {@code
+ * Rules/Epoch.hs:169-236}) and the untouched {@code 1100} under the Conway order (NONE; Conway
+ * {@code Rules/Epoch.hs:289-359}).
  */
-final class SyntheticW36BoundaryOrderIT {
+final class SyntheticDijkstraEpochOrderIT {
 
   private static final long POOL_DEPOSIT = 500L;
   private static final long GOV_DEPOSIT = 1_000L;
@@ -80,12 +89,12 @@ final class SyntheticW36BoundaryOrderIT {
   private static final Governance.GovActionId ID = new Governance.GovActionId(filled(32, 0x01), 0);
 
   /** base 1100, − the reaped pool's 300, + the 500 refund, + the 1000 returned deposit. */
-  private static final long W36_EPOCH3_TOTAL = 2_300L;
+  private static final long DIJKSTRA_ORDER_EPOCH3_TOTAL = 2_300L;
 
   /** Conway freezes before all three, so epoch 3 is governed by the untouched base. */
-  private static final long W35_EPOCH3_TOTAL = 1_100L;
+  private static final long CONWAY_ORDER_EPOCH3_TOTAL = 1_100L;
 
-  /** The quiet boundary's mark — identical under both generations. */
+  /** The quiet boundary's mark — identical under both epoch rules. */
   private static final long EPOCH2_TOTAL = 1_100L;
 
   private static byte[] filled(int n, int b) {
@@ -168,11 +177,7 @@ final class SyntheticW36BoundaryOrderIT {
         Map.of(ID, 0L)); // returns at the boundary into epoch 2 (completed 1 > 0)
     ls.applyStakeCerts(
         new TxStakeCerts(
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(),
-            List.of(new PoolRetirement(DYING, 2L))));
+            List.of(), List.of(), List.of(), List.of(), List.of(new PoolRetirement(DYING, 2L))));
     return new Span(replay, ls, epochs);
   }
 
@@ -185,8 +190,8 @@ final class SyntheticW36BoundaryOrderIT {
   }
 
   @Test
-  void aW36ReplaySpanMatchesTheHandOracle() {
-    Span s = span(LeiosPrototype.W36);
+  void aW42ReplaySpanMatchesTheDijkstraOrderHandOracle() {
+    Span s = span(LeiosPrototype.W42);
 
     s.replay().advanceEpochTo(s.epochs().firstSlotOf(1)); // quiet boundary
     assertEquals(1L, s.ledger().currentEpoch());
@@ -200,63 +205,64 @@ final class SyntheticW36BoundaryOrderIT {
 
     PoolDistribution epoch3 = s.ledger().poolDistributionForEpoch(3L).orElseThrow();
     assertEquals(
-        W36_EPOCH3_TOTAL,
+        DIJKSTRA_ORDER_EPOCH3_TOTAL,
         epoch3.totalActiveStake(),
-        "the production boundary driver freezes the hand-computed w36 total: base 1100, minus"
-            + " the reaped pool's 300, plus the 500 refund and the 1000 returned deposit");
-    assertEquals(W36_EPOCH3_TOTAL, sigmaNumerator(epoch3, LIVE), "all of it sits on LIVE");
+        "the production boundary driver freezes the hand-computed Dijkstra-order total: base 1100,"
+            + " minus the reaped pool's 300, plus the 500 refund and the 1000 returned deposit");
+    assertEquals(
+        DIJKSTRA_ORDER_EPOCH3_TOTAL, sigmaNumerator(epoch3, LIVE), "all of it sits on LIVE");
     assertEquals(0L, sigmaNumerator(epoch3, DYING), "the reaped pool has no leader-check entry");
     assertFalse(s.ledger().isPoolRegistered(DYING_HEX), "and is gone from the live registration");
     assertFalse(s.ledger().proposalDeposits().containsKey(ID), "the deposit is untracked");
   }
 
   @Test
-  void theIdenticalSpanUnderW35ReproducesTodaysValues() {
+  void theIdenticalSpanWithoutLeiosReproducesTheConwayOrder() {
     Span s = span(LeiosPrototype.NONE);
 
     s.replay().advanceEpochTo(s.epochs().firstSlotOf(1));
     assertEquals(
         EPOCH2_TOTAL,
         s.ledger().poolDistributionForEpoch(2L).orElseThrow().totalActiveStake(),
-        "the quiet boundary agrees with the w36 run");
+        "the quiet boundary agrees with the W42 run");
 
     s.replay().advanceEpochTo(s.epochs().firstSlotOf(2));
 
     PoolDistribution epoch3 = s.ledger().poolDistributionForEpoch(3L).orElseThrow();
     assertEquals(
-        W35_EPOCH3_TOTAL,
+        CONWAY_ORDER_EPOCH3_TOTAL,
         epoch3.totalActiveStake(),
-        "Conway's order freezes before all three effects — the deployed magic-164 numbers, which"
-            + " this change must reproduce exactly when the generation is w35");
+        "Conway's order freezes before all three effects, the values a node without --leios"
+            + " (generation NONE) must keep");
     assertEquals(800L, sigmaNumerator(epoch3, LIVE), "A1 700 + R96 100");
     assertEquals(300L, sigmaNumerator(epoch3, DYING), "the retiring pool still holds its entry");
 
     s.replay().advanceEpochTo(s.epochs().firstSlotOf(3));
     assertEquals(
-        W36_EPOCH3_TOTAL,
+        DIJKSTRA_ORDER_EPOCH3_TOTAL,
         s.ledger().poolDistributionForEpoch(4L).orElseThrow().totalActiveStake(),
-        "under w35 the w36 total arrives exactly one mark later — the one-epoch lag this finding"
-            + " is about");
+        "under the Conway order the Dijkstra-order total arrives exactly one mark later — the"
+            + " one-epoch lag this finding is about");
   }
 
   @Test
-  void bothGenerationsAgreeOnEveryQuietBoundaryOfTheSpan() {
-    Span w35 = span(LeiosPrototype.NONE);
-    Span w36 = span(LeiosPrototype.W36);
+  void bothEpochRulesAgreeOnEveryQuietBoundaryOfTheSpan() {
+    Span conway = span(LeiosPrototype.NONE);
+    Span w42 = span(LeiosPrototype.W42);
 
-    w35.replay().advanceEpochTo(w35.epochs().firstSlotOf(1));
-    w36.replay().advanceEpochTo(w36.epochs().firstSlotOf(1));
+    conway.replay().advanceEpochTo(conway.epochs().firstSlotOf(1));
+    w42.replay().advanceEpochTo(w42.epochs().firstSlotOf(1));
 
     assertEquals(
-        w35.ledger().poolDistributionForEpoch(1L).orElseThrow().totalActiveStake(),
-        w36.ledger().poolDistributionForEpoch(1L).orElseThrow().totalActiveStake());
+        conway.ledger().poolDistributionForEpoch(1L).orElseThrow().totalActiveStake(),
+        w42.ledger().poolDistributionForEpoch(1L).orElseThrow().totalActiveStake());
     assertEquals(
-        w35.ledger().poolDistributionForEpoch(2L).orElseThrow().totalActiveStake(),
-        w36.ledger().poolDistributionForEpoch(2L).orElseThrow().totalActiveStake());
+        conway.ledger().poolDistributionForEpoch(2L).orElseThrow().totalActiveStake(),
+        w42.ledger().poolDistributionForEpoch(2L).orElseThrow().totalActiveStake());
     assertEquals(
-        w35.ledger().rewardBalanceOf(key(0x96)), w36.ledger().rewardBalanceOf(key(0x96)));
+        conway.ledger().rewardBalanceOf(key(0x96)), w42.ledger().rewardBalanceOf(key(0x96)));
     assertTrue(
-        w35.ledger().isPoolRegistered(DYING_HEX) && w36.ledger().isPoolRegistered(DYING_HEX),
-        "nothing retired at the quiet boundary under either generation");
+        conway.ledger().isPoolRegistered(DYING_HEX) && w42.ledger().isPoolRegistered(DYING_HEX),
+        "nothing retired at the quiet boundary under either epoch rule");
   }
 }
