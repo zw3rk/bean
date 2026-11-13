@@ -80,6 +80,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.leios.recovery.log` | `LeiosVoteTally.java:116` (`LOG_RECOVERY`) | FROZEN | (iii) | "loud by default; off in tests" |
 | `cardano.bean.leios.invalidLogBudget` | `LeiosVoteTally.java:382` (`INVALID_LOG_BUDGET`) | FROZEN | (iii) | log-volume ceiling, pinned by a regression per its own comment |
 | `cardano.bean.sigma.fold.enforce` | `LedgerStateTracker.java:116` (`foldFailureEnforce`) | INSTANCE | (ii) | σ-fold-failure enforcement posture — the textbook "differs by network rollout stage" case |
+| `cardano.bean.judge.governanceCreditedAccounts` | `BlockValidator.java:485` (`JUDGE_GOVERNANCE_CREDITED_PROPERTY`) | INSTANCE | (ii) | Q6 (`fa01700ce`): judge first-leg withdrawals from governance-credited accounts under the A14 outcome; default OFF (count first, then flip) |
 | `cardano.bean.tracker.resumediag` | `LedgerStateTracker.java:179` (`RESUME_DIAG`) | FROZEN | (iii) | |
 
 ## crypto-ffi-sodium

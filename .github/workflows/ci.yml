@@ -44,6 +44,11 @@ jobs:
       - uses: ./.github/actions/setup-nix
       - name: Preflight — the runner must meet the declared contract
         run: nix develop -c scripts/ci-preflight.sh policy
+      # `make policy-check` runs Gradle self-tests with `--offline` (scripts/test/artifact-version-
+      # provenance-test.sh). On a fresh runner the plugin/buildSrc dependencies are not in the Gradle
+      # cache yet, so resolve them online once first; the later `--offline` runs then succeed.
+      - name: Warm the Gradle dependency cache (for the --offline self-tests)
+        run: nix develop -c gradle --no-daemon -q properties >/dev/null
       - name: Check retained node policy
         run: |
           set -euo pipefail
