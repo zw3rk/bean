@@ -172,21 +172,19 @@ final class ParamRestore {
 
   /**
    * The Leios keys of the snapshot's previous-epoch array, or empty when the state has none or it
-   * is too short or malformed (the current array then answers below the snapshot's epoch, and the
-   * PARAM-RESTORE line says so).
+   * is too short (the current array then answers below the snapshot's epoch, and the PARAM-RESTORE
+   * line says so). An array that is long enough but unreadable or mistyped is corrupt and throws,
+   * like the current array does (C5 nit 1): both previous-array paths abort the boot, none
+   * silently falls back.
    */
   static Optional<SnapshotLoader.LeiosArrayParams> previousLeiosParams(byte[] snapshotStateBytes) {
     try {
       return SnapshotLoader.rawPreviousProtocolParams(snapshotStateBytes)
           .flatMap(SnapshotLoader::leiosParamsOf);
     } catch (RuntimeException unreadable) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "PARAM-RESTORE: the snapshot's previous parameter array cannot be read for its Leios keys"
-              + " ("
-              + unreadable
-              + "); the current array answers for the epochs below the snapshot's");
-      return Optional.empty();
+      throw new IllegalStateException(
+          "PARAM-RESTORE: the snapshot's previous parameter array carries malformed Leios entries",
+          unreadable);
     }
   }
 

@@ -504,6 +504,23 @@ final class ParamRestoreTest {
     assertFalse(l.describe().contains("no previous array"), l.describe());
   }
 
+  /**
+   * C5 nit 1: a previous array that is mistyped (not an array) is corrupt, like a current array
+   * with malformed Leios entries: the boot aborts instead of a WARNING and a silent fallback.
+   */
+  @Test
+  void aMistypedPreviousArrayAbortsTheSeedLikeAMalformedCurrentOne(@TempDir Path dir) {
+    LeiosParamsSchedule l = leios();
+    String before = l.describe();
+    byte[] mistyped = new CborWriter().writeUInt(5).toByteArray();
+    byte[] state = stateAround(dijkstraArray(308_000, 2_000_000, 500), mistyped);
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class, () -> ParamRestore.apply(l, null, state, 24, dir, null));
+    assertTrue(e.getMessage().contains("previous"), e.getMessage());
+    assertEquals(before, l.describe(), "the schedule keeps what it had (the genesis base)");
+  }
+
   @Test
   void withoutAPreviousArrayTheCurrentOneAnswersBelowAndTheLineSaysSo(@TempDir Path dir) {
     LeiosParamsSchedule l = leios();

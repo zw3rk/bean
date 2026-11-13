@@ -88,6 +88,44 @@ final class SnapshotLoaderLeiosParamsTest {
     assertEquals(Optional.empty(), SnapshotLoader.leiosParamsOf(array(0, false)));
   }
 
+  /** C5: an indefinite-length pparams array (0x9f ... 0xff) reads the same Leios keys. */
+  @Test
+  void anIndefiniteLengthArrayYieldsTheSameValues() {
+    byte[] definite = array(46, false);
+    // the definite header of 46 entries is 0x98 0x2e; swap it for the indefinite one + a break
+    assertEquals(0x98, definite[0] & 0xff);
+    byte[] indefinite = new byte[definite.length - 2 + 1 + 1];
+    indefinite[0] = (byte) 0x9f;
+    System.arraycopy(definite, 2, indefinite, 1, definite.length - 2);
+    indefinite[indefinite.length - 1] = (byte) 0xff;
+    assertEquals(
+        SnapshotLoader.leiosParamsOf(definite), SnapshotLoader.leiosParamsOf(indefinite));
+  }
+
+  /** C5: -1 in the reference-script cap slots (indices 31, 32) does not disturb the Leios keys. */
+  @Test
+  void anArrayWithMinusOneCapsStillYieldsTheLeiosKeys() {
+    CborWriter w = new CborWriter().writeArrayHeader(46);
+    for (int i = 0; i < 46; i++) {
+      switch (i) {
+        case 31, 32 -> w.writeInt(-1); // maxRefScriptSizePerBlock / PerTx unset
+        case 37 -> w.writeUInt(1_000);
+        case 38 -> w.writeUInt(4_000);
+        case 39 -> w.writeUInt(40_000);
+        case 40 -> w.writeUInt(900);
+        case 41 -> w.writeTag(30).writeArrayHeader(2).writeUInt(3).writeUInt(4);
+        case 42 -> w.writeUInt(308_000);
+        case 43 -> w.writeUInt(2_000_000);
+        case 44 -> w.writeArrayHeader(2).writeUInt(11).writeUInt(22);
+        case 45 -> w.writeUInt(4_000_000);
+        default -> w.writeUInt(i);
+      }
+    }
+    assertEquals(
+        SnapshotLoader.leiosParamsOf(array(46, false)),
+        SnapshotLoader.leiosParamsOf(w.toByteArray()));
+  }
+
   /** The state nesting {@code SnapshotLoader} walks, around cur (field 3) and optional prev. */
   private static byte[] state(byte[] cur, byte[] prev, boolean prevNull, boolean noField4) {
     CborWriter w =

@@ -603,6 +603,16 @@ public final class LeiosParamsSchedule {
    * anything (the check a checkpoint resume makes before it keeps the overlay). It folds onto the
    * base the schedule has NOW, which on a snapshot boot is the genesis until the snapshot seeds it.
    *
+   * <p>The genesis-base dry run equals the real restore (onto the snapshot base) only while {@code
+   * derive}'s guards are per-field: each enacted set is converted on its own, so a set that
+   * converts on one base converts on the other. A guard that read two fields together (for example
+   * a bound between the announcement and vote periods) could pass here and fail at the real
+   * restore, which then aborts the boot ({@link ParamRestore#apply}). Keep derive per-field, or
+   * make this check fold onto the snapshot base.
+   * Also (C5 nit 3, no change): {@code install} derives only the final fold, so an intermediate
+   * entry that fails derive but is overridden by a later one throws only at {@code paramsFor} of
+   * that epoch.
+   *
    * @throws RuntimeException the one {@link #restore} would throw
    */
   public synchronized void checkRestore(EnactedParamHistory history) {
