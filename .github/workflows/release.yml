@@ -5,8 +5,8 @@ name: release
 #
 # scripts/stage-local-node-distribution.sh needs a clean tree at the exact HEAD sha, the devshell's
 # pinned JDK and native libraries (CARDANO_BEAN_LIB*), and the required-fix ancestry check, which
-# reads history -> full-depth checkout. linux-aarch64 has no hosted runner for this repository; it
-# is cross-built on the owner's builder (`make dist-linux-aarch64`), not here.
+# reads history -> full-depth checkout. The stager is host-native: each platform builds on its own
+# runner (the flake covers x86_64/aarch64 Linux and aarch64 Darwin).
 on:
   push:
     tags: ['v*']
@@ -23,9 +23,11 @@ jobs:
       matrix:
         include:
           - platform: darwin-aarch64
-            runner: macos-14
+            runner: macos-15   # macos-14 is "not supported" for this repository (probed 2026-11-13)
           - platform: linux-x86_64
             runner: ubuntu-latest
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
