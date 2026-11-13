@@ -727,8 +727,16 @@ final class NodeToClientSessionTest {
         serverMux.close();
       }
       listener.close();
-      acceptThread.interrupt();
-      acceptThread.join(3_000);
+      // Let the server thread leave on its own first: closing the mux ends awaitMuxClose() and
+      // closing the listener ends accept(). Interrupting it straight away races a server thread
+      // that was descheduled inside its last handshake write (loaded host): the pending interrupt
+      // makes that already-completed write fail with ClosedByInterruptException, which was then
+      // recorded as a server failure. The interrupt remains for modes that block in a read.
+      acceptThread.join(1_000);
+      if (acceptThread.isAlive()) {
+        acceptThread.interrupt();
+        acceptThread.join(3_000);
+      }
       Files.deleteIfExists(socketPath);
       Throwable failure = serverFailure.get();
       if (failure != null) {
