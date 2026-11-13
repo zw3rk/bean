@@ -146,6 +146,30 @@ public final class LeiosRelayStore implements LeiosServable {
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
 
   private final Map<DemoPoint, DemoLeiosFetch.Block> ebs = new ConcurrentHashMap<>();
+
+  // W43-OPS-2: offer decisions on W41/W42 subscriptions, summed over every connection. An offer
+  // is one (connection, EB point, part) decision; a lead hold is final for that offer (it is not
+  // retried), so held + sent counts each decision once.
+  private final java.util.concurrent.atomic.AtomicLong offersSent =
+      new java.util.concurrent.atomic.AtomicLong();
+  private final java.util.concurrent.atomic.AtomicLong offersHeldByLead =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Offers sent to peers (body and closure offers) since this store was created. */
+  public long offersSent() {
+    return offersSent.get();
+  }
+
+  /**
+   * Offers withheld because the block's slot was less than the minimum offer lead above the
+   * immutable tip ({@link LeiosOfferDiscipline#mayOffer}), since this store was created.
+   */
+  public long offersHeldByLead() {
+    return offersHeldByLead.get();
+  }
+
+  /** The newest slot of any EB body ever stored here (monotonic); see {@link #bodyMayArriveSoon}. */
+  private volatile long newestEbSlot = Long.MIN_VALUE;
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
 
   /**
@@ -588,6 +612,9 @@ public final class LeiosRelayStore implements LeiosServable {
         return; // already held — re-offering it tells no subscriber anything new
       }
       ebOrder.add(point);
+      if (point.slot() > newestEbSlot) {
+        newestEbSlot = point.slot();
+      }
       EbSizes sizes = sizesOf(eb);
       ebSizes.put(point, sizes);
       verifiedClosures.remove(point);
@@ -1144,6 +1171,17 @@ public final class LeiosRelayStore implements LeiosServable {
   @Override
   public Optional<DemoLeiosFetch.Block> block(DemoPoint point) {
     return Optional.ofNullable(ebs.get(point));
+  }
+
+  /**
+   * A point at or after the newest EB stored here can be the EB of a block just appended: its body
+   * is published by the commit callback shortly after ChainSync has announced the block. A point
+   * older than the newest stored EB is a genuine miss (pruned or never held) and is answered at
+   * once.
+   */
+  @Override
+  public boolean bodyMayArriveSoon(DemoPoint point) {
+    return point.slot() >= newestEbSlot;
   }
 
   @Override
@@ -2011,6 +2049,7 @@ public final class LeiosRelayStore implements LeiosServable {
       OfferLead lead = offerLead;
       if (!LeiosOfferDiscipline.mayOffer(
           point.slot(), lead.immutableTipSlot().getAsLong(), lead.minOfferLead())) {
+        offersHeldByLead.incrementAndGet(); // W43-OPS-2: the lead decision, counted where taken
         return null;
       }
       DemoLeiosNotify message;
@@ -2029,6 +2068,7 @@ public final class LeiosRelayStore implements LeiosServable {
         message = new DemoLeiosNotify.BlockTxsOffer(point);
       }
       announcedHere.put(point, parts | part); // recorded as it goes out, as upstream's recordOffer
+      offersSent.incrementAndGet();
       return message;
     }
 

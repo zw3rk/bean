@@ -506,6 +506,138 @@ final class LeiosProducerServiceAnnounceTest {
     }
   }
 
+  private static LeiosProducerService plainService(Mempool mempool, byte[] p0) {
+    return LeiosProducerService.build(
+            0,
+            LeiosTestStake.DEVNET_EPOCHS,
+            LeiosTestStake.keyed(List.of(new PoolStake(p0, 100))),
+            LeiosTestStake.operators(List.of(p0)),
+            List.of(p0),
+            PARAMS,
+            mempool,
+            new LeiosProducerStore())
+        .orElseThrow();
+  }
+
+  private static LeiosProducerNotifier notifierOf(LeiosProducerService svc) throws Exception {
+    var f = LeiosProducerService.class.getDeclaredField("notifier");
+    f.setAccessible(true);
+    return (LeiosProducerNotifier) f.get(svc);
+  }
+
+  private static byte[] ebIdOf(byte[] announcement) {
+    CborReader r = new CborReader(MemorySegment.ofArray(announcement));
+    r.readArrayHeader();
+    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+  }
+
+  /** E14 (c): a publish that fails after the RB appended, even with an Error, still commits. */
+  @Test
+  void theReservationStaysCommittedAfterASwallowedPublishFailure() throws Exception {
+    for (Throwable failure :
+        new Throwable[] {new IllegalStateException("synthetic"), new Error("synthetic error")}) {
+      byte[] p0 = pool(1);
+      Mempool mempool = armedMempool(filled(32, 0x20));
+      LeiosProducerService svc = plainService(mempool, p0);
+      svc.enableDemoWire();
+      svc.setEbTxObserver(
+          (slot, ebHash, txs) -> {
+            if (failure instanceof Error e) {
+              throw e;
+            }
+            throw (RuntimeException) failure;
+          });
+      var reservation = svc.reserveOverflowAnnouncement(810, mempool.snapshot()).orElseThrow();
+      byte[] ebId = ebIdOf(reservation.encoded());
+      LeiosProducerNotifier notifier = notifierOf(svc);
+      assertFalse(notifier.isCommitted(ebId), "reserved, not yet committed");
+
+      invoke(reservation, "commit"); // must not throw
+
+      assertTrue(
+          notifier.isCommitted(ebId),
+          "the reservation commits after " + failure.getClass().getSimpleName());
+      invoke(reservation, "abort"); // idempotent: cannot undo a committed reservation
+      assertTrue(notifier.isCommitted(ebId));
+    }
+  }
+
+  /** E14 (c): a failure while preparing the announcement releases the reservation it made. */
+  @Test
+  void aPreparationFailureAbortsTheReservation() throws Exception {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x21));
+    LeiosProducerService svc = plainService(mempool, p0);
+    svc.enableDemoWire();
+    boolean[] reserved = {false};
+    // The phase-timer clock is read at every mark. Once the notifier has reserved the EB, the next
+    // mark (inside the construction try-block) fails.
+    com.zw3rk.bean.node.forge.ForgePhaseTimers.configureForTest(
+        true,
+        () -> {
+          boolean inForge =
+              StackWalker.getInstance()
+                  .walk(
+                      st ->
+                          st.anyMatch(f -> f.getMethodName().equals("forgeUnpublished")));
+          if (inForge) {
+            reserved[0] = true;
+          } else if (reserved[0]) {
+            throw new IllegalStateException("synthetic preparation failure");
+          }
+          return System.nanoTime();
+        },
+        () -> 0L);
+    try {
+      assertThrows(
+          IllegalStateException.class,
+          () -> svc.reserveOverflowAnnouncement(820, mempool.snapshot()));
+      assertEquals(0, notifierOf(svc).reservationCount(), "the failed preparation released it");
+      assertEquals(0, svc.retainedEbAnnounceSlots());
+      assertEquals(1, mempool.snapshot().size(), "the tx never left the mempool");
+    } finally {
+      com.zw3rk.bean.node.forge.ForgePhaseTimers.resetForTest();
+    }
+  }
+
+  /** E14 (c): the announce slot and the demo store follow the COMMITTED retry, not the abort. */
+  @Test
+  void announceSlotAndDemoStoreFollowTheRetryCommit() throws Exception {
+    byte[] p0 = pool(1);
+    Mempool mempool = armedMempool(filled(32, 0x22));
+    LeiosProducerService svc = plainService(mempool, p0);
+    LeiosRelayStore demo = svc.enableDemoWire();
+
+    var first = svc.reserveOverflowAnnouncement(830, mempool.snapshot()).orElseThrow();
+    invoke(first, "abort");
+    assertEquals(0, svc.retainedEbAnnounceSlots(), "an aborted attempt records no announce slot");
+
+    var retry = svc.reserveOverflowAnnouncement(830, mempool.snapshot()).orElseThrow();
+    byte[] hash = ebIdOf(retry.encoded());
+    var point = new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(830, hash);
+    assertEquals(0, svc.retainedEbAnnounceSlots(), "reserved, not yet committed");
+    assertTrue(demo.block(point).isEmpty());
+
+    invoke(retry, "commit");
+
+    assertEquals(1, svc.retainedEbAnnounceSlots(), "the retry's commit records the announce slot");
+    assertTrue(demo.block(point).isPresent(), "the demo store holds the retry's EB");
+    assertTrue(demo.hasTxs(point));
+  }
+
+  /** W43-OPS-2: the offer counters are exported by name, from the demo relay store. */
+  @Test
+  void offerCountersAreExportedOnMetrics() {
+    byte[] p0 = pool(1);
+    LeiosProducerService svc = plainService(armedMempool(filled(32, 0x23)), p0);
+    String off = svc.offerMetricsText();
+    assertTrue(off.contains("# TYPE bean_leios_offers_sent_total counter"), off);
+    assertTrue(off.contains("\nbean_leios_offers_held_by_lead_total 0\n"), off);
+    LeiosRelayStore demo = svc.enableDemoWire();
+    assertEquals(demo.offersSent(), 0);
+    assertTrue(svc.offerMetricsText().contains("\nbean_leios_offers_sent_total 0\n"));
+  }
+
   /** Reflectively reach the (private) commit/abort callbacks of a reservation. */
   private static void invoke(Object target, String method) {
     try {

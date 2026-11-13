@@ -1348,8 +1348,38 @@ public final class LeiosProducerService {
     }
   }
 
-  /** Export the gate's counter and gauge on {@code /metrics}. */
+  /**
+   * The offer counters (W43-OPS-2) as Prometheus text: offers sent to peers and offers withheld by
+   * the minimum offer lead, read from the demo relay store (zero when the demo wire is off).
+   */
+  String offerMetricsText() {
+    LeiosRelayStore ds = this.demoStore;
+    return "# HELP bean_leios_offers_sent_total Leios EB body and closure offers sent to peers\n"
+        + "# TYPE bean_leios_offers_sent_total counter\n"
+        + "bean_leios_offers_sent_total "
+        + (ds == null ? 0 : ds.offersSent())
+        + "\n"
+        + "# HELP bean_leios_offers_held_by_lead_total Leios EB offers withheld because the block"
+        + " is less than the minimum offer lead above the immutable tip\n"
+        + "# TYPE bean_leios_offers_held_by_lead_total counter\n"
+        + "bean_leios_offers_held_by_lead_total "
+        + (ds == null ? 0 : ds.offersHeldByLead())
+        + "\n";
+  }
+
+  /** Export the gate's counter and gauge, and the offer counters, on {@code /metrics}. */
   public com.zw3rk.bean.node.perf.MetricsSections.Registration registerQuorumGateMetrics() {
+    var offers =
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register("leios-offers", this::offerMetricsText);
+    var gate = registerQuorumGateSection();
+    return () -> {
+      offers.close();
+      gate.close();
+    };
+  }
+
+  private com.zw3rk.bean.node.perf.MetricsSections.Registration registerQuorumGateSection() {
     return com.zw3rk.bean.node.perf.MetricsSections.shared()
         .register(
             "leios-eb-quorum-gate",
@@ -4365,10 +4395,10 @@ public final class LeiosProducerService {
                       try {
                         try {
                           prepared.publish().accept(ph);
-                        } catch (RuntimeException publishFailed) {
-                          // The RB has appended: the reservation must still commit. A failed
-                          // publish is logged loudly; peers fetching this EB will not find its
-                          // closure.
+                        } catch (Throwable publishFailed) {
+                          // The RB has appended: the reservation must still commit, whatever the
+                          // publish threw (an Error included, E14 b). A failed publish is logged
+                          // loudly; peers fetching this EB will not find its closure.
                           LOG.log(
                               System.Logger.Level.ERROR,
                               "🌿 publishing the announced EB failed after the RB appended",

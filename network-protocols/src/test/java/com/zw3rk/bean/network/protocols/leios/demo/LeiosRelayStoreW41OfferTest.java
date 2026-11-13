@@ -238,6 +238,38 @@ final class LeiosRelayStoreW41OfferTest {
 
   @Test
   @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  @DisplayName("W43-OPS-2: offers held by the lead are counted apart from offers sent")
+  void heldAndSentOffersAreCounted() throws Exception {
+    // Below the lead: both parts (body, closure) are held and none is sent.
+    LeiosRelayStore held = new LeiosRelayStore();
+    held.setOfferLead(() -> SLOT - 3_599, 3_600);
+    DemoLeiosNotifyServer.Source heldSub = held.notificationSource(WireGeneration.W41);
+    held.putEb(POINT, EB);
+    held.putTxs(POINT, TXS);
+    held.putAnnouncement(announcement());
+    DemoLeiosNotify.Votes sentinel = votes(21);
+    held.putVotes(sentinel.votes());
+    heldSub.next(); // announcement
+    assertEquals(sentinel, heldSub.next());
+    assertEquals(2, held.offersHeldByLead(), "body and closure offers were held");
+    assertEquals(0, held.offersSent());
+
+    // At the lead: both parts go out and none is held.
+    LeiosRelayStore sent = new LeiosRelayStore();
+    sent.setOfferLead(() -> SLOT - 3_600, 3_600);
+    DemoLeiosNotifyServer.Source sentSub = sent.notificationSource(WireGeneration.W41);
+    sent.putEb(POINT, EB);
+    sent.putTxs(POINT, TXS);
+    sent.putAnnouncement(announcement());
+    sentSub.next(); // announcement
+    sentSub.next(); // body offer
+    sentSub.next(); // closure offer
+    assertEquals(2, sent.offersSent());
+    assertEquals(0, sent.offersHeldByLead());
+  }
+
+  @Test
+  @Timeout(value = 30, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
   @DisplayName("(=) a W41 subscription is seeded with votes only; a W36 one as before")
   void aW41SeedIsVotesOnly() throws Exception {
     LeiosRelayStore store = new LeiosRelayStore();

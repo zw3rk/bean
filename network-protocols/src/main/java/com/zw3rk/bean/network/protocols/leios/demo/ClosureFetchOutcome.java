@@ -33,9 +33,18 @@ package com.zw3rk.bean.network.protocols.leios.demo;
  * is what stops a healthy peer from looking dead in the journal once every rung dials in parallel.
  *
  * <p>The wire cannot split "the peer does not hold it" from "the peer is unresponsive" for the EB
- * body itself: a w27+ responder legitimately sends NO reply for content it does not hold (#126 skip
- * semantics), so both look like a bounded receive timeout — that is {@link #NO_EB_REPLY}, and its
- * description says so.
+ * body itself: bean's own responder sends NO reply for content it does not hold ({@code
+ * DemoLeiosFetchServer}, the #126 skip), so both look like a bounded receive timeout — that is
+ * {@link #NO_EB_REPLY}, and its description says so.
+ *
+ * <p><b>The Haskell node behaves differently.</b> At the pinned revision {@code 840e789b} a
+ * LeiosFetch request for data the node does not hold is not skipped: {@code msgLeiosBlockRequest}
+ * throws {@code ExnLeiosUnknownBlockRequested} (and {@code msgLeiosBlockTxsRequest} throws {@code
+ * ExnLeiosUnknownTxsRequested}), both defined in {@code ouroboros-consensus/src/ouroboros-consensus/
+ * LeiosDemoLogic.hs} ({@code :279}, {@code :328-332}, {@code :1955-1958}). The exception leaves the
+ * server peer and the connection goes down with it. Against such a peer a miss therefore shows up
+ * as a dropped connection ({@link #FETCH_FAILED}), not as a timeout, and each such request costs
+ * the whole link, with everything else multiplexed on it.
  */
 public enum ClosureFetchOutcome {
   /** The closure was already held locally — no dial happened. */
@@ -47,15 +56,19 @@ public enum ClosureFetchOutcome {
   /** The peer accepted the connection but not the handshake (version/magic refusal or error). */
   HANDSHAKE_REJECTED("handshake not accepted"),
   /**
-   * No usable EB-body reply arrived within the deadline — the peer does not hold the EB (#126 skip
-   * sends nothing) or is unresponsive; the wire cannot tell those apart.
+   * No usable EB-body reply arrived within the deadline — the peer does not hold the EB (bean's
+   * own #126 skip sends nothing) or is unresponsive; the wire cannot tell those apart. A Haskell
+   * peer does not skip: it drops the connection on a request for unknown data (see the class
+   * comment), which is {@link #FETCH_FAILED}.
    */
   NO_EB_REPLY("no EB-body reply within the deadline: peer missing it, or unresponsive"),
   /**
    * The peer answered with an <b>empty</b> EB body — it does not hold this EB (yet).
    *
-   * <p>This is the prototype's way of saying "I don't have it", and it is the single most common
-   * in-window outcome on magic-164. It is NOT the {@code #126 skip} semantics the {@link
+   * <p>This is how peers on magic-164 say "I don't have it", and it is the single most common
+   * in-window outcome there (measured; not derived from the pinned Haskell source, where a request
+   * for an unknown EB throws {@code ExnLeiosUnknownBlockRequested} and ends the connection, see the
+   * class comment). It is NOT the {@code #126 skip} semantics the {@link
    * #NO_EB_REPLY} doc describes: rather than sending nothing, the responder sends a well-formed EB
    * body carrying zero transaction references, whose hash is therefore {@code Blake2b256(0xa0)} —
    * the same twelve leading hex digits, {@code d36a2619a672}, on every peer and every slot

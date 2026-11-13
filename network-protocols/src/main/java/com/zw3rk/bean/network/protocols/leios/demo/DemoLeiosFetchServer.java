@@ -57,7 +57,28 @@ public final class DemoLeiosFetchServer {
     default Optional<DemoLeiosFetch.BlockTxsShape> fixedBlockTxsShape() {
       return Optional.empty();
     }
+
+    /**
+     * Whether a missing body at {@code point} may still be about to arrive: the point is at or
+     * after the newest EB this store holds, so it can be the EB of the block that was just
+     * appended, whose body the commit callback publishes a moment AFTER the chain append has
+     * signalled ChainSync (E14 a). The default says no, which keeps the immediate skip.
+     */
+    default boolean bodyMayArriveSoon(DemoPoint point) {
+      return false;
+    }
   }
+
+  /**
+   * The longest a missing body is awaited when {@link Store#bodyMayArriveSoon} says it may still be
+   * published (E14 a). A peer that learns of an announcing block from ChainSync can ask for its EB
+   * before the producer's commit callback has stored it; a 50 ms grace covers that gap (it is
+   * measured in milliseconds) and bounds what a peer asking for a point that never arrives can cost
+   * this per-peer serve thread. A point older than the newest held EB is answered at once.
+   */
+  public static final long MISS_GRACE_NANOS = 50_000_000L;
+
+  private static final long MISS_POLL_NANOS = 1_000_000L;
 
   private final MuxChannel channel;
   private final Store store;
@@ -123,6 +144,27 @@ public final class DemoLeiosFetchServer {
   }
 
   /**
+   * The body at {@code point}; when absent but possibly about to be published, polled for up to
+   * {@link #MISS_GRACE_NANOS}. Never waits longer than that bound.
+   */
+  private Optional<DemoLeiosFetch.Block> blockWithGrace(DemoPoint point) {
+    Optional<DemoLeiosFetch.Block> eb = store.block(point);
+    if (eb.isPresent() || !store.bodyMayArriveSoon(point)) {
+      return eb;
+    }
+    long deadline = System.nanoTime() + MISS_GRACE_NANOS;
+    while (eb.isEmpty()) {
+      long left = deadline - System.nanoTime();
+      if (left <= 0) {
+        break;
+      }
+      java.util.concurrent.locks.LockSupport.parkNanos(Math.min(left, MISS_POLL_NANOS));
+      eb = store.block(point);
+    }
+    return eb;
+  }
+
+  /**
    * Serve requests until the peer sends {@code Done} or {@code running} goes false / the link
    * drops.
    */
@@ -138,8 +180,11 @@ public final class DemoLeiosFetchServer {
             // stale. Guard the lookup: on a miss, log a WARN and skip — the thread stays alive to
             // serve the next request and the base-chain follow keeps running. Fetch-before-fold
             // (LeiosEbFollower retains every EB body it fetches) keeps this path defensive: an
-            // offered point normally has its body.
-            Optional<DemoLeiosFetch.Block> eb = store.block(req.point());
+            // offered point normally has its body. Bean's choice, not the Haskell node's: at
+            // 840e789b a request for an unknown EB throws ExnLeiosUnknownBlockRequested
+            // (LeiosDemoLogic.hs:279, :1955) and the whole connection goes down; bean skips and
+            // keeps the link.
+            Optional<DemoLeiosFetch.Block> eb = blockWithGrace(req.point());
             if (eb.isPresent()) {
               channel.send(eb.get().encode(wire));
             } else {

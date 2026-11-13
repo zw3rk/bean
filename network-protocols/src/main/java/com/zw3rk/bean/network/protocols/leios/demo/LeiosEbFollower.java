@@ -1385,8 +1385,9 @@ public final class LeiosEbFollower {
             .block(point)
             .orElseGet(() -> fetchBlockOrNull(fetch, point, replyTimeoutNanos, wire, control));
     if (eb == null) {
-      // #126 skip semantics: a peer missing the body sends NOTHING — indistinguishable on the
-      // wire from an unresponsive peer, so the outcome says both.
+      // #126 skip semantics: a bean peer missing the body sends NOTHING — indistinguishable on the
+      // wire from an unresponsive peer, so the outcome says both. (A Haskell peer drops the
+      // connection instead: ExnLeiosUnknownBlockRequested, LeiosDemoLogic.hs:279 at 840e789b.)
       return ClosureFetchOutcome.NO_EB_REPLY;
     }
     byte[] served = ebHashOf(point, eb);
