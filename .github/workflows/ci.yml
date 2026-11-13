@@ -24,29 +24,30 @@ permissions:
 # config/architecture/ci-runner-requirements.txt, which records the runner this workflow expects and
 # why each tool is load-bearing. Read that file before changing a job.
 #
-# The short version, because it is the thing most likely to be "fixed" wrongly: the toolchain comes
-# from `nix develop` (JDK 25 + Gradle, pinned by flake.lock) and the boundary scan needs gitleaks, so
-# a stock hosted image cannot run either job. This workflow deliberately does NOT install any of
-# that itself — every route to it is either a third-party action this repository would have to pin
-# to a SHA it cannot independently verify, or `curl | sh` of unpinned remote code, and neither
-# belongs in the workflow that certifies the retained-node boundary. The preflight therefore fails
-# with a named reason instead of skipping: a skipped gate is a green that no evidence stands behind.
+# The toolchain (JDK 25 + Gradle, gitleaks, jq, python3) comes from `nix develop`, pinned by
+# flake.lock. A stock hosted runner has no Nix, so each job first runs the local composite action
+# `.github/actions/setup-nix`: stock Nix via cachix/install-nix-action (pinned to a commit SHA), the
+# flake's substituters, a /nix/store cache keyed on flake.lock and a Gradle cache. Nothing from
+# DeterminateSystems is used. Every later step runs inside `nix develop -c`, and the preflight runs
+# there too, so it checks the tools the job actually uses and still fails with a named reason
+# instead of skipping.
 jobs:
   policy:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       # BEAN-AR2-28: this job had no preflight and died several minutes in, at the first gitleaks
       # call inside `make policy-check`, with an error that says nothing about provisioning.
+      - uses: ./.github/actions/setup-nix
       - name: Preflight — the runner must meet the declared contract
-        run: scripts/ci-preflight.sh policy
+        run: nix develop -c scripts/ci-preflight.sh policy
       - name: Check retained node policy
         run: |
           set -euo pipefail
-          make policy-check | tee /tmp/policy-check.out
+          nix develop -c make policy-check | tee /tmp/policy-check.out
       - name: Boundary sentinel
         run: |
           set -euo pipefail
@@ -74,14 +75,15 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-nix
       - name: Preflight — the runner must meet the declared contract
-        run: scripts/ci-preflight.sh tests
+        run: nix develop -c scripts/ci-preflight.sh tests
       - name: Run the suite and prove it executed
         run: |
           set -euo pipefail
           # Line-buffered through tee: never let `| tail` be the only sink for a long build, or a
           # failure 40 minutes in is invisible until the very end.
-          make check 2>&1 | tee /tmp/check.out
+          nix develop -c make check 2>&1 | tee /tmp/check.out
       - name: Executed-test evidence
         run: |
           set -euo pipefail
@@ -92,6 +94,9 @@ jobs:
             printf '%s\n' 'TEST_GATE_EMPTY — the evidence line reports zero executed tests.' >&2
             exit 1
           fi
+      # Generated man pages must match the flag registry (`make man-check`).
+      - name: Man pages are current
+        run: nix develop -c make man-check
 
   # BEAN-AR2-30: the `integrationTest` suites — 68 source files across ledger-conway,
   # network-protocols and node-app, including the devnet end-to-end harnesses — were attached to no
@@ -121,12 +126,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: ./.github/actions/setup-nix
       - name: Preflight — the runner must meet the declared contract
-        run: scripts/ci-preflight.sh integration
+        run: nix develop -c scripts/ci-preflight.sh integration
       - name: Run the integration suites and prove they executed
         run: |
           set -euo pipefail
-          make integration-check 2>&1 | tee /tmp/integration-check.out
+          nix develop -c make integration-check 2>&1 | tee /tmp/integration-check.out
       - name: Executed-test evidence
         run: |
           set -euo pipefail

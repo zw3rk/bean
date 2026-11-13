@@ -31,6 +31,9 @@
 # is worse than no preflight: an unreadable manifest fails, a job with no declared rows fails (an
 # undeclared job is an unreviewed job, not a job that needs nothing), and a malformed row fails.
 #
+# In CI it runs as `nix develop -c scripts/ci-preflight.sh <job>`, so it checks the devshell's PATH,
+# which is what the job steps use.
+#
 # Usage: scripts/ci-preflight.sh <job-name>
 set -euo pipefail
 

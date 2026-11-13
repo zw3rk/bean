@@ -1,0 +1,41 @@
+name: setup-nix
+description: >-
+  Stock Nix on a stock GitHub-hosted runner, with the flake's substituters and a restored/saved
+  /nix/store keyed on flake.lock. Nothing from DeterminateSystems is used (owner decision).
+inputs:
+  cache-key-suffix:
+    description: Extra key component so jobs with different closures do not evict each other.
+    default: devshell
+runs:
+  using: composite
+  steps:
+    # Stock Nix installer, pinned by full commit SHA (v31.11.5). The substituter and key are the
+    # ones declared in flake.nix `nixConfig`; they are repeated here because a fresh daemon does
+    # not trust flake-declared substituters unless `accept-flake-config` is set, and we do not want
+    # CI to accept arbitrary flake config.
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+      with:
+        extra_nix_config: |
+          experimental-features = nix-command flakes
+          extra-substituters = https://cache.iog.io
+          extra-trusted-public-keys = hydra.iohk.io:f/Ea+s+dFdN+3Y/G+FDgSq+a5NEWhJGzdjvKNGv0/EQ=
+    # Nix store cache in the GitHub Actions cache (v7), keyed on flake.lock. Restore falls back to
+    # the newest cache for the same OS/arch so a lock bump still starts warm.
+    - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569
+      with:
+        primary-key: nix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-suffix }}-${{ hashFiles('flake.lock') }}
+        restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key-suffix }}-
+        gc-max-store-size-linux: 6G
+        gc-max-store-size-macos: 6G
+    # Gradle dependency cache. The key covers every file that can change resolution.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.gradle/caches/modules-2
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.gradle.kts', '**/gradle.properties', '**/gradle.lockfile', '**/libs.versions.toml', 'flake.lock') }}
+        restore-keys: |
+          gradle-${{ runner.os }}-${{ runner.arch }}-
+    - name: Warm the dev shell (fails here, with a clear name, if Nix cannot build it)
+      shell: bash
+      run: nix develop -c true
