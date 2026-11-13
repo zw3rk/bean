@@ -241,13 +241,7 @@ final class ProducerWiring {
     if (servedPParams == null) {
       return () -> fallbackProtocolMajor;
     }
-    return () -> {
-      byte[] cbor = servedPParams.get();
-      if (cbor == null || cbor.length == 0) {
-        throw new IllegalStateException("live pparams unavailable for protocol-major stamping");
-      }
-      return (int) Enact.protocolVersionOf(cbor).major();
-    };
+    return new ForgeProtocolMajorSource(servedPParams);
   }
 
   static BlockPacker.Limits blockPackingLimits(
@@ -2613,9 +2607,13 @@ final class ProducerWiring {
     if (tip == null) {
       return null;
     }
+    int major = protocolMajor.getAsInt();
+    if (major == ForgeProtocolMajorSource.UNAVAILABLE) {
+      // T3: no protocol major was ever read, so no body can be keyed (the forge refuses).
+      return null;
+    }
     LedgerPoint reconciled = mempool.revalidatedAt();
     Mempool.ForgeValidationState state = mempool.forgeValidationState(slot);
-    int major = protocolMajor.getAsInt();
     return new com.zw3rk.bean.node.forge.ForgeBodyKey(
         slot,
         tip,
@@ -2797,6 +2795,10 @@ final class ProducerWiring {
       // below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
       // Recheck immediately before packing. The list above may have been copied before the rebuild.
       int major = protocolMajor.getAsInt();
+      if (major == ForgeProtocolMajorSource.UNAVAILABLE) {
+        ctx.ebOut().set(List.of()); // T3: no major was ever read; the forge loop refuses the slot
+        return List.of();
+      }
       // X45: for this slot, so a declared treasury is judged in the block's own epoch.
       Mempool.ForgeValidationState parentState = mempool.forgeValidationState(slot);
       if (!ctx.live() && parentState != null) {
@@ -5055,6 +5057,8 @@ final class ProducerWiring {
     if (GATE_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-gate-verdicts", GATE_VERDICTS::prometheus);
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-protocol-major", ForgeProtocolMajorSource::prometheus);
     }
     if (SpeculativeShadow.configuredMode() != SpeculativeShadow.Mode.OFF
         && SPECULATIVE_METRICS.compareAndSet(false, true)) {
