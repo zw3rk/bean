@@ -1,4 +1,10 @@
-# cardano-bean
+<p align="center">
+  <img src="docs/images/bean.svg" alt="The bean logo: an orange coffee bean" width="140">
+</p>
+
+<h1 align="center">cardano-bean</h1>
+
+<p align="center"><b>zw3rk's Cardano full node in Java 25</b> · <a href="https://bean.zw3rk.com">bean.zw3rk.com</a></p>
 
 Bean is a Cardano full node written in Java 25 by zw3rk. It follows the chain, validates every
 block, serves other nodes and local clients, and forges blocks as a stake pool.
@@ -41,6 +47,11 @@ What runs today:
 - the ZW3RK block producer on **mainnet**;
 - block producers on **preprod** and **preview**;
 - a block producer on the **Leios testnet** (network magic 164), with `--leios`.
+
+<p align="center">
+  <img src="docs/images/four-networks.png" alt="Slide: running on four networks, mainnet included: Preview, Preprod, Mainnet (ZW3RK) and the Musashi Leios testnet. Bean-forged blocks stamp 67 as the protocol-version minor." width="720">
+  <br><sub>From the Node Diversity Workshop, November 2026.</sub>
+</p>
 
 What is not done yet (open release items):
 
@@ -151,6 +162,12 @@ the commands from the unpacked distribution directory.
    curl -s http://127.0.0.1:12798/metrics | head
    CARDANO_NODE_SOCKET_PATH=db/preprod/node.socket cardano-cli query tip --testnet-magic 1
    ```
+
+<p align="center">
+  <img src="docs/images/get-on-chain-fast.png" alt="Slide: get on the chain fast, stay lean: fast full sync from genesis, fast Mithril bootstrap from a snapshot, and history truncation once running." width="720">
+  <br><sub>From the Node Diversity Workshop, November 2026. Full sync from genesis and history truncation are still
+  release items; see <a href="#status">Status</a>.</sub>
+</p>
 
 ## Documentation
 
