@@ -129,6 +129,13 @@ final class GenesisLeadershipForgeIT {
     for (String pool : List.of("pool1", "pool2")) {
       Path keysDir = root.resolve("pools-keys").resolve(pool);
       Assumptions.assumeTrue(Files.isDirectory(keysDir), "pool keys absent: " + keysDir);
+      // PoolKeys.loadFrom needs the two signing keys, which are never committed (*.skey is
+      // gitignored); only the opcert and the verification keys are in the fixture.
+      for (String secret : List.of("kes.skey", "vrf.skey")) {
+        Assumptions.assumeTrue(
+            Files.isRegularFile(keysDir.resolve(secret)),
+            "pool signing key absent (gitignored, never committed): " + keysDir.resolve(secret));
+      }
       PoolKeys keys = PoolKeys.loadFrom(keysDir);
 
       // The bean pool id, computed EXACTLY as ProducerWiring: Blake2b-224 of the (raw) cold vkey.
