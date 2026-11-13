@@ -5,11 +5,16 @@ Offline helper for LeiosCertOracleCheck (consensus test, gated). Input: the two 
 that ~/leios-ref/lsq_query.py on the Haskell reference node writes (see tools/leios-oracle/README in
 LeiosCertOracleCheck's javadoc). Output, in OUTDIR:
 
-  seats-current.tsv   seat  weightNum  weightDen  keyHex|-     (Haskell 'set' committee, epoch E)
-  seats-future.tsv    same for the 'mark' committee (epoch E+1)
+  seats-<E>.tsv       seat  weightNum  weightDen  keyHex|-     (Haskell 'set' committee, epoch E)
+  seats-<E+1>.tsv     same for the 'mark' committee (epoch E+1)
+  seats-current.tsv   alias of seats-<E>.tsv  (kept for the older scripts)
+  seats-future.tsv    alias of seats-<E+1>.tsv
   pools.tsv           poolIdHex  blsKeyHex|-                   (registered on-chain BLS key per pool)
 
-usage: oracle_extract.py COMMITTEE_CBOR STAKEPOOLSTATE_CBOR OUTDIR
+seats-<epoch>.tsv is the name LeiosCertOracleCheck reads. The -current/-future aliases are written
+always; the epoch-numbered files only when EPOCH is given (the CBOR answers do not carry it).
+
+usage: oracle_extract.py COMMITTEE_CBOR STAKEPOOLSTATE_CBOR OUTDIR [EPOCH]
 Read-only; never touches a node.
 """
 import os
@@ -75,10 +80,16 @@ def main():
     out = sys.argv[3]
     os.makedirs(out, exist_ok=True)
     cur, fut = com
-    with open(out + "/seats-current.tsv", "w") as f:
-        f.write("\n".join(seat_rows(cur)) + "\n")
-    with open(out + "/seats-future.tsv", "w") as f:
-        f.write("\n".join(seat_rows(fut[0] if fut else [])) + "\n")
+    cur_text = "\n".join(seat_rows(cur)) + "\n"
+    fut_text = "\n".join(seat_rows(fut[0] if fut else [])) + "\n"
+    names = {"current": cur_text, "future": fut_text}
+    if len(sys.argv) > 4:
+        epoch = int(sys.argv[4])
+        names[str(epoch)] = cur_text
+        names[str(epoch + 1)] = fut_text
+    for name, text in names.items():
+        with open(out + "/seats-" + name + ".tsv", "w") as f:
+            f.write(text)
     # map pairs were flattened by decode(): [k0, v0, k1, v1, ...]
     with open(out + "/pools.tsv", "w") as f:
         for pid, st in zip(sps[0::2], sps[1::2]):

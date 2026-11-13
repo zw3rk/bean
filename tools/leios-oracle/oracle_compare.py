@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """Compare the Haskell node's committee with bean's `committee seats:` log line.
 
-usage: oracle_compare.py OUTDIR BEAN_SEATS_TSV TIMESTAMP [LOCAL_SEATS "a b c"]
+usage: [ORACLE_EPOCH=E] oracle_compare.py OUTDIR BEAN_SEATS_TSV TIMESTAMP [LOCAL_SEATS "a b c"]
+
+With ORACLE_EPOCH the committee is read from seats-<E>.tsv (the name LeiosCertOracleCheck uses),
+otherwise from the seats-current.tsv alias.
 
 OUTDIR is the oracle_extract.py output; BEAN_SEATS_TSV has lines `ts<TAB>seat<TAB>pool12<TAB>stake`
 (from committee-seats.log, one block per refresh); TIMESTAMP picks the block. Seat->pool on the
 Haskell side is derived from the on-chain registered BLS key (GetStakePoolState) of the pool that
 owns the seat's verification key, so it is independent of bean's ledger fold.
 """
+import os
 import sys
 from fractions import Fraction
 
 out, bean_tsv, ts = sys.argv[1], sys.argv[2], sys.argv[3]
 locals_ = set(int(x) for x in sys.argv[4].split()) if len(sys.argv) > 4 else set()
 
-seats = [l.rstrip("\n").split("\t") for l in open(out + "/seats-current.tsv") if l.strip()]
+seats_name = "seats-" + os.environ.get("ORACLE_EPOCH", "current") + ".tsv"
+seats = [l.rstrip("\n").split("\t") for l in open(out + "/" + seats_name) if l.strip()]
 key2pool = {}
 for l in open(out + "/pools.tsv"):
     pid, k = l.rstrip("\n").split("\t")

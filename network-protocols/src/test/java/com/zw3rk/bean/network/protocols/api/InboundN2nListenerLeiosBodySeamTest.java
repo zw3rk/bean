@@ -90,8 +90,8 @@ final class InboundN2nListenerLeiosBodySeamTest {
 
   private static final class PublishedSource extends BodySource {
     @Override
-    public BlockTxsShape blockTxsShape() {
-      return BlockTxsShape.PUBLISHED;
+    public Optional<BlockTxsShape> blockTxsShape() {
+      return Optional.of(BlockTxsShape.PUBLISHED);
     }
   }
 

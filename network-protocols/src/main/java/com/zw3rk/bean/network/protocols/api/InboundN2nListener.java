@@ -170,19 +170,35 @@ public final class InboundN2nListener {
      * The raw transactions of the EB at ({@code slot}, {@code ebHash}) selected by {@code
      * chunkBitmaps} (each entry {@code {chunk, bitmap}}, MSB-first as on the wire), in request
      * order. The default (none) keeps every existing implementor votes-only.
+     *
+     * <p><b>Peer-controlled input.</b> {@code chunkBitmaps} comes from the requesting peer. The
+     * wire decoder has already checked its shape: at most {@link
+     * com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration#maxBitmapEntries()
+     * the wire's entry limit} entries, every bitmap nonzero, chunk numbers strictly ascending and
+     * below that limit. It does NOT know the EB: a chunk or a set bit can still name a transaction
+     * index past the end of the EB at ({@code slot}, {@code ebHash}), or ask for far more
+     * transactions than were offered. The implementation must bound the selection by the EB it
+     * holds (skip out-of-range indices, cap the reply) and must not trust the array beyond its
+     * shape. A thrown exception is treated as a miss, not charged to the peer.
+     *
+     * <p><b>Concurrency.</b> {@link #block}, {@link #txs} and {@link #blockTxsShape} are called
+     * from one virtual thread per connected peer, so many calls run concurrently, including for the
+     * same EB. Implementations must be thread-safe and must not block for long: a slow call stalls
+     * only that peer's LeiosFetch responder, but it holds a thread for as long as it blocks.
      */
     default List<byte[]> txs(long slot, byte[] ebHash, long[][] chunkBitmaps) {
       return List.of();
     }
 
     /**
-     * The {@code MsgLeiosBlockTxs} reply layout this source's peers decode on the W42 wire. The
-     * request does not say which one a peer speaks, so a source that knows (e.g. from the Leios
-     * build its testnet runs) states it here; the default is the tag pin, as for any store that
-     * has not observed a reply from the peer.
+     * The {@code MsgLeiosBlockTxs} reply layout this source's peers decode on the W42 wire, or
+     * empty when the source does not know. The request does not say which layout a peer speaks, so
+     * a source that knows (e.g. from the Leios build its testnet runs) states it here, and that
+     * layout then applies listener-wide, to every peer. Empty, the default, falls back to the
+     * per-host registry of observed replies, and to the tag pin for a host not yet observed.
      */
-    default BlockTxsShape blockTxsShape() {
-      return BlockTxsShape.TAG_PIN;
+    default Optional<BlockTxsShape> blockTxsShape() {
+      return Optional.empty();
     }
 
     /** Mirror of the demo-wire reply layouts, kept here so no demo-wire type is public. */
@@ -225,6 +241,9 @@ public final class InboundN2nListener {
    *     the caller's votes regardless of {@code experimentalLeiosHold}; empty ⇒ fall back to {@code
    *     experimentalLeiosHold} (a fresh empty {@link LeiosRelayStore}, or no Leios responders at
    *     all when that is also false — byte-for-byte as before this field existed).
+   * @param bindAddress the local address the listener binds. Empty, the default, listens on every
+   *     interface exactly as before; a caller (typically a test) passes a loopback address to keep
+   *     the port off the network and out of reach of a competing bind to the same port number.
    */
   public record Settings(
       int port,
@@ -240,7 +259,8 @@ public final class InboundN2nListener {
       boolean experimentalLeiosHold,
       Optional<TransactionDelivery> transactionDelivery,
       Optional<LeiosVoteSource> leiosVoteSource,
-      LeiosWire leiosWire) {
+      LeiosWire leiosWire,
+      Optional<java.net.InetAddress> bindAddress) {
     public Settings {
       if (port < 0 || port > 65_535) {
         throw new IllegalArgumentException("port must be in [0,65535]");
@@ -261,6 +281,7 @@ public final class InboundN2nListener {
       if (leiosWire == null) {
         leiosWire = LeiosWire.W36;
       }
+      bindAddress = bindAddress == null ? Optional.empty() : bindAddress;
       if (advertisedPeers.size() > MAX_ADVERTISED_PEERS) {
         throw new IllegalArgumentException(
             "advertisedPeers must contain at most " + MAX_ADVERTISED_PEERS + " entries");
@@ -342,6 +363,60 @@ public final class InboundN2nListener {
           LeiosWire.W36);
     }
 
+    /** The pre-{@code bindAddress} 14-component form: listens on every interface, as before. */
+    public Settings(
+        int port,
+        long networkMagic,
+        int maxConnections,
+        boolean forwardedInbound,
+        boolean expectProxyHeader,
+        boolean captureTransactions,
+        boolean enforceReturnedTransactionBinding,
+        int eventBufferCapacity,
+        boolean peerSharingWilling,
+        List<PeerDeliveryObserver.Peer> advertisedPeers,
+        boolean experimentalLeiosHold,
+        Optional<TransactionDelivery> transactionDelivery,
+        Optional<LeiosVoteSource> leiosVoteSource,
+        LeiosWire leiosWire) {
+      this(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          peerSharingWilling,
+          advertisedPeers,
+          experimentalLeiosHold,
+          transactionDelivery,
+          leiosVoteSource,
+          leiosWire,
+          Optional.empty());
+    }
+
+    /** These settings, listening on {@code address} instead of every interface. */
+    public Settings withBindAddress(java.net.InetAddress address) {
+      return new Settings(
+          port,
+          networkMagic,
+          maxConnections,
+          forwardedInbound,
+          expectProxyHeader,
+          captureTransactions,
+          enforceReturnedTransactionBinding,
+          eventBufferCapacity,
+          peerSharingWilling,
+          advertisedPeers,
+          experimentalLeiosHold,
+          transactionDelivery,
+          leiosVoteSource,
+          leiosWire,
+          Optional.ofNullable(address));
+    }
+
     /**
      * The generation the Leios responders on this listener speak. {@link LeiosWire#W36} until a
      * caller that knows the armed generation says otherwise. The fly relay lives outside this
@@ -362,7 +437,8 @@ public final class InboundN2nListener {
           experimentalLeiosHold,
           transactionDelivery,
           leiosVoteSource,
-          wire);
+          wire,
+          bindAddress);
     }
 
     /** Settings with peer sharing disabled. */
@@ -809,7 +885,8 @@ public final class InboundN2nListener {
               },
               settings.maxConnections(),
               settings.forwardedInbound(),
-              settings.expectProxyHeader());
+              settings.expectProxyHeader(),
+              settings.bindAddress().orElse(null));
       ProtocolViolationLog violationLog =
           ProtocolViolationLog.counting(
               violation ->
@@ -1046,10 +1123,19 @@ public final class InboundN2nListener {
 
       @Override
       public Optional<DemoLeiosFetch.BlockTxsShape> fixedBlockTxsShape() {
-        return Optional.of(
-            source.blockTxsShape() == LeiosVoteSource.BlockTxsShape.PUBLISHED
-                ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
-                : DemoLeiosFetch.BlockTxsShape.TAG_PIN);
+        // Empty (unknown) leaves the choice to the per-host registry in DemoLeiosFetchServer.
+        Optional<LeiosVoteSource.BlockTxsShape> stated;
+        try {
+          stated = source.blockTxsShape();
+        } catch (RuntimeException sourceFault) {
+          return Optional.empty();
+        }
+        return (stated == null ? Optional.<LeiosVoteSource.BlockTxsShape>empty() : stated)
+            .map(
+                shape ->
+                    shape == LeiosVoteSource.BlockTxsShape.PUBLISHED
+                        ? DemoLeiosFetch.BlockTxsShape.PUBLISHED
+                        : DemoLeiosFetch.BlockTxsShape.TAG_PIN);
       }
     };
   }
