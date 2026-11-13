@@ -69,16 +69,20 @@ final class RelayBlockPushLateAckTest {
         };
     AtomicBoolean closed = new AtomicBoolean();
     try {
-      new RelayBlockPushClient(
+      RelayBlockPushClient client =
+          new RelayBlockPushClient(
               muxA.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
               source,
               () -> true,
               () -> {
                 closed.set(true);
                 muxA.close();
-              })
-          .run();
+              });
+      client.run();
       assertTrue(closed.get(), "the late-ack path closes the backhaul so it is redialed");
+      org.junit.jupiter.api.Assertions.assertEquals(1, client.pushedCount());
+      org.junit.jupiter.api.Assertions.assertEquals(0, client.ackedCount(), "deadline: no ack");
+      org.junit.jupiter.api.Assertions.assertEquals(0, client.nackedCount(), "deadline: no nack");
     } finally {
       muxA.close();
       muxB.close();

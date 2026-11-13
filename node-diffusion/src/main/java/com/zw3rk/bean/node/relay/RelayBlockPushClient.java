@@ -58,6 +58,30 @@ public final class RelayBlockPushClient {
 
   private final Runnable closeLink;
 
+  // Counts of THIS client's run (one connection). Written only by the run() thread; volatile so a
+  // test or a status reader on another thread sees them.
+  private volatile long pushedCount;
+  private volatile long ackedCount;
+  private volatile long nackedCount;
+
+  /** Pushes sent on this client's connection. */
+  long pushedCount() {
+    return pushedCount;
+  }
+
+  /** Replies whose {@code accepted} verdict was true. */
+  long ackedCount() {
+    return ackedCount;
+  }
+
+  /**
+   * Replies whose verdict was false: the relay answered but did not take the block (for example a
+   * re-push of a block it already holds, or one that does not link its tip).
+   */
+  long nackedCount() {
+    return nackedCount;
+  }
+
   public RelayBlockPushClient(MuxChannel channel, BlockSource source, BooleanSupplier running) {
     this(channel, source, running, () -> {});
   }
@@ -91,6 +115,7 @@ public final class RelayBlockPushClient {
     long cursor = 0;
     long pushed = 0;
     long acked = 0;
+    long nacked = 0;
     try {
       while (running.getAsBoolean()) {
         Optional<BlockSource.Next> next = source.awaitNext(cursor, NEXT_BLOCK_POLL);
@@ -110,12 +135,22 @@ public final class RelayBlockPushClient {
             RelayBlockPush.pushBlock(
                 n.headerReadOnly(), BlockView.canonicalBareBlock(n.blockReadOnly())));
         pushed++;
+        pushedCount = pushed;
         // Await the relay's verdict, bounded — a relay that accepts the push but never acks (a
         // black-holed backhaul) must not pin this thread. A miss throws MuxException → we return
         // and
         // the serve loop re-dials. The block is already ingested + fannable on the relay by now.
-        channel.receive(RelayBlockPush::decodeAck, ACK_DEADLINE_MILLIS * 1_000_000L);
-        acked++;
+        // The verdict matters: a reply of accepted=false is an answer, but not an ack of the block
+        // (E18 d: every reply used to count as acked).
+        boolean accepted =
+            channel.receive(RelayBlockPush::decodeAck, ACK_DEADLINE_MILLIS * 1_000_000L);
+        if (accepted) {
+          acked++;
+          ackedCount = acked;
+        } else {
+          nacked++;
+          nackedCount = nacked;
+        }
       }
     } catch (MuxException dropped) {
       if (!channel.isClosed() && running.getAsBoolean()) {
@@ -123,8 +158,8 @@ public final class RelayBlockPushClient {
             System.Logger.Level.WARNING,
             String.format(
                 "📤 relay block-push: no ack within %d ms while the session is up (%d pushed, %d"
-                    + " acked) - closing the backhaul to redial: %s",
-                ACK_DEADLINE_MILLIS, pushed, acked, dropped.getMessage()));
+                    + " acked, %d nacked) - closing the backhaul to redial: %s",
+                ACK_DEADLINE_MILLIS, pushed, acked, nacked, dropped.getMessage()));
         closeLink.run();
       }
       // Connection dropped / ack timed out. Ending here is correct — RelayUpstreamClient re-dials —
@@ -136,7 +171,8 @@ public final class RelayBlockPushClient {
       // the tx-submission ingest riding the SAME duplex, starving the mempool. Distinguish the two
       // cases loudly: never-acked (a wiring/version fault the operator must fix) vs acked-then-lost
       // (an ordinary drop).
-      if (pushed > 0 && acked == 0) {
+      // A nack is still an answer: only a connection with NO reply at all is "not answering".
+      if (pushed > 0 && acked + nacked == 0) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
