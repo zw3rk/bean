@@ -6805,10 +6805,40 @@ public final class Mempool {
       ClockFrontier frontier,
       long decisionNow,
       Collection<byte[]> ids,
-      long confirmingSlot) {}
+      long confirmingSlot,
+      long heldChanges) {}
 
   /** Set by {@link #pruneConfirmedFast} under the monitor; taken by {@link #pruneConfirmed}. */
   private PendingShadow pendingShadow;
+
+  /**
+   * ZD130: how many times the held set changed by a thread other than the shadow pass in flight.
+   * The shadow runs off the monitor, so another thread may admit, evict or drop between the
+   * before-set it captured and its comparison; such a change is not the fast path's doing and must
+   * not read as a divergence. Bumped by the three store funnels; guarded by the monitor.
+   */
+  private long foreignHeldChanges;
+
+  /** The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. */
+  private Thread shadowPassThread;
+
+  /** Shadow verdicts discarded because the held set changed under them (ZD130). */
+  private long revalShadowSkipped;
+
+  /** Called by the store funnels, under the monitor, after any change to the held set. */
+  private void noteHeldChange() {
+    if (Thread.currentThread() != shadowPassThread) {
+      foreignHeldChanges++;
+    }
+  }
+
+  /**
+   * ZD130: shadow comparisons dropped because another thread changed the held set while the shadow
+   * pass ran off the monitor. Not a divergence; a count so the drop is visible.
+   */
+  public synchronized long revalShadowSkipped() {
+    return revalShadowSkipped;
+  }
 
   /**
    * The R1/R7 decisions of {@link #pruneConfirmed(Collection, Collection, long)}. Says whether the
@@ -6860,7 +6890,8 @@ public final class Mempool {
                 clockFrontier(),
                 decisionSlot,
                 ids,
-                confirmingSlot);
+                confirmingSlot,
+                foreignHeldChanges);
         return FastResult.DONE_SHADOW;
       }
       // The no-op fast path: the held set, its overlay and every verdict are already correct
@@ -6886,7 +6917,8 @@ public final class Mempool {
                 clockFrontier(),
                 effectiveNow(confirmingSlot),
                 null,
-                confirmingSlot);
+                confirmingSlot,
+                foreignHeldChanges);
         return FastResult.DONE_SHADOW;
       }
       return FastResult.DONE;
@@ -7216,6 +7248,7 @@ public final class Mempool {
     java.util.List<String> detail = new ArrayList<>();
     synchronized (this) {
       dropRecorder = detail;
+      shadowPassThread = Thread.currentThread();
     }
     try {
       if (shadow.ids() != null) {
@@ -7226,9 +7259,16 @@ public final class Mempool {
     } finally {
       synchronized (this) {
         dropRecorder = null;
+        shadowPassThread = null;
       }
     }
     synchronized (this) {
+      if (foreignHeldChanges != shadow.heldChanges()) {
+        // ZD130: another thread changed the held set while the pass ran off the monitor, so the
+        // before-set no longer describes what the pass started from; any difference may be theirs.
+        revalShadowSkipped++;
+        return;
+      }
       if (!accepted.keySet().equals(shadow.before())) {
         classifyShadowDivergence(
             shadow.rule(),
@@ -9055,6 +9095,7 @@ public final class Mempool {
     Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
     heldIds.add(idHex); // M-HASTX: published AFTER the store — see the heldIds field doc
     contentVersion++;
+    noteHeldChange();
     if (replaced != null) {
       // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
       // is no longer a prefix of the held set and the next publish must rebuild rather than lie.
@@ -9259,6 +9300,7 @@ public final class Mempool {
     if (removed != null) {
       unindexHeld(idHex, removed); // R1: keep the detector/closure indices in step with the set
       contentVersion++;
+      noteHeldChange();
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
     }
     return removed;
@@ -9282,6 +9324,7 @@ public final class Mempool {
       subLevelOwnerById.clear(); // PERF-DS-1: an emptied held set has an empty sub-level index
       accountRelevantHeld = 0;
       contentVersion++;
+      noteHeldChange();
       publishAppendOnly = false;
     }
   }
