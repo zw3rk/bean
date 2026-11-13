@@ -37,8 +37,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The protocol version of a {@code hard_fork_initiation} is read by {@code decodeProtVer @era}: the
- * major is at most {@code succ (ProtVerHigh era)} (Conway 12, Dijkstra 13; {@code MaxVersion} is
- * 13) and the minor is a {@code Word32} ({@code BaseTypes.hs:212, :253-263}; {@code
+ * major is at most 13 in every era ({@code MaxVersion}; T1 union rule) and the minor is a {@code
+ * Natural} below decoder version 12 and a {@code Word32} from it ({@code BaseTypes.hs:212, :253-263}; {@code
  * Binary/Version.hs:63, :111-115}; {@code Internal/Definition/Era.hs:132-133, :140-141}). The era
  * is the decoder version of the caller: the verdict path passes it; the fold, archive and snapshot
  * readers accept up to the widest era (13), because the verdict has already applied the era's
@@ -60,26 +60,58 @@ final class HardForkVersionBoundTest {
     assertBounded(bodyPair("hard fork major 2^40", W, hardFork(12, 0), hardFork(1L << 40, 0)));
   }
 
+  /** Pinned conway-1.22.1.0 admits major 13 (Binary/Version.hs:63) at every decoder version. */
   @Test
-  void majorThirteenIsValidOnlyInDijkstra() {
+  void majorThirteenIsValidInEveryEra() {
     var pair = bodyPair("hard fork major 13", W, hardFork(12, 0), hardFork(13, 0));
-    assertWireRefused(pair.bad(), CONWAY);
+    assertWireAccepted(pair.bad(), CONWAY);
     assertWireAccepted(pair.bad(), DIJKSTRA);
-    assertBlockRefused(pair.bad());
-    // a Dijkstra non-segregated block body reads the version at decoder version 12
+    assertBlockDecoded(pair.bad());
     assertDoesNotThrow(() -> ConwayBlockBody.decodeNonSegregated(nonSegregated(pair.bad()), 12));
-    org.junit.jupiter.api.Assertions.assertThrows(
-        TxFieldRefused.class,
-        () -> ConwayBlockBody.decodeNonSegregated(nonSegregated(pair.bad()), 9));
+    assertDoesNotThrow(() -> ConwayBlockBody.decodeNonSegregated(nonSegregated(pair.bad()), 9));
+  }
+
+  /** The minor is a Natural below decoder 12 (BaseTypes.hs:241), a Word32 from 12. */
+  @Test
+  void aMinorAbove2To32IsANaturalBelowDecoder12() {
+    var two32 = bodyPair("minor 2^32", W, hardFork(12, 0), hardFork(12, 1L << 32)).bad();
+    var two63 = bodyPair("minor 2^63", W, hardFork(12, 0), hardFork(12, 1L << 63)).bad();
+    // positive bignums beyond Word64: 2^64 (nine bytes) and 2^72 (ten bytes)
+    var two64 = bodyPair("minor 2^64", W, hardFork(12, 0), bignumMinor(9)).bad();
+    var two72 = bodyPair("minor 2^72", W, hardFork(12, 0), bignumMinor(10)).bad();
+    for (var c : new TailFieldFixtures.Case[] {two32, two63, two64, two72}) {
+      assertWireAccepted(c, CONWAY);
+      assertWireRefused(c, DIJKSTRA); // Word32 at decoder version 12
+    }
+    assertBlockDecoded(two32);
+    assertBlockDecoded(two72);
   }
 
   @Test
-  void aMinorAbove2To32MinusOneIsRefused() {
-    assertBounded(
-        bodyPair("hard fork minor 2^32", W, hardFork(12, 0xFFFF_FFFFL), hardFork(12, 1L << 32)));
-    assertBlockDecoded(
-        bodyPair("minor 2^32-1", W, hardFork(12, 0xFFFF_FFFFL), hardFork(12, 0)).ok());
-    assertBlockRefused(bodyPair("minor 2^63", W, hardFork(12, 0), hardFork(12, 1L << 63)).bad());
+  void aNegativeMinorIsRefusedInEveryEra() {
+    byte[] neg = proposal(cat(hex("8301f682"), uint(12), hex("20")), GOOD_ANCHOR); // minor -1
+    var c = bodyPair("minor -1", W, hardFork(12, 0), neg).bad();
+    assertWireRefused(c, CONWAY);
+    assertWireRefused(c, DIJKSTRA);
+    assertBlockRefused(c);
+  }
+
+  @Test
+  void theWord32MinorBoundHoldsAtDecoder12() {
+    var max32 = bodyPair("minor 2^32-1", W, hardFork(12, 0), hardFork(12, 0xFFFF_FFFFL)).bad();
+    assertWireAccepted(max32, CONWAY);
+    assertWireAccepted(max32, DIJKSTRA);
+    var c = bodyPair("minor 2^32", W, hardFork(12, 0), hardFork(12, 1L << 32)).bad();
+    assertWireRefused(c, DIJKSTRA);
+  }
+
+  /** A hard fork to 12 whose minor is the bignum {@code 2^(8*(len-1))}: tag 2 over {@code len}. */
+  private static byte[] bignumMinor(int len) {
+    byte[] mag = new byte[len];
+    mag[0] = 1;
+    return proposal(
+        cat(hex("8301f682"), uint(12), hex("c2"), hex(String.format("%02x", 0x40 + len)), mag),
+        GOOD_ANCHOR);
   }
 
   /**

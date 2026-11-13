@@ -316,7 +316,7 @@ final class ConwayCbor {
    * Codec/CBOR/Read.hs:1757-1849, :1853-1885, :2667-2698} at cborg 0.2.10.0). The same domain as
    * {@code PParamUpdateGrammar}'s ratio term.
    */
-  private static BigInteger readInteger(CborReader r) {
+  static BigInteger readInteger(CborReader r) {
     if (r.peekMajorType() != 6) {
       return r.readBigInteger(); // major type 0 or 1; any other is the reader's CborException
     }

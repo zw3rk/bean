@@ -70,7 +70,8 @@ final class EraUnknownHardForkBoundTest {
   void theEntriesThatKnowTheEraKeepItsBound() {
     byte[] t = tx(13);
     assertDoesNotThrow(() -> ConwayTx.decodeTransaction(t, 12));
-    assertThrows(TxFieldRefused.class, () -> ConwayTx.decodeTransaction(t, 11));
-    assertThrows(TxFieldRefused.class, () -> ConwayTx.decodeConwayTransaction(t));
+    // T1 (pinned conway-1.22.1.0, Binary/Version.hs:63): major 13 is valid at every decoder version
+    assertDoesNotThrow(() -> ConwayTx.decodeTransaction(t, 11));
+    assertDoesNotThrow(() -> ConwayTx.decodeConwayTransaction(t));
   }
 }

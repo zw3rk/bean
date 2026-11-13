@@ -357,9 +357,8 @@ public final class Governance {
    * field and never throws on a value the verdict reader or a stock node could have stored.
    *
    * @param verdict true for the verdict reader
-   * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: Conway 12,
-   *     Dijkstra 13 ({@code BaseTypes.hs:212, :253-263}; {@code Binary/Version.hs:63, :111-115});
-   *     ignored when not {@code verdict}
+   * @param maxHardForkMajor the largest major version of a {@code hard_fork_initiation}: 13 in every decoder version
+   *     ({@code BaseTypes.hs:212, :253-263}; {@code Binary/Version.hs:63, :111-115}); ignored when not {@code verdict}
    * @param word64RatioTerms whether the terms of a committee quorum are {@code Word64}, as from
    *     decoder version 12 ({@link #readUnitInterval}); the other readers take any integer
    */
@@ -373,7 +372,7 @@ public final class Governance {
      * Dijkstra).
      */
     static Rules verdict(int decoderVersion) {
-      return new Rules(true, decoderVersion >= 12 ? 13 : 12, decoderVersion >= 12);
+      return new Rules(true, 13, decoderVersion >= 12);
     }
 
     ConwayCbor.AnchorUrl urlEncoding() {
@@ -1025,27 +1024,51 @@ public final class Governance {
   }
 
   /**
-   * A {@code hard_fork_initiation} protocol version {@code [major, minor]}: the major is at most
-   * {@link Rules#maxHardForkMajor()} and the minor a {@code Word32} (verdict reader only).
+   * A {@code hard_fork_initiation} protocol version {@code [major, minor]}. The verdict reader
+   * (OWNER-approved T1 union rule, pinned {@code cardano-ledger-conway-1.22.1.0}):
+   *
+   * <ul>
+   *   <li>the major is at most {@link Rules#maxHardForkMajor()} (13 in every decoder version: the
+   *       pinned {@code Binary/Version.hs:63} admits {@code MaxVersion} 13);
+   *   <li>below decoder version 12 the minor is a {@code Natural} ({@code BaseTypes.hs:241}): any
+   *       non-negative integer, a bignum beyond {@code Word64} included;
+   *   <li>from decoder version 12 the minor is a {@code Word32}.
+   * </ul>
+   *
+   * A minor beyond {@code Word64} cannot be held in {@link ProtocolVersion}; it saturates to the
+   * all-ones value {@code -1L}, which no enactable version equals. The lenient readers take the
+   * widest form and never throw on a value the verdict admitted.
    */
   private static ProtocolVersion readProtocolVersion(CborReader r, Rules rules) {
     long major = r.readUInt();
-    long minor = r.readUInt();
-    if (rules.verdict()) {
-      if (Long.compareUnsigned(major, rules.maxHardForkMajor()) > 0) {
-        throw new TxFieldRefused(
-            "hard fork major version must be at most "
-                + rules.maxHardForkMajor()
-                + " (got "
-                + Long.toUnsignedString(major)
-                + ")");
-      }
+    if (rules.verdict() && rules.word64RatioTerms()) {
+      // decoder version 12 and later: Word32 minor
+      long minor = r.readUInt();
+      checkMajor(major, rules);
       if (Long.compareUnsigned(minor, 0xFFFF_FFFFL) > 0) {
         throw new TxFieldRefused(
             "hard fork minor version must be a Word32 (got " + Long.toUnsignedString(minor) + ")");
       }
+      return new ProtocolVersion(major, minor);
     }
-    return new ProtocolVersion(major, minor);
+    // Natural minor (decodeInteger, a bignum included); negative is not a Natural
+    java.math.BigInteger minor = ConwayCbor.readInteger(r);
+    checkMajor(major, rules);
+    if (minor.signum() < 0) {
+      throw new TxFieldRefused("hard fork minor version must not be negative (got " + minor + ")");
+    }
+    return new ProtocolVersion(major, minor.bitLength() > 64 ? -1L : minor.longValue());
+  }
+
+  private static void checkMajor(long major, Rules rules) {
+    if (rules.verdict() && Long.compareUnsigned(major, rules.maxHardForkMajor()) > 0) {
+      throw new TxFieldRefused(
+          "hard fork major version must be at most "
+              + rules.maxHardForkMajor()
+              + " (got "
+              + Long.toUnsignedString(major)
+              + ")");
+    }
   }
 
   /** {@code anchor} that is not optional. @see ConwayCbor#readAnchor */
