@@ -195,6 +195,7 @@ public final class GenesisParamState {
     enacted.put(epoch, List.copyOf(copy));
     for (byte[] update : copy) {
       try {
+        validateCostModels(update);
         for (long key : keysOf(update)) {
           if (GenesisPParams.indexOfUpdateKey(key) >= 0 && !FOLLOWED_KEYS.contains((int) key)) {
             reportStale(epoch, (int) key);
@@ -206,7 +207,8 @@ public final class GenesisParamState {
             System.Logger.Level.WARNING,
             "[genesis-params] an update enacted entering epoch "
                 + epoch
-                + " does not decode; its keys are not checked for staleness: "
+                + " does not decode; its keys are not checked for staleness and it is counted as a"
+                + " fold failure: "
                 + unreadable);
       }
     }
@@ -357,6 +359,25 @@ public final class GenesisParamState {
           key == Enact.COST_MODELS_UPDATE_KEY
               ? CostModels.updateEncoded(entries.get(idx), value)
               : value);
+    }
+  }
+
+  /**
+   * B1-F 7: a key-18 (cost models) value must decode as {@link CostModels} (language keys that
+   * fit a {@code Word8}, int vectors). The fold keeps the vector's raw bytes, so without this a
+   * vector with non-int elements would be served raw and uncounted. Throws what the decoder
+   * throws; the caller counts it as a fold failure.
+   */
+  private static void validateCostModels(byte[] update) {
+    CborReader r = new CborReader(MemorySegment.ofArray(update));
+    long n = r.readMapHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      if (key == Enact.COST_MODELS_UPDATE_KEY) {
+        CostModels.decode(r);
+      } else {
+        r.skipValue();
+      }
     }
   }
 

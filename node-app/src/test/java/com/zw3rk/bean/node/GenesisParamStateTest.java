@@ -167,6 +167,29 @@ final class GenesisParamStateTest {
     assertEquals(0, s.staleDistinctTotal());
   }
 
+  /**
+   * B1-F 7: a key-18 update whose vector holds a non-int element does not decode as CostModels:
+   * it is counted as a fold failure at enact time. A well-formed one is not counted.
+   */
+  @Test
+  void aCostModelUpdateWithNonIntElementsCountsAsAFoldFailure() {
+    GenesisParamState s = new GenesisParamState(base());
+    s.enact(5, List.of(costModelUpdate(2, 4)));
+    assertEquals(0, s.foldFailureTotal(), "a well-formed vector is not a failure");
+    byte[] bad =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(18)
+            .writeMapHeader(1)
+            .writeUInt(2)
+            .writeArrayHeader(2)
+            .writeUInt(7)
+            .writeText("not an int")
+            .toByteArray();
+    s.enact(6, List.of(bad));
+    assertEquals(1, s.foldFailureTotal(), "the bad vector is counted, not served silently");
+  }
+
   /** A key-18 update naming one language, its vector written definite-length of any size. */
   private static byte[] costModelUpdate(int language, int size) {
     CborWriter w = new CborWriter().writeMapHeader(1).writeUInt(18).writeMapHeader(1);

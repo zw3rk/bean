@@ -136,6 +136,61 @@ final class GenesisParamShadowTest {
     assertTrue(has(r, "bean_genesis_params_disagreements_total{consumer=\"leios\"} 2"));
   }
 
+  /**
+   * B1-F 1: the same (epoch, consumer, key) re-crossed on another fork with a different value pair
+   * is a new fact: counted and logged. The same pair again stays deduplicated.
+   */
+  @Test
+  void aRecrossingThatChangesTheValuePairIsCountedAndLogged() throws Exception {
+    Rig r = rig(() -> ConwayProtocolParams.pparams());
+    List<String> lines = new java.util.ArrayList<>();
+    r.shadow().tapForTesting(lines::add);
+    r.shadow().onEnacted(24, List.of(update(45, 308_000))); // the schedule never saw it
+    r.shadow().onRollback(23);
+    r.shadow().onEnacted(24, List.of(update(45, 400_000))); // another fork, another value
+    long key45 = lines.stream().filter(l -> l.contains("DISAGREE consumer=leios key=45")).count();
+    assertEquals(2, key45, lines.toString());
+    assertTrue(has(r, "bean_genesis_params_disagreements_total{consumer=\"leios\"} 2"));
+    r.shadow().onRollback(23);
+    r.shadow().onEnacted(24, List.of(update(45, 400_000))); // same pair again: deduplicated
+    assertTrue(has(r, "bean_genesis_params_disagreements_total{consumer=\"leios\"} 2"));
+  }
+
+  /** B1-F 2: one INFO line per live boundary with the disagreeing counts. */
+  @Test
+  void eachLiveBoundaryLogsOneLineWithTheDisagreeingCounts() throws Exception {
+    Rig r = rig(() -> ConwayProtocolParams.pparams());
+    List<String> lines = new java.util.ArrayList<>();
+    r.shadow().tapForTesting(lines::add);
+    r.shadow().onEnacted(23, List.of()); // during the re-fold: no per-boundary line
+    assertEquals(0, lines.stream().filter(l -> l.contains("boundary epoch=")).count());
+    r.shadow().endRefold();
+    r.shadow().onEnacted(24, List.of(update(45, 308_000))); // the schedule missed it
+    List<String> boundary = lines.stream().filter(l -> l.contains("boundary epoch=24")).toList();
+    assertEquals(1, boundary.size(), lines.toString());
+    assertTrue(boundary.get(0).contains("leios=1"), boundary.get(0));
+  }
+
+  /**
+   * B1-F 6: the shadow sees the boundary even when the schedules' sink in front of it throws (the
+   * R48-PARAM-1 rethrow), and the failure still propagates.
+   */
+  @Test
+  void theShadowRunsEvenWhenTheSinkInFrontOfItRethrows() throws Exception {
+    Rig r = rig(() -> ConwayProtocolParams.pparams());
+    var sink =
+        LedgerStage.withShadow(
+            (epoch, updates) -> {
+              throw new IllegalStateException("schedule failed");
+            },
+            r.shadow());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> sink.accept(24L, List.of(update(45, 308_000))));
+    assertTrue(
+        has(r, "bean_genesis_params_disagreements_total{consumer=\"leios\"} 1"),
+        "the shadow compared the boundary the failed sink left behind");
+  }
+
   @Test
   void aDeferredKeyIsStaleAndARollbackClearsIt() throws Exception {
     Rig r = rig(() -> ConwayProtocolParams.pparams());

@@ -33,7 +33,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -148,7 +147,12 @@ final class GenesisParamShadow {
   /** Whether this shadow folds the state itself; false when a follower owns it. */
   private final boolean foldsState;
 
-  private final Set<Long> seen = new LinkedHashSet<>();
+  /**
+   * (epoch, consumer, key) of a disagreement already counted, with the value pair it had. A
+   * re-crossing of the same epoch (a replay, another fork) is not counted again unless the pair
+   * changed (B1-F 1).
+   */
+  private final java.util.LinkedHashMap<Long, String> seen = new java.util.LinkedHashMap<>();
   private final EnumMap<Who, Long> disagreements = new EnumMap<>(Who.class);
   private final EnumMap<Who, Integer> disagreeingNow = new EnumMap<>(Who.class);
 
@@ -360,6 +364,23 @@ final class GenesisParamShadow {
 
   private void compareBoundary(long epoch) {
     compareAll(epoch, Math.max(0, epoch - 1), false);
+    if (live) {
+      // B1-F 2: one INFO line per boundary for nodes whose metrics are not scraped. Not during the
+      // boot re-fold, which crosses every boundary of the chain.
+      StringBuilder counts = new StringBuilder();
+      for (Who w : Who.values()) {
+        if (compared.contains(w)) {
+          counts.append(' ').append(w.label).append('=').append(disagreeingNow.getOrDefault(w, 0));
+        }
+      }
+      log(
+          System.Logger.Level.INFO,
+          String.format(
+              Locale.ROOT,
+              "[genesis-params] boundary epoch=%d disagreeing now:%s",
+              epoch,
+              counts.length() == 0 ? " none compared" : counts));
+    }
   }
 
   private void compareAll(long epoch, long ratifyEpoch, boolean boot) {
@@ -568,16 +589,17 @@ final class GenesisParamShadow {
           who.label + "|key " + d.key() + " (" + GenesisParamState.nameOfKey(d.key()) + ")";
       now.add(standing);
       long id = (epoch << 16) | ((long) who.ordinal() << 8) | d.key();
-      if (!seen.add(id)) {
-        continue;
+      String pair = d.b1() + "|" + d.consumer();
+      String prior = seen.put(id, pair);
+      if (pair.equals(prior)) {
+        continue; // the same fact at the same (epoch, consumer, key): a re-crossing
       }
       if (seen.size() > SEEN_CAP) {
-        var it = seen.iterator();
+        var it = seen.keySet().iterator();
         it.next();
         it.remove();
       }
       disagreements.merge(who, 1L, Long::sum);
-      String pair = d.b1() + "|" + d.consumer();
       if (pair.equals(lastValues.get(standing))) {
         // The same two values as at the previous comparison: not a new fact. During the re-fold
         // it is counted for the one summary line; afterwards it is only counted in the metric.
