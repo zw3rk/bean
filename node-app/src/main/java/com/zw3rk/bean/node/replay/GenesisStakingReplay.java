@@ -460,7 +460,7 @@ public final class GenesisStakingReplay {
    * bootstrap phase bypasses it anyway, and the genesis committee is at full size at the boundary
    * the cert begins from.
    */
-  private CommitteeState liveCommittee() {
+  CommitteeState liveCommittee() {
     // BEAN-AR2-20260818-10: the COMPLETED epoch, not the entering one. This is upstream's committee
     // term rule, evaluated against `reCurrentEpoch`, which lags the boundary being entered by one —
     // the pulser that supplies it is created at the boundary INTO eNo (Conway/Rules/Epoch.hs:372)
@@ -473,7 +473,12 @@ public final class GenesisStakingReplay {
     // the genesis committee one boundary early — after which no committee-gated action can ratify.
     long epoch = ledgerState.currentEpoch() - 1;
     List<CommitteeMember> members = new ArrayList<>(committeeMembers.size());
-    for (Map.Entry<Credential, Long> e : committeeMembers.entrySet()) {
+    // L5: committeeMembers is a hash map (Map.copyOf), so its order varies from run to run; seat
+    // the members in the ledger's Map Credential order for a deterministic committee.
+    for (Map.Entry<Credential, Long> e :
+        committeeMembers.entrySet().stream()
+            .sorted(Map.Entry.comparingByKey(Credential.LEDGER_ORDER))
+            .toList()) {
       boolean active = e.getValue() >= epoch; // term not yet expired
       members.add(
           new CommitteeMember(Optional.ofNullable(committeeHotKeys.get(e.getKey())), active));

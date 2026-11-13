@@ -430,6 +430,21 @@ public final class LedgerState implements RewardAccountView {
   private LeiosPrototype leiosPrototype;
 
   /**
+   * Whether an enacted treasury withdrawal that would drive the treasury below zero fails the fold
+   * ({@link #applyEnactedWithdrawals}) instead of flooring it at 0 and logging the drift. Upstream
+   * never floors: RATIFY bounds the withdrawals by the treasury, so a negative result is a state
+   * divergence. A live node keeps the default (floor and log: a follow must not wedge on a drift it
+   * can only report); an accounting indexer sets it. Configuration, not state: it is neither
+   * journalled nor checkpointed.
+   */
+  private boolean strictTreasury;
+
+  /** See {@link #strictTreasury}. */
+  public void setStrictTreasury(boolean strict) {
+    this.strictTreasury = strict;
+  }
+
+  /**
    * Withdrawals this fold saw declare MORE than the account held — see {@link #applyTransaction}.
    * Zero on a healthy node: the network validated everything this fold folds, so a positive count
    * means bean's own reward balance for that credential has drifted below the chain's.
@@ -4272,7 +4287,8 @@ public final class LedgerState implements RewardAccountView {
    * <p>Journaled on the open block frame. RATIFY only enacts withdrawals that fit the treasury it
    * was handed, which is this treasury at the previous boundary, and the treasury does not shrink
    * between boundaries otherwise, so the debit cannot exceed it; if σ's treasury has drifted below
-   * it anyway the treasury is floored at 0 and the drift is logged.
+   * it anyway the treasury is floored at 0 and the drift is logged, unless {@link
+   * #setStrictTreasury strict}, which fails instead.
    */
   public void applyEnactedWithdrawals(Map<Credential, Long> withdrawals) {
     if (withdrawals == null || withdrawals.isEmpty()) {
@@ -4291,6 +4307,14 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long treasury = pots.treasury() - credited;
+    if (treasury < 0 && strictTreasury) {
+      throw new IllegalStateException(
+          "enacted treasury withdrawals of "
+              + credited
+              + " exceed the treasury "
+              + pots.treasury()
+              + ": the accounting state has diverged from the chain, and upstream never floors");
+    }
     if (treasury < 0) {
       LOG.log(
           System.Logger.Level.WARNING,

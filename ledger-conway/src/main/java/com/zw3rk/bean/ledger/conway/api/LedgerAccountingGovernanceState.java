@@ -788,7 +788,7 @@ final class LedgerAccountingGovernanceState {
           sums.merge(
               Addresses.rewardAccountCredential(w.rewardAccounts().get(i)),
               w.coins().get(i),
-              Long::sum);
+              Math::addExact); // fail closed: a wrapped sum would credit the wrong amount
         }
       }
       return sums;
@@ -1462,11 +1462,18 @@ final class LedgerAccountingGovernanceState {
     return Long.compareUnsigned(epoch, termEpoch) <= 0;
   }
 
-  private CommitteeState committeeState(
+  CommitteeState committeeState(
       Map<Credential, Member> seats, long epoch, long minimumSize) {
     List<CommitteeMember> members = new ArrayList<>(seats.size());
     long active = 0L;
-    for (Member member : seats.values()) {
+    // L5: the seats are an immutable hash map (Map.copyOf), whose iteration order differs from one
+    // JVM run to the next. They are listed in the ledger's Map Credential order (a script before a
+    // key hash, then the hash bytes), so the committee a RATIFY tally sees is the same list on every
+    // run and on every insertion order.
+    for (Member member : seats.entrySet().stream()
+        .sorted(Map.Entry.comparingByKey(Credential.LEDGER_ORDER))
+        .map(Map.Entry::getValue)
+        .toList()) {
       boolean counts =
           committeePresent
               && !member.resigned()
@@ -2143,8 +2150,8 @@ final class LedgerAccountingGovernanceState {
     }
   }
 
-  private record Member(Optional<Credential> hot, long termEpoch, boolean resigned) {
-    private Member {
+  record Member(Optional<Credential> hot, long termEpoch, boolean resigned) {
+    Member {
       hot = hot == null ? Optional.empty() : hot;
     }
   }

@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts.TxStakeCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
@@ -91,6 +92,15 @@ public final class LedgerAccountingProvider {
   private final ChainIdentity identity;
   private final Configuration configuration;
   private final LedgerState ledger;
+
+  /**
+   * The transaction-level projection this provider folds a Dijkstra block's bodies with, pinned at
+   * construction (the armed one, else Conway's identity). It is the same process-wide seam the node
+   * folds with, read once here so a provider's fold does not change under it when another component
+   * re-arms (the pin is not persisted: a restored provider pins again).
+   */
+  private final TxLevelProjection levels;
+
   private final Deque<LocalUndo> localJournal = new ArrayDeque<>();
   private final Map<String, Long> lifetimeBlocks = new HashMap<>();
   private final Map<String, Long> lifetimePoolRewards = new HashMap<>();
@@ -132,6 +142,16 @@ public final class LedgerAccountingProvider {
     this.era = requireEra(era);
     this.configuration = Objects.requireNonNull(configuration, "configuration");
     this.ledger = Objects.requireNonNull(ledger, "ledger");
+    // The Leios generation decides the Dijkstra EPOCH order and the withdrawal arithmetic. It is
+    // read from the process-wide seam ONCE, here, and handed to the ledger explicitly, so the
+    // fold of this provider is a function of its construction and not of whatever the process
+    // arms later. A provider built while nothing is armed folds Conway's rules for every block.
+    ledger.setLeiosPrototype(LeiosPrototype.active());
+    // The indexer is an accounting library, not a live node: a treasury that an enacted
+    // withdrawal would drive below zero is a divergence from the chain (upstream never floors), so
+    // it fails the block instead of being clamped.
+    ledger.setStrictTreasury(true);
+    this.levels = TxLevelProjection.active();
     this.rawProtocol = copy(rawProtocol);
     this.protocolComplete = protocolComplete;
     this.govState = Objects.requireNonNull(govState, "govState");
@@ -687,7 +707,7 @@ public final class LedgerAccountingProvider {
       // applied onto: fold it BEFORE the boundary this block may open, so that boundary's SNAP
       // freezes its stake flow and fees (LedgerStateTracker.apply folds it first for the same
       // reason). Its views and withdrawals lead the result's, in fold order.
-      foldTransactions(block, closure, withdrawals, transactionViews);
+      foldTransactions(block, closure, 0, withdrawals, transactionViews);
       // P34: in a Shelley-based era a tick that is not to the next epoch changes nothing: no
       // boundary, no reward update, no protocol-parameter update, no era translation (NEWEPOCH,
       // `if eNo /= succ eNoL then pure src`, cardano-ledger a8202cd7f3
@@ -884,7 +904,7 @@ public final class LedgerAccountingProvider {
       if (block.issuerPoolId() != null) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
-      foldTransactions(block, transactions, withdrawals, transactionViews);
+      foldTransactions(block, transactions, closure.size(), withdrawals, transactionViews);
       ledger.commitBlock();
 
       localJournal.addLast(before);
@@ -1325,13 +1345,24 @@ public final class LedgerAccountingProvider {
    * half of {@link #apply(Block, List)}, shared by a Dijkstra block's certified closure (folded
    * before the epoch tick) and the block's own transactions (after it). Appends each transaction's
    * withdrawals and projection to the given lists. Mutates; the caller owns the undo frame.
+   *
+   * <p>{@code txIxBase} is the number of transactions folded before this list in the same block
+   * (the certified closure's, when the block's own transactions follow it): the closure and the
+   * block are one ordered sequence at one slot, so the certificate pointer {@code (slot, txIx,
+   * certIx)} of a registration must not repeat across the two lists (a restart at 0 made the
+   * closure's and the block's first transactions collide). The pointer map is inert from Conway on
+   * ({@code pointerStakeActive} is false there), so this keeps the state unambiguous rather than
+   * changing a result.
    */
   private void foldTransactions(
       Block block,
       List<DecodedEffects> transactions,
+      int txIxBase,
       List<WithdrawalDelta> withdrawals,
       List<LedgerTransactionProjection.TransactionView> transactionViews) {
-    txThisEpoch += transactions.size();
+    // A Dijkstra hierarchy folds as several levels; the epoch's transaction count is of
+    // transactions (the fee-bearing level of each), as the node counts them.
+    txThisEpoch += transactions.stream().filter(DecodedEffects::feeBearing).count();
     // LED13-2: the 0-based transaction index positions each registration's certificate pointer
     // (slot, txIx, certIx) for pre-Conway pointer-address stake resolution.
     for (int txIx = 0; txIx < transactions.size(); txIx++) {
@@ -1339,12 +1370,14 @@ public final class LedgerAccountingProvider {
       Transaction transaction = effects.transaction();
       if (effects.valid()) {
         ledger.applyTransaction(transaction);
-        ledger.accrueFees(transaction.fee());
+        // The fee is the top-level transaction's alone: a sub-level carries none (Dijkstra
+        // Shelley/Rules/Utxo.hs:602, updateUTxOStateNoFees).
+        ledger.accrueFees(effects.feeBearing() ? transaction.fee() : 0L);
         foldValidOutputs(transaction);
         pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
         TxStakeCerts certificates = effects.stakeCertificates();
         if (certificates.hasLedgerEffect()) {
-          ledger.applyStakeCerts(certificates, block.point().slot(), txIx);
+          ledger.applyStakeCerts(certificates, block.point().slot(), txIxBase + txIx);
         }
         if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {
           long drepActivity =
@@ -1577,6 +1610,12 @@ public final class LedgerAccountingProvider {
       BlockTransaction input = arms.get(index);
       if (input instanceof BodyTransaction body) {
         boolean preConway = body.bodyFormat() == LedgerStateEventProjection.BodyFormat.PRE_CONWAY;
+        if (!preConway
+            && block.protocolMajor() >= DIJKSTRA_MAJOR
+            && levels.foldsAsLevels(body.bodyCbor())) {
+          decoded.addAll(decodeLevels(body));
+          continue;
+        }
         Transaction transaction = ConwayTx.decodeBody(body.bodyCbor(), preConway);
         byte[] rawBody = body.bodyCbor();
         // L1: the update names only parameters of the block's era (its protocol major).
@@ -1664,6 +1703,53 @@ public final class LedgerAccountingProvider {
       }
     }
     return List.copyOf(decoded);
+  }
+
+  /** The protocol major of the Dijkstra era ({@link #eraForProtocol}). */
+  private static final int DIJKSTRA_MAJOR = 12;
+
+  /**
+   * Decode a Dijkstra body the level projection folds through its levels (a {@code
+   * sub_transactions} hierarchy, or a single level carrying a Dijkstra-only key such as {@code
+   * direct_deposits}): one {@link DecodedEffects} per level, sub levels first in wire order and
+   * then the parent, which is how the node folds them ({@code LedgerStateTracker.applyHierarchy}).
+   * Each level is a transaction of its own for the fold: its own id, its own withdrawals (every
+   * level's reach {@code withdrawals()}, once, in fold order), its own certificates and governance
+   * (the state threads from level to level), its own projection. Only the parent carries the fee.
+   *
+   * <p>A hierarchy marked phase-2 invalid is refused: the invalid arm consumes the collateral of
+   * the parent alone and applies no sub level, which this fold does not model; a silent partial
+   * fold would be worse than a refusal.
+   */
+  private List<DecodedEffects> decodeLevels(BodyTransaction body) {
+    if (!body.phase2Valid()) {
+      throw new IllegalArgumentException(
+          "a phase-2-invalid Dijkstra transaction with levels is not supported by the accounting"
+              + " fold");
+    }
+    List<TxLevelProjection.TxLevel> projected = levels.levelsOf(body.bodyCbor());
+    List<DecodedEffects> decodedLevels = new ArrayList<>(projected.size());
+    for (TxLevelProjection.TxLevel level : projected) {
+      Transaction transaction = level.tx();
+      byte[] rawBody = level.rawBody();
+      decodedLevels.add(
+          new DecodedEffects(
+              transaction,
+              true,
+              LedgerTransactionProjection.fromDecodedBody(transaction, rawBody, true),
+              StakeDelegationCerts.fromTxBody(rawBody),
+              DelegationCerts.fromTxBody(rawBody),
+              Governance.fromTxBody(rawBody),
+              LedgerStateEventProjection.fromTransaction(transaction),
+              body.bodyFormat(),
+              explicitTotalCollateral(rawBody),
+              withdrawalDeltas(transaction),
+              Optional.empty(),
+              List.of(),
+              GenesisDelegations.Witnesses.notSupplied(),
+              level.feeBearing()));
+    }
+    return decodedLevels;
   }
 
   private static OptionalLong explicitTotalCollateral(byte[] rawBody) {
@@ -1905,9 +1991,9 @@ public final class LedgerAccountingProvider {
    * <p>Fails closed (A-ERA): a major whose era this provider does not implement — any major above
    * Dijkstra's (12) — is refused. It must never fall through to Conway, which would fold a later
    * era's block with the Conway rules, silently. Dijkstra's own limits are enforced in {@link
-   * #apply(Block, List)}: its transactions must be single-level (a {@code sub_transactions}
-   * hierarchy is refused by the Conway body decoder), and the block must state its certified
-   * closure.
+   * #apply(Block, List)}: a body with levels is folded through the pinned {@link
+   * TxLevelProjection} (and refused when that projection is the Conway identity, whose decoder
+   * does not read it), and the block must state its certified closure.
    *
    * @throws IllegalArgumentException for a major above Dijkstra's window
    */
@@ -2090,7 +2176,41 @@ public final class LedgerAccountingProvider {
       List<WithdrawalDelta> withdrawals,
       Optional<UpdateProposals.Update> preConwayUpdate,
       List<GenesisDelegations.Certificate> genesisDelegations,
-      GenesisDelegations.Witnesses witnesses) {}
+      GenesisDelegations.Witnesses witnesses,
+      boolean feeBearing) {
+
+    /** A top-level (fee-bearing) transaction, as every pre-Dijkstra transaction is. */
+    DecodedEffects(
+        Transaction transaction,
+        boolean valid,
+        LedgerTransactionProjection.TransactionView projection,
+        TxStakeCerts stakeCertificates,
+        DelegationCerts.TxDelegations voteDelegations,
+        Governance.TxGovernance governance,
+        LedgerStateEventProjection.Events events,
+        LedgerStateEventProjection.BodyFormat bodyFormat,
+        OptionalLong explicitTotalCollateral,
+        List<WithdrawalDelta> withdrawals,
+        Optional<UpdateProposals.Update> preConwayUpdate,
+        List<GenesisDelegations.Certificate> genesisDelegations,
+        GenesisDelegations.Witnesses witnesses) {
+      this(
+          transaction,
+          valid,
+          projection,
+          stakeCertificates,
+          voteDelegations,
+          governance,
+          events,
+          bodyFormat,
+          explicitTotalCollateral,
+          withdrawals,
+          preConwayUpdate,
+          genesisDelegations,
+          witnesses,
+          true);
+    }
+  }
 
   private record LocalUndo(
       Frontier appliedFrontier,
