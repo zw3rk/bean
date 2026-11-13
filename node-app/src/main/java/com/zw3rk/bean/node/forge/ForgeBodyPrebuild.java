@@ -249,6 +249,12 @@ public final class ForgeBodyPrebuild {
   private final LongFunction<Built> compute;
   private final Stats stats;
   private final AtomicReference<Entry> entry = new AtomicReference<>();
+
+  /**
+   * The slot whose pre-build finished a body and discarded it because its key moved while it
+   * computed; {@link #NONE} when none. Read and cleared by {@link #take}.
+   */
+  private final AtomicLong discarded = new AtomicLong(Long.MIN_VALUE);
   private final AtomicLong inflightSlot = new AtomicLong(Long.MIN_VALUE);
   private volatile String lastStatus = "off";
   private ExecutorService executor; // lazily created, guarded by this
@@ -633,6 +639,11 @@ public final class ForgeBodyPrebuild {
       // The world may have moved while we packed: store only a body whose inputs are unchanged.
       ForgeBodyKey after = keyAt.apply(slot);
       if (!before.equals(after)) {
+        // E18 (g): the body was computed and thrown away; a take for this slot says so, instead of
+        // reporting the same miss(none) as a pre-build that was never requested.
+        if (slot > consumedSlot) {
+          discarded.set(slot); // a slot already taken has had its answer (miss(inflight))
+        }
         noteOutcome(
             slot,
             "cached nothing: moved while building ("
@@ -671,7 +682,8 @@ public final class ForgeBodyPrebuild {
   /**
    * Measure-first instrumentation of the {@code miss(none)} case: one line per pre-build attempt
    * saying whether it cached a body and, if not, why (no key, not eligible, a key component that
-   * moved while it built, superseded, overtaken, or never started), with the build time. A slot
+   * moved while it built (the slot's take then reports {@code miss(discarded)}), superseded,
+   * overtaken, or never started), with the build time. A slot
    * whose forge says {@code prebuilt=miss(none)} and that has no such line was never requested.
    * Logged on the pre-build thread (or the requester's for "not started"), never the forge thread.
    */
@@ -829,12 +841,13 @@ public final class ForgeBodyPrebuild {
       }
     }
     Entry e = entry.getAndSet(null);
+    final boolean discardedHere = discarded.getAndSet(NONE) == slot;
     String reason;
     if (e == null) {
-      reason = inflightSlot.get() == slot ? "inflight" : "none";
+      reason = inflightSlot.get() == slot ? "inflight" : discardedHere ? "discarded" : "none";
     } else if (e.slot() != slot) {
-      // A leftover for another slot: this slot's own pre-build cached nothing.
-      reason = "none";
+      // A leftover for another slot: this slot's own pre-build cached nothing (or discarded it).
+      reason = discardedHere ? "discarded" : "none";
     } else {
       ForgeBodyKey now = keyAt.apply(slot);
       String diff = now == null ? "no-key" : e.key().firstDifference(now);
