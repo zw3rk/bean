@@ -363,8 +363,10 @@ final class GovernanceBoot {
       // monitor's enacted chain on every boot, whatever -Dcardano.bean.ratify.enact says: the
       // flag gates only the consensus-visible pparams consumers of ratifyEnactSink above.
       lst.setEnactedParameterUpdatesForEpoch(rm::enactedParameterUpdatesForEpoch);
-      com.zw3rk.bean.ledger.conway.EnactedParamUpdate.registerFollower(
-          "LedgerState.applyEnactedParameterUpdates (sigma)");
+      // The reward keys (8-11, 38) register when sigma holds reward parameters (LedgerState), so a
+      // maxSupply == 0 rotation, which has none, names no follower for them.
+      com.zw3rk.bean.ledger.conway.EnactedParamUpdate.registerNonRewardFollower(
+          com.zw3rk.bean.ledger.conway.LedgerState.SIGMA_FOLLOWER);
       // WS59 item 2: governance's OWN govActionLifetime supplier (constructed above from the
       // served pparams or the from-genesis holder — see liveGovActionLifetime) stays behind
       // -Dcardano.bean.ratify.enact on a snapshot boot, since only the flag-gated enact sink

@@ -490,9 +490,10 @@ final class LedgerStage {
               null, // a from-genesis boot serves no snapshot state
               blockValidatorForEnact,
               mempoolForEnact);
-      if (monitor != null && enactedUpdatesSink != null) {
+      if (monitor != null) {
         // L-GOVPARAM / DIJKSTRA-PP31-FROMGENESIS: the enacted updates of the local history too.
-        monitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+        ValidationStage.installEnactedUpdatesSink(
+            enactedUpdatesSink, monitor::setEnactedParameterUpdatesSink);
       }
       if (monitor != null && onArmed != null) {
         onArmed.accept(monitor);
@@ -1034,15 +1035,17 @@ final class LedgerStage {
     if (shadow == null || !shadow.built()) {
       return first;
     }
-    return (epoch, updates) -> {
-      try {
-        if (first != null) {
-          first.accept(epoch, updates);
-        }
-      } finally {
-        shadow.onEnacted(epoch, updates); // never throws: it counts its own failures
-      }
-    };
+    return ValidationStage.keepingRegistration(
+        (epoch, updates) -> {
+          try {
+            if (first != null) {
+              first.accept(epoch, updates);
+            }
+          } finally {
+            shadow.onEnacted(epoch, updates); // never throws: it counts its own failures
+          }
+        },
+        first);
   }
 
   /** B1 (shadow only): the rollback hook of the schedules, then the shadow. May return null. */

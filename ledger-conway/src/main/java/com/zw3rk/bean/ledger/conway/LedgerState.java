@@ -3123,6 +3123,17 @@ public final class LedgerState implements RewardAccountView {
   /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
   public void seedRewardParams(RewardParams params) {
     this.rewardParams = params;
+    followRewardKeysIfHeld();
+  }
+
+  /** The name {@link Enact} reports for this class's reader of the enacted updates. */
+  public static final String SIGMA_FOLLOWER = "LedgerState.applyEnactedParameterUpdates (sigma)";
+
+  /** Keys 8-11/38 are followed only with reward parameters (none for a maxSupply == 0 rotation). */
+  private void followRewardKeysIfHeld() {
+    if (rewardParams != null) {
+      EnactedParamUpdate.registerRewardFollower(SIGMA_FOLLOWER);
+    }
   }
 
   /**
@@ -5291,6 +5302,7 @@ public final class LedgerState implements RewardAccountView {
     // since the last boundary before the checkpoint was cut, until the next freeze.
     rewardFeeSnapshot = snap.rewardFeeSnapshot().orElse(pots == null ? 0 : pots.fees());
     rewardParams = snap.rewardParams().orElse(null);
+    followRewardKeysIfHeld();
     stagedRewardParams.clear();
     stagedRewardParams.putAll(snap.stagedRewardParams());
     poolParams.clear();

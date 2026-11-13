@@ -95,6 +95,39 @@ public record EnactedParamUpdate(
     }
   }
 
+  /** The reward-formula keys: 8-11 and 38. */
+  private static final int[] REWARD_KEYS = {
+    N_OPT_KEY, A0_KEY, RHO_KEY, TAU_KEY, MAX_PLEDGE_LEVERAGE_KEY
+  };
+
+  /**
+   * As {@link #registerFollower(String)} for the keys that need no reward parameters (5, 6, 29): a
+   * reader that only keeps the deposits and the governance-action lifetime follows exactly these.
+   */
+  public static void registerNonRewardFollower(String component) {
+    for (int key : FOLLOWED_KEYS) {
+      if (!isRewardKey(key)) {
+        Enact.registerFollower(key, component);
+      }
+    }
+  }
+
+  /** The reward-formula keys (8-11, 38), followed only once reward parameters are held. */
+  public static void registerRewardFollower(String component) {
+    for (int key : REWARD_KEYS) {
+      Enact.registerFollower(key, component);
+    }
+  }
+
+  private static boolean isRewardKey(int key) {
+    for (int k : REWARD_KEYS) {
+      if (k == key) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Without the key deposit — the shape before X38: an update that does not set key 5. */
   public EnactedParamUpdate(
       OptionalLong nOpt,

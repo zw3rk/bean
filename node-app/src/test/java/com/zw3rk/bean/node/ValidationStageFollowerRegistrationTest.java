@@ -20,8 +20,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.EnactedParamUpdate;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosParamsSchedule;
@@ -73,10 +77,15 @@ final class ValidationStageFollowerRegistrationTest {
     return keys;
   }
 
+  /** Install the sink the way ValidationStage does, on a monitor stand-in that records it. */
+  private static void install(java.util.function.BiConsumer<Long, java.util.List<byte[]>> sink) {
+    ValidationStage.installEnactedUpdatesSink(sink, installed -> {});
+  }
+
   /** (-) No schedule, no caps sink: nothing is registered. */
   @Test
   void aNodeWithoutEitherConsumerRegistersNothing() {
-    ValidationStage.enactedUpdatesSink(null, null, null, null);
+    install(ValidationStage.enactedUpdatesSink(null, null, null, null));
     assertTrue(followed().isEmpty(), followed().toString());
   }
 
@@ -84,7 +93,10 @@ final class ValidationStageFollowerRegistrationTest {
   @Test
   void aLeiosScheduleRegistersKeys40To48Only() throws Exception {
     LeiosParamsSchedule leios = new LeiosParamsSchedule(w36().leios().orElseThrow(), 1000, 90_112);
-    ValidationStage.enactedUpdatesSink(leios, RefScriptCapSchedule.of(w36()), mempool(), null);
+    var sink =
+        ValidationStage.enactedUpdatesSink(leios, RefScriptCapSchedule.of(w36()), mempool(), null);
+    assertTrue(followed().isEmpty(), "building the sink installs nothing: " + followed());
+    install(sink);
     assertEquals(Set.of(40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L, 48L), followed());
     assertEquals(Set.of("LeiosParamsSchedule"), Enact.followersOf(45));
   }
@@ -92,9 +104,44 @@ final class ValidationStageFollowerRegistrationTest {
   /** (+) The from-genesis caps sink registers 34/35 and, without a schedule, not 40-48. */
   @Test
   void theFromGenesisCapsSinkRegistersKeys34And35Only() throws Exception {
-    ValidationStage.enactedUpdatesSink(
-        null, RefScriptCapSchedule.of(w36()), mempool(), shelleyParams());
+    var sink =
+        ValidationStage.enactedUpdatesSink(
+            null, RefScriptCapSchedule.of(w36()), mempool(), shelleyParams());
+    assertTrue(followed().isEmpty(), "building the sink installs nothing: " + followed());
+    install(sink);
     assertEquals(Set.of(34L, 35L), followed());
     assertEquals(Set.of("RefScriptCapSchedule"), Enact.followersOf(34));
+  }
+
+  /** (-) A sink that no monitor takes registers nothing. */
+  @Test
+  void aSinkNobodyInstallsRegistersNothing() throws Exception {
+    LeiosParamsSchedule leios = new LeiosParamsSchedule(w36().leios().orElseThrow(), 1000, 90_112);
+    ValidationStage.enactedUpdatesSink(leios, RefScriptCapSchedule.of(w36()), mempool(), null);
+    ValidationStage.installEnactedUpdatesSink(null, installed -> {});
+    assertTrue(followed().isEmpty(), followed().toString());
+  }
+
+  /** (+) Decorating the installed sink (the shadow tap) keeps the registration. */
+  @Test
+  void aDecoratedSinkStillRegistersOnInstall() throws Exception {
+    LeiosParamsSchedule leios = new LeiosParamsSchedule(w36().leios().orElseThrow(), 1000, 90_112);
+    var sink = ValidationStage.enactedUpdatesSink(leios, null, null, null);
+    var decorated = ValidationStage.keepingRegistration((e, u) -> sink.accept(e, u), sink);
+    install(decorated);
+    assertEquals(Set.of(40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L, 48L), followed());
+  }
+
+  /** (+) Sigma: the reward keys register only with reward parameters (none at maxSupply == 0). */
+  @Test
+  void sigmaRegistersRewardKeysOnlyWithRewardParams() {
+    EnactedParamUpdate.registerNonRewardFollower(LedgerState.SIGMA_FOLLOWER);
+    LedgerState sigma = new LedgerState();
+    sigma.seedRewardParams(null); // maxSupply == 0: the rotation has no reward parameters
+    assertEquals(Set.of(5L, 6L, 29L), followed());
+
+    sigma.seedRewardParams(new RewardParams(Ratio.ZERO, Ratio.ZERO, Ratio.ZERO, 500, Ratio.ZERO));
+    assertEquals(Set.of(5L, 6L, 8L, 9L, 10L, 11L, 29L, 38L), followed());
+    assertEquals(Set.of(LedgerState.SIGMA_FOLLOWER), Enact.followersOf(38));
   }
 }

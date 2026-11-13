@@ -104,10 +104,8 @@ final class ValidationStage {
               bootConfig.refScriptCapSchedule(),
               mempool,
               bootStorage.fromGenesisMempoolBase());
-      if (enactedUpdatesSink != null) {
-        // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
-        ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
-      }
+      // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
+      installEnactedUpdatesSink(enactedUpdatesSink, ratifyMonitor::setEnactedParameterUpdatesSink);
       ratifyMonitor.setRolledBackToEpochSink(
           rolledBackSink(leiosParamsSchedule, bootConfig.refScriptCapSchedule()));
     }
@@ -342,21 +340,97 @@ final class ValidationStage {
                 : mempool != null && fromGenesisMempoolBase != null
                     ? refScriptCapSchedule.mempoolSink(mempool, fromGenesisMempoolBase)
                     : null;
-    // Enact reports a skipped key in its own array copy; name only followers installed here.
-    if (caps != null) {
-      Enact.registerFollower(34, "RefScriptCapSchedule");
-      Enact.registerFollower(35, "RefScriptCapSchedule");
-    }
-    if (follower != null) {
-      for (int key : FOLLOWED_BY_FROM_GENESIS_MEMPOOL) {
-        Enact.registerFollower(key, "FromGenesisParamFollower (mempool)");
-      }
-    }
+    // Enact reports a skipped key in its own array copy; it names only followers whose consumer is
+    // installed. Building the sink installs nothing, so the registration travels with the sink and
+    // runs from installEnactedUpdatesSink, once a RATIFY monitor takes it.
+    final boolean registerCaps = caps != null;
+    final boolean registerLeios = leiosParamsSchedule != null;
+    final boolean registerFollower = follower != null;
+    final Runnable registration =
+        () -> {
+          if (registerCaps) {
+            Enact.registerFollower(34, "RefScriptCapSchedule");
+            Enact.registerFollower(35, "RefScriptCapSchedule");
+          }
+          if (registerFollower) {
+            for (int key : FOLLOWED_BY_FROM_GENESIS_MEMPOOL) {
+              Enact.registerFollower(key, "FromGenesisParamFollower (mempool)");
+            }
+          }
+          if (registerLeios) {
+            for (int key = 40; key <= 48; key++) {
+              Enact.registerFollower(key, "LeiosParamsSchedule");
+            }
+          }
+        };
     java.util.function.BiConsumer<Long, java.util.List<byte[]>> schedules =
         schedulesSink(leiosParamsSchedule, caps);
     if (follower == null) {
-      return schedules;
+      return RegisteringSink.of(schedules, registration);
     }
+    return RegisteringSink.of(
+        composeWithFollower(schedules, follower), registration);
+  }
+
+  /** A sink plus the follower registration to run when it is installed on a RATIFY monitor. */
+  static final class RegisteringSink
+      implements java.util.function.BiConsumer<Long, java.util.List<byte[]>> {
+    private final java.util.function.BiConsumer<Long, java.util.List<byte[]>> delegate;
+    private final Runnable registration;
+
+    private RegisteringSink(
+        java.util.function.BiConsumer<Long, java.util.List<byte[]>> delegate,
+        Runnable registration) {
+      this.delegate = delegate;
+      this.registration = registration;
+    }
+
+    static java.util.function.BiConsumer<Long, java.util.List<byte[]>> of(
+        java.util.function.BiConsumer<Long, java.util.List<byte[]>> delegate,
+        Runnable registration) {
+      return delegate == null ? null : new RegisteringSink(delegate, registration);
+    }
+
+    @Override
+    public void accept(Long epoch, java.util.List<byte[]> updates) {
+      delegate.accept(epoch, updates);
+    }
+  }
+
+  /**
+   * {@code wrapped} (a decoration of {@code original}, e.g. the shadow tap) carrying {@code
+   * original}'s registration, so installing the decoration still registers the followers.
+   */
+  static java.util.function.BiConsumer<Long, java.util.List<byte[]>> keepingRegistration(
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> wrapped,
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> original) {
+    if (wrapped == original || !(original instanceof RegisteringSink r)) {
+      return wrapped;
+    }
+    return RegisteringSink.of(wrapped, r.registration);
+  }
+
+  /**
+   * Hand {@code sink} to a RATIFY monitor (through {@code install}) and register the followers it
+   * feeds. The one place registration happens: a sink that is never installed names no follower.
+   * A {@code null} sink installs nothing.
+   */
+  static void installEnactedUpdatesSink(
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> sink,
+      java.util.function.Consumer<java.util.function.BiConsumer<Long, java.util.List<byte[]>>>
+          install) {
+    if (sink == null) {
+      return;
+    }
+    install.accept(sink);
+    if (sink instanceof RegisteringSink r) {
+      r.registration.run();
+    }
+  }
+
+  private static java.util.function.BiConsumer<Long, java.util.List<byte[]>> composeWithFollower(
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> schedules,
+      FromGenesisParamFollower follower) {
     return (epoch, updates) -> {
       RuntimeException failure = null;
       try {
@@ -389,11 +463,6 @@ final class ValidationStage {
   private static java.util.function.BiConsumer<Long, java.util.List<byte[]>> schedulesSink(
       com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule,
       java.util.function.BiConsumer<Long, java.util.List<byte[]>> caps) {
-    if (leiosParamsSchedule != null) {
-      for (int key = 40; key <= 48; key++) {
-        Enact.registerFollower(key, "LeiosParamsSchedule");
-      }
-    }
     if (leiosParamsSchedule == null) {
       return caps;
     }
