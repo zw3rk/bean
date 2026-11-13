@@ -6141,7 +6141,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 maxBlockBodySizeForSlot.applyAsLong(h.slot()),
                 blockBodySizeJudge,
                 StrictWireValidation.enforcementConfigured()));
-        timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
         // Locli keeps the first completion's envelope time. Emit before the next index.
         if (arrived != null) {
           LocliBlockFetchTrace.completed(
@@ -6151,6 +6150,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         PeerThreadFailures.connectionFailed(
             FETCHED_BODY_CHECK_ROLE, peerLabelOf(session), failed, session);
         return Optional.of(new CheckedFetch.Rejected(h, failed));
+      } finally {
+        timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
       }
     }
     return Optional.of(new CheckedFetch.Verified(verified));

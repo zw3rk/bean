@@ -60,6 +60,24 @@ final class SyncTimersTest {
     final AtomicLong cpu = new AtomicLong();
     final AtomicLong alloc = new AtomicLong();
     final AtomicLong gc = new AtomicLong();
+    final AtomicLong heapPeak = new AtomicLong(-1);
+    final AtomicLong heapUsed = new AtomicLong(-1);
+    final AtomicLong heapResets = new AtomicLong();
+
+    @Override
+    public void resetHeapPeak() {
+      heapResets.incrementAndGet();
+    }
+
+    @Override
+    public long heapPeakBytes() {
+      return heapPeak.get();
+    }
+
+    @Override
+    public long heapUsedBytes() {
+      return heapUsed.get();
+    }
 
     /** Nanoseconds every wall-clock read moves the clock by itself (0: only {@link #advance}). */
     volatile long wallStep;
@@ -352,6 +370,52 @@ final class SyncTimersTest {
   }
 
   // ── the replay bracket ──────────────────────────────────────────────────────────────────────
+
+  @Test
+  void theReplayTotalLineCarriesTheHeapPeak() {
+    FakeClock clock = new FakeClock();
+    clock.heapPeak.set(3L << 30); // 3 GiB summed pool peak
+    clock.heapUsed.set(1L << 30);
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add);
+    Recording sink = new Recording();
+    BlockSink core = timers.timedApply(sink);
+    timers.replayStarted();
+    assertEquals(1, clock.heapResets.get(), "the peak window starts with the replay");
+    core.applyBlock(point(1), new byte[0]);
+    timers.replayEnded();
+    String total = lines.get(lines.size() - 1);
+    assertTrue(total.startsWith("[sync-timers] replay total"), total);
+    assertTrue(total.contains(" heap-peak=3072MB heap-end=1024MB"), total);
+    assertFalse(lines.get(0).contains("heap-peak"), "only the whole-replay line: " + lines.get(0));
+  }
+
+  @Test
+  void theHeapPeakIsOmittedWhereTheJvmCannotTell() {
+    FakeClock clock = new FakeClock(); // heapPeak stays -1
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add);
+    BlockSink core = timers.timedApply(new Recording());
+    timers.replayStarted();
+    core.applyBlock(point(1), new byte[0]);
+    timers.replayEnded();
+    assertFalse(lines.get(lines.size() - 1).contains("heap-peak"));
+  }
+
+  @Test
+  void theSystemClockReportsAPositiveHeapPeak() {
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledOnSystemClockForTest(lines::add);
+    BlockSink core = timers.timedApply(new Recording());
+    timers.replayStarted();
+    core.applyBlock(point(1), new byte[0]);
+    timers.replayEnded();
+    String total = lines.get(lines.size() - 1);
+    java.util.regex.Matcher m =
+        java.util.regex.Pattern.compile(" heap-peak=(\\d+)MB heap-end=(\\d+)MB").matcher(total);
+    assertTrue(m.find(), total);
+    assertTrue(Long.parseLong(m.group(1)) > 0, "peak heap is positive: " + total);
+  }
 
   @Test
   void theReplayPhasesAddUpToTheReplayThreadsTime() {

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.sync;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.Point;
@@ -167,6 +168,111 @@ final class Regression_fs_w0_stage_timers {
       assertTrue(total.contains(token), token + " in: " + total);
     }
     assertFalse(total.contains("follow."), total);
+  }
+
+  // ---- F1: the timer is stopped on the refusal path too; null timers are refused ----
+
+  private static SettledCatchUpStore storeWith(
+      ChainDb db, SyncTimers timers, SettledCatchUpStore.Checks checks) {
+    return new SettledCatchUpStore(db, SNAPSHOT, checks, p -> true, () -> null, () -> {}, timers);
+  }
+
+  private static SettledCatchUpStore.Checks checks(
+      ChainDb db,
+      SyncTimers timers,
+      SettledCatchUpStore.BodyCheck body,
+      SettledCatchUpStore.HeaderCheck header,
+      SettledCatchUpStore.LedgerJudge ledger) {
+    return new SettledCatchUpStore.Checks(
+        body, header, ledger, SettledCatchUpWiring.applier(db, timers.timedApply(new RecordingSink())));
+  }
+
+  @Test
+  void aRefusedBodyCheckIsStillTimed(@TempDir Path dir) {
+    SyncTimers timers = SyncTimers.enabledForTest(new StepClock(), l -> {});
+    try (ChainDb db = open(dir)) {
+      var checks =
+          checks(
+              db,
+              timers,
+              (block, header) -> {
+                throw new IllegalStateException("bad body");
+              },
+              header -> {},
+              batch -> {});
+      assertThrows(
+          SettledCatchUpStore.Refusal.class, () -> storeWith(db, timers, checks).applyAndStore(blocks(2)));
+    }
+    assertEquals(1, timers.recordedBlocks(Phase.STAGE_BODY_CHECK), "the refused check is a span");
+  }
+
+  @Test
+  void aRefusedHeaderCheckIsStillTimed(@TempDir Path dir) {
+    SyncTimers timers = SyncTimers.enabledForTest(new StepClock(), l -> {});
+    try (ChainDb db = open(dir)) {
+      var checks =
+          checks(
+              db,
+              timers,
+              (block, header) -> {},
+              header -> {
+                throw new IllegalStateException("bad header");
+              },
+              batch -> {});
+      assertThrows(
+          SettledCatchUpStore.Refusal.class, () -> storeWith(db, timers, checks).applyAndStore(blocks(2)));
+    }
+    assertEquals(1, timers.recordedBlocks(Phase.STAGE_HEADER_CHECK));
+    assertEquals(1, timers.recordedBlocks(Phase.STAGE_BODY_CHECK), "the passing body check too");
+  }
+
+  @Test
+  void aRefusedLedgerJudgeIsStillTimed(@TempDir Path dir) {
+    SyncTimers timers = SyncTimers.enabledForTest(new StepClock(), l -> {});
+    try (ChainDb db = open(dir)) {
+      var checks =
+          checks(
+              db,
+              timers,
+              (block, header) -> {},
+              header -> {},
+              batch -> {
+                throw new IllegalStateException("ledger says no");
+              });
+      assertThrows(
+          SettledCatchUpStore.Refusal.class, () -> storeWith(db, timers, checks).applyAndStore(blocks(3)));
+    }
+    assertEquals(3, timers.recordedBlocks(Phase.STAGE_JUDGE), "the judge span covers the leg");
+  }
+
+  @Test
+  void aFailedApplyIsStillTimed(@TempDir Path dir) {
+    SyncTimers timers = SyncTimers.enabledForTest(new StepClock(), l -> {});
+    try (ChainDb db = open(dir)) {
+      var checks =
+          new SettledCatchUpStore.Checks(
+              (block, header) -> {},
+              header -> {},
+              batch -> {},
+              (b, point, raw) -> {
+                throw new IllegalStateException("fold failed");
+              });
+      assertThrows(
+          SettledCatchUpStore.Refusal.class, () -> storeWith(db, timers, checks).applyAndStore(blocks(2)));
+    }
+    assertEquals(1, timers.recordedBlocks(Phase.STAGE_STORE_FOLD));
+  }
+
+  @Test
+  void nullTimersAreRefusedNotSilentlyAccepted(@TempDir Path dir) {
+    try (ChainDb db = open(dir)) {
+      var checks = checks(db, SyncTimers.OFF, (b, h) -> {}, h -> {}, batch -> {});
+      assertThrows(
+          NullPointerException.class,
+          () ->
+              new SettledCatchUpStore(
+                  db, SNAPSHOT, checks, p -> true, () -> null, () -> {}, null));
+    }
   }
 
   @Test

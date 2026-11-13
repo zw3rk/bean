@@ -177,6 +177,10 @@ public final class SettledCatchUpBoot {
       long budgetMillis,
       SyncTimers timers) {
 
+    public Deps {
+      java.util.Objects.requireNonNull(timers, "timers (use SyncTimers.OFF)");
+    }
+
     /** Deps with no per-phase timers ({@link SyncTimers#OFF}). */
     public Deps(
         List<String> peers,

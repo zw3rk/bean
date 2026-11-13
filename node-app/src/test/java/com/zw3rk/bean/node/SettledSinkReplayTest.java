@@ -130,6 +130,81 @@ final class SettledSinkReplayTest {
     }
   }
 
+  /**
+   * Runs {@code body} and returns the {@code [replay-summary]} lines the replay drivers logged.
+   * BeanLoggerFinder routes System.Logger INFO to stdout, so read the stream.
+   */
+  private static List<String> summaryLinesOf(Runnable body) {
+    java.io.PrintStream oldOut = System.out;
+    java.io.PrintStream oldErr = System.err;
+    java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream capture =
+        new java.io.PrintStream(buf, true, java.nio.charset.StandardCharsets.UTF_8);
+    System.setOut(capture);
+    System.setErr(capture);
+    try {
+      body.run();
+    } finally {
+      System.setOut(oldOut);
+      System.setErr(oldErr);
+    }
+    return Arrays.stream(buf.toString(java.nio.charset.StandardCharsets.UTF_8).split("\n"))
+        .filter(l -> l.contains("[replay-summary]"))
+        .toList();
+  }
+
+  @Test
+  void serialReplayPrintsOneSummaryLineWithTheBlockCount(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      LedgerPoint snapshot = new LedgerPoint(100L, hashOf(0));
+      for (int n = 0; n < 5; n++) {
+        addLinked(db, n, 101L + n);
+      }
+      List<String> lines =
+          summaryLinesOf(
+              () -> SettledSinkReplay.rebuild(db, new RecordingSink(snapshot), snapshot));
+      assertEquals(1, lines.size(), "one summary line per replay: " + lines);
+      assertTrue(lines.get(0).contains("driver=serial blocks=5 wall="), lines.get(0));
+      assertTrue(lines.get(0).contains("blocks/s="), lines.get(0));
+    }
+  }
+
+  @Test
+  void parallelReplayPrintsOneSummaryLineWithTheBlockCount(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      LedgerPoint snapshot = new LedgerPoint(100L, hashOf(0));
+      for (int n = 0; n < 5; n++) {
+        addLinked(db, n, 101L + n);
+      }
+      List<String> lines =
+          summaryLinesOf(
+              () -> ParallelSettledReplay.rebuild(db, new RecordingSink(snapshot), snapshot));
+      assertEquals(1, lines.size(), "one summary line per replay: " + lines);
+      assertTrue(lines.get(0).contains("driver=parallel blocks=5 wall="), lines.get(0));
+    }
+  }
+
+  @Test
+  void bothDriversRefuseNullTimers(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      LedgerPoint snapshot = new LedgerPoint(100L, hashOf(0));
+      addLinked(db, 0, 101L);
+      org.junit.jupiter.api.Assertions.assertThrows(
+          NullPointerException.class,
+          () -> SettledSinkReplay.rebuild(db, new RecordingSink(snapshot), snapshot, null));
+      org.junit.jupiter.api.Assertions.assertThrows(
+          NullPointerException.class,
+          () -> ParallelSettledReplay.rebuild(db, new RecordingSink(snapshot), snapshot, null));
+    }
+  }
+
+  @Test
+  void summaryLineGivesTheRate() {
+    assertEquals(
+        "[replay-summary] driver=serial blocks=300000 wall=1200.0s blocks/s=250.0",
+        SettledSinkReplay.summaryLine("serial", 300_000L, 1_200_000_000_000L));
+  }
+
   @Test
   void foldsNothingWhenTheSinkIsAlreadyAtTheTip(@TempDir Path dir) {
     // NEGATIVE: a pure relay (or an already-caught-up sink) resumed near the tip — there is no

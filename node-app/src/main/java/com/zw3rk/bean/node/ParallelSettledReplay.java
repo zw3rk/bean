@@ -127,6 +127,7 @@ public final class ParallelSettledReplay {
    */
   public static long rebuild(
       ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, SyncTimers timers) {
+    java.util.Objects.requireNonNull(timers, "timers (use SyncTimers.OFF)");
     if (chainDb == null || sink == null || resumeFrom == null) {
       return 0L;
     }
@@ -137,6 +138,7 @@ public final class ParallelSettledReplay {
     ForkJoinPool pool = new ForkJoinPool(decodeParallelism());
     long folded = 0L;
     boolean announced = false;
+    long t0 = System.nanoTime();
     timers.replayStarted();
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
@@ -199,6 +201,7 @@ public final class ParallelSettledReplay {
     } finally {
       pool.shutdown();
       timers.replayEnded();
+      SettledSinkReplay.logSummary("parallel", folded, System.nanoTime() - t0);
     }
     if (folded > 0) {
       LOG.log(

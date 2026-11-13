@@ -195,7 +195,7 @@ public final class SettledCatchUpStore implements SyncStore {
       Supplier<String> stopReason,
       Runnable heartbeat,
       SyncTimers timers) {
-    this.timers = timers;
+    this.timers = java.util.Objects.requireNonNull(timers, "timers (use SyncTimers.OFF)");
     this.chainDb = chainDb;
     this.snapshotPoint = snapshotPoint;
     this.checks = checks;
@@ -421,8 +421,10 @@ public final class SettledCatchUpStore implements SyncStore {
             SettledCatchUpMetrics.Reason.HEADER_REFUSED,
             "the header of block " + m.blockNo() + " does not decode: " + failed,
             failed);
+      } finally {
+        // F1: a refused header is still time spent; stop() sits in finally, not after the catch.
+        timers.stop(SyncTimers.Phase.STAGE_DECODE, headerDecode, 0);
       }
-      timers.stop(SyncTimers.Phase.STAGE_DECODE, headerDecode, 0);
       // The block is stored under the fields of the light reader; the follower uses the typed
       // header. They must be the same block.
       if (header.blockNo() != m.blockNo()
@@ -438,26 +440,28 @@ public final class SettledCatchUpStore implements SyncStore {
         SyncTimers.Span bodySpan = timers.start();
         try {
           checks.body().verify(block, header);
-          timers.stop(SyncTimers.Phase.STAGE_BODY_CHECK, bodySpan, 1);
         } catch (RuntimeException failed) {
           bodyRefusals++;
           throw new Refusal(
               SettledCatchUpMetrics.Reason.BODY_REFUSED,
               "the body of block " + m.blockNo() + " failed the follower's fetch check: " + failed,
               failed);
+        } finally {
+          timers.stop(SyncTimers.Phase.STAGE_BODY_CHECK, bodySpan, 1);
         }
       }
       if (checks.header() != null) {
         SyncTimers.Span headerSpan = timers.start();
         try {
           checks.header().verify(header);
-          timers.stop(SyncTimers.Phase.STAGE_HEADER_CHECK, headerSpan, 1);
         } catch (RuntimeException failed) {
           headerRefusals++;
           throw new Refusal(
               SettledCatchUpMetrics.Reason.HEADER_REFUSED,
               "the header of block " + m.blockNo() + " failed validation: " + failed,
               failed);
+        } finally {
+          timers.stop(SyncTimers.Phase.STAGE_HEADER_CHECK, headerSpan, 1);
         }
       }
       stored.add(
@@ -494,7 +498,6 @@ public final class SettledCatchUpStore implements SyncStore {
     SyncTimers.Span span = timers.start();
     try {
       checks.ledger().judge(leg);
-      timers.stop(SyncTimers.Phase.STAGE_JUDGE, span, leg.size());
     } catch (RuntimeException failed) {
       ledgerRefusals++;
       if (failed instanceof Refusal refusal) {
@@ -504,6 +507,8 @@ public final class SettledCatchUpStore implements SyncStore {
           SettledCatchUpMetrics.Reason.LEDGER_REFUSED,
           "the ledger judge refused the chunk starting at block " + firstBlockNo + ": " + failed,
           failed);
+    } finally {
+      timers.stop(SyncTimers.Phase.STAGE_JUDGE, span, leg.size());
     }
     judgedBlocks += leg.size();
   }
@@ -515,7 +520,6 @@ public final class SettledCatchUpStore implements SyncStore {
       SyncTimers.Span span = timers.start();
       try {
         checks.applier().apply(b, new LedgerPoint(b.slotNo(), b.hash()), blocks.get(i));
-        timers.stop(SyncTimers.Phase.STAGE_STORE_FOLD, span, 1);
       } catch (RuntimeException failed) {
         // The applier has rolled the store back to the parent (NodeFollower#persistFollowedBlock).
         throw new Refusal(
@@ -525,6 +529,8 @@ public final class SettledCatchUpStore implements SyncStore {
                 + " failed; the store was rolled back to its parent: "
                 + failed,
             failed);
+      } finally {
+        timers.stop(SyncTimers.Phase.STAGE_STORE_FOLD, span, 1);
       }
       if (chainDb.get(b.hash()).isEmpty()) {
         chainLinkViolations++;

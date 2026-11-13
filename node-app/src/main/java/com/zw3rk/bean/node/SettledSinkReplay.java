@@ -129,6 +129,7 @@ public final class SettledSinkReplay {
    */
   public static long rebuild(
       ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, SyncTimers timers) {
+    java.util.Objects.requireNonNull(timers, "timers (use SyncTimers.OFF)");
     if (chainDb == null || sink == null || resumeFrom == null) {
       return 0L;
     }
@@ -136,12 +137,37 @@ public final class SettledSinkReplay {
     if (total == 0) {
       return 0L; // a fresh snapshot boot with no prior settled chain; the follow fetches the residue
     }
+    long t0 = System.nanoTime();
+    long folded = 0L;
     timers.replayStarted();
     try {
-      return replay(chainDb, sink, resumeFrom, total);
+      folded = replay(chainDb, sink, resumeFrom, total);
+      return folded;
     } finally {
       timers.replayEnded();
+      logSummary("serial", folded, System.nanoTime() - t0);
     }
+  }
+
+  /**
+   * The one always-on line a fast-restart replay prints when it ends (restart-cost measurement:
+   * the "&gt;400 s leader gap" deploy rule has to be sized to this). Operators read it with
+   * {@code grep '\[replay-summary\]' <node log>}; with {@code -Dcardano.bean.sync.timers=true}
+   * the per-phase split and the heap peak follow in the {@code [sync-timers] replay total} line.
+   */
+  static String summaryLine(String driver, long blocks, long wallNanos) {
+    double seconds = wallNanos / 1e9;
+    return String.format(
+        java.util.Locale.ROOT,
+        "[replay-summary] driver=%s blocks=%d wall=%.1fs blocks/s=%.1f",
+        driver,
+        blocks,
+        seconds,
+        seconds > 0 ? blocks / seconds : 0.0);
+  }
+
+  static void logSummary(String driver, long blocks, long wallNanos) {
+    LOG.log(System.Logger.Level.INFO, summaryLine(driver, blocks, wallNanos));
   }
 
   private static long replay(ChainDb chainDb, BlockSink sink, LedgerPoint resumeFrom, long total) {

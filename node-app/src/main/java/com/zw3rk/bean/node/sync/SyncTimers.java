@@ -22,6 +22,9 @@ import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
+import java.lang.management.MemoryPoolMXBean;
+import java.lang.management.MemoryType;
+import java.lang.management.MemoryUsage;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -214,6 +217,26 @@ public final class SyncTimers {
 
     /** The 1-minute load average of the host, or a negative number when unknown. */
     double load();
+
+    /**
+     * Start a new heap-peak window: the pools' peak usage is reset to their current usage. Called
+     * when a replay starts (E-restart-heap: the fast-restart replay's heap peak is what sizes -Xmx).
+     */
+    default void resetHeapPeak() {}
+
+    /**
+     * Peak heap use since {@link #resetHeapPeak}, in bytes: the sum over the heap pools of each
+     * pool's peak. Pools peak at different moments, so this is an upper bound of the true
+     * simultaneous peak. -1 where the JVM cannot tell.
+     */
+    default long heapPeakBytes() {
+      return -1;
+    }
+
+    /** Heap in use right now, in bytes, or -1 where the JVM cannot tell. */
+    default long heapUsedBytes() {
+      return -1;
+    }
   }
 
   private final boolean enabled;
@@ -284,6 +307,11 @@ public final class SyncTimers {
     return new SyncTimers(true, clock, out);
   }
 
+  /** Live timers over the JVM's own clocks and the given line sink (tests of the real clock). */
+  static SyncTimers enabledOnSystemClockForTest(Consumer<String> out) {
+    return new SyncTimers(true, new SystemClock(), out);
+  }
+
   public boolean enabled() {
     return enabled;
   }
@@ -350,6 +378,7 @@ public final class SyncTimers {
     if (!enabled) {
       return;
     }
+    clock.resetHeapPeak();
     Sample start = sample();
     replay = new Replay(Thread.currentThread(), clock, wall, cpu, alloc, start);
     // The first line of the replay covers the replay alone, not the boot before it.
@@ -368,9 +397,23 @@ public final class SyncTimers {
     if (end.applied > previous.applied) {
       emit(line("replay", previous, end));
     }
-    emit(line("replay total", replay.start, end));
+    emit(line("replay total", replay.start, end) + heapSuffix());
     previous = end;
     replay = null;
+  }
+
+  /**
+   * {@code heap-peak=<MB> heap-end=<MB>} for the replay total line: the heap pools' summed peak
+   * since the replay started and the heap in use at its end. Empty where the JVM cannot tell.
+   */
+  private String heapSuffix() {
+    long peak = clock.heapPeakBytes();
+    long used = clock.heapUsedBytes();
+    if (peak < 0) {
+      return "";
+    }
+    String s = String.format(Locale.ROOT, " heap-peak=%dMB", peak >> 20);
+    return used < 0 ? s : s + String.format(Locale.ROOT, " heap-end=%dMB", used >> 20);
   }
 
   /**
@@ -966,6 +1009,44 @@ public final class SyncTimers {
         return total;
       } catch (RuntimeException unsupported) {
         return 0;
+      }
+    }
+
+    @Override
+    public void resetHeapPeak() {
+      try {
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+          if (pool.getType() == MemoryType.HEAP) {
+            pool.resetPeakUsage();
+          }
+        }
+      } catch (RuntimeException unsupported) {
+        // The peak then spans the whole JVM life, which still bounds the replay's.
+      }
+    }
+
+    @Override
+    public long heapPeakBytes() {
+      try {
+        long total = 0;
+        for (MemoryPoolMXBean pool : ManagementFactory.getMemoryPoolMXBeans()) {
+          MemoryUsage peak = pool.getType() == MemoryType.HEAP ? pool.getPeakUsage() : null;
+          if (peak != null) {
+            total += Math.max(0, peak.getUsed());
+          }
+        }
+        return total;
+      } catch (RuntimeException unsupported) {
+        return -1;
+      }
+    }
+
+    @Override
+    public long heapUsedBytes() {
+      try {
+        return ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+      } catch (RuntimeException unsupported) {
+        return -1;
       }
     }
 
