@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -162,9 +163,20 @@ final class GenesisPParamsTest {
     assertArrayEquals(new byte[] {(byte) 0x82, 0x0c, 0x00}, e.get(12));
   }
 
+  /** The generation armed before the test; restored after it (B1-F 5), not reset to default. */
+  private LeiosPrototype priorPrototype;
+
+  @BeforeEach
+  void rememberPrototype() {
+    priorPrototype = LeiosPrototype.active();
+  }
+
   @AfterEach
   void restorePrototype() {
     LeiosPrototype.resetForTesting();
+    if (priorPrototype != LeiosPrototype.NONE) {
+      LeiosPrototype.arm(priorPrototype);
+    }
   }
 
   @Test
