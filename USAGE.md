@@ -933,6 +933,17 @@ slot's leader.
   Run it before and after a deploy against the producer's `forge-stage-detail-<net>.csv` with
   `SINCE` set to the restart time.
 
+## Forge gate verdicts
+
+The producer runs a chain-level gate once per slot, BEFORE the leadership check, so its skip
+lines fire on ordinary slots and are not missed leader slots. They read
+`⚒️  forge gate: slot S: bean tip ... behind network ...` (behind the network),
+`... is behind a validated peer chain ...` (tip too stale) and `... loses to candidate block ...`
+(worse fork). Older builds logged these as `not leading slot S: ...`. Every evaluation is counted
+on `/metrics` as `bean_forge_gate_verdicts_total{verdict}` (`pass`, `behind_network`,
+`tip_too_stale`, `on_worse_fork`, `ahead_fork_veto`, `protocol_too_old`, `relay_health`,
+`header_diverged`).
+
 ## Ahead-fork forge veto (`--forge-veto-ahead-fork off|monitor|enforce`)
 
 A per-slot forge-gate check (it runs before leadership; it is not a leadership verdict). It vetoes

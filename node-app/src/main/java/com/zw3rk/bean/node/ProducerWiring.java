@@ -110,6 +110,12 @@ final class ProducerWiring {
   private static final java.util.concurrent.atomic.AtomicBoolean RECONCILE_WAIT_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
+  /** Per-slot forge gate verdict counts, process-wide like {@link #PREBUILD_STATS}. */
+  private static final ForgeGateVerdicts GATE_VERDICTS = new ForgeGateVerdicts();
+
+  private static final java.util.concurrent.atomic.AtomicBoolean GATE_METRICS =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private static final java.util.concurrent.atomic.AtomicBoolean PREBUILD_METRICS =
       new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -4445,7 +4451,7 @@ final class ProducerWiring {
     // -Dcardano.bean.forge.reconcileWait=<ms> (default 0 = off): see ForgeReconcileWait.
     final long reconcileWaitMs =
         com.zw3rk.bean.node.forge.ForgeReconcileWait.configuredWaitMs();
-    java.util.function.BooleanSupplier chainMayForge =
+    java.util.function.Supplier<ForgeGateVerdicts.Verdict> chainGate =
         () -> {
           // #142/#137: the legacy CHAIN-LEVEL skips (the caught-up gate + the #101 fork-choice
           // gate) apply whenever ForgeSyncGate.legacySkipsActive(mode) holds — i.e. in OFF AND
@@ -4521,16 +4527,10 @@ final class ProducerWiring {
                   && lastSyncWarnSlot.compareAndSet(w, wallClockSlot)) {
                 LOG.log(
                     System.Logger.Level.WARNING,
-                    String.format(
-                        "⚒️  not leading slot %d: bean tip %d behind network %d / wall-clock %d"
-                            + " (net signal %s) — catching up before forging",
-                        wallClockSlot,
-                        beanTip,
-                        netTip,
-                        wallClockSlot,
-                        netFresh ? "fresh" : "STALE"));
+                    ForgeGateVerdicts.behindNetworkLine(
+                        wallClockSlot, beanTip, netTip, wallClockSlot, netFresh));
               }
-              return false;
+              return ForgeGateVerdicts.Verdict.BEHIND_NETWORK;
             }
             if (skip == ForgeSyncGate.LegacySkip.TIP_TOO_STALE) {
               long w = lastSyncWarnSlot.get();
@@ -4539,13 +4539,9 @@ final class ProducerWiring {
                 long candBlk = bestCand != null ? bestCand.view().blockNo() : Long.MIN_VALUE;
                 LOG.log(
                     System.Logger.Level.WARNING,
-                    String.format(
-                        "⚒️  not leading slot %d: bean tip block %d is behind a validated peer"
-                            + " chain at block %d — provably behind the network by height, skipping"
-                            + " rather than forging a born-orphan",
-                        wallClockSlot, ourBlockNo, candBlk));
+                    ForgeGateVerdicts.tipTooStaleLine(wallClockSlot, ourBlockNo, candBlk));
               }
-              return false;
+              return ForgeGateVerdicts.Verdict.TIP_TOO_STALE;
             }
             if (skip == ForgeSyncGate.LegacySkip.ON_WORSE_FORK) {
               long w = lastSyncWarnSlot.get();
@@ -4562,16 +4558,9 @@ final class ProducerWiring {
                         : "a validated peer chain is higher";
                 LOG.log(
                     System.Logger.Level.WARNING,
-                    String.format(
-                        "⚒️  not leading slot %d: bean tip block %d loses to candidate block %d"
-                            + " (%s…) — %s, skipping rather than forging a born-orphan",
-                        wallClockSlot,
-                        ourBlockNo,
-                        candBlk,
-                        hx.substring(0, Math.min(16, hx.length())),
-                        why));
+                    ForgeGateVerdicts.worseForkLine(wallClockSlot, ourBlockNo, candBlk, hx, why));
               }
-              return false;
+              return ForgeGateVerdicts.Verdict.ON_WORSE_FORK;
             }
           }
           // leios-512 fix #1: the AHEAD-on-a-private-fork veto (INDEPENDENT of --forge-veto: gated
@@ -4618,7 +4607,7 @@ final class ProducerWiring {
                             : "would not forge; forging anyway (monitor)"));
               }
               if (aheadEnforce) {
-                return false;
+                return ForgeGateVerdicts.Verdict.AHEAD_FORK_VETO;
               }
             }
           }
@@ -4642,7 +4631,7 @@ final class ProducerWiring {
                             + " forging invalid blocks)",
                         enactedMajor, Era.highestForgeableProtocolMajor()));
               }
-              return false;
+              return ForgeGateVerdicts.Verdict.PROTOCOL_TOO_OLD;
             }
           }
           if (relayHealthReady != null && !relayHealthReady.getAsBoolean()) {
@@ -4652,14 +4641,14 @@ final class ProducerWiring {
                   "⚒️  not forging: relay-health gate has not proved the public relay carries this"
                       + " producer tip yet");
             }
-            return false;
+            return ForgeGateVerdicts.Verdict.RELAY_HEALTH;
           }
           if (headerMonitor == null) {
-            return true; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
+            return ForgeGateVerdicts.Verdict.PASS; // no header monitor (e.g. the --peers path) ⇒ no tip verdict to consult
           }
           var tip = chainDb.tip();
           if (tip.isEmpty() || !headerMonitor.headerDiverged(tip.get().hash())) {
-            return true;
+            return ForgeGateVerdicts.Verdict.PASS;
           }
           String hx = HexFormat.of().formatHex(tip.get().hash());
           boolean firstWarn = !hx.equals(warnedDivergentTip.getAndSet(hx));
@@ -4671,7 +4660,7 @@ final class ProducerWiring {
                       "⚒️  not forging: tip %s… failed bean's header validation (enforce)",
                       hx.substring(0, Math.min(16, hx.length()))));
             }
-            return false;
+            return ForgeGateVerdicts.Verdict.HEADER_DIVERGED;
           }
           if (firstWarn) {
             LOG.log(
@@ -4681,7 +4670,15 @@ final class ProducerWiring {
                         + " (monitor mode; --enforce-validation to skip such tips)",
                     hx.substring(0, Math.min(16, hx.length()))));
           }
-          return true;
+          return ForgeGateVerdicts.Verdict.PASS;
+        };
+    // One evaluation of the per-slot gate = one count under its verdict (pass included). The gate
+    // runs BEFORE the leadership check, so a skip is not a missed leader slot.
+    java.util.function.BooleanSupplier chainMayForge =
+        () -> {
+          ForgeGateVerdicts.Verdict v = chainGate.get();
+          GATE_VERDICTS.count(v);
+          return v == ForgeGateVerdicts.Verdict.PASS;
         };
     java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, tracker);
     // #137 event-driven forge veto: the leader-only forgeable gate installed on each pool's
@@ -5054,6 +5051,10 @@ final class ProducerWiring {
         && PREBUILD_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("forge-prebuild", PREBUILD_STATS::prometheus);
+    }
+    if (GATE_METRICS.compareAndSet(false, true)) {
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("forge-gate-verdicts", GATE_VERDICTS::prometheus);
     }
     if (SpeculativeShadow.configuredMode() != SpeculativeShadow.Mode.OFF
         && SPECULATIVE_METRICS.compareAndSet(false, true)) {
