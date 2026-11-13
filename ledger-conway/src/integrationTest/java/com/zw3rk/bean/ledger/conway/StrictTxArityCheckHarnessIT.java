@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -67,10 +68,13 @@ import org.junit.jupiter.api.Timeout;
  *   <li><b>zero false-rejects over settled history</b> — every reconstructed settled envelope is
  *       accepted by the lenient {@link ConwayTx#decodeTransaction} <em>and</em> the strict check,
  *       so the divergence list is empty; and
- *   <li><b>the monitor actually fires</b> — an injected declared-longer envelope ({@code 0x85}
- *       wrapping four parts), which the lenient decoder accepts, is recorded as exactly one
- *       divergence — so a "zero" over settled history is a real gate, not a monitor that silently
- *       passes everything.
+ *   <li><b>an over-declared envelope is refused</b> — an injected declared-longer envelope ({@code
+ *       0x85} wrapping four parts) was originally lenient-accepted and flagged as one divergence.
+ *       Since f530a0083 (D-ENV-CONWAYTX, one upstream envelope grammar; record size must be 3 or 4,
+ *       first enforced in consensus by 2da73c4ce) {@link ConwayTx#decodeTransaction} rejects it
+ *       itself ({@code TxEnvelope.read}, intended per the OWNER rule that any tx decode error
+ *       refuses the block), so decoder rejection supersedes the monitor for this input.
+ *       Non-vacuity of the check is kept by driving it directly on the same bytes.
  * </ul>
  */
 final class StrictTxArityCheckHarnessIT {
@@ -103,11 +107,10 @@ final class StrictTxArityCheckHarnessIT {
 
   @Test
   @Timeout(60)
-  void theMonitorFlagsAnInjectedDeclaredLongerEnvelope() {
+  void aDeclaredLongerEnvelopeIsRejectedByTheDecoder() {
     // A real-shape Conway envelope whose array header over-declares its length: 0x85 ("array of 5")
-    // carrying only the four real parts. The lenient decodeTransaction is count-blind and accepts
-    // it;
-    // the strict arity check fires (n=5 out of the [3,4] band).
+    // carrying only the four real parts. decodeTransaction rejects it (TxEnvelope.read, n=5 out of
+    // the [3,4] band), so it never reaches the monitor; the check, driven directly, also fires.
     byte[] declaredLonger =
         HexFormat.of()
             .parseHex(
@@ -126,10 +129,12 @@ final class StrictTxArityCheckHarnessIT {
 
     System.out.printf("[b5-arity] injected: divergences=%d %s%n", divergences.size(), divergences);
 
-    assertEquals(
-        1,
-        divergences.stream().filter(d -> d.checkId().equals(StrictTxArityCheck.ID)).count(),
-        "the monitor must record the over-declared envelope as exactly one divergence");
+    assertThrows(
+        RuntimeException.class,
+        () -> ConwayTx.decodeTransaction(declaredLonger),
+        "the production envelope decoder rejects the over-declared envelope");
+    assertEquals(List.of(), divergences, "decoder-rejected, so it never reaches the monitor");
+    assertThrows(RuntimeException.class, () -> StrictTxArityCheck.inspect(declaredLonger));
   }
 
   // ────────────────────────── the full settled soak (opt-in) ──────────────────────────

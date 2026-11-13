@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Check;
@@ -43,9 +44,14 @@ import org.junit.jupiter.api.Timeout;
  *   <li><b>zero false-rejects over settled history</b> — the vendored real Preview Conway block
  *       (always present) and, when supplied, a full real ImmutableDB replay, both yield zero
  *       divergences; and
- *   <li><b>the monitor actually fires</b> — an injected out-of-{@code Int64} mint (which the
- *       lenient decoder accepts) is recorded as exactly one divergence, so a "zero" over settled
- *       history is a real gate, not a monitor that silently passes everything.
+ *   <li><b>the injected out-of-{@code Int64} mint is refused</b> — originally (July 2026) the
+ *       lenient decoder accepted it and the monitor recorded one divergence, proving the "zero"
+ *       gate non-vacuous. Since 751ace7a2 ("enforce signed Int64 domain on mint asset
+ *       quantities") the production decoder itself rejects it ({@code
+ *       ConwayOutputCodec.requireAmountDomain}), which is the intended OWNER rule (any tx decode
+ *       error refuses the block). Decoder rejection therefore supersedes the monitor for this
+ *       input: it never reaches the check through the lenient path. Non-vacuity is kept by
+ *       driving {@link StrictMintQuantityCheck} directly on the same bytes.
  * </ul>
  */
 final class RejectDifferentialHarnessIT {
@@ -81,9 +87,9 @@ final class RejectDifferentialHarnessIT {
 
   @Test
   @Timeout(60)
-  void theMonitorFlagsAnInjectedOutOfDomainMint() {
+  void anOutOfDomainMintIsRejectedByTheDecoder() {
     // A real-shape Conway body whose single mint amount is 2^63 — one past Int64.MAX. The node's
-    // decodeIntegerBounded64 rejects it; bean's lenient decodeBody accepts it (readBigInteger).
+    // decodeIntegerBounded64 rejects it; bean's decodeBody now does too (751ace7a2).
     byte[] malformed =
         HexFormat.of()
             .parseHex(
@@ -105,29 +111,30 @@ final class RejectDifferentialHarnessIT {
         result.divergences().size(),
         result.divergences());
 
-    // The lenient path accepted it (so it entered the check set), and the monitor flagged it.
-    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected body");
-    assertEquals(0, result.lenientRejectedBodies());
-    assertEquals(
-        1,
-        result.divergenceCount(StrictMintQuantityCheck.ID),
-        "the monitor must record the out-of-Int64 mint as a divergence");
+    // The production decoder (751ace7a2) now rejects the body itself: it never enters the check
+    // set, so there is no divergence — decoder rejection is the stronger guarantee.
+    assertEquals(0, result.bodiesSeen(), "the production decoder rejects the injected body");
+    assertEquals(1, result.lenientRejectedBodies());
+    assertEquals(0, result.divergenceCount(StrictMintQuantityCheck.ID));
+    // Non-vacuity of the check itself, independent of the decoder: it still flags these bytes.
+    assertThrows(RuntimeException.class, () -> StrictMintQuantityCheck.inspect(malformed));
   }
 
   @Test
   @Timeout(60)
   void aValidMintAlongsideTheInjectedOneStaysClean() {
-    // Confirms the harness distinguishes: a valid-mint body (node-accepted) yields no divergence,
-    // while the out-of-domain one does — so the gate is neither all-pass nor all-fail.
+    // The harness distinguishes: a valid-mint body is accepted and stays clean, while the
+    // out-of-domain one is rejected by the production decoder (751ace7a2) — so it is counted as
+    // lenient-rejected rather than reaching the check.
     byte[] validMint = mintBody("1a000f4240"); // +1_000_000 — a valid nonZeroInt64
     byte[] badMint = mintBody("1b8000000000000000"); // 2^63 — out of Int64
 
     Result result = RejectDifferentialHarness.runBodies(List.of(validMint, badMint), CHECKS);
 
-    assertEquals(2, result.bodiesSeen());
-    assertEquals(1, result.divergences().size(), "only the out-of-domain mint diverges");
-    assertEquals(
-        1, result.divergences().get(0).txIndex(), "the second (bad) body is the divergent");
+    assertEquals(1, result.bodiesSeen(), "only the valid body is accepted");
+    assertEquals(1, result.lenientRejectedBodies(), "the out-of-domain mint is decoder-rejected");
+    assertEquals(List.of(), result.divergences(), "the accepted valid mint stays clean");
+    assertThrows(RuntimeException.class, () -> StrictMintQuantityCheck.inspect(badMint));
   }
 
   // ────────────────────────── the full settled soak (opt-in) ──────────────────────────

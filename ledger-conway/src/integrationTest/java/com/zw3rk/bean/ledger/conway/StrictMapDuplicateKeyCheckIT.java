@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.ledger.conway.RejectDifferentialHarness.Check;
@@ -40,10 +41,12 @@ import org.junit.jupiter.api.Timeout;
  * bodies. Two proofs, the pair every B-check must give before it could ever be flipped to enforce:
  *
  * <ul>
- *   <li><b>the monitor actually fires</b> — an injected multiasset with a duplicate key (which the
- *       lenient decoder <em>accepts</em> by merging) is recorded as exactly one divergence, so a
- *       "zero" over settled history is a real gate, not a monitor that silently passes everything;
- *       and
+ *   <li><b>a duplicate multiasset key is refused</b> — originally the lenient decoder merged an
+ *       injected duplicate and the monitor recorded one divergence. Since c50cbd6d4 ("reject
+ *       duplicate multiasset keys in Conway") the production decoder rejects the duplicate itself
+ *       ({@code ConwayOutputCodec.decodeMultiAssetStrict}, intended per the OWNER rule that any tx
+ *       decode error refuses the block), so decoder rejection supersedes the monitor for these
+ *       inputs. Non-vacuity of the check is kept by driving it directly on the same bytes; and
  *   <li><b>zero false-rejects over settled history</b> — the vendored real Preview Conway block
  *       (always present) and, when supplied, a full real ImmutableDB replay, both yield zero
  *       divergences: no network-accepted body ever carried a duplicate multiasset key, so a strict
@@ -65,10 +68,10 @@ final class StrictMapDuplicateKeyCheckIT {
 
   @Test
   @Timeout(60)
-  void theMonitorFlagsAnInjectedDuplicateMintAssetKey() {
+  void aDuplicateMintAssetKeyIsRejectedByTheDecoder() {
     // A real-shape Conway body whose mint carries one policy with a duplicated asset-name key
     // (a2{ "A" => 1, "A" => 2 }). cardano-ledger's decodeMapEnforceNoDuplicates (v>=9) rejects it;
-    // bean's lenient decodeBody accepts it (ConwayOutputCodec merges 1+2=3). That split is the gap.
+    // bean's decodeBody now rejects it too (c50cbd6d4; it used to merge 1+2=3 and accept).
     byte[] duplicated = mintBody("a1" + P1 + "a2 4141 01 4141 02");
 
     Result result = RejectDifferentialHarness.runBodies(List.of(duplicated), CHECKS);
@@ -80,45 +83,43 @@ final class StrictMapDuplicateKeyCheckIT {
         result.divergences().size(),
         result.divergences());
 
-    // The lenient path accepted it (so it entered the check set), and the monitor flagged it.
-    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected body");
-    assertEquals(0, result.lenientRejectedBodies());
-    assertEquals(
-        1,
-        result.divergenceCount(StrictMapDuplicateKeyCheck.ID),
-        "the monitor must record the duplicate multiasset key as a divergence");
+    // The production decoder (c50cbd6d4) rejects the body itself: it never enters the check set.
+    assertEquals(0, result.bodiesSeen(), "the production decoder rejects the injected body");
+    assertEquals(1, result.lenientRejectedBodies());
+    assertEquals(0, result.divergenceCount(StrictMapDuplicateKeyCheck.ID));
+    // Non-vacuity of the check itself, independent of the decoder.
+    assertThrows(RuntimeException.class, () -> StrictMapDuplicateKeyCheck.inspect(duplicated));
   }
 
   @Test
   @Timeout(60)
   void aDupFreeBodyAlongsideTheInjectedOneStaysClean() {
-    // Confirms the gate is neither all-pass nor all-fail: a dup-free mint (node-accepted) yields no
-    // divergence, while the duplicate one does.
+    // A dup-free mint is accepted and stays clean; the duplicate one is rejected by the
+    // production decoder (c50cbd6d4) and so counted as lenient-rejected.
     byte[] dupFree = mintBody("a1" + P1 + "a2 4141 01 4142 02"); // distinct asset keys
     byte[] duplicated = mintBody("a1" + P1 + "a2 4141 01 4141 02"); // duplicated asset key
 
     Result result = RejectDifferentialHarness.runBodies(List.of(dupFree, duplicated), CHECKS);
 
-    assertEquals(2, result.bodiesSeen());
-    assertEquals(1, result.divergences().size(), "only the duplicate-key body diverges");
-    assertEquals(
-        1, result.divergences().get(0).txIndex(), "the second (duplicate) body is the divergent");
+    assertEquals(1, result.bodiesSeen(), "only the dup-free body is accepted");
+    assertEquals(1, result.lenientRejectedBodies(), "the duplicate-key body is decoder-rejected");
+    assertEquals(List.of(), result.divergences(), "the accepted dup-free body stays clean");
+    assertThrows(RuntimeException.class, () -> StrictMapDuplicateKeyCheck.inspect(duplicated));
   }
 
   @Test
   @Timeout(60)
-  void theMonitorFlagsADuplicateInsideAnOutputValue() {
+  void aDuplicateInsideAnOutputValueIsRejectedByTheDecoder() {
     // The duplicate lives in an output value's multiasset, not the mint — proving the output-
     // navigation path reaches the same node-dup-rejecting decoder.
     byte[] duplicated = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
 
     Result result = RejectDifferentialHarness.runBodies(List.of(duplicated), CHECKS);
 
-    assertEquals(1, result.bodiesSeen(), "the lenient decoder accepts the injected output body");
-    assertEquals(
-        1,
-        result.divergenceCount(StrictMapDuplicateKeyCheck.ID),
-        "the monitor must record the duplicate output-value multiasset key");
+    assertEquals(0, result.bodiesSeen(), "the production decoder rejects the output body");
+    assertEquals(1, result.lenientRejectedBodies());
+    assertEquals(0, result.divergenceCount(StrictMapDuplicateKeyCheck.ID));
+    assertThrows(RuntimeException.class, () -> StrictMapDuplicateKeyCheck.inspect(duplicated));
   }
 
   // ────────────────────────── proof (b): zero over the settled corpus ──────────────────────────
