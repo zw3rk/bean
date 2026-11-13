@@ -425,7 +425,10 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   sets key 45 above the ceiling, not a later update that leaves it alone (the gauge stays 1). A
   snapshot or TRUST base above the ceiling takes its last valid limits from the enacted history up
   to its epoch (the sidecar) or from a previous array under the ceiling; with neither the boot is
-  refused. The header check (`LeiosEbTooBig`) reads the enacted key 45, as upstream does; a header
+  refused. A sidecar whose origin epoch is ahead of the snapshot base, or whose history folded
+  from its origin does not reproduce the base's keys 45/46, is refused. A pre-v2
+  `ledger-checkpoint.params` (no origin) is refused once by the resume check: the node folds afresh
+  and writes a v2 one; this is not a fault. The header check (`LeiosEbTooBig`) reads the enacted key 45, as upstream does; a header
   above the kept limit but within the enacted value is accepted and counted in
   `bean_leios_header_over_kept_limit_total` (bean cannot fetch that EB over the wire).
 - **Open-EB decline (default off).** `-Dcardano.bean.leios.forge.declinePlainRb=true` makes the

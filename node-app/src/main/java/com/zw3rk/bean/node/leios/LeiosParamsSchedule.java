@@ -390,6 +390,10 @@ public final class LeiosParamsSchedule {
     TreeMap<Long, LeiosGenesisParams> next = new TreeMap<>();
     TreeMap<Long, LeiosGenesisParams> nextNet = new TreeMap<>();
     TreeMap<Long, Rejection> nextRejections = new TreeMap<>();
+    // A history's origin is checked against the base on every seed, not only above the ceiling.
+    if (originIn != null) {
+      checkOriginExplainsBase(candidate, newBaseNet, newBaseEpoch, originIn);
+    }
     // A base above the ceiling falls back to the limits that were last valid at its epoch: the
     // history's origin folded with the history up to it, else the previous array. Neither:
     // refuse. A null origin is a fresh seed with no history: the base is its own origin.
@@ -466,6 +470,52 @@ public final class LeiosParamsSchedule {
     previousNet = newPreviousNet;
     origin = newOrigin;
     reportRejections();
+  }
+
+  /**
+   * W43 nit (1): a history's {@code origin} must lie at or before the base's epoch, and the history
+   * folded from it up to that epoch must reproduce the base's raw keys 45 and 46. Else the origin
+   * is not where this history started (a sidecar of another fork or a later epoch) and adopting it
+   * would carry limits the base does not explain. Throws, leaving the schedule as it was.
+   */
+  private void checkOriginExplainsBase(
+      TreeMap<Long, List<byte[]>> candidate,
+      LeiosGenesisParams baseNet,
+      long baseEpoch,
+      Origin origin) {
+    if (origin.epoch() > baseEpoch) {
+      throw new IllegalStateException(
+          "the parameter-history origin (epoch "
+              + origin.epoch()
+              + ") is ahead of the base (epoch "
+              + baseEpoch
+              + "): it is not where this history started. Refusing the sidecar; a fresh fold"
+              + " rebuilds it");
+    }
+    LeiosGenesisParams net = origin.net();
+    for (Map.Entry<Long, List<byte[]>> e :
+        candidate.subMap(origin.epoch(), false, baseEpoch, true).entrySet()) {
+      for (byte[] update : e.getValue()) {
+        net = applyUpdate(net, update);
+      }
+    }
+    if (net.maxEndorserBlockReferencesSize() != baseNet.maxEndorserBlockReferencesSize()
+        || net.maxEndorserBlockTxsSize() != baseNet.maxEndorserBlockTxsSize()) {
+      throw new IllegalStateException(
+          "the parameter history folded from its origin (epoch "
+              + origin.epoch()
+              + ") gives maxEndorserBlockReferencesSize="
+              + net.maxEndorserBlockReferencesSize()
+              + " / maxEndorserBlockTxsSize="
+              + net.maxEndorserBlockTxsSize()
+              + " at epoch "
+              + baseEpoch
+              + ", but the base carries "
+              + baseNet.maxEndorserBlockReferencesSize()
+              + " / "
+              + baseNet.maxEndorserBlockTxsSize()
+              + ". Refusing the sidecar; a fresh fold rebuilds it");
+    }
   }
 
   /**

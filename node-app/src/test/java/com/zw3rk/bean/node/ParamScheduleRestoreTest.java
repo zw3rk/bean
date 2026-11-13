@@ -214,6 +214,37 @@ final class ParamScheduleRestoreTest {
     assertEquals(308_000, restored.paramsFor(24).sizeEb());
   }
 
+  /** W43 nit (1): a sidecar origin ahead of the base is refused; one at or below is adopted. */
+  @Test
+  void aSidecarOriginAheadOfTheBaseIsRefusedAndAnEqualOneAdopted() {
+    EnactedParamHistory h = EnactedParamHistory.EMPTY.plus(8, List.of(ebLimits(100_000, 300_000)));
+    LeiosParamsSchedule.Origin ahead =
+        new LeiosParamsSchedule.Origin(20, snapshotArray(100_000, 300_000), 100_000, 300_000);
+    LeiosParamsSchedule s = leios();
+    String before = s.describe();
+    assertThrows(
+        IllegalStateException.class,
+        () -> s.seedBase(10, snapshotArray(100_000, 300_000), null, h, ahead));
+    assertEquals(before, s.describe(), "refused: the schedule is as it was");
+    assertEquals(-1, s.origin().epoch());
+
+    LeiosParamsSchedule.Origin ok = new LeiosParamsSchedule.Origin(5, GENESIS, 40_000, 260_000);
+    s.seedBase(10, snapshotArray(100_000, 300_000), null, h, ok);
+    assertEquals(5, s.origin().epoch(), "an origin at or before the base is adopted");
+  }
+
+  /** W43 nit (1): the raw-45/46 equality runs on a seed with a history, under the ceiling. */
+  @Test
+  void aSidecarWhoseHistoryDoesNotExplainTheBaseIsRefused() {
+    EnactedParamHistory h = EnactedParamHistory.EMPTY.plus(8, List.of(ebLimits(100_000, 300_000)));
+    LeiosParamsSchedule.Origin o = new LeiosParamsSchedule.Origin(5, GENESIS, 40_000, 260_000);
+    LeiosParamsSchedule s = leios();
+    assertThrows(
+        IllegalStateException.class,
+        () -> s.seedBase(10, snapshotArray(50_000, 300_000), null, h, o));
+    assertEquals(-1, s.origin().epoch());
+  }
+
   @Test
   void aHistoryThatDoesNotConvertOrDecodeIsRefusedAndTheScheduleKeepsWhatItHad() {
     LeiosParamsSchedule s = leios();
