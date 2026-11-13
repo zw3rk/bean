@@ -30,7 +30,7 @@ import java.util.Set;
  * monitor. {@link Mempool#retainForgeable(List, List, RewardAccountView)} and its four-argument
  * overload are one-line delegates here, so every call site is unchanged.
  */
-final class ForgeRetention {
+public final class ForgeRetention {
 
   private static final System.Logger LOG = System.getLogger(ForgeRetention.class.getName());
 
@@ -82,13 +82,27 @@ final class ForgeRetention {
       List<Tx> packed,
       RewardAccountView accounts,
       Mempool.ForgeValidationState parentState) {
+    return retainForgeable(heldSnapshot, packed, accounts, parentState, LOG::log);
+  }
+
+  /**
+   * As above, writing its log lines to {@code log} instead of straight to the logger (E15 a). A
+   * pre-build runs this pass about 400 ms before the slot; its caller routes the lines through the
+   * slot's telemetry sink, so they appear once, at forge time, and only for a body that is used.
+   */
+  public static List<Tx> retainForgeable(
+      List<Tx> heldSnapshot,
+      List<Tx> packed,
+      RewardAccountView accounts,
+      Mempool.ForgeValidationState parentState,
+      java.util.function.BiConsumer<System.Logger.Level, String> log) {
     if (ledgerBoundaryAhead(parentState)) {
       // NDC-B22 belt: the production body supplier returns before it packs (ProducerWiring); a
       // packed list reaching this point with the ledger behind the forging slot's epoch (or an
       // epoch unknown on a wired source) means that layer was bypassed, so this WARNING is itself
       // a signal.
       boolean unknown = epochUnknownOnWiredSource(parentState);
-      LOG.log(
+      log.accept(
           System.Logger.Level.WARNING,
           "⚒️  signing no packed transaction: the block is in epoch "
               + describeEpoch(parentState.forgeEpoch())
@@ -213,7 +227,7 @@ final class ForgeRetention {
     for (Tx tx : packed) {
       String missingAncestor = missingMempoolProducer(tx, mempoolIds, keptIds);
       if (missingAncestor != null) {
-        LOG.log(
+        log.accept(
             System.Logger.Level.WARNING,
             "⚒️  dropping packed tx "
                 + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -231,7 +245,7 @@ final class ForgeRetention {
         // in packing order.
         Transaction.Input lostInput = missingInput(tx, forgeUtxo);
         if (lostInput != null) {
-          LOG.log(
+          log.accept(
               System.Logger.Level.WARNING,
               "⚒️  dropping packed tx "
                   + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -261,7 +275,7 @@ final class ForgeRetention {
           boolean subLevel = i < levels.size() - 1;
           if (!levelTx.withdrawalEntries().isEmpty()) {
             if (txAccounts == null) {
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -276,7 +290,7 @@ final class ForgeRetention {
                 LedgerValidator.requireWithdrawals(levelTx, txAccounts, tx.withdrawalRule());
               }
             } catch (ValidationException doesNotDrain) {
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -293,7 +307,7 @@ final class ForgeRetention {
             // StakeKeyNotRegisteredDELEG in the block.
             if (txAccounts == null) {
               if (parentState != null && parentState.certStateRequired()) {
-                LOG.log(
+                log.accept(
                     System.Logger.Level.WARNING,
                     "⚒️  dropping packed tx "
                         + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -308,7 +322,7 @@ final class ForgeRetention {
                 if (parentState != null && parentState.registrationRefusals() != null) {
                   parentState.registrationRefusals().note(notRegistered);
                 }
-                LOG.log(
+                log.accept(
                     System.Logger.Level.WARNING,
                     "⚒️  dropping packed tx "
                         + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -326,7 +340,7 @@ final class ForgeRetention {
             try {
               Mempool.requireDirectDepositAccounts(levelTx, txAccounts);
             } catch (ValidationException missingAccount) {
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -340,7 +354,7 @@ final class ForgeRetention {
             try {
               parentStateValidator.requireCreatedOutputAddresses(levelTx);
             } catch (ValidationException malformed) {
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -358,7 +372,7 @@ final class ForgeRetention {
                   || LedgerValidator.readsPoolRegistrations(levelTx)
                   || LedgerValidator.readsCommitteeState(levelTx);
           if (needsParentState && parentStateValidator == null) {
-            LOG.log(
+            log.accept(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -380,7 +394,7 @@ final class ForgeRetention {
                   // boundary), or no consistent parent pair was found, or a skipped boundary left
                   // the view stale. Nothing is claimed; the transaction stays in the mempool and
                   // the next revalidation or forge judges it against a consistent state.
-                  LOG.log(
+                  log.accept(
                       System.Logger.Level.WARNING,
                       "⚒️  dropping packed tx "
                           + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -406,7 +420,7 @@ final class ForgeRetention {
                   // validator holds no boundary view, so the transaction is left in the mempool:
                   // the
                   // revalidation after the crossing block judges it against the new state.
-                  LOG.log(
+                  log.accept(
                       System.Logger.Level.WARNING,
                       "⚒️  dropping packed tx "
                           + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -428,7 +442,7 @@ final class ForgeRetention {
                 treasuryAhead = forgeEpochTreasuryNotYetHeld(parentState);
               }
               if (treasuryAhead) {
-                LOG.log(
+                log.accept(
                     System.Logger.Level.WARNING,
                     "⚒️  dropping packed tx "
                         + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -448,7 +462,7 @@ final class ForgeRetention {
                 parentStateValidator.requirePoolRetirementEpoch(levelTx, parentState.forgeEpoch());
               }
             } catch (ValidationException stale) {
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -474,7 +488,7 @@ final class ForgeRetention {
               if (parentState.registrationRefusals() != null) {
                 parentState.registrationRefusals().note(parentStateChanged);
               }
-              LOG.log(
+              log.accept(
                   System.Logger.Level.WARNING,
                   "⚒️  dropping packed tx "
                       + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -507,7 +521,7 @@ final class ForgeRetention {
           try {
             Mempool.requireHierarchyWithdrawalBounds(levels, overlay, tx.withdrawalRule());
           } catch (ValidationException exceeded) {
-            LOG.log(
+            log.accept(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
@@ -526,7 +540,7 @@ final class ForgeRetention {
                 currentCertState,
                 parentState.certStateRequired());
           } catch (ValidationException notConserved) {
-            LOG.log(
+            log.accept(
                 System.Logger.Level.WARNING,
                 "⚒️  dropping packed tx "
                     + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))

@@ -394,6 +394,23 @@ final class ProducerWiring {
   }
 
   /**
+   * E15 (e): the sink that feeds the pending wait's build reserve from the forge loop's measured
+   * build+append time. A forge that reused a pre-built body took only the sign+append part, so its
+   * time says nothing about what a cache-miss build costs; feeding it would pull the reserve down
+   * to the 150 ms floor just before a miss needs more. Only builds the pre-build did not serve
+   * (any status but {@code hit}) update the reserve.
+   */
+  static java.util.function.LongConsumer buildReserveSink(
+      java.util.concurrent.atomic.AtomicLong reserveNanos,
+      java.util.function.Supplier<String> prebuildStatus) {
+    return nanos -> {
+      if (!"hit".equals(prebuildStatus.get())) {
+        reserveNanos.set(nanos);
+      }
+    };
+  }
+
+  /**
    * #204: wrap {@code inner} so a led slot is forged only when the mempool has been reconciled with
    * the exact tip the gate chose to build on.
    *
@@ -893,6 +910,23 @@ final class ProducerWiring {
       BlockPacker.BodyFormat format,
       RewardAccountView rewardAccounts,
       Mempool.ForgeValidationState parentState) {
+    return packForForgeRecheckedReporting(
+        heldSnapshot, snapshot, limits, extraBodyBytes, format, rewardAccounts, parentState, null);
+  }
+
+  /**
+   * As above; {@code log} (null = straight to the logger) takes the re-judge's log lines, so a
+   * pre-build can record them for the slot instead of emitting them early (E15 a).
+   */
+  static Rechecked packForForgeRecheckedReporting(
+      List<Mempool.Tx> heldSnapshot,
+      List<Mempool.Tx> snapshot,
+      BlockPacker.Limits limits,
+      long extraBodyBytes,
+      BlockPacker.BodyFormat format,
+      RewardAccountView rewardAccounts,
+      Mempool.ForgeValidationState parentState,
+      java.util.function.BiConsumer<System.Logger.Level, String> log) {
     Runnable probe = forgePackProbe;
     forgePackProbe = null;
     if (probe != null) {
@@ -904,7 +938,10 @@ final class ProducerWiring {
         packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes, format);
     ph.mark("pack");
     List<Mempool.Tx> forgeable =
-        Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState);
+        log == null
+            ? Mempool.retainForgeable(heldSnapshot, packed.selected(), rewardAccounts, parentState)
+            : com.zw3rk.bean.ledger.conway.ForgeRetention.retainForgeable(
+                heldSnapshot, packed.selected(), rewardAccounts, parentState, log);
     ph.mark("retainForgeable");
     if (forgeable.size() == packed.selected().size()) {
       return new Rechecked(packed, java.util.Set.of());
@@ -2574,6 +2611,9 @@ final class ProducerWiring {
         && (Mempool.ledgerBoundaryAhead(state) || Mempool.epochUnknownOnWiredSource(state))) {
       return null;
     }
+    if (mempool.forgeSnapshot().isEmpty()) {
+      return null; // E15 (b): nothing held, so nothing worth caching; the slot builds its own
+    }
     BodyCtx ctx = BodyCtx.prebuild();
     List<RawTx> txs = builder.build(slot, ctx);
     if (ctx.aborted) {
@@ -2995,6 +3035,11 @@ final class ProducerWiring {
       if (ctx.certifyingOverBudget()) {
         return certifyingEbOverBudget(ctx, slot, held, mempool, "descendants");
       }
+      // E15 (a): the re-judge's lines go through the slot's sink: a pre-build records them and a
+      // hit applies them once at the slot, instead of emitting them ~400 ms early (twice on a
+      // miss).
+      final java.util.function.BiConsumer<System.Logger.Level, String> retainLog =
+          (level, msg) -> ctx.defer(s -> s.submit(() -> LOG.log(level, msg)));
       Rechecked rechecked =
           packForForgeRecheckedReporting(
               heldSnapshot,
@@ -3003,7 +3048,8 @@ final class ProducerWiring {
               extraBodyBytesForForge(major, leiosCertSource, slot),
               bodyFormatForForge(major),
               mempool.rewardAccountsView(),
-              parentState);
+              parentState,
+              retainLog);
       BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
       ctx.selected = packed.selected();
       // NDC fix5 (L4/R6): what the pre-sign re-check took out of the body is not "left for size"
@@ -5538,7 +5584,14 @@ final class ProducerWiring {
       ForgeTrace forgeTrace = locliForgeTrace();
       for (ProducerService.PoolProducer pp : poolProducers) {
         pp.loop().setForgeTrace(forgeTrace);
-        pp.loop().setBuildNanosSink(lastBuildNanos::set);
+        pp.loop()
+            .setBuildNanosSink(
+                buildReserveSink(
+                    lastBuildNanos,
+                    () -> {
+                      var pb = sharedPrebuild.get();
+                      return pb == null ? null : pb.lastStatus();
+                    }));
       }
       // ONE shared platform thread for every pool (#104) — the consolidation that removes the
       // 40-thread contention. mayForge/schedule/spin/latency/forgeCsv are chain-level, passed once.

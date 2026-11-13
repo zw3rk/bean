@@ -47,6 +47,13 @@ public final class ForgePhaseTimers {
   /** Line tag and ordered fields of the RB body build. */
   public static final String BODY_TAG = "forge-phases";
 
+  /*
+   * Reading the fields: the timers partition the wall time, so a step with no mark of its own is
+   * charged to the NEXT mark. {@code packPre} therefore includes the setup that runs before the
+   * pack (the test probe, the argument handling) and any small unlabelled step ahead of it, and
+   * {@code ebTail} (EB_FIELDS) takes whatever follows the last labelled EB step. Neither is a
+   * single operation: when one of them grows, split it with a new mark before trusting it.
+   */
   public static final String[] BODY_FIELDS = {
     "snapshot",
     "reservedFilter",

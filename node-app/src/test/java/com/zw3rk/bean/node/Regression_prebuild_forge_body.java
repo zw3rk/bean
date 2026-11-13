@@ -70,6 +70,9 @@ final class Regression_prebuild_forge_body {
         new java.util.concurrent.atomic.AtomicLong();
     final java.util.concurrent.atomic.AtomicLong ebCap =
         new java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE);
+    /** The live UTxO the mempool reads (a test removes an input to make a held tx unforgeable). */
+    final Map<Transaction.Input, UtxoEntry> utxo;
+
     final java.util.Set<String> reserved = java.util.concurrent.ConcurrentHashMap.newKeySet();
     final AtomicReference<Object> reservationToken = new AtomicReference<>(new Object());
 
@@ -108,6 +111,7 @@ final class Regression_prebuild_forge_body {
         ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
         byte[]... txs) {
       mempool = mempoolWith(admit, txs);
+      utxo = LAST_UTXO;
       limitBytes.set(bodyLimit);
       body =
           ProducerWiring.productionForgeBody(
@@ -455,6 +459,81 @@ final class Regression_prebuild_forge_body {
     assertTrue(
         rig.body.prebuild().lastStatus().startsWith("miss("), rig.body.prebuild().lastStatus());
     assertFalse(rig.body.prebuild().lastStatus().equals("miss(none)"));
+  }
+
+  // ── E15 (b): an empty held set caches nothing ────────────────────────────────────────────────
+
+  @Test
+  void anEmptyHeldSetCachesNoBody() {
+    Rig rig = new Rig(400L, 1 << 20, 0, manyTxs(3, -1)); // nothing admitted: the held set is empty
+    assertTrue(rig.mempool.forgeSnapshot().isEmpty(), "fixture: nothing held");
+
+    rig.body.prebuild().prebuildNow(10L);
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(none)", rig.body.prebuild().lastStatus(), "no empty body was cached");
+    assertEquals(0L, rig.stats.hits());
+  }
+
+  @Test
+  void aNonEmptyHeldSetIsStillCachedAndHit() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.body.supplier().apply(10L);
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+  }
+
+  // ── E15 (a): the re-judge's lines belong to the slot, not to the pre-build ────────────────────
+
+  private static final String DROPPED = "dropping packed tx";
+
+  @Test
+  void aPrebuildEmitsNoReJudgeLineAndTheForgeThatUsesItEmitsItOnce() {
+    byte[][] txs = manyTxs(3, -1);
+    Rig rig = new Rig(400L, 1 << 20, txs);
+    // An input the held tx spends has left the UTxO since admission: the re-judge drops that tx.
+    Transaction.Input lost = Mempool.Tx.decode(txs[0]).transaction().inputs().get(0);
+    rig.utxo.remove(lost);
+
+    List<String> early = outputLines(() -> rig.body.prebuild().prebuildNow(10L));
+    assertEquals(0L, count(early, DROPPED), "the pre-build emits no forge-time line: " + early);
+
+    List<RawTx>[] body = new List[1];
+    List<String> atSlot = outputLines(() -> body[0] = rig.body.supplier().apply(10L));
+    assertEquals("hit", rig.body.prebuild().lastStatus());
+    assertEquals(2, body[0].size(), "the unforgeable tx stays out of the body");
+    assertEquals(1L, count(atSlot, DROPPED), "the forge emits it once: " + atSlot);
+  }
+
+  @Test
+  void aMissEmitsTheReJudgeLineOnceNotTwice() {
+    byte[][] txs = manyTxs(3, -1);
+    Rig rig = new Rig(400L, 1 << 20, txs);
+    Transaction.Input lost = Mempool.Tx.decode(txs[0]).transaction().inputs().get(0);
+    rig.utxo.remove(lost);
+
+    List<String> lines =
+        outputLines(
+            () -> {
+              rig.body.prebuild().prebuildNow(10L);
+              rig.tip.set("tipB"); // the pre-built body is stale: a miss, built fresh at the slot
+              rig.body.supplier().apply(10L);
+            });
+    assertTrue(rig.body.prebuild().lastStatus().startsWith("miss("));
+    assertEquals(1L, count(lines, DROPPED), lines.toString());
+  }
+
+  /** E15 (c): the republication miss names its reason, not just "some miss". */
+  @Test
+  void aSourcesRepublicationNamesItsReason() {
+    Rig rig = new Rig(400L, 1 << 20, manyTxs(3, -1));
+    rig.body.prebuild().prebuildNow(10L);
+    rig.mempool.setProtocolMajor(Era.CONWAY.protocolMajorLow()); // re-judges and republishes
+
+    rig.body.supplier().apply(10L);
+
+    assertEquals("miss(mempool)", rig.body.prebuild().lastStatus());
+    assertEquals(1L, rig.stats.misses("mempool"));
   }
 
   // ── the pre-build records the slot-time effects; only a hit has them, once ───────────────────
@@ -956,6 +1035,9 @@ final class Regression_prebuild_forge_body {
     return java.util.HexFormat.of().formatHex(b);
   }
 
+  /** The UTxO map of the mempool {@link #mempoolWith} just built (tests are single-threaded here). */
+  private static Map<Transaction.Input, UtxoEntry> LAST_UTXO;
+
   private static Mempool mempoolWith(int admit, byte[]... txs) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     List<Mempool.Tx> decoded = new ArrayList<>();
@@ -979,6 +1061,7 @@ final class Regression_prebuild_forge_body {
     // slot -1 ("unknown") so admission's own interval check is a no-op: the forge-time interval
     // check is what is under test.
     Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+    LAST_UTXO = tip;
     for (int i = 0; i < decoded.size(); i++) {
       if (chained.contains(i)) {
         assertTrue(
