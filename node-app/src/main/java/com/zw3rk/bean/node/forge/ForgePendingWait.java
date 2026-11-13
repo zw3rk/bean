@@ -327,7 +327,8 @@ public final class ForgePendingWait {
       }
       if (Thread.currentThread().isInterrupted()) {
         // E15 (g): the awaits re-set the flag and return at once, so without this check the loop
-        // busy-spins to the deadline at shutdown. Leave the flag set for the caller.
+        // busy-spins to the deadline at shutdown. Leave the flag set for the caller; the slot is
+        // skipped below.
         interrupted = true;
         break;
       }
@@ -343,7 +344,9 @@ public final class ForgePendingWait {
           String.format(
               "⚒️  slot %d: interrupted after %d ms while waiting for pending block %d",
               leaderSlot, waited, target));
-      return new Outcome(cur, false);
+      // Skip: an interrupted thread must not forge (the append would hit ClosedByInterrupt on the
+      // volatile store, and the late-spin would busy-spin). Opus review of E15 (g).
+      return new Outcome(cur, true);
     }
     if (closed) {
       stats.closed.incrementAndGet();

@@ -408,7 +408,10 @@ final class ForgePendingWaitTest {
     assertEquals(List.of(LED_SLOT), innerSlots, "the skip never reached the inner gate");
   }
 
-  /** E15 (g): an interrupted wait returns at once instead of busy-spinning to its deadline. */
+  /**
+   * E15 (g): an interrupted wait returns at once instead of busy-spinning to its deadline, and
+   * skips the slot (an interrupted thread cannot append safely).
+   */
   @Test
   void anInterruptedWaitReturnsAtOnceNotAtTheDeadline(@TempDir Path dir) throws Exception {
     ForgeLoop loop = loop(dir);
@@ -436,7 +439,7 @@ final class ForgePendingWaitTest {
     }
     long ms = (System.nanoTime() - t0) / 1_000_000L;
 
-    assertTrue(v.forge(), "no skip: the slot is handed on as with a closed store");
+    assertTrue(!v.forge(), "an interrupted thread does not forge: the slot is skipped");
     assertTrue(ms < 500, "returned in " + ms + " ms, not at the 5 s deadline");
     assertEquals(1, stats.closed());
   }
