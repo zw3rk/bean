@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, dcw/ci]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
