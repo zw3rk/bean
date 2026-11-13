@@ -273,6 +273,27 @@ tasks.named<Test>("integrationTest") {
     // on the gradle CLI actually reaches the test, not just the daemon.
     System.getProperty("kes.crosscheck.cardanoCli")
         ?.let { systemProperty("kes.crosscheck.cardanoCli", it) }
+    // The opt-in inputs every other node-app integration suite gates on (an ImmutableDB, a
+    // snapshot, a captured segment, a golden directory, a devnet endpoint): their skip messages say
+    // "set -D<name>=<dir>", which on the gradle CLI reaches only the daemon. Forward every property
+    // under these prefixes so that instruction works. The live-network switch is excluded: the
+    // convention plugin derives `cardano.bean.it.live` from BEAN_IT_LIVE and stays its only source.
+    val optInPrefixes =
+        listOf(
+            "cardano.bean.",
+            "bean.",
+            "snapshot.",
+            "staking.crosscheck.",
+            "offheap.crosscheck.",
+            "sigma.",
+            "devnet.",
+            "preview.relay.",
+            "leios.relay.",
+            "forward.")
+    System.getProperties().stringPropertyNames()
+        .filter { name -> optInPrefixes.any { name.startsWith(it) } }
+        .filter { it != "cardano.bean.it.live" }
+        .forEach { systemProperty(it, System.getProperty(it)) }
 }
 
 // M3.5 cross-check: forge a genesis-successor block as a real pool and serve it over N2N, so a
