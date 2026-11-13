@@ -40,4 +40,13 @@ public interface ChunkSource {
    * this concurrently for distinct indices.
    */
   byte[] fetchChunk(long index);
+
+  /**
+   * True when every chunk this source returns, an empty one included, was checked against a
+   * certified digest before it was returned. Only then is an empty chunk (one no block landed in,
+   * which the ImmutableDB still writes as a file) accepted rather than refused as a truncation.
+   */
+  default boolean certifiesEmptyChunks() {
+    return false;
+  }
 }

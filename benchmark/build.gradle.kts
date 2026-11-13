@@ -49,6 +49,9 @@ tasks.register<JavaExec>("jmh") {
     mainClass.set("org.openjdk.jmh.Main")
     classpath = sourceSets["main"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // -PjmhJava=<java binary> runs the harness (and, unless -jvm is given, its forks) on another JDK,
+    // e.g. GraalVM next to the devshell's Temurin (make bench-nightly BENCH_JAVA=...).
+    project.findProperty("jmhJava")?.toString()?.let { setExecutable(it) }
     if (project.hasProperty("jmhArgs")) {
         args((project.property("jmhArgs") as String).split(" "))
     } else {

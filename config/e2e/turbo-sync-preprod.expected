@@ -1,0 +1,11 @@
+# turbo-sync-e2e pinned expectation: chunks 0..N-1 of the Mithril-certified preprod chain.
+# Immutable and certified, so these do not move. Rewrite with --update-expected.
+blocks=839189
+chunks=1200
+network=preprod
+tipBlockNo=839188
+tipHash=c25f438bfc11dbbce809745a05290837380fc702250b1a783475904e7e76f6ee
+tipSlot=25919989
+totalCoin=30000756593465291
+utxoCount=565232
+utxoDigest=72def3ec99ee8b73b8bab08cfae8eaf85e22e69578c72bd59f8e1080f9e8dc8c

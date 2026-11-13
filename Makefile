@@ -575,3 +575,68 @@ man-check: ## fail when the committed docs/man pages differ from a fresh generat
 	  diff -ru docs/man "$(MAN_BUILD)/fresh" | head -40; \
 	  echo "man-check: docs/man is stale; run 'make man' and commit the result" >&2; exit 1; }
 	@echo "man-check: docs/man is current"
+
+# ===== BEGIN agent C: turbo-sync end-to-end and nightly perf (docs/CI wave) ===========================
+.PHONY: turbo-sync-e2e bench-nightly bench-compare bench-baseline
+
+## turbo-sync-e2e: certified Mithril chunks -> turbo chunk sync == conventional fold == pinned tip/UTxO digest (bounded, ~10 min cold, offline when TURBO_E2E_CACHE is warm)
+# Inputs: the first TURBO_E2E_CHUNKS chunks of TURBO_E2E_NETWORK (preprod) from the Mithril CDN, each
+# checked against the aggregator-certified digest list (certificate chain + bundled genesis key), kept in
+# TURBO_E2E_CACHE (default build/e2e-cache/turbo-sync; cache that directory in CI, keyed on network and
+# chunk count). Pinned expectation: config/e2e/turbo-sync-<network>.expected (rewrite with
+# TURBO_E2E_ARGS=--update-expected). Runbook: lode/runbooks/turbo-sync-e2e.md.
+TURBO_E2E_NETWORK ?= preprod
+TURBO_E2E_CHUNKS ?= 1200
+TURBO_E2E_CACHE ?= $(CURDIR)/build/e2e-cache/turbo-sync
+TURBO_E2E_TIMEOUT ?= 2700
+TURBO_E2E_HEAP ?= 2g
+TURBO_E2E_ARGS ?=
+turbo-sync-e2e: SHELL := bash
+turbo-sync-e2e:
+	@mkdir -p build/e2e '$(TURBO_E2E_CACHE)'
+	timeout -k 30 $(TURBO_E2E_TIMEOUT) $(GRADLE) --no-daemon --max-workers=2 :node-app:turboSyncE2e \
+	  -PturboHeap=$(TURBO_E2E_HEAP) \
+	  -Pe2eArgs="--network $(TURBO_E2E_NETWORK) --chunks $(TURBO_E2E_CHUNKS) --cache $(TURBO_E2E_CACHE) --expected config/e2e/turbo-sync-$(TURBO_E2E_NETWORK).expected $(TURBO_E2E_ARGS)" \
+	  2>&1 | tee build/e2e/turbo-sync.log; test $${PIPESTATUS[0]} -eq 0
+
+## bench-nightly: short JMH profile of a runner-stable subset -> build/bench/nightly-<flavour>.json (+ .meta); BENCH_JAVA=<java> runs another JDK (GraalVM)
+# Subset: Ed25519 verify, block decode, cert-state fold (n=450), block packer (250/1000), UTxO lookup
+# (1k/100k), witness verify (256, serial). Single-threaded or CPU-bound and allocation-light; the
+# mempool and parallel benches are left to the full `gradle :benchmark:jmh` (they need 6 GB and cores).
+# 2 forks x (3 x 1 s warm-up, 5 x 1 s measurement): every fork warms up before it is measured, and
+# the error bars span forks. Never compare a nightly run with a different flavour or machine.
+BENCH_FLAVOR ?= $(if $(BENCH_JAVA),graal,hotspot)
+BENCH_OUT ?= $(CURDIR)/build/bench
+BENCH_INCLUDE ?= Ed25519VerifyBench|BlockDecodeBench|CertStateFoldBench|BlockPackerBench|UtxoLookupBench|WitnessVerifyBench
+BENCH_PARAMS ?= -p candidates=250,1000 -p n=450 -p entries=1000,100000 -p witnessCount=256 -p mode=serial
+BENCH_JMH ?= -f 2 -wi 3 -w 1 -i 5 -r 1
+BENCH_TIMEOUT ?= 1500
+bench-nightly: SHELL := bash
+bench-nightly:
+	@mkdir -p '$(BENCH_OUT)'
+	timeout -k 30 $(BENCH_TIMEOUT) $(GRADLE) --no-daemon --max-workers=1 :benchmark:jmh \
+	  $(if $(BENCH_JAVA),-PjmhJava=$(BENCH_JAVA),) \
+	  -PjmhArgs="$(BENCH_JMH) $(BENCH_PARAMS) -jvmArgsAppend --enable-native-access=ALL-UNNAMED -rf json -rff $(BENCH_OUT)/nightly-$(BENCH_FLAVOR).json $(BENCH_INCLUDE)" \
+	  2>&1 | tee '$(BENCH_OUT)/nightly-$(BENCH_FLAVOR).log'; test $${PIPESTATUS[0]} -eq 0
+	@{ echo "runner=$(BENCH_RUNNER)"; echo "machine=$(BENCH_MACHINE)"; echo "flavour=$(BENCH_FLAVOR)"; \
+	   echo "generated=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > '$(BENCH_OUT)/nightly-$(BENCH_FLAVOR).meta'
+	@echo "wrote $(BENCH_OUT)/nightly-$(BENCH_FLAVOR).json"
+
+# The runner label names the baseline file: config/perf/baseline-<runner>[-<flavour>].json. Set
+# BENCH_RUNNER in CI (e.g. github-ubuntu-24.04-2core); locally it is derived from the OS and CPU.
+BENCH_RUNNER ?= local-$(shell uname -s | tr A-Z a-z)-$(shell uname -m)
+BENCH_MACHINE ?= $(shell { sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 'model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2; } | sed 's/^ *//') $(shell { sysctl -n hw.ncpu 2>/dev/null || nproc; }) cpus $(shell uname -sr)
+BENCH_BASELINE ?= $(CURDIR)/config/perf/baseline-$(BENCH_RUNNER)-$(BENCH_FLAVOR).json
+BENCH_THRESHOLD ?= 0.25
+
+## bench-compare: compare build/bench/nightly-<flavour>.json with the committed baseline; exit 1 only on a >25% regression beyond the error bars (BENCH_REQUIRE=1: also fail when no baseline)
+bench-compare:
+	@python3 -I scripts/bench-nightly-compare.py compare '$(BENCH_BASELINE)' '$(BENCH_OUT)/nightly-$(BENCH_FLAVOR).json' \
+	  --threshold $(BENCH_THRESHOLD) $(if $(BENCH_REQUIRE),--require-baseline,)
+
+## bench-baseline: wrap the last bench-nightly result as config/perf/baseline-<runner>-<flavour>.json (review the numbers, then commit)
+bench-baseline:
+	@mkdir -p config/perf
+	@python3 -I scripts/bench-nightly-compare.py wrap '$(BENCH_OUT)/nightly-$(BENCH_FLAVOR).json' '$(BENCH_BASELINE)' \
+	  --runner '$(BENCH_RUNNER)' --machine '$(BENCH_MACHINE)' --generated "$$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# ===== END agent C ====================================================================================

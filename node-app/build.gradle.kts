@@ -654,3 +654,23 @@ tasks.register<JavaExec>("turboSync") {
         args((project.property("turboArgs") as String).split(" "))
     }
 }
+
+// Turbo-sync end-to-end test (`make turbo-sync-e2e`): fetch the first chunks of a Mithril network
+// (certified), run turbo chunk sync over them and compare with the conventional fold and a pinned
+// expectation. Runs from the TEST source set (TurboSyncE2eMain). Opens a connection only to fetch
+// missing inputs; see lode/runbooks/turbo-sync-e2e.md.
+tasks.register<JavaExec>("turboSyncE2e") {
+    group = "verification"
+    description = "Turbo-sync end-to-end: certified Mithril chunks -> turbo sync == conventional fold."
+    mainClass.set("com.zw3rk.bean.node.sync.TurboSyncE2eMain")
+    classpath = sourceSets["test"].runtimeClasspath
+    workingDir = rootProject.projectDir
+    maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "2g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("e2eArgs")) {
+        args((project.property("e2eArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}

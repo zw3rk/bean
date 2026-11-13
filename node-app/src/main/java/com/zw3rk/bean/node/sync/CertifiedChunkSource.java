@@ -75,6 +75,11 @@ public final class CertifiedChunkSource implements ChunkSource {
   }
 
   @Override
+  public boolean certifiesEmptyChunks() {
+    return true; // fetchChunk checks every chunk, an empty one too, against the certified list
+  }
+
+  @Override
   public byte[] fetchChunk(long index) {
     byte[] chunk = delegate.fetchChunk(index);
     long t0 = timed ? System.nanoTime() : 0;

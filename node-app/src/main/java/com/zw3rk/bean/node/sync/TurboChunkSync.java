@@ -202,26 +202,31 @@ public final class TurboChunkSync {
         // Each chunk's blocks validated + stored in one batch — the store's shard-parallel fold +
         // witness check run across all cores (the chunk is all-segwit for the deep eras).
         List<ImmutableChunk.Block> blocks = ImmutableChunk.blocks(chunk);
-        if (blocks.isEmpty()) {
+        if (blocks.isEmpty() && !source.certifiesEmptyChunks()) {
           // P33: an announced chunk holds blocks. An empty body decodes to no block, links to
           // nothing and fails nothing, so a source could end the chain at any chunk boundary and
-          // the run would still report every index as applied. Refuse it as a truncation.
+          // the run would still report every index as applied. Refuse it as a truncation, unless
+          // the source has checked the empty file against a certified digest: the ImmutableDB
+          // writes a chunk file for every chunk number, and a chunk no block landed in (a slow
+          // stretch on preprod) is a legitimate, certified, empty file.
           throw new IllegalStateException(
               "chunk " + idx + " is empty (" + chunk.length + " bytes): the source is truncated");
         }
-        List<byte[]> raw = new ArrayList<>(blocks.size());
-        for (ImmutableChunk.Block b : blocks) {
-          raw.add(b.raw());
-        }
-        // Decode once: the prefix drop and the store below share the batch's metas instead of
-        // decoding the remaining suffix a second time.
-        ChainStore.DecodedBatch batch = store.decodeBatch(raw);
-        if (idx == startChunk) {
-          // P38: a run killed mid-chunk left a stored prefix of this chunk; continue after it.
-          batch = store.dropStoredPrefix(batch);
-        }
-        if (!batch.blocks().isEmpty()) {
-          store.applyAndStore(batch);
+        if (!blocks.isEmpty()) {
+          List<byte[]> raw = new ArrayList<>(blocks.size());
+          for (ImmutableChunk.Block b : blocks) {
+            raw.add(b.raw());
+          }
+          // Decode once: the prefix drop and the store below share the batch's metas instead of
+          // decoding the remaining suffix a second time.
+          ChainStore.DecodedBatch batch = store.decodeBatch(raw);
+          if (idx == startChunk) {
+            // P38: a run killed mid-chunk left a stored prefix of this chunk; continue after it.
+            batch = store.dropStoredPrefix(batch);
+          }
+          if (!batch.blocks().isEmpty()) {
+            store.applyAndStore(batch);
+          }
         }
         budget.lock();
         try {
