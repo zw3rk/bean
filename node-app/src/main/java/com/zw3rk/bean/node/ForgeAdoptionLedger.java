@@ -210,7 +210,27 @@ public final class ForgeAdoptionLedger {
   }
 
   private static boolean shouldRecord(BlockProducer.OutcomeReason reason, Boolean eligibleLed) {
-    return Boolean.TRUE.equals(eligibleLed) || reason != BlockProducer.OutcomeReason.NOT_LED;
+    return recordsLedSlot(reason, eligibleLed);
+  }
+
+  /**
+   * Whether an outcome belongs in the led-slot accounting (this ledger and the led-slot CSV). A
+   * pool that led the slot always does. A pool that did not lead does not, except for the
+   * reasons that say something about the producer (a missing nonce or stake). E24: the
+   * per-slot chain gate runs BEFORE the leadership check, so its {@code CHAIN_VETO} outcome carries
+   * no eligibility ({@code null}); writing it put one row per pool, none of which led the slot.
+   * That veto is recorded only when leadership is known ({@code eligibleLed} not null): the
+   * schedule-driven path marks the scheduled leaders {@code FORGE_VETO} with eligibility {@code
+   * true} and the rest {@code NOT_LED}.
+   */
+  public static boolean recordsLedSlot(BlockProducer.OutcomeReason reason, Boolean eligibleLed) {
+    if (Boolean.TRUE.equals(eligibleLed)) {
+      return true;
+    }
+    if (reason == BlockProducer.OutcomeReason.CHAIN_VETO && eligibleLed == null) {
+      return false;
+    }
+    return reason != BlockProducer.OutcomeReason.NOT_LED;
   }
 
   private static String reasonName(BlockProducer.OutcomeReason reason) {

@@ -237,8 +237,7 @@ public final class ProducerService {
   }
 
   private static boolean shouldWriteLedSlotRow(PoolForge pf) {
-    return Boolean.TRUE.equals(pf.eligibleLed())
-        || pf.reason() != BlockProducer.OutcomeReason.NOT_LED;
+    return ForgeAdoptionLedger.recordsLedSlot(pf.reason(), pf.eligibleLed());
   }
 
   private static String reasonName(BlockProducer.OutcomeReason reason) {
