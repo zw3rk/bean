@@ -109,8 +109,17 @@ final class Regression_n_pxspoof_proxy_header_trusted_sources_only {
         true); // expectProxyHeader
   }
 
-  /** Connect, optionally prepend the PROXY line, then handshake. Returns whether it was accepted. */
-  private static boolean connectAndHandshake(int port, boolean sendProxyLine) {
+  /**
+   * Connect, optionally prepend the PROXY line, then handshake. Returns whether it was accepted.
+   *
+   * <p>After the handshake the connection is HELD OPEN until the relay has reported a peer label (or
+   * {@code holdMillis} elapse). The relay reports the label only once it has finished setting up the
+   * accepted connection; a client that closes the instant it sees MsgAcceptVersion races that setup
+   * on a loaded host (the mux closes the socket on EOF first, the relay logs "Socket is closed" and
+   * never reports the peer), which is a property of the test's early close, not of the label logic.
+   */
+  private static boolean connectAndHandshake(
+      int port, boolean sendProxyLine, List<String> labels, long holdMillis) {
     try (Socket socket = new Socket()) {
       socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
       if (sendProxyLine) {
@@ -120,8 +129,16 @@ final class Regression_n_pxspoof_proxy_header_trusted_sources_only {
       Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
       mux.start();
       try {
-        return HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC)
-            instanceof HandshakeResult.Accepted;
+        boolean accepted =
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), MAGIC)
+                instanceof HandshakeResult.Accepted;
+        if (accepted) {
+          awaitLabel(labels, holdMillis);
+        }
+        return accepted;
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        return false;
       } finally {
         mux.close();
       }
@@ -149,7 +166,9 @@ final class Regression_n_pxspoof_proxy_header_trusted_sources_only {
     List<String> labels = new CopyOnWriteArrayList<>();
     try (RelayServer relay = proxyRelay(labels)) {
       relay.start();
-      assertTrue(connectAndHandshake(relay.port(), true), "a trusted proxied peer handshakes");
+      assertTrue(
+          connectAndHandshake(relay.port(), true, labels, 5_000),
+          "a trusted proxied peer handshakes");
       awaitLabel(labels, 5_000);
       assertTrue(
           labels.stream().anyMatch(l -> l.contains(FORGED_HOST)),
@@ -172,8 +191,7 @@ final class Regression_n_pxspoof_proxy_header_trusted_sources_only {
     try (RelayServer relay = proxyRelay(labels)) {
       relay.proxyTrustedSources(List.of("10.0.0.0/8")); // the real forwarder; loopback is not it
       relay.start();
-      connectAndHandshake(relay.port(), true);
-      awaitLabel(labels, 2_000);
+      connectAndHandshake(relay.port(), true, labels, 2_000);
       assertFalse(
           labels.stream().anyMatch(l -> l.contains(FORGED_HOST)),
           "a peer that is not a trusted forwarder must never be labelled by its own PROXY header;"
@@ -195,7 +213,7 @@ final class Regression_n_pxspoof_proxy_header_trusted_sources_only {
       relay.proxyTrustedSources(List.of("10.0.0.0/8"));
       relay.start();
       assertTrue(
-          connectAndHandshake(relay.port(), false),
+          connectAndHandshake(relay.port(), false, labels, 5_000),
           "narrowing the PROXY trust set must not refuse ordinary direct peers");
       awaitLabel(labels, 5_000);
       assertTrue(
