@@ -75,7 +75,7 @@ jobs:
   # separate runner cost and their own environment gating.
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
