@@ -388,6 +388,51 @@ final class MultiForkUtxoSinkTest {
   }
 
   /**
+   * ZD61: after a rollback onto an unrecorded same-slot sibling the layers may still carry the
+   * displaced block, so the fork is not hash-exact. {@code persistUpTo} must then not serve a
+   * slot-truncated settled handle as the hash-exact state of the new settled point. (+) the exact
+   * chain still serves it (see {@link #persistUpToBoundsTheCheckpointToTheDurableTip}).
+   */
+  @Test
+  void persistUpToOnAnInexactForkServesNoSettledHandle(@TempDir Path dir) throws Exception {
+    Path tables = writeTables(dir);
+    byte[] tag0Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG0), NET);
+    byte[] tag2Conway = MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET);
+    LedgerPoint basePoint = new LedgerPoint(100, hashFor(100));
+    int k = 100;
+    int foldEvery = 1000;
+    try (RawUtxoStore base = seedBase(dir.resolve("base"), tag0Conway, tag2Conway);
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      SnapshotUtxoLsm liveView =
+          new SnapshotUtxoLsm(
+              tables, NET, base, overlay, basePoint, k, foldEvery, dir.resolve("overlay-point"));
+      MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
+      MultiForkUtxoSink sink = new MultiForkUtxoSink(forks, "main", liveView, basePoint, k, foldEvery);
+
+      Transaction.Input spend = new Transaction.Input(txid(0xAA), 0);
+      for (long slot = 101; slot <= 103; slot++) {
+        byte[] body = txBody(List.of(spend), List.of(conwayTxOut(enterpriseAddr((int) slot), 1000 + slot)));
+        spend = new Transaction.Input(com.zw3rk.bean.ledger.conway.ConwayTx.txId(body), 0);
+        sink.applyBlock(new LedgerPoint(slot, hashFor(slot)), conwayBlockWithTx(body));
+      }
+      // Roll back onto a sibling of the slot-102 block: never recorded, so not hash-exact.
+      LedgerPoint sibling = new LedgerPoint(102, hashFor(9_102));
+      sink.rollbackTo(sibling);
+      assertEquals(Optional.empty(), sink.handleAt(sibling), "the sibling is not exact");
+      for (long slot = 104; slot <= 105; slot++) {
+        byte[] body = txBody(List.of(spend), List.of(conwayTxOut(enterpriseAddr((int) slot), 2000 + slot)));
+        sink.applyBlock(new LedgerPoint(slot, hashFor(slot)), conwayBlockWithTx(body));
+      }
+      sink.persistUpTo(105);
+      assertEquals(
+          Optional.empty(),
+          sink.handleAt(new LedgerPoint(105, hashFor(105))),
+          "an inexact fork must not serve a settled handle");
+    }
+  }
+
+  /**
    * VERIFY-refold OOM (2026-11-13): a boot replay applies a long settled residue, every block at or
    * below the durable tip, while the periodic {@code persistUpTo} caller is held up by the settled
    * σ+gov checkpointer pass on the same thread. Before the window bound the volatile layers grew

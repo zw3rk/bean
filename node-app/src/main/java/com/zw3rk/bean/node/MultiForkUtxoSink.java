@@ -436,7 +436,7 @@ public final class MultiForkUtxoSink implements BlockSink {
     volatileHandles.clear();
     recorded.clear();
     settledPoint = currentPoint;
-    settledHandle = forks.selected();
+    settledHandle = currentHandleExact ? forks.selected() : null; // ZD61: fail closed
     snapshotUtxo.checkpointResume(currentPoint, true);
     publish();
   }
@@ -482,7 +482,11 @@ public final class MultiForkUtxoSink implements BlockSink {
     }
     recorded.headMap(target.slot(), false).clear(); // below the settled point is not truncatable
     settledPoint = target;
-    settledHandle = forks.handle(mainId).truncateTo(target.slot());
+    // ZD61: the slot-truncated handle is hash-exact only while the layers are known to be the
+    // recorded chain. After a rollback/realign onto a point with no retained handle the layers may
+    // still carry a displaced same-slot block, so serve nothing rather than a possibly inexact
+    // state (handleAt then fails closed for the settled point).
+    settledHandle = currentHandleExact ? forks.handle(mainId).truncateTo(target.slot()) : null;
     // The runs were just flushed by foldThrough to target.slot(); persist the durable resume point
     // +
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
