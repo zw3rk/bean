@@ -59,6 +59,13 @@ public final class TurboChunkSync {
   private final long maxBufferedBytes;
   private final long expectedChunkBytes;
 
+  /**
+   * Test seam (b127): called by a fetcher with the index it just took, before it asks the budget
+   * for admission. Lets a test hold the oldest chunk's fetcher back so the others reach the budget
+   * first. A no-op in production.
+   */
+  private final java.util.function.LongConsumer beforeAdmission;
+
   public TurboChunkSync(ChunkSource source, ChainStore store, int fetchThreads) {
     this(source, store, fetchThreads, DEFAULT_MAX_BUFFERED_BYTES, DEFAULT_EXPECTED_CHUNK_BYTES);
   }
@@ -77,6 +84,17 @@ public final class TurboChunkSync {
       int fetchThreads,
       long maxBufferedBytes,
       long expectedChunkBytes) {
+    this(source, store, fetchThreads, maxBufferedBytes, expectedChunkBytes, idx -> {});
+  }
+
+  /** As above, with the {@link #beforeAdmission} test seam. */
+  TurboChunkSync(
+      ChunkSource source,
+      ChainStore store,
+      int fetchThreads,
+      long maxBufferedBytes,
+      long expectedChunkBytes,
+      java.util.function.LongConsumer beforeAdmission) {
     if (fetchThreads < 1 || maxBufferedBytes < 1 || expectedChunkBytes < 1) {
       throw new IllegalArgumentException("fetchThreads, maxBufferedBytes and chunk size are > 0");
     }
@@ -85,6 +103,7 @@ public final class TurboChunkSync {
     this.fetchThreads = fetchThreads;
     this.maxBufferedBytes = maxBufferedBytes;
     this.expectedChunkBytes = expectedChunkBytes;
+    this.beforeAdmission = beforeAdmission;
   }
 
   /** What one turbo run accomplished. */
@@ -106,6 +125,10 @@ public final class TurboChunkSync {
     Condition changed = budget.newCondition();
     long[] reserved = {0};
     long[] nextApply = {startChunk};
+    // The chunks that hold a reservation now. The next chunk to apply is always admitted, even over
+    // the budget, so the others must leave room for it while it has not reserved yet (b127): a
+    // fetcher that reaches the budget before the oldest chunk's fetcher must not spend that room.
+    java.util.Set<Long> holding = new java.util.HashSet<>();
 
     List<Thread> fetchers = new ArrayList<>();
     for (int i = 0; i < fetchThreads; i++) {
@@ -119,13 +142,18 @@ public final class TurboChunkSync {
                       while ((idx = nextToFetch.getAndIncrement()) < total
                           && failure.get() == null) {
                         inFlight.acquire();
+                        beforeAdmission.accept(idx);
                         budget.lockInterruptibly();
                         try {
                           while (idx != nextApply[0]
-                              && reserved[0] + expectedChunkBytes > maxBufferedBytes) {
+                              && reserved[0]
+                                      + expectedChunkBytes
+                                      + (holding.contains(nextApply[0]) ? 0 : expectedChunkBytes)
+                                  > maxBufferedBytes) {
                             changed.await();
                           }
                           reserved[0] += expectedChunkBytes;
+                          holding.add(idx);
                         } finally {
                           budget.unlock();
                         }
@@ -198,6 +226,7 @@ public final class TurboChunkSync {
         budget.lock();
         try {
           reserved[0] -= chunk.length;
+          holding.remove(idx);
           nextApply[0] = idx + 1;
           changed.signalAll();
         } finally {
