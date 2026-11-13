@@ -338,6 +338,13 @@ public final class ForgeLoop {
   /** Max re-forges of a led slot whose build lost the append race to a newer tip. */
   static final int MAX_TIP_MOVED_RETRIES = 2;
 
+  /** Whether a refused TIP_MOVED retry keeps its own outcome label instead of TIP_MOVED. */
+  private static boolean retryRefusalKeepsLabel(OutcomeReason reason) {
+    return reason == OutcomeReason.KES_EXPIRED
+        || reason == OutcomeReason.ERA_NOT_FORGEABLE
+        || reason == OutcomeReason.BLOCK_TOO_LARGE;
+  }
+
   // True while the wall clock is still inside the given slot. Gates the TIP_MOVED re-forge: a block
   // on the new tip is only worth building if its slot has not ended. Default: never (no retry), so
   // an unwired loop keeps the single-attempt behaviour.
@@ -1258,7 +1265,13 @@ public final class ForgeLoop {
             String.format(
                 "⏭️  [forge] pool=%s slot=%d re-forge refused: %s",
                 poolLabel, slot, lastDecision.reason()));
-        lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        // A retry refused for a reason of its own (the KES window closed, the era is not
+        // forgeable, the body is over the limit) keeps that label: calling it TIP_MOVED hides the
+        // real cause of the lost slot (E14 d). Any other refusal stays the slot lost to the moved
+        // tip.
+        if (!retryRefusalKeepsLabel(lastDecision.reason())) {
+          lastDecision = new ForgeDecision(slot, OutcomeReason.TIP_MOVED);
+        }
         break;
       }
     }

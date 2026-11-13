@@ -263,6 +263,88 @@ final class ForgeLoopTipMovedReforgeTest {
     assertEquals(ForgeLoop.OutcomeReason.TIP_MOVED, loop.lastDecision().reason());
   }
 
+  /**
+   * E14 (d): a retry the forge refuses for a reason of its own keeps that label; only a refusal
+   * that is really the moved tip stays TIP_MOVED.
+   */
+  @Test
+  void aRetryRefusedForKesExpiryKeepsItsLabel(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+
+    // After the first attempt built, the key evolves past the led slot's period (a concurrent
+    // warm-up): the retry's window re-check refuses it.
+    assertTrue(
+        loop.forgeSlot(
+                LED_SLOT,
+                NONCE,
+                ONE,
+                ONE,
+                () -> {
+                  List<RawTx> txs = mover.get();
+                  if (mover.calls.get() == 1) {
+                    loop.warmKesKey(SLOTS_PER_KES_PERIOD + 1);
+                  }
+                  return txs;
+                })
+            .isEmpty());
+
+    assertEquals(ForgeLoop.OutcomeReason.KES_EXPIRED, loop.lastDecision().reason());
+    assertEquals(LED_SLOT, loop.lastDecision().slot());
+  }
+
+  @Test
+  void aRetryRefusedForTheEraKeepsItsLabel(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+    AtomicInteger major = new AtomicInteger(12);
+    loop.setProtocolMajorSupplier(major::get);
+
+    assertTrue(
+        loop.forgeSlot(
+                LED_SLOT,
+                NONCE,
+                ONE,
+                ONE,
+                () -> {
+                  List<RawTx> txs = mover.get();
+                  major.set(1); // the era stops being forgeable before the retry
+                  return txs;
+                })
+            .isEmpty());
+
+    assertEquals(ForgeLoop.OutcomeReason.ERA_NOT_FORGEABLE, loop.lastDecision().reason());
+  }
+
+  @Test
+  void aRetryRefusedForBlockSizeKeepsItsLabel(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = loop(dir);
+    loop.forgeSlot(100, NONCE, ONE, ONE).orElseThrow();
+    loop.setSlotStillOpen(s -> true);
+    MovingTip mover = new MovingTip(loop.chainDb(), 1);
+    AtomicInteger limit = new AtomicInteger(0); // 0: unlimited
+    loop.setMaxBlockBodySizeSupplier(limit::get);
+
+    assertTrue(
+        loop.forgeSlot(
+                LED_SLOT,
+                NONCE,
+                ONE,
+                ONE,
+                () -> {
+                  List<RawTx> txs = mover.get();
+                  limit.set(1); // the limit shrinks (a parameter change) before the retry
+                  return txs;
+                })
+            .isEmpty());
+
+    assertEquals(ForgeLoop.OutcomeReason.BLOCK_TOO_LARGE, loop.lastDecision().reason());
+  }
+
   private static ForgeLoop loop(Path dir) throws IOException {
     Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kes);

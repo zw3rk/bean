@@ -880,6 +880,12 @@ public final class LeiosProducerNotifier {
     }
   }
 
+  /** Whether {@code ebId} holds a committed (RB appended) reservation; for tests and diagnostics. */
+  synchronized boolean isCommitted(byte[] ebId) {
+    Reservation reservation = reservations.get(Key.of(ebId));
+    return reservation != null && reservation.committed();
+  }
+
   synchronized int reservationCount() {
     return reservations.size();
   }
