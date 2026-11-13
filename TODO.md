@@ -16,50 +16,81 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   3b60c3add). Open: the quorum gate does not reach relays (no committee tracking there); ex-units and ref-script
   dimensions.
 - [queue] Indexer Dijkstra (OWNER 2026-11-11; M8 done with it): `LedgerAccountingProvider` folds major 12 with a
-  stated certified closure and Dijkstra's EPOCH order (slice 1 + M8 option A, Opus-approved). Consumer: kalxas
-  bean-index (`LedgerAccountingProjection`), which reads only frontier, `withdrawals()` and `boundaries()`. Still
-  open: sub_transactions levels (per-level views; every level's withdrawals must reach `withdrawals()`) and
-  direct_deposits (refused fail-closed today); decoder version 12 for Dijkstra bodies (needs a history scan); a real
-  magic-164 differential oracle (needs a DB fixture). Review nits: the order switch hangs on the process-global
-  `LeiosPrototype` (fail closed or document); Dijkstra treasury floors at 0 and `withdrawalsByCredential` sums with
-  `Long::sum`; `txIx` restarts at 0 after the closure. kalxas, when it adds Dijkstra: call
-  `apply(block, witnessSets, certifiedClosure)` and map major 12 to the Dijkstra body format (its `bodyFormat` maps
-  every major > 8 to CONWAY and falls back to PRE_CONWAY for era DIJKSTRA with an unknown major).
+  stated certified closure and Dijkstra's EPOCH order. The 2026-11-13 wave closed the local slices (`a84603928`,
+  `fa74d8364`, `06ae55878`, `872e7150c`, Opus-reviewed): sub_transactions levels and direct_deposits fold through
+  `TxLevelProjection`; the generation is pinned at construction and a Dijkstra block under a generation below W42 is
+  refused before mutation; strict treasury; `addExact` per-credential withdrawals; continuous `txIx`. Still open:
+  decoder version 12 for Dijkstra bodies (not started; needs a history scan); a real magic-164 differential oracle
+  (needs a DB fixture). kalxas, when it adds Dijkstra: call `apply(block, witnessSets, certifiedClosure)` and map
+  major 12 to the Dijkstra body format (its `bodyFormat` maps every major > 8 to CONWAY and falls back to PRE_CONWAY
+  for era DIJKSTRA with an unknown major).
 - [done] D12 follow-up: the MONITOR worker judges first-leg withdrawals against the tracker's boundary view
   (`BoundaryViewHandle`, newest one kept; none for frames that folded a certified closure) (master 3b60c3add). The
   same handle is the primitive ZD8's ENFORCE leg needs (C5 precondition, still open).
 - [done] E32 inbound body seam (`LeiosVoteSource` block/txs/blockTxsShape on the public listener; a faulting source
   is a miss, not a violation charged to the peer) and the Leios cert oracle check (now asserts every certificate
   verifies and every control is rejected) (master 9201e7e7e, Opus/Sonnet reviewed). Inert until a caller wires a body
-  source. Nits open: `blockTxsShape()` should return Optional so "unknown" falls back to the per-host registry (the
-  fixed shape applies listener-wide); javadoc on concurrent calls and peer-controlled chunk bitmaps; the cert oracle
-  scripts' `seats-current.tsv` vs `seats-<epoch>.tsv` naming and missing README.
+  source. Nits closed in the 2026-11-13 wave (`20b55f2b1`: Optional `blockTxsShape()`, seam javadoc, oracle naming
+  and README).
 - [queue] A magic-164 history scan tool (no Mithril CDN for 164): needed before deploying master's Leios-only
   decoder/verdict changes (legacy-shape refusal at fetch, F5 structural cert check, M2 key-14 script guard).
-- [queue] C5 preconditions: ZD8 option B (judge the boundary-crossing leg on a ticked view; today ENFORCE adopts a
-  fork wholly past an epoch boundary with no block judged) and stop counting BOUNDARY_UNJUDGED as validated.
-- [queue] Forge-gate log wording: `ProducerWiring` logs `⚒️  not leading slot S: … behind a validated peer chain …`
-  from `mayForge`, the per-slot chain gate that runs BEFORE the leadership check, so it fires on ordinary slots
-  (node-1: 5,275 lines in 8 days next to 5/5 forged; preview 183 / preprod 68 per ~day). Reads as missed leader
-  slots. Reword to "forge gate: …" (or log it only on a leader slot) and count gate verdicts on /metrics.
+- [queue] C5 precondition left: ZD8 option B (judge the boundary-crossing leg on a ticked view; today ENFORCE adopts
+  a fork wholly past an epoch boundary with no block judged). BOUNDARY_UNJUDGED is no longer counted as validated
+  (`18dddf63e`: own counter `multipeer_gate_validated_partial`; the validated count the owner watches for C5 falls by
+  the partially judged branches).
 - [queue] Producer heap at restart: preprod crash-looped on 2026-11-12 at -Xmx3g (fast-restart replay of ~465k blocks
-  pushes the heap past 3 GB); -Xmx5g is stable (~3 GB heap / ~4 GB RSS). Measure the replay peak and size the
-  darwin-2 producers (and the node-1 unit) from the measurement; or bound the replay's heap use.
+  pushes the heap past 3 GB); -Xmx5g is stable (~3 GB heap / ~4 GB RSS). The measurement slice landed (`4be03cb48`):
+  with `-Dcardano.bean.sync.timers` the replay total line adds heap-peak/heap-end. Next: read it per network and size
+  the darwin-2 producers (and the node-1 unit) from it; or bound the replay's heap use.
 - [queue] Restart cost = fast-restart replay, not boot: preview on a2ad0ae51 (2026-11-12 12:49Z) listened after ~40 s but
   replayed 300,032 settled blocks for ~20 min (done 13:08:54Z) and missed its 13:01 and ~13:07 leader slots. The
   ">400 s leader gap" deploy rule assumes a fast restart: size the gap to the replay (measure it per network; node-1's
   replay is longer) or make the replay cheaper (checkpoint the live UTxO/sigma so a restart does not refold ~300k blocks).
-- [queue] `-Dcardano.bean.plutus.shadow=true` hangs phase-2 (found by the node-1 phase-2 gate, 2026-11-12):
-  `Phase2Validator.compareTierToBaseline` compares two closure results structurally through their nested
-  environments (`CekMachine.java:564-569`) with no memo, so the cost is exponential (one mainnet script at 100% CPU
-  for >12 min; thread dumps in bean-agent-work/claude/gates/p2gate/logs/P2-threads-{1,2}.txt). The same compare
-  reports equal bytestring / data / BLS results as different (array identity, 3 false lines). Verdicts are
-  unaffected and production runs shadow off, but the switch cannot serve as a rollout backstop until fixed:
-  compare by value with a visited set / depth bound, and a regression on a deep-closure script.
-- [queue] Review nits left open: ZD58 header bound per slot (lags a governance increase) and cached follower reads;
-  HeaderMonitor lacks HDR27-1; ZD8 closure leg cut by announce-slot epoch; ZD9 end-to-end test; ZD61 persistUpTo
-  serves a possibly inexact settled handle; ZD130 shadow compares outside the lock; `SnapshotGovStateLoader:846`
-  signed term compare (ZD131 sibling); `ShelleyGenesisInjection` still refuses the `"file"` initialFunds form.
+  Every fast-restart replay now logs one always-on `[replay-summary]` line (blocks, wall, blocks/s; `4be03cb48`).
+- [queue] Review nits left open: ZD9 has an end-to-end fork test for a spent sub-level output (`e6a293568`) but no
+  credential case (a sub-level certificate or withdrawal judged and folded through the gate); ZD58's per-slot bound
+  landed (`4cab1ce72`), its "cached follower reads" clause was not separately addressed (re-verify).
+
+## Closed by the 2026-11-13 TODO wave (8 batches, integrated on `int/todo-wave`)
+
+Not deployed. Before a deploy, run a clean history scan for the decoder-adjacent commits: T1 (`54cf61649`,
+`fd48ab4c7`), B1-F (7) key-18 (`ad1de1bf3`), and the unsigned DRep-expiry compare in snapshot RATIFY inputs
+(`f47874b1d`, only for expiries >= 2^63). Default-off gates stay off (Q6). Log text changed for out-of-repo
+consumers: "forge gate: slot S: …" replaces "not leading slot S" (`f7e0b4511`); DROP-ON-REVALIDATE says "input not
+in UTxO" (`497a31074`).
+
+- Forge: forge-gate wording + `bean_forge_gate_verdicts_total{verdict}` (`f7e0b4511`); T3 forge major falls back to
+  the last major read, counted in `bean_forge_protocol_major_unavailable_total` (`bf3948b77`); E15 (a)-(i)
+  (`e7dae487a`, `fe3f56a44`, `541316fa3`, `cefb05ffe`; (d) checked, no change: the fallback fires on forward-only
+  adoptions, a real reorg keeps the skip by design, #204); E18 (g) `miss(discarded)` (`322f932f2`); E24 led-slot rows
+  only for led slots (`0743a7cd1`).
+- Leios: E14 (a)-(d) (`f6713c26b`, miss grace in `c4e7fb03f`); E18 (d) block-push ack (`0198c3d39`); E32 seam nits
+  (`20b55f2b1`); E45 W2 EB_ABSENT comment and W43-OPS-2 `bean_leios_offers_{sent,held_by_lead}_total`
+  (`c4e7fb03f`; USAGE.md and runbook :220 already state the 1200 lead); L3 bind-address setting (`a25e0d631`); L2
+  closed: the prefetch pool uses the side-effect-free peek resolver (ZD80, `FoldSinkStage.closurePrefetchPool`), so
+  an announce-time check no longer marks an EB certified.
+- Mempool/ledger: E30 intra-hierarchy skips removed (`3f0810340`); ZD130 shadow verify ignores other threads'
+  changes, counted as `revalShadowSkipped` (`65ae20ffe`, `b8859b8db`, `cf7218f4f`); E47 recarried + reword
+  (`497a31074`); E18 (a) (`5ab04a5d3`); Plutus shadow compare by value with a visited set and bounds, UNDECIDED past a
+  bound (`463f9f3f5`); E2 minPoolMargin closed with no code: cardano-ledger 505fa722 and 9df9f98c define
+  `ppMinPoolMargin` only in `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs`; no rule reads it.
+- Params: W43 nits 1+2 (`d2a316e76`, `3230ab7b4`); B4 nits (`a168c1c5f`, `cdcc33ffb`); B1-F 1, 2, 5, 6, 7; C4
+  (`7872dda3e`); C5 nits 1, 2 + tests (`4e9264da1`); A3 (`2a7cdfa80`, `121e12b5b`).
+- Judge/branch: BOUNDARY_UNJUDGED not counted as validated (`18dddf63e`); Q5 pinned: the ZD8 boundary cut stops the
+  walk at a fork's epoch-starting block (`0ed47a181`); ZD61 no settled handle on an inexact fork (`b04e66aad`); ZD58
+  per-slot header bound + HDR27-1 on the from-genesis HeaderMonitor (`4cab1ce72`, `c0dd4a195`); ZD8 closure leg
+  follows the announce epoch, the code's own rule (Forker.hs:596-664), and ZD9 fork test (`e6a293568`).
+- Indexer/accounting: Dijkstra local slices (see the Indexer item); SnapshotGovStateLoader unsigned term compare and
+  ShelleyGenesisInjection `"file"` initialFunds form (`f47874b1d`); L5 committee seats in Credential order
+  (`a84603928`).
+- Hygiene: restart replay summary + heap peak (`4be03cb48`); F1 timers stop in finally, null timers refused
+  (`4be03cb48`; `fs-w0-real.sh` lives outside the repo); E45 W3 dead-name DNS + egressUncharged (`43c801f54`); L4
+  re-verified with a test (`a4fa0100d`); E41 (`3c4bf0f90`); E43 Segment/SecureDirectory (`09ffdc726`); E46 nits
+  (`ee4e5d1ed`); b127 flake (`e35da4dd4`).
+- T1 follow-up: `Enact.protocolVersionOf` reads an enacted bignum minor exactly; small minors keep the old checkpoint
+  bytes (`beaa4d95c`). Integration test repairs (`0bee73658`): the era test arms W42 itself (it depended on test
+  class order after `06ae55878`); ZD64's Dijkstra-only discriminator is a required_signers credential (T1 made
+  major 13 valid under Conway).
 
 ## Release checklist (open-source release, scheduled ~end of November 2026)
 
@@ -85,7 +116,9 @@ not enough. Source paths are in `cardano-bean`.
     `lode/plan/sync-from-genesis.md`, `lode/plan/from-genesis-sync-future-work.md`,
     `lode/plan/2026-10-07-fast-sync-node-default.md`.
   - Related memories: `fast-path-is-the-default`, `genesis-sync-status`.
-  - Open flake: `Regression_b127_q28_turbo_bounds_the_chunks_it_holds_in_bytes`, the TurboChunkSync budget test.
+  - The b127 flake (`Regression_b127_q28_turbo_bounds_the_chunks_it_holds_in_bytes`) was a real budget race, fixed
+    in `e35da4dd4` (later chunks leave room for the oldest). Open hazard: the TurboChunkSync budget semaphore is
+    unfair, so a later chunk's fetcher can still be served before the oldest under load (see Tests and flakes).
 - [release] **History truncation: running in constant space.**
   - Evict fully settled history from the chain store, with tuning knobs.
   - Verify disk use stays bounded over a long run, and that the knobs are documented in USAGE.
@@ -155,34 +188,15 @@ not enough. Source paths are in `cardano-bean`.
   shifts by a few (127->124, 66->64) look like the other epoch's committee indexing. Check which epoch's committee
   upstream (consensus 840e789b/7ff142d5) uses for an EB announced in epoch E and voted after the E+1 boundary. Count
   first. Re-verify on r28.
-- [queue] E14 re-forge follow-ups (Fable approve on 7a71985f6; re-verify on live): (a) MEDIUM closure-before-header
-  ~ms window: the ChainDb append signals ChainSync before the commit callback publishes the EB; a bean peer pulling at
-  announce+0 can miss and retry one rung later (DemoLeiosFetchServer no-reply on miss). Fix: bounded ~50 ms wait on a
-  miss for a point >= tip slot, or stage the EB into both stores before the append without the offer + evict on abort.
-  (b) commit catches RuntimeException only; catch Throwable after the append. (c) tests: reservation stays committed
-  after a swallowed publish failure; preparation-failure abort path; announceSlotByEbHash and the demo store after the
-  retry commit. (d) a retry refused for KES_EXPIRED/ERA/BLOCK_TOO_LARGE is labelled TIP_MOVED.
-- [queue] E15 forge pre-build / pending-wait / timer follow-ups (Fable APPROVE; integrated d203e9c97, live 10-28;
-  re-verify, E54 rewrote parts of pre-build). Pre-build: (a) ForgeRetention.retainForgeable logs directly, so its lines
-  fire at pre-build time (~400 ms early on a hit, twice on a miss); route through the caller's sink. (b) an empty held
-  set caches an empty body: return null from prebuildCompute. (c) aSourcesRepublicationIsAMiss should name the reason.
-  Pending wait: (d) the "empty block on the new tip" fallback never fires on the multi-peer path (ReorgCoordinator
-  brackets every adoption, reorgInFlight=true) — E40 fixed the forward-only case; check the rest. (e) feed the build
-  reserve from cache-miss builds only (a pre-build hit leaves it at 150 ms). (f) ENFORCE: gap>=2 at entry returns a skip
-  before LateForgeSpinner can wait; return Outcome(tip,false). (g) break the wait on interrupt (busy-spins to the
-  deadline at shutdown). (h) loosen the 50 ms bound in aRetryOfTheSameSlotDoesNotWaitOrCountAgain. Timers: (i)
-  ebTail/packPre absorb small unlabelled steps (doc only).
-- [queue] E18 astra findings (gpt-6-astra via codex, read-only on 505cea4b1; `astra/answer.md`; line numbers from
-  505cea4b1, re-verify): (a) exact: tally overlay Input -> refScriptSize instead of entryOf (LedgerValidator.java:3683,
-  :8109); (b) conditional: per-tx ref-script measure cached at admission (never cache "unavailable" as 0; keep pv<=10
-  vs >=11 accounting; Mempool.java:7545 computes refScriptsBytes only on the !seamClaimed branch); (c) [ask]
-  BlockPacker skips an oversize tx and continues (BlockPacker.java:189, BlockPackerTest:51) and the EB skips ex-unit
-  overflow (LeiosProducerNotifier.java:335), where upstream partitionMempool takes the longest prefix; (d) bug, STILL
-  on 2d43f6401: RelayBlockPushClient.run discards the decoded ack (`channel.receive(RelayBlockPush::decodeAck, ...)`
-  then `acked++`, :118), so every reply counts as acked; (e) split append_ms (ForgeLoop.java:1561 spans ChainDb.addBlock
-  AND the EB announcement commit); (f) EB closure bytes/hash cache keyed by full served tx bytes + wire generation
-  (7-15 ms); (g) pre-build: record "discarded during compute" separately (ForgeBodyPrebuild.java:205 shows as
-  miss(none)). txFacts (`788080759`) may cover (a)/(b): check.
+- [queue] E18 astra findings (gpt-6-astra via codex, read-only on 505cea4b1; `astra/answer.md`). Closed in the
+  2026-11-13 wave: (a) the tally overlay keeps sizes (`5ab04a5d3`); (d) the block-push client counts an ack only for
+  accepted=true and adds nacked (`0198c3d39`); (e) no new column (approver REJECT): chain append = `append_ms -
+  append_commit_ms`, both already in the producer CSV; (g) `miss(discarded)` (`322f932f2`). Open: (b) conditional:
+  per-tx ref-script measure cached at admission (never cache "unavailable" as 0; keep pv<=10 vs >=11 accounting;
+  Mempool computes refScriptsBytes only on the !seamClaimed branch; not changed in this wave); (c) [ask] BlockPacker
+  skips an oversize tx and continues (BlockPacker.java:189, BlockPackerTest:51) and the EB skips ex-unit overflow
+  (LeiosProducerNotifier.java:335), where upstream partitionMempool takes the longest prefix; (f) EB closure
+  bytes/hash cache keyed by full served tx bytes + wire generation (7-15 ms; no profile-backed plan).
 - [queue] E20 EB announcement commit can block the forge thread ~0.8 s (0f9274efb, slot 898447, 2026-10-28 09:34:07Z):
   append=831.8 ms = commit 831.7 ms (backlog/monitor/locked 0.0, gc 4.0; gc.log pauses 1.8-3.0 ms, so not GC). The RB
   header was out (relay pulled at +41 ms); the EB is fetchable only after the commit (LeiosAnnouncement::commit ->
@@ -194,21 +208,18 @@ not enough. Source paths are in `cardano-bean`.
   reached darwin-2 (989950, 990425, 990759); tip-delivery p95 3.8 s at 11:08Z under flood + EB carriage. No fix commit
   found. Later classifications (E40: 3 near-slot races in 24 misses; E53: 18 forgeable-gate + 1 restart in 19; r25 8 h:
   3 same-slot battles) show no separate stale-tip class. Close if r28 shows none.
-- [queue] E30 (Fable 10-29, belt gap): ForgeRetention.missingMempoolProducer (~786-799) and Mempool.externalReadInputs
-  (~8274-8281) skip inputs produced by an earlier level of the same Dijkstra hierarchy, but the ledger resolves every
-  level against the UTxO before the hierarchy (Dijkstra/Rules/Utxo.hs:388-389, SubUtxo.hs:247 at a8202cd7f3).
-  Admission refuses such hierarchies today; remove the skips with tests. E26 follow-up `e29de0569` says "no
-  intra-hierarchy skip" for the pre-sign re-check: check whether these two sites are still open.
 - [queue] E31 (Fable 10-29): the EB overflow share gets no retainForgeable re-judge in production (ProducerWiring
-  ~2186-2191); an EB tx with a lost reference input rides the EB. Pre-existing. Re-verify.
+  ~2186-2191 on 2d43f6401); an EB tx with a lost reference input rides the EB. Pre-existing. HELD out of the 2026-11-13 wave:
+  the patch and its oracle change are in `bean-agent-work/claude/todo-wave/forge-wiring-held/`. Approver decision:
+  APPROVE-WITH-CHANGES, keep the re-judge and set the `Regression_forge_work_budget` bound to `B(packed) +
+  B(preceding + pre-cap overflow)` with `B(X) = 4×spendInputs + referenceInputs + collateralInputs` (existing bound +
+  12,150 for that fixture), keeping the independent RB/EB lookup bounds. Also open: the shadow-disagreement question
+  raised at hand-over (does the speculative shadow disagree once the overflow is re-judged?).
 - [queue] E34 `db/leios/eb-txs/eb-txs.dat` was 14.3 GB and growing on 10-29: every observed EB is kept
   (uncertified-EB collection waits). Check the retention policy and disk headroom on darwin-2 (`~/bean/disk-guard.keep`).
 - [queue] E42 rest: the adoption bracket's remaining forward cost is endBatch flush p50 222 + apply p50 21 ms (p90 173)
   at 10k. At 20k (r25) reconcile p50 489 / p90 628 ms: p90 is above the 600 ms E27 forge wait -> watch for empty-body
   forges; measure before raising txcount again (OWNER 11-03).
-- [queue] E24 LOW led-slot-outcomes accounting: at slot 907213 (12:00:13Z, 13 slots into epoch 42) the gate's "tip
-  loses the equal-height VRF tiebreak" skip wrote a chain_veto row for all 20 pools with eligible_led empty, although none
-  of them led the slot (not in leadership-42.ics). Only write led-slot rows for slots a pool leads.
 - [queue] E1 LATE_ANNOUNCE follow-ups (Fable, after `16909ea10`): a deadline-slot sighting with no closure or a late
   closure still books votable; bean-side follow lag also books LATE_ANNOUNCE (vote-preceded-announce could separate
   it); bean's vote window includes the deadline slot, upstream ends at its onset (W1 governed window may cover the
@@ -228,14 +239,14 @@ not enough. Source paths are in `cardano-bean`.
 - [queue] E45 V2 tx-submission (tolerance const_MAX_TX_SIZE_DISCREPANCY = 32, ON@2f1c154f V2/Types.hs:128): live pin
   config.json:154 = TxSubmissionLogicV1. Switch to V2 only after measuring intake
   on darwin-2 (a re-pin to the w44 config would switch it).
-- [queue] E45 W3 egress nits: dead-name DNS kept forever, DNS burst on mainnet, egressUncharged untested. Mainnet keeps
+- [queue] E45 W3 egress nits: the DNS burst on mainnet is left (needs a measurement); dead-name DNS and the
+  egressUncharged test were closed in `43c801f54`. Mainnet keeps
   egress off in its nixops config until measured there (OWNER 11-02). Bean deviation to keep in mind: keep-alive bound
   10 s on credit (upstream lets it lapse); worst case 2000 conns -> 40 kB. P7 forge burst: local-root block 8 ms, closure
   119 ms, rest block 190 ms.
 - [queue] E45 W5 not done: closure-validation steps/mem totals (5.3).
-- [queue] E45 W2 next lever (not setup): SWEEP NO_EB_REPLY 664/h + CONNECT_FAILED 105/h are wasted dials. Also fix
-  bean's EB_ABSENT comment: upstream LeiosFetch drops the whole connection on a request for unknown data
-  (ExnLeiosUnknown*).
+- [queue] E45 W2 next lever (not setup): SWEEP NO_EB_REPLY 664/h + CONNECT_FAILED 105/h are wasted dials. (The
+  EB_ABSENT comment now cites upstream ExnLeiosUnknown*, `c4e7fb03f`.)
 - [queue] E45 W6 notes (W6 fixed BEAN-AR-20260818-23, from-genesis mempool pparams frozen at genesis): verify that W42
   voters run scripts; document that cap-refused script txs inflate
   admitted_never_carried. Mainnet delta of tip+1 (expired tx stays until the next block; invalid_before tip+2..wall
@@ -245,17 +256,10 @@ not enough. Source paths are in `cardano-bean`.
   keep for now, remove later. Max-age (`maxAgeSlots`, default 0) has the same gap, unchanged. Review F1 (every eviction
   bumps publishGeneration, discards the prebuilt body, resets N2N peer cursors; baseline prebuild hit 111/134 = 83%) only
   matters if the eviction is re-enabled.
-- [queue] W43 nits (Fable APPROVE on 0c56c96d1): (1) the sidecar origin is adopted unchecked when the base is under the
-  ceiling (refuse origin.epoch > baseEpoch; run the raw-45/46 equality on every seed with a history); (2) USAGE line: a
-  pre-v2 ledger-checkpoint.params is refused once (fresh fold), not a fault. Re-verify.
-- [queue] W43-OPS-2: held-back and sent offers are neither logged nor counted -> add
-  `bean_leios_offers_{sent,held_by_lead}_total`. Also fix runbook :220 and USAGE.md:329 for the 1200 offer lead
-  (re-verify whether done).
 - [queue] W43 Q4: key 45 above the 600,000 B wire limit: bean keeps the last valid limits and alarms (owner); ask IOG
   which release raises the limit.
 - [queue] W43 Q6: CIP-164 PR #1296 head 7b9b55cb signs the raw 32-byte hash; w43 and bean sign the 34-byte CBOR form.
   Not asked; offer the owner a draft review comment.
-- [queue] E46 nits: FROM_EPOCH passthrough for `make ratify-shadow-check`, `.1` overwrite, map key order fails closed.
 - [ask] E46 RATIFY-enact shadow (`5c0885df5`, `28b6a8732`, live since r19): useful only on snapshot nodes
   (preview/preprod/mainnet). Deploying there needs OWNER approval. OWNER 11-02: "Count, then flip" ratify.enact on
   snapshot nodes (clean_epochs >= 3). This also carries D2 below. The shadow: RatifyMonitor tap -> RatifyEnactShadow
@@ -269,10 +273,9 @@ not enough. Source paths are in `cardano-bean`.
 - [ask] E48 Gate B: under ENFORCE the ahead-state case no longer does the bounded park (probe-verified). Record this
   before any enforce flip (owner). Follow-up [queue]: point-pinned account reads (or re-fold the tracker only to the UTxO
   frontier).
-- [queue] E47 follow-ups: count a resubmitted-and-carried tx as recarried (depth-16 rollback 11-02 18:01:36: f7098b51
-  and child 08bc7d6b; bean never re-admits rolled-back txs, so the 4200-slot horizon still finalises it). Class-a setup tx 15824bcc and lock d9c14bbc#0 were
-  the 11-02 triage cases. The DROP-ON-REVALIDATE text "input spent on-chain" is inaccurate: the code checks only absence from the working UTxO
-  (Mempool.java:5944); reword "input not in UTxO". Flood mix class d (low-weight failing script to bean only) is not
+- [queue] E47 follow-ups: the recarried count and the "input not in UTxO" reword landed (`497a31074`; out-of-repo log
+  consumers matching `reason=input spent on-chain` must follow the new text). Class-a setup tx 15824bcc and lock
+  d9c14bbc#0 were the 11-02 triage cases. Flood mix class d (low-weight failing script to bean only) is not
   enabled: check which Opus review points (H1 one d admission spoils every bean EB while it sits in the mempool: cap 1,
   TTL ~120 slots, detect forged d; H2 d cap in-memory only: persist latch; H3 offline-admitted d still goes live; M1 mix
   masks NOACCEPT; M2 d wrong-reason refusals counted + takes whole rate; M3 config errors kill the flood; M4 no live
@@ -311,43 +314,27 @@ not enough. Source paths are in `cardano-bean`.
   wide and narrow decode equal on live genesis first. Today "Babbage/Conway-era additions absent => those checks inert".
   The darwin-2 flood cost measurement of B4 is pending too. Design: async shadow at Mempool's two validate sites, pure rule
   probe under G and B1 (enacted view), would-reject / would-admit per rule, local vs relayed origin; no live probe tx;
-  phase 2 out (B5). Nits (Fable re-review, approve, cbf4a2672): probe_disagrees counted
-  in judged_total AND skipped_total{probe_disagrees} (drop it from skipped_total); close() should clear the queue; USAGE.md
-  lacks the PROBE-DISAGREES line; a real CertState-wired UnRegStaking case for probe_disagrees once B4Rig can build one;
-  DESIGN-mempool-count.md not updated for unmeasured / probe_disagrees.
+  phase 2 out (B5). Nits (Fable re-review, approve, cbf4a2672): the double count, close() and the USAGE
+  PROBE-DISAGREES line were closed (`cdcc33ffb`, `a168c1c5f`). Left: a real CertState-wired UnRegStaking case for
+  probe_disagrees once B4Rig can build one; DESIGN-mempool-count.md not updated for unmeasured / probe_disagrees.
 - [ask] B5 phase-1 block monitor (BlockValidator) on the from-genesis path: StorageStage builds it only on the snapshot
   path. Build it from B1 in monitor mode? (E45 W6 H1 notes the same gap: no BlockValidator on from-genesis.)
-- [queue] B1-F (Fable, approve on e95305dca; re-verify): (1) a re-crossing of the same epoch on another fork that changes
-  a disagreement's value pair is counted but not logged (the (epoch, who, key) dedupe runs before the pair check in
-  GenesisParamShadow.observe); (2) one INFO line per boundary with the disagreeing counts, for nodes whose metrics are not
-  scraped; (3) Regression_b1_epoch24...:318-319 does not prove the version tap (the stored-chain regression does); (4) no
-  test boots LedgerStage.build over a chain with a 45/46 proposal; (5) GenesisPParamsTest @AfterEach resets the
-  prototype to default instead of the prior value; (6) since 1a9c8c8a2 (Codex R48-PARAM-1)
-  ValidationStage.enactedUpdatesSink rethrows after delivering to both schedules, so LedgerStage.withShadow skips
-  shadow.onEnacted for that boundary; call the shadow in a finally; (7) (Fable on 8a32b6127) GenesisParamState's
-  fold-level try/catch serves a key-18 update with non-int vector elements raw, uncounted; validate key-18 values with
-  CostModels.decode in enact() and let the fold failure count; (8) vendor the real epoch-24 proposal's update map bytes
-  (the test hand-writes minimal ints) and record the LSQ capture command for the Haskell fixture (lsq_query.py,
-  haskell-ref/README.md).
+- [queue] B1-F (Fable, approve on e95305dca): (1), (2), (5), (6), (7) closed in the 2026-11-13 wave (`ad1de1bf3`,
+  `808fea61c`, `158aa8e05`). (7) makes a key-18 update that does not decode as CostModels a counted fold failure:
+  needs a clean history scan before deploy. Left: (3) Regression_b1_epoch24...:318-319 does not prove the version tap
+  (the stored-chain regression does); (4) no test boots LedgerStage.build over a chain with a 45/46 proposal; (8)
+  vendor the real epoch-24 proposal's update map bytes (the test hand-writes minimal ints) and record the LSQ capture
+  command for the Haskell fixture (lsq_query.py, haskell-ref/README.md).
 - [queue] C2 rest: serving a W42 snapshot's array as-is is NOT verified (DijkstraW41Parameters: "a 46-entry array stays
   46 entries"). Seeding from the array and the previous array is in (da55f9d5a; SnapshotLoaderLeiosParamsTest).
 - [queue] C3 rest: missing a boot-harness TRUST resume and a Leios snapshot boot (no fixture); the served array is not
   asserted. Regression: cross an enacting boundary, restart from the checkpoint and from a snapshot, assert the
   parameters in force and the served array equal the enacted ones. (Covered: refold
   Regression_paramrestore_refold_rebuilds_the_schedule; ParamRestoreTest / ParamScheduleRestoreTest on synthetic states.)
-- [queue] C4 (Fable, on phase 1): the candidate-failure counter counts per boundary crossing (reorgs and every boot's
-  refold re-cross); RatifyMonitor.enactedParameterUpdatesForEpoch swallows the same throw silently (sigma's path); the
-  counter is exported only when a schedule exists (non-Leios nodes never see it); thread the replay's folded count
-  instead of re-asking holdsFromGenesis; the fallback reason is wrong when no replay was attempted (shelleyGenesis absent
-  or no ledgerStateTracker).
 - [queue] C5 (Fable, on phase 2; "C5" here is the param item, not the DEFECTS id). RefScriptCapSchedule.discardAfter
-  re-push FIXED by 1a9c8c8a2 (Codex R48-PARAM-2). Left: a checkpointer pass between LedgerStage and ValidationStage can
-  write a checkpoint without a current params sidecar (next TRUST resume refused once, self-heals). Untested:
-  indefinite-length pparams array in leiosParamsOf; an array with -1 caps. Nits (approve on da55f9d5a): (1) the
-  previous-array paths disagree: an unreadable or mistyped ConwayGovState[4] is dropped with a WARNING
-  (ParamRestore.previousLeiosParams) while one that reads but fails derive aborts the boot (seedBase); make both abort,
-  or both fall back and report non-authoritative. (2) comment at LeiosParamsSchedule.checkRestore: the genesis-base dry
-  run equals the real restore only while derive's guards are per-field. (3) pre-existing: install derives only the final
+  re-push FIXED by 1a9c8c8a2 (Codex R48-PARAM-2); nits (1), (2) and the indefinite-length / -1-caps tests closed in
+  `4e9264da1`. Left: a checkpointer pass between LedgerStage and ValidationStage can write a checkpoint without a
+  current params sidecar (next TRUST resume refused once, self-heals). Nit (3) pre-existing: install derives only the final
   fold, so an intermediate inForce entry that fails derive but is later overridden throws only at paramsFor(that epoch).
   The candidate-failure count never decreases, so a failure on a rolled-back fork withholds the params sidecar until
   restart (one extra fresh fold).
@@ -356,37 +343,27 @@ not enough. Source paths are in `cardano-bean`.
   shelley-genesis scalars only, RATIFY = its own 31-entry copy, Leios = LeiosParamsSchedule, ref-script caps =
   RefScriptCapSchedule (mempool since moved onto the network's pparams by E45 W6).
 - [queue] D4 rollback across an enacting boundary reverts the one state (WS58/WS59 rules); test it.
-- [queue] A3 (Fable low, on a2358d8a3) follower registration: the from-genesis replay registers 34/35 and 40-48 when it
-  builds the sink (LedgerStage ~717-721), before it knows a RATIFY monitor exists; move registration to the
-  setEnactedParameterUpdatesSink install sites. Sigma registers reward keys 8-11/38 even when it has no reward params
-  (maxSupply == 0 rotation); split the registration. Neither can produce a wrong message today.
-- [queue] E2 minPoolMargin (key 39, 0.015 on magic-164): no check found on `2d43f6401` (key named in Enact.java:189,
-  GenesisPParams.java:130/185, StockShapes.java:134). Verify whether the W41/W42 POOL rule enforces it at cardano-ledger
-  505fa722 / 9df9f98c.
+- [queue] A3 nit left (A3 itself closed in `2a7cdfa80`, `121e12b5b`: registration happens at the sink install sites,
+  before the sink is installed; sigma registers reward keys only with reward params): the batch-7 review's
+  seeded-reward-params nit on sigma's registration of reward keys 8-11/38 is still open.
 - [queue] E13 σ divergence under the flood (10-28): epoch-40 stake distribution, bean freeze-perpool vs the darwin-5
   Haskell reference (GetStakeDistribution2 via haskell-ref/lsq_query.py, fixed for multi-segment replies): 131 of 150 pools
   identical; all 19 of OUR pools (the flood wallets' stake) are higher in bean by ~600 ADA each (ours: ref
   19,203,667,869,044 = 9.04%, bean 19,215,171,054,172); totalActive bean 212,344,380,890,906 vs ref 212,332,411,912,620.
   Likely flood txs (mostly folded via certified EB closures) not fully reflected in bean's σ fold for the 18:00Z
   snapshot. Leadership effect negligible (threshold ~0.06% high); find the missing spends. Re-measure on r28.
-- [queue] T1 hard-fork version bound: bean refused major above 12 or a minor that is not a Word32 (as conway 1.23); the
-  relays (cardano-node 11.0.1, conway 1.22.1) accept major 13 and any minor; reachable only through an is_valid=false
-  tx. Posture is set by the standing rule "accept what either accepts". DEFECTS T1 was ticked in t032 (`f8f887980`,
-  b114): check whether it is this item, then close.
-- [queue] T3 forge stamps the protocol major from the live parameters and throws if they are unavailable at forge
-  time (`ProducerWiring.forgeProtocolMajorSupplier`): a missed block instead of a fallback. Re-verify.
+- [queue] T1 deploy gate: the hard-fork version bound now accepts what either revision accepts (major 13, the minor
+  an exact Natural below decoder 12; major 14, negative minors and the decoder-12 Word32 minor stay refused;
+  `54cf61649`, `fd48ab4c7`, `beaa4d95c`; approver APPROVE). It is a decoder change: run a clean history scan before
+  deploying it.
+- [queue] MonitoredRuleSoakMain (gate tool, not the node) reads the enacted protocol major once from the snapshot and
+  serves it fixed (`setEnactedProtocolMajor(() -> major)`), so a soak across a hard fork judges with the old major.
+  Follow the enacted major per epoch.
 - [ask] T2 a Java Error on the MONITOR gate worker halts the node (exit 70). Decide whether a monitor-only worker should
   ever halt a producer. Precedent (Claude, E46 L1): contain-and-disable except VirtualMachineError.
-- [queue] L2 Leios prefetch marks announced EBs certified (retention only; read-only resolver fix). Re-verify.
-- [queue] L4 `TxSubmission2Server.txIdOf` decode-failure handling (now at TxSubmission2Server.java:923 on live).
-  Re-verify.
-- [queue] L5 committee seats built from an unordered map in `LedgerAccountingGovernanceState.committeeState` and
-  `GenesisStakingReplay.liveCommittee` (no written bytes found to depend on it; not traced fully).
-- [queue] Q5 fork path (`AnchoredBranchLedger`): a fork whose first leg starts an epoch is judged against the balances
-  from before the payout; a reachable false refusal under ENFORCE. Failing test described in FS-J2.md.
-- [queue] Q6 read-only decided-outcome query on `RatifyMonitor`, to remove the judge's abstentions on
-  governance-credited accounts and the treasury. A14 "side-effect-free RATIFY query" merged (b193, t034 `76f8a4ab9`):
-  check whether the judge uses it, then close.
+- [queue] Q6 count first, then flip: `-Dcardano.bean.judge.governanceCreditedAccounts=true` judges withdrawals from
+  governance-credited accounts under the A14 outcome (`fa01700ce`, default off; approver: keep it off, no FS-J2
+  assertion changes now). Read `governanceCreditedJudged()` on real data, then ask the owner to flip.
 - [queue] Q8 Leios: `tickedView` omits the certified EB closure for a CertRB that starts an epoch (Low). Re-verify.
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
@@ -453,13 +430,10 @@ pparams (2), enforcement posture and taxonomy (2), Leios composite budgets and r
   (`:node-app:bootHarnessTest`, since a2358d8a3): "a dijkstra-genesis with 16 top-level keys declares no supported Leios
   generation: only the 24-key rc-2026w42 dijkstra-genesis.json is supported (W42)". Fallout of dropping pre-W42 Leios;
   the fixture needs the 24-key genesis. (It passed once in the 6d7dd2476 suite.)
-- [queue] Regression_b127_q28_turbo_bounds_the_chunks_it_holds_in_bytes failed in BOTH r28 full suites (c1430fa04,
-  2d43f6401) but never in r20-r27; passes alone, 4/4 under load, and with the whole node.sync package; r28 changes no
-  sync/TurboChunkSync/ChainStore/ImmutableDb file. The test sleeps 500 ms then asserts others<=1
-  (Regression_b127_...java:184-188) -> timing race exposed by the suite's JVM/test grouping; investigate (could be a real
-  TurboChunkSync budget race). Earlier X40 flake on the same test family (Regression_b127_q28, 10-14/10-15).
-- [queue] E41 optional product tidy: MultiPeerSelection.bestPeer abandon loop (L166-175) keeps the first entry on a tie;
-  sort it by key like phase 1.
+- [queue] TurboChunkSync budget hazard: the b127 flake was a real budget race (a later chunk's fetcher spent the
+  oldest chunk's room), fixed in `e35da4dd4` (`Regression_b127_q28_oldest_chunk_room_is_reserved`). The budget
+  semaphore is still unfair, so under load a later fetcher can be served ahead of the oldest; consider a fair
+  semaphore or an oldest-first grant.
 
 ### wb-substitution locli trace (step 3b)
 
@@ -518,19 +492,16 @@ Re-verify each against the plan and current code; these date from 10-13.
 
 ### Hygiene and low follow-ups
 
-- [queue] E43 audit of shutdown-only interrupt exposures: ImmutableDb Segment reads, SecureDirectory forceDirectory,
-  Mithril stores interrupted at shutdown.
+- [queue] E43 rest (Segment reads and SecureDirectory.forceDirectory closed in `09ffdc726`): the Segment
+  fsync-interrupt liveness wedge found during E43 is not fixed; Mithril stores interrupted at shutdown not audited.
 - [queue] E19 low follow-ups: the recheck bound has 3.3% headroom (re-derive when the recheck changes);
   check-producer-profile parses every non-comment line, not just the launch (so a "-D..." inside the BUNDLE line's
   trailing comment is parsed as a flag); the pending-block wait and TIP_MOVED bound are not driven by LoopClock; a
   non-hit pre-build in the bench leaves no report.txt.
-- [queue] F1 FS-W0: timer `stop()` inside try blocks whose catch counts a refusal; untested timer plumbing; null timers
-  accepted; `fs-w0-real.sh` jcmd PATH.
-- [queue] F2 FS-W4b: the ordering test reads `FollowStage.java` as text.
+- [queue] F2 FS-W4b: the ordering test reads `FollowStage.java` as text. Needs a FollowStage seam (an ordering hook
+  the test can observe) before the text read can go.
 - [queue] F3 `BlockValidator.java` keeps growing: 4,098 lines on `2d43f6401` (was > 2,000 on 10-13). Split.
 - [queue] F4 lows of the decoder batch, PD-VRF, FS-J1, FS-P1, FS-P2, TF-1 (in their review reports).
-- [queue] L3 `InboundN2nListener` bind-address setting (two tests still exposed to the port-steal flake). No bind setting
-  found in InboundN2nListener on `2d43f6401`.
 - [ask] [step 4] the shared stash (6 entries): `stash@{1}` = 'b090-flip-wip' on remedy/b090-containment (old note: drop
   0a0781c8f by sha after checking); the others may belong to other sessions.
 
