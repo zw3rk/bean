@@ -855,6 +855,9 @@ public final class SnapshotGovStateLoader {
     // Both callers pass the entering epoch, so the correction belongs here — at the single point
     // all
     // three rules read — rather than at each call site, where one could be missed.
+    // Entering epoch 0 has no completed epoch: nothing has expired yet, so the unsigned compare
+    // must not see the wrapped -1 (2^64-1) as a ratify epoch that is past every expiry.
+    final boolean noCompletedEpoch = enteringEpoch == 0;
     long ratifyEpoch = enteringEpoch - 1;
     Map<Credential, Long> dRepExpiry = seed.dRepExpiry();
     // ZD131 sibling: a DRep expiry is an EpochNo (Word64) too, compared as one
@@ -863,7 +866,7 @@ public final class SnapshotGovStateLoader {
     Predicate<Credential> dRepExpired =
         cred -> {
           Long expiry = dRepExpiry.get(cred);
-          return expiry == null || Long.compareUnsigned(ratifyEpoch, expiry) > 0;
+          return expiry == null || (!noCompletedEpoch && Long.compareUnsigned(ratifyEpoch, expiry) > 0);
         };
 
     List<SpoStake> spoStakes = new ArrayList<>(seed.poolStakes().size());
@@ -889,7 +892,8 @@ public final class SnapshotGovStateLoader {
       // `currentEpoch <= validUntil` (cardano-ledger 9df9f98c, Conway/Governance/Internal.hs:481,
       // and `currentEpoch > expiry` in Conway/Rules/Ratify.hs:151). A term >= 2^63 is a negative
       // long here, so the compare must be unsigned or the member is wrongly expired.
-      boolean active = Long.compareUnsigned(ratifyEpoch, term) <= 0 && hot.isPresent();
+      boolean active =
+          (noCompletedEpoch || Long.compareUnsigned(ratifyEpoch, term) <= 0) && hot.isPresent();
       if (active) {
         activeCount++;
       }

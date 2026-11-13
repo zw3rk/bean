@@ -312,18 +312,21 @@ final class Regression_indexer_dijkstra_levels {
         "Dijkstra EPOCH (POOLREAP before SNAP): the refund is in the mark");
   }
 
-  /** - A provider built before anything is armed keeps Conway's order when the process arms. */
+  /**
+   * - A provider built before anything is armed pins NONE: it refuses a Dijkstra block (rather than
+   * folding it with Conway's order) and the refused apply leaves its state untouched.
+   */
   @Test
-  @DisplayName("built unarmed, the provider keeps Conway's order when the process arms later")
-  void unarmedConstructionStaysConway() {
+  @DisplayName("built unarmed, the provider refuses a Dijkstra block and keeps its state")
+  void unarmedConstructionRefusesDijkstra() {
     LedgerAccountingProvider provider = providerAtSeedEpoch();
     LeiosPrototype.arm(LeiosPrototype.W42);
+    var before = provider.state();
 
-    applyEmptyDijkstra(provider);
+    assertThrows(IllegalStateException.class, () -> applyEmptyDijkstra(provider));
 
-    assertEquals(
-        BASE_STAKE + BALANCE,
-        sigmaOf(provider.poolDistribution(RETIRE_EPOCH + 1).orElseThrow(), KEEPER));
+    assertEquals(before, provider.state());
+    assertTrue(provider.poolDistribution(RETIRE_EPOCH + 1).isEmpty());
   }
 
   private static void applyEmptyDijkstra(LedgerAccountingProvider provider) {

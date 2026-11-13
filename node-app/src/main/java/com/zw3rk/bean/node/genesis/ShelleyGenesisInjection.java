@@ -371,6 +371,10 @@ public record ShelleyGenesisInjection(
    * same rules as {@code LedgerAccountingGenesisSeed.injectedFundsFile}, which this must stay in
    * step with: a path segment that is empty, {@code .}, {@code ..} or holds a separator is
    * refused, so the path cannot leave the directory.
+   *
+   * <p>Symlinks are not resolved or refused: the genesis directory and its entries are
+   * operator-controlled input, so a link inside it is the operator's own choice. The Blake2b-256
+   * {@code "hash"} still has to match the bytes read.
    */
   private static Map<?, ?> injectedFundsFile(
       Map<?, ?> injection, Object file, Path genesisDirectory) {

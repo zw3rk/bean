@@ -105,16 +105,18 @@ final class Regression_indexer_dijkstra_era_and_certified_closure {
         "Dijkstra EPOCH reaps the pool first, so its refund is in the frozen mark");
   }
 
-  /** - Without W42 the same Dijkstra block keeps Conway's order (Dijkstra reuses Conway's). */
+  /** - Without W42 a Dijkstra block is refused, state untouched (it used to fold Conway's order). */
   @Test
-  @DisplayName("not W42: a Dijkstra block keeps Conway's order")
-  void withoutW42TheOrderIsConways() {
+  @DisplayName("not W42: a Dijkstra block is refused and the state is untouched")
+  void withoutW42TheBlockIsRefused() {
     LedgerAccountingProvider provider = providerAtSeedEpoch();
+    LedgerAccountingProvider.StateView before = provider.state();
 
-    applyDijkstra(provider, RETIRE_EPOCH, List.of(), List.of());
+    assertThrows(
+        IllegalStateException.class,
+        () -> applyDijkstra(provider, RETIRE_EPOCH, List.of(), List.of()));
 
-    assertEquals(
-        BASE_STAKE, sigmaOf(provider.poolDistribution(RETIRE_EPOCH + 1).orElseThrow(), KEEPER));
+    assertEquals(before, provider.state());
   }
 
   /** - A Dijkstra block that does not state its closure is refused, state untouched. */

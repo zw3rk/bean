@@ -70,10 +70,13 @@ final class Regression_zd131_drep_expiry_is_unsigned {
 
   @Test
   void theCompareStaysUnsignedAcrossTheBoundary() {
-    // ratify epoch 2^64-1 (entering 0 wraps: ratify = -1) is above an expiry of 2^63: expired.
-    assertTrue(expired(Long.MIN_VALUE, 0, DREP));
-    // ...and equal to an expiry of 2^64-1: not expired (reCurrentEpoch > expiry is strict).
+    // entering epoch 0 has no completed epoch: no registered DRep is expired, whatever its expiry
+    // (the wrapped ratify epoch 2^64-1 must not read as past every expiry).
+    assertFalse(expired(Long.MIN_VALUE, 0, DREP));
     assertFalse(expired(-1L, 0, DREP));
+    assertFalse(expired(0, 0, DREP));
+    // ...an unregistered DRep is still left out of the ratio.
+    assertTrue(expired(0, 0, UNKNOWN));
   }
 
   @Test

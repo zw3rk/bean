@@ -145,7 +145,7 @@ public final class LedgerAccountingProvider {
     // The Leios generation decides the Dijkstra EPOCH order and the withdrawal arithmetic. It is
     // read from the process-wide seam ONCE, here, and handed to the ledger explicitly, so the
     // fold of this provider is a function of its construction and not of whatever the process
-    // arms later. A provider built while nothing is armed folds Conway's rules for every block.
+    // arms later. A provider built while nothing is armed (pinned below W42) refuses every Dijkstra block.
     ledger.setLeiosPrototype(LeiosPrototype.active());
     // The indexer is an accounting library, not a live node: a treasury that an enacted
     // withdrawal would drive below zero is a divergence from the chain (upstream never floors), so
@@ -642,6 +642,14 @@ public final class LedgerAccountingProvider {
     if (blockEra != null && eraOrder(blockEra) < eraOrder(era)) {
       throw new IllegalArgumentException(
           "block protocol era " + blockEra + " precedes provider era " + era);
+    }
+    // The Dijkstra EPOCH order and withdrawal arithmetic are the W42 generation's, pinned at
+    // construction. A provider pinned lower would fold every major-12 boundary with Conway's
+    // order, silently: refuse the block before any state is touched.
+    if ("DIJKSTRA".equals(blockEra) && !ledger.leiosPrototype().atLeast(LeiosPrototype.W42)) {
+      throw new IllegalStateException(
+          "a Dijkstra block needs the W42 generation, but this provider was built under "
+              + ledger.leiosPrototype());
     }
     requireClosureStatement(block, blockEra, stated);
     byte[] fingerprint = blockFingerprint(block, witnessSets, stated);
