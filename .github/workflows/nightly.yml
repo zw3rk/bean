@@ -2,7 +2,7 @@ name: nightly
 
 # Nightly performance and end-to-end checks. Separate from ci.yml: these are noisy / long and must
 # never gate a merge. The make targets are owned by the perf wave (config/perf/ holds the baselines):
-#   make bench-nightly   JMH run, writes JSON under build/bench-nightly/
+#   make bench-nightly   JMH run, writes build/bench/nightly-<flavour>.json
 #   make bench-compare   compares that JSON with the stored baseline; exits non-zero ONLY on a large
 #                        regression (shared runners are noisy), prints the report
 #   make turbo-sync-e2e  bounded, deterministic turbo-sync from a Mithril snapshot span
@@ -18,10 +18,19 @@ concurrency:
 permissions:
   contents: read
 
+# `shell: bash` runs every step with -eo pipefail, so `make … | tee` keeps make's exit status.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   bench:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      # Names the baseline file config/perf/baseline-<runner>-<flavour>.json; none exists for this
+      # runner yet, so bench-compare reports without gating until `make bench-baseline` is committed.
+      BENCH_RUNNER: github-ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -38,7 +47,7 @@ jobs:
         with:
           name: bench-nightly
           path: |
-            build/bench-nightly/
+            build/bench/
             /tmp/bench-nightly.out
             /tmp/bench-compare.out
           if-no-files-found: warn
@@ -58,10 +67,10 @@ jobs:
         id: inputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: build/turbo-sync-e2e/inputs
-          key: turbo-sync-e2e-inputs-${{ hashFiles('config/perf/**') }}-${{ github.run_id }}
+          path: build/e2e-cache/turbo-sync
+          key: turbo-sync-e2e-inputs-${{ hashFiles('config/e2e/**') }}-${{ github.run_id }}
           restore-keys: |
-            turbo-sync-e2e-inputs-${{ hashFiles('config/perf/**') }}-
+            turbo-sync-e2e-inputs-${{ hashFiles('config/e2e/**') }}-
             turbo-sync-e2e-inputs-
       - name: Turbo-sync end-to-end
         run: nix develop -c make turbo-sync-e2e 2>&1 | tee /tmp/turbo-sync-e2e.out
@@ -71,8 +80,7 @@ jobs:
         with:
           name: turbo-sync-e2e
           path: |
-            build/turbo-sync-e2e/
-            !build/turbo-sync-e2e/inputs/
+            build/e2e/
             /tmp/turbo-sync-e2e.out
           if-no-files-found: warn
           retention-days: 30
