@@ -168,6 +168,37 @@ final class Regression_b4_mempool_param_review {
     assertEquals(1L, o.get("probe_disagrees_drep_deposit"), o.toString());
   }
 
+  /** B4 nit: close() clears the queue (and an offer after close is not queued). */
+  @Test
+  void closeClearsTheQueue() throws Exception {
+    java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    MempoolParamShadow s =
+        shadow(
+            B4Rig.b1State(),
+            (sample, b1) -> {
+              started.countDown();
+              try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+              return ParamRuleOutcome.clean();
+            },
+            1);
+    s.offer(belowMinAda(0));
+    assertTrue(started.await(10, java.util.concurrent.TimeUnit.SECONDS), "worker is judging");
+    s.offer(belowMinAda(1));
+    s.offer(belowMinAda(2));
+    assertEquals(2L, s.countsForTesting().get("queue_depth"), "two samples are waiting");
+    s.close();
+    assertEquals(0L, s.countsForTesting().get("queue_depth"), "close() cleared the queue");
+    s.offer(belowMinAda(3));
+    assertEquals(0L, s.countsForTesting().get("queue_depth"), "a closed shadow queues nothing");
+    release.countDown();
+    assertFalse(s.workerAliveForTesting(), "the worker stopped");
+  }
+
   @Test
   void aRejectedTxFailingOnlyUnderGIsAWouldAdmit() throws Exception {
     ParamShadow.Sample admitted = belowMinAda();

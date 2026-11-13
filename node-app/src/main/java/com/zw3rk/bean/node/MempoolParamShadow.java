@@ -280,6 +280,9 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
         skipped.incrementAndGet(Skip.SAMPLED_OUT.ordinal());
         return;
       }
+      if (!running) {
+        return; // closed: nothing drains the queue any more
+      }
       if (depth.incrementAndGet() > queueCap) {
         depth.decrementAndGet();
         dropped.incrementAndGet();
@@ -703,6 +706,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
     m.put("offered", offered.get());
     m.put("dropped", dropped.get());
     m.put("errors", errors.get());
+    m.put("queue_depth", (long) depth.get());
     m.put("judged_local", judged.get(0));
     m.put("judged_relayed", judged.get(1));
     m.put("would_reject_txs_local", wouldRejectTxs.get(0));
@@ -752,6 +756,12 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
   public void close() {
     running = false;
     LockSupport.unpark(worker);
+    // B4 nit: a closed shadow holds no queue. The worker stops after the sample it is judging, so
+    // what is left would sit there (and show in queue_depth) for the life of the object.
+    while (queue.poll() != null) {
+      depth.decrementAndGet();
+      handled.incrementAndGet();
+    }
     Phase2SubmitOracle oracle = phase2.oracle();
     if (oracle != null) {
       oracle.close();

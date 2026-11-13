@@ -1164,7 +1164,9 @@ Nothing reads the result.
   `min_fee_size`, `max_tx_size`, `ref_script_cap`. Plutus phase 2 is NOT judged by these rules (B5; G and B1 are the same set now, so it would compare a verdict with itself): it is counted against the network instead (the phase-2 differential above). A tx the
   Dijkstra seam judges (hierarchy, guard, PlutusV4) or one refused before its reference scripts were measured, is skipped (`skipped{reason="unmeasured"}`). An admitted tx with a rule failing under both the mempool's parameters and B1 is a probe artefact (the probe has no cert state): `probe_disagrees_total{rule}`, not a would-reject.
 - Log: the first 5 examples per rule and origin, `[mempool-param-shadow] WOULD-REJECT rule=<r> tx=<id>
-  epoch=<e> origin=<local|relayed> real=ADMITTED g=pass b1=<reason>` (and `WOULD-ADMIT`), and one
+  epoch=<e> origin=<local|relayed> real=ADMITTED g=pass b1=<reason>` (and `WOULD-ADMIT`; and
+  `PROBE-DISAGREES rule=<r> ... real=ADMITTED g=<reason> b1=<reason>` for an admitted tx whose rule fails
+  under both G and B1, a probe artefact), and one
   `MEMPOOL-PARAM-SHADOW epoch=<e> judged=... would_reject_txs=... dropped=... clean_epochs=...` line
   per epoch.
 - Metrics (`bean_mempool_param_shadow_`): `enabled`, `judged_total{origin}`,
