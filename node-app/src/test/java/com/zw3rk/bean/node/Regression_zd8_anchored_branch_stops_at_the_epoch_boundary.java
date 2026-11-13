@@ -181,6 +181,40 @@ final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
         "the epoch-1 block is judged (here: divergent or unavailable), which the cut avoids");
   }
 
+  /**
+   * Q5: a fork whose FIRST block starts an epoch would be judged against the balances from before
+   * the payout (a reachable false refusal under ENFORCE). The production composition wires the cut,
+   * which stops the walk at that block: nothing is judged and nothing is refused. Here the block
+   * spends an output the pre-boundary state does not hold, standing for any rule the boundary
+   * changes the answer of.
+   */
+  @Test
+  void aForkWhoseFirstBlockStartsAnEpochIsNotJudgedAgainstPreBoundaryState() {
+    BuiltBlock first =
+        signedBlock(
+            2,
+            EPOCH1_SLOT,
+            b1.hash(),
+            11,
+            spendTx(SyntheticConwayChain.filled(32, 0x7D), 0, keyTxOut(1)));
+    var fork = List.of(first.forkBlock());
+
+    MultiPeerBranchLedgerGate cut = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, true);
+    var verdict = cut.validate(b1.point(), false, fork);
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID, verdict.decision(), "" + verdict);
+    assertFalse(verdict.refuse(), "no false refusal at the first block of an epoch");
+    assertEquals(1, cut.boundaryUnjudged());
+    assertEquals(0, cut.validatedBranches(), "an unjudged branch is not validated");
+    assertEquals(1, cut.validatedPartialBranches());
+
+    // (-) without the cut the same block is judged on the pre-boundary state: the reachable
+    // false divergence the cut exists to prevent.
+    MultiPeerBranchLedgerGate uncut = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, false);
+    uncut.validate(b1.point(), false, fork);
+    assertTrue(uncut.divergentBranches() + uncut.unavailableBranches() > 0);
+  }
+
   /** (+) a divergence in the leading blocks, before the boundary, is still found and refused. */
   @Test
   void aDivergenceBeforeTheBoundaryIsStillReportedAndRefusedByEnforce() {
