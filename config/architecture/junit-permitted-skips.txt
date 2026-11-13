@@ -74,11 +74,57 @@ com.zw3rk.bean.ledger.conway.StrictRedeemerTagHarnessIT
 com.zw3rk.bean.ledger.conway.StrictRefScriptCheckIT
 com.zw3rk.bean.ledger.conway.StrictTxArityCheckHarnessIT
 
-# -- STILL UNCATALOGUED: node-app's 43 integrationTest sources. `:node-app:integrationTest` could
-# -- not be run when the entries above were collected (2026-08-19) because the tree was mid-edit and
-# -- :node-diagnostics:compileJava failed. Whoever first runs `make integration-check` on a
-# -- compiling tree will get UNDECLARED_TEST_SKIPS for that project: collect each suite's skip
-# -- message and declare it here with its reason. Do not guess the entries — read them from the run.
+# -- node-app integrationTest suites, collected from a hermetic `make integration-check` run on
+# -- 2026-11-14 (each reason is the suite's own skip message). The `-D` inputs reach the forked test
+# -- JVM through node-app's integrationTest property forwarding (node-app/build.gradle.kts).
+#
+# -- Gated on a local ImmutableDB (chain bytes are never committed): "mainnet immutable DB not
+# -- present (set -Dcardano.bean.mainnet.immutable=<dir>)", likewise -Dcardano.bean.preprod.immutable
+# -- and -Dcardano.bean.preview.immutable (default db/preview/db/immutable).
+com.zw3rk.bean.node.replay.GenesisToShelleyReplayIT
+com.zw3rk.bean.node.replay.MainnetByronUtxoReplayIT
+com.zw3rk.bean.node.replay.MainnetByronWitnessIT
+com.zw3rk.bean.node.replay.MultiEraConservationIT
+com.zw3rk.bean.node.replay.MultiEraNativeScriptIT
+com.zw3rk.bean.node.replay.MultiEraReplayIT
+com.zw3rk.bean.node.replay.MultiEraWitnessIT
+com.zw3rk.bean.node.sync.ChainStoreByronIT
+com.zw3rk.bean.node.replay.PreprodByronChainIT
+com.zw3rk.bean.node.replay.PreprodChainDerivedCostModelsIT
+com.zw3rk.bean.node.replay.PreprodGenesisVrfIT
+com.zw3rk.bean.node.replay.PreviewChainSpineIT
+com.zw3rk.bean.node.replay.PreviewGenesisLeadershipIT
+com.zw3rk.bean.node.replay.PreviewGenesisReplayIT
+com.zw3rk.bean.node.replay.PreviewGenesisVrfIT
+
+# -- Gated on a local ledger snapshot (state is never committed): "snapshot state absent (set
+# -- -Dcardano.bean.soak.snapshot=...)", "-Dcardano.bean.soak.mainnet.snapshot=...",
+# -- "-Dcardano.bean.preprod.snapshot=...", "snapshot state absent: snapshots/preview/ledger/...",
+# -- "snapshot state not present: db/preview/db/ledger", "no snapshot tables file present (run
+# -- `make snapshot`)".
+com.zw3rk.bean.node.BeanSigmaDriftReplayIT
+com.zw3rk.bean.node.LeadershipScheduleIT
+com.zw3rk.bean.node.OffHeapUtxoCrossCheckIT
+com.zw3rk.bean.node.SyntheticEnforceSoakIT
+com.zw3rk.bean.node.SyntheticMainnetEnforceSoakIT
+com.zw3rk.bean.node.replay.PreprodSnapshotLeadershipIT
+
+# -- Gated on pool signing keys, which are never committed (*.skey is gitignored): "devnet keys
+# -- absent — run scripts/devnet/setup.sh first", "pool signing key absent (gitignored, never
+# -- committed): .../dev2bean/pools-keys/pool1/kes.skey".
+com.zw3rk.bean.node.DevnetForgeAsPoolIT
+com.zw3rk.bean.node.DevnetKeyInteropIT
+com.zw3rk.bean.node.GenesisLeadershipForgeIT
+
+# -- Gated on a real settled magic-164 segment (-Dcardano.bean.leios.settledSegment=<dir>, an
+# -- @EnabledIfSystemProperty case). Each suite runs its synthetic cases and skips only that one.
+com.zw3rk.bean.node.leios.SyntheticLeiosEbDivergenceIT
+com.zw3rk.bean.node.leios.SyntheticLeiosEbEnforceSoakIT
+
+# -- Gated on an out-of-tree stock-node oracle: "set -Dkes.crosscheck.cardanoCli=<path to a real
+# -- cardano-cli>", "set -Dstaking.crosscheck.state and -Dstaking.crosscheck.goldens".
+com.zw3rk.bean.node.localclient.KesPeriodInfoLiveCliIT
+com.zw3rk.bean.node.localclient.StakingQueryGoldenCrossCheckIT
 
 # -- Live-network integration tests: opt-in via BEAN_IT_LIVE=1 / -Dcardano.bean.it.live=true
 # -- (`make integration-check-live`). Hermetic `make integration-check` skips them by design, because
