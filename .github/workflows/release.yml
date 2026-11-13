@@ -1,0 +1,87 @@
+name: release
+
+# Builds the pinned node distribution on a `v*` tag push or by hand, and attaches it to a DRAFT
+# GitHub Release. Un-drafting (publishing) is a manual owner action; nothing here publishes.
+#
+# scripts/stage-local-node-distribution.sh needs a clean tree at the exact HEAD sha, the devshell's
+# pinned JDK and native libraries (CARDANO_BEAN_LIB*), and the required-fix ancestry check, which
+# reads history -> full-depth checkout. linux-aarch64 has no hosted runner for this repository; it
+# is cross-built on the owner's builder (`make dist-linux-aarch64`), not here.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin-aarch64
+            runner: macos-14
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key-suffix: release
+      - name: Stage the distribution at the exact checked-out sha
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          out="$RUNNER_TEMP/dist-${{ matrix.platform }}"
+          nix develop -c scripts/stage-local-node-distribution.sh \
+            --source-sha "$sha" --output "$out" 2>&1 | tee "$RUNNER_TEMP/stage.log"
+          ls -l "$out"
+          # The staged repository holds <name>.tar.gz, sha256sums.tsv, sbom.cdx.json,
+          # provenance.properties and contents.sha256.tsv. Ship them under a per-platform prefix so
+          # the two matrix legs do not collide on file names in one release.
+          mkdir -p "$RUNNER_TEMP/upload"
+          for f in "$out"/*; do
+            cp "$f" "$RUNNER_TEMP/upload/${{ matrix.platform }}-$(basename "$f")"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist-${{ matrix.platform }}
+          path: ${{ runner.temp }}/upload/
+          if-no-files-found: error
+
+  draft-release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: assets
+          pattern: dist-*
+          merge-multiple: true
+      - name: Create a DRAFT release (never published here)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -l assets
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            target_args=()
+          else
+            # workflow_dispatch: a throwaway draft tag name, bound to the dispatched sha.
+            tag="draft-${GITHUB_SHA:0:12}"
+            target_args=(--target "$GITHUB_SHA")
+          fi
+          gh release create "$tag" assets/* --draft "${target_args[@]}" \
+            --title "$tag" --notes "Draft build of $GITHUB_SHA. Not published; owner reviews and publishes."

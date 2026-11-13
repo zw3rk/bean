@@ -1,0 +1,78 @@
+name: nightly
+
+# Nightly performance and end-to-end checks. Separate from ci.yml: these are noisy / long and must
+# never gate a merge. The make targets are owned by the perf wave (config/perf/ holds the baselines):
+#   make bench-nightly   JMH run, writes JSON under build/bench-nightly/
+#   make bench-compare   compares that JSON with the stored baseline; exits non-zero ONLY on a large
+#                        regression (shared runners are noisy), prints the report
+#   make turbo-sync-e2e  bounded, deterministic turbo-sync from a Mithril snapshot span
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+      - name: JMH nightly benchmarks
+        run: nix develop -c make bench-nightly 2>&1 | tee /tmp/bench-nightly.out
+      - name: Compare with the stored baseline (fails only on a large regression)
+        run: nix develop -c make bench-compare 2>&1 | tee /tmp/bench-compare.out
+      # Always publish the numbers, also when the comparison failed.
+      - name: Upload JMH JSON and report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bench-nightly
+          path: |
+            build/bench-nightly/
+            /tmp/bench-nightly.out
+            /tmp/bench-compare.out
+          if-no-files-found: warn
+          retention-days: 90
+
+  turbo-sync-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+      # Input cache: the Mithril snapshot span the test needs. With a warm cache the target runs
+      # offline-capable. Monthly key: the inputs are immutable once downloaded, refresh occasionally.
+      - name: Restore turbo-sync e2e inputs
+        id: inputs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/turbo-sync-e2e/inputs
+          key: turbo-sync-e2e-inputs-${{ hashFiles('config/perf/**') }}-${{ github.run_id }}
+          restore-keys: |
+            turbo-sync-e2e-inputs-${{ hashFiles('config/perf/**') }}-
+            turbo-sync-e2e-inputs-
+      - name: Turbo-sync end-to-end
+        run: nix develop -c make turbo-sync-e2e 2>&1 | tee /tmp/turbo-sync-e2e.out
+      - name: Upload turbo-sync report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: turbo-sync-e2e
+          path: |
+            build/turbo-sync-e2e/
+            !build/turbo-sync-e2e/inputs/
+            /tmp/turbo-sync-e2e.out
+          if-no-files-found: warn
+          retention-days: 30
