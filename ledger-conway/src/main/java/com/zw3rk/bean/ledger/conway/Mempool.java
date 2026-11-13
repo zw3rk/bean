@@ -6111,6 +6111,8 @@ public final class Mempool {
               + revalShadowDivergences
               + " shadowClockDiv="
               + revalShadowClockDivergences
+              + " shadowSkipped="
+              + revalShadowSkipped
               + " confirmedHeld="
               + lastConfirmedHeld
               + " r1Decline="
@@ -6819,7 +6821,11 @@ public final class Mempool {
    */
   private long foreignHeldChanges;
 
-  /** The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. */
+  /**
+   * The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. One
+   * field: shadow passes are assumed not to overlap ({@code pruneConfirmed} has one caller thread);
+   * an overlap can only turn a skip into a false divergence, never hide one.
+   */
   private Thread shadowPassThread;
 
   /** Shadow verdicts discarded because the held set changed under them (ZD130). */
