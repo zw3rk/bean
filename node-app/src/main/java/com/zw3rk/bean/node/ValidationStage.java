@@ -411,9 +411,10 @@ final class ValidationStage {
   }
 
   /**
-   * Hand {@code sink} to a RATIFY monitor (through {@code install}) and register the followers it
-   * feeds. The one place registration happens: a sink that is never installed names no follower.
-   * A {@code null} sink installs nothing.
+   * Register the followers {@code sink} feeds, then hand it to a RATIFY monitor (through {@code
+   * install}). The one place registration happens: a sink that is never installed names no
+   * follower. Registration comes first so a skip that fires as the sink goes live finds its
+   * followers. A {@code null} sink installs nothing.
    */
   static void installEnactedUpdatesSink(
       java.util.function.BiConsumer<Long, java.util.List<byte[]>> sink,
@@ -422,10 +423,12 @@ final class ValidationStage {
     if (sink == null) {
       return;
     }
-    install.accept(sink);
+    // Register the follower keys BEFORE the sink goes live: a skip that fires between the two
+    // steps must not log "nothing registered".
     if (sink instanceof RegisteringSink r) {
       r.registration.run();
     }
+    install.accept(sink);
   }
 
   private static java.util.function.BiConsumer<Long, java.util.List<byte[]>> composeWithFollower(

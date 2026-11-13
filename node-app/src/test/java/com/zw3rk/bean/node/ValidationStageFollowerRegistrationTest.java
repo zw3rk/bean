@@ -113,6 +113,17 @@ final class ValidationStageFollowerRegistrationTest {
     assertEquals(Set.of("RefScriptCapSchedule"), Enact.followersOf(34));
   }
 
+  /** (+) The followers are registered before the sink is handed to the monitor, not after. */
+  @Test
+  void followersAreRegisteredBeforeTheSinkIsInstalled() throws Exception {
+    LeiosParamsSchedule leios = new LeiosParamsSchedule(w36().leios().orElseThrow(), 1000, 90_112);
+    var sink =
+        ValidationStage.enactedUpdatesSink(leios, RefScriptCapSchedule.of(w36()), mempool(), null);
+    Set<Long> seenAtInstall = new java.util.TreeSet<>();
+    ValidationStage.installEnactedUpdatesSink(sink, installed -> seenAtInstall.addAll(followed()));
+    assertEquals(Set.of(40L, 41L, 42L, 43L, 44L, 45L, 46L, 47L, 48L), seenAtInstall);
+  }
+
   /** (-) A sink that no monitor takes registers nothing. */
   @Test
   void aSinkNobodyInstallsRegistersNothing() throws Exception {
