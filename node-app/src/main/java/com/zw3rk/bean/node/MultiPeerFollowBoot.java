@@ -272,6 +272,27 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * ZD58: give every per-peer header validator {@code blockValidator}'s per-slot {@code
+   * maxBlockHeaderSize} (the bound in force at the header's epoch, which follows enactments and
+   * the frozen pulser) in place of the flat bound of the live tip. The flat bound lags a
+   * governance increase: it changes only when the first block of the new epoch is folded, so a
+   * header in the first slots of that epoch, sized between the old and the new bound, was refused.
+   * {@link HeaderMonitor} already reads the per-slot view on a snapshot boot. Null validator: the
+   * factory is returned unchanged.
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> withPerSlotHeaderBound(
+      java.util.function.Supplier<PeerHeaderValidator> factory, BlockValidator blockValidator) {
+    if (blockValidator == null) {
+      return factory;
+    }
+    return () -> {
+      PeerHeaderValidator v = factory.get();
+      v.setMaxBlockHeaderSizeAt(blockValidator::maxBlockHeaderSizeAt);
+      return v;
+    };
+  }
+
+  /**
    * The ledger gate exactly as the follower installs it: the configured mode, the strict-wire
    * posture, the ancestor reconstruction, and the network's own k read back off the store. One
    * construction site for the follower and for the settled catch-up stage (review R7). Null when
@@ -846,6 +867,7 @@ final class MultiPeerFollowBoot {
             chainQueryStateForOcert,
             vrfKeyBinding,
             leiosParamsForEpoch);
+    validatorFactory = withPerSlotHeaderBound(validatorFactory, branchBlockValidator); // ZD58
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")

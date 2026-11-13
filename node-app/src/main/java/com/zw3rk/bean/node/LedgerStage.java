@@ -870,7 +870,7 @@ final class LedgerStage {
                 + " state, see the PPARAMS-SOURCE line): an enacted change is NOT followed, so"
                 + " its divergence counts are unreliable");
       }
-      armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor());
+      armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
@@ -996,6 +996,20 @@ final class LedgerStage {
       FromGenesisParamFollower follower,
       ChainNodeQueryState chainQueryState,
       HeaderMonitor headerMonitor) {
+    armHeaderEnvelope(follower, chainQueryState, headerMonitor, null);
+  }
+
+  /**
+   * As above. With {@code blockValidator} (the from-genesis validator the follower feeds per
+   * epoch) the single-peer header monitor reads the header bound in force at each header's slot,
+   * as a snapshot boot's monitor does, not the flat bound of the live tip (ZD58 lag, HDR27-1 armed
+   * on this boot path); without it the monitor takes the follower's current bound.
+   */
+  static void armHeaderEnvelope(
+      FromGenesisParamFollower follower,
+      ChainNodeQueryState chainQueryState,
+      HeaderMonitor headerMonitor,
+      BlockValidator blockValidator) {
     if (follower == null) {
       System.getLogger(LedgerStage.class.getName())
           .log(
@@ -1012,6 +1026,12 @@ final class LedgerStage {
     }
     if (headerMonitor != null) {
       headerMonitor.setEnactedProtocolMajor(major);
+      // HDR27-1: armed on this boot path too (it was left unwired here).
+      if (blockValidator != null) {
+        headerMonitor.setMaxBlockHeaderSizeAt(blockValidator::maxBlockHeaderSizeAt);
+      } else {
+        headerMonitor.setMaxBlockHeaderSize(maxHeader);
+      }
     }
     System.getLogger(LedgerStage.class.getName())
         .log(
