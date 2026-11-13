@@ -498,6 +498,12 @@ public final class FullNodeMain {
   }
 
   public static void main(String[] args) throws Exception {
+    // --help / -h as the only argument prints the registry-generated option list and exits. Any
+    // other argument vector reaches NodeConfig.parse unchanged (where --help stays unknown).
+    if (isHelpRequest(args)) {
+      System.out.print(com.zw3rk.bean.node.cli.CliTools.NODE.helpText());
+      System.exit(0);
+    }
     // Timestamp every line FIRST, before anything can print (see StdioTimestamps: node.log had
     // none, so it could not be correlated with the relays' fly logs).
     StdioTimestamps.install();
@@ -506,6 +512,11 @@ public final class FullNodeMain {
     // Only main() arms it: run() is also driven in-process by the boot-harness tests.
     armNodeFatal(Runtime.getRuntime()::halt);
     runMain(() -> run(args, BootHooks.PRODUCTION), System::exit);
+  }
+
+  /** True for exactly {@code --help} or {@code -h} as the sole argument. */
+  static boolean isHelpRequest(String[] args) {
+    return args.length == 1 && (args[0].equals("--help") || args[0].equals("-h"));
   }
 
   /**

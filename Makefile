@@ -26,7 +26,7 @@ INTEGRATION_RESULT_DIRS := \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
   forge-bench forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
-  producer-profile-check install-hooks publish release deploy materialize
+  producer-profile-check install-hooks man man-check publish release deploy materialize
 
 help:
 	@printf '%s\n' \
@@ -68,7 +68,9 @@ help:
 	  'catch-up-parity  Conventional catch-up vs the settled catch-up stage on the production composition, digests compared (SNAPSHOT= CHUNKS= GENESIS= [NETWORK=] [WORK=] [TAIL=] [ROLLBACK=] [LIMIT=])' \
 	  'catch-up-parity-settled  catch-up-parity with the follower checks off and a tail deeper than k, so the settled ledger checkpoint and pulser sidecar are written and compared' \
 	  'catch-up-parity-variants  Fault and restart variants of catch-up-parity (same variables; body and KES faults, kill-and-resume)' \
-	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
+	  'man  Regenerate docs/man/*.1 from the CLI flag registry and system-properties.md (javac only, no Gradle)' \
+  'man-check  Fail when the committed docs/man pages differ from a fresh generation' \
+  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
 conformance-index:
@@ -551,3 +553,25 @@ catch-up-parity-settled: catch-up-parity-check-vars ## settled ledger checkpoint
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2
 	@exit 1
+
+# ---- man pages (flag registry -> docs/man) --------------------------------------------------
+# The generator and the registry are dependency-free Java under node-app/.../node/cli, compiled
+# with plain javac so this needs no Gradle run (CI calls `make man-check`).
+MAN_SRC = node-app/src/main/java/com/zw3rk/bean/node/cli
+MAN_SYSPROPS = lode/research/multi-network/system-properties.md
+MAN_BUILD = build/man-generator
+
+man: ## regenerate docs/man/*.1 from the CLI flag registry and system-properties.md
+	@mkdir -p "$(MAN_BUILD)"
+	@javac -d "$(MAN_BUILD)" $(MAN_SRC)/*.java
+	@java -cp "$(MAN_BUILD)" com.zw3rk.bean.node.cli.ManPageGenerator docs/man "$(MAN_SYSPROPS)"
+	@echo "man: wrote docs/man/*.1"
+
+man-check: ## fail when the committed docs/man pages differ from a fresh generation
+	@mkdir -p "$(MAN_BUILD)/fresh"
+	@javac -d "$(MAN_BUILD)" $(MAN_SRC)/*.java
+	@java -cp "$(MAN_BUILD)" com.zw3rk.bean.node.cli.ManPageGenerator "$(MAN_BUILD)/fresh" "$(MAN_SYSPROPS)"
+	@diff -ru docs/man "$(MAN_BUILD)/fresh" >/dev/null || { \
+	  diff -ru docs/man "$(MAN_BUILD)/fresh" | head -40; \
+	  echo "man-check: docs/man is stale; run 'make man' and commit the result" >&2; exit 1; }
+	@echo "man-check: docs/man is current"
