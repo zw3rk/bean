@@ -27,15 +27,22 @@ import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.util.List;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Gate 2: against a live Preview relay, handshake, learn the chain tip via
  * ChainSync, position the cursor at the tip, and sync the next header — decoding
  * a real Conway header's era/blockNo/slot. Skipped when the relay is unreachable.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class PreviewChainSyncIT {
 
   private static final String HOST =

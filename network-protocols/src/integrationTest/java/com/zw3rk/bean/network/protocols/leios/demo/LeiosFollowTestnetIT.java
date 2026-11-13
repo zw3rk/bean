@@ -35,9 +35,11 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Full live follow of the Leios testnet — bean <b>properly follows the network</b>: it (1) follows
@@ -47,7 +49,12 @@ import org.junit.jupiter.api.Timeout;
  * actual transaction bodies via {@code LeiosFetch} (mux 19) {@code BlockTxsRequest}/{@code
  * BlockTxs} (TxBitmaps selection). Mocked/throwaway demo wire against the prototype testnet (magic
  * 164). Opt-in; skipped if unreachable. Override via {@code -Dleios.relay.host/port/magic}.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class LeiosFollowTestnetIT {
 
   private static final String HOST =

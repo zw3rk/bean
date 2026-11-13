@@ -31,9 +31,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.util.List;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Live probe against the <b>Ouroboros Leios testnet</b> (bootstrap relay {@code
@@ -46,7 +48,12 @@ import org.junit.jupiter.api.Timeout;
  *
  * <p>Opt-in (integrationTest source set); skipped when the relay is unreachable. Override via
  * {@code -Dleios.relay.host/port/magic}.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class LeiosTestnetIT {
 
   private static final String HOST =

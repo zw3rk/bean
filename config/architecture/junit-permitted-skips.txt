@@ -79,3 +79,22 @@ com.zw3rk.bean.ledger.conway.StrictTxArityCheckHarnessIT
 # -- :node-diagnostics:compileJava failed. Whoever first runs `make integration-check` on a
 # -- compiling tree will get UNDECLARED_TEST_SKIPS for that project: collect each suite's skip
 # -- message and declare it here with its reason. Do not guess the entries — read them from the run.
+
+# -- Live-network integration tests: opt-in via BEAN_IT_LIVE=1 / -Dcardano.bean.it.live=true
+# -- (`make integration-check-live`). Hermetic `make integration-check` skips them by design, because
+# -- they dial public networks and assert on third-party state. Skip reason: "live-network test: opt
+# -- in with BEAN_IT_LIVE=1 ...".
+com.zw3rk.bean.network.protocols.blockfetch.PreviewBlockFetchIT
+com.zw3rk.bean.network.protocols.blockfetch.PreviewBlockHashIT
+com.zw3rk.bean.network.protocols.chainsync.PreviewChainSyncIT
+com.zw3rk.bean.network.protocols.handshake.PreviewHandshakeIT
+com.zw3rk.bean.network.protocols.leios.LeiosTestnetIT
+com.zw3rk.bean.network.protocols.leios.demo.LeiosFollowTestnetIT
+com.zw3rk.bean.network.protocols.leios.demo.LeiosNotifyTestnetIT
+com.zw3rk.bean.node.DevnetInspectIT
+com.zw3rk.bean.node.DevnetValidateIT
+com.zw3rk.bean.node.PreviewFollowIT
+com.zw3rk.bean.node.PreviewForwardValidationIT
+com.zw3rk.bean.node.PreviewWitnessIT
+com.zw3rk.bean.node.leios.LeiosRankingBlockIT
+com.zw3rk.bean.node.leios.LeiosVoteIT

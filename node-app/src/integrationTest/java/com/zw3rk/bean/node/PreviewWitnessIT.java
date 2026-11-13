@@ -38,6 +38,7 @@ import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * The UTXOW core, verified against the live network: fetch real Conway blocks,
@@ -45,7 +46,12 @@ import org.junit.jupiter.api.Timeout;
  * a valid Ed25519 signature over the transaction id we compute. Proves our
  * tx-id construction + witness verification match consensus. Skipped when the
  * relay is unreachable.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class PreviewWitnessIT {
 
   private static final String HOST =

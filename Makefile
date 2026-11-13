@@ -19,7 +19,7 @@ INTEGRATION_RESULT_DIRS := \
 	$(addsuffix /build/test-results/integrationTest,$(INTEGRATION_PROJECTS))
 
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
-  build check integration-check test-report test-report-selftest test-pairing-check \
+  build check integration-check integration-check-live test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   conformance-upstream cbor-dataset-fetch cbor-dataset-check cbor-dataset-baseline \
   ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
@@ -35,7 +35,8 @@ help:
 	  'producer-profile-check  Diff the checked-in producer profile against the live supervisor (SUPERVISOR=<path to leios-supervisor.sh>)' \
 	  'build/check  Build or test the retained node with exact artifact inputs' \
 	  'check  Forces re-execution and fails unless the JUnit XML proves tests ran (unit+property)' \
-	  'integration-check  The integrationTest suites, with the same JUnit evidence gate' \
+	  'integration-check  The integrationTest suites, with the same JUnit evidence gate (hermetic: live-network ITs are skipped)' \
+  'integration-check-live  integration-check with BEAN_IT_LIVE=1: also dials live Preview / Leios testnet / devnet; never a merge gate' \
 	  'test-report  Count what the JUnit XML says actually EXECUTED (not the console)' \
 	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
@@ -243,6 +244,15 @@ integration-check:
 	@# as NO_TESTS_EXECUTED rather than as clean. The stale-skip note is off because a partial scan
 	@# cannot judge staleness — every unit-suite entry would be listed as a prune candidate.
 	@JUNIT_REPORT_STALE_SKIPS=0 scripts/test/junit-evidence-check.sh $(INTEGRATION_RESULT_DIRS)
+
+# integration-check with the live-network integration tests switched on. Those tests (Preview*IT,
+# Leios*TestnetIT, Devnet*IT, ...) dial public networks and assert on their current state, so the
+# plain integration-check skips them (see LiveNetwork in each module's integrationTest sources).
+# They still skip individually if their endpoint is unreachable. Run on a schedule and treat a
+# failure as a signal about the third-party network, not as a merge blocker.
+integration-check-live: export BEAN_IT_LIVE := 1
+integration-check-live:
+	@$(MAKE) --no-print-directory integration-check
 
 # Budgeted forge benchmark: a 10,000-tx mempool through the production body closure, fresh and as a
 # pre-build hit, against node-app/src/test/resources/forge-bench-baseline.properties and the absolute

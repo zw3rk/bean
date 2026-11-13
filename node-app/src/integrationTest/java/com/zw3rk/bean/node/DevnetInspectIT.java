@@ -32,12 +32,18 @@ import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * A throwaway inspector: prints the first block the devnet rolls forward to (block number, slot,
  * and its {@code prev_hash}) — so we know the genesis-successor linkage a forged genesis successor
  * must use. Skipped when the devnet is unreachable.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class DevnetInspectIT {
 
   @Test

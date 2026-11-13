@@ -48,6 +48,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * The M2 deliverable: load a Conway snapshot (protocol parameters + UTxO) and
@@ -55,7 +56,12 @@ import org.junit.jupiter.api.Timeout;
  * subsequent block's transactions we enforce inputs-exist, the min-fee rule
  * (using the loaded PParams and the reconstructed tx size), and vkey-witness
  * validity, then apply them. Skipped without the snapshot / relay.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class PreviewForwardValidationIT {
 
   private static final String HOST =

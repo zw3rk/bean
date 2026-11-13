@@ -31,9 +31,11 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Live observation of the Leios <b>EB layer</b>: open the testnet's {@code LeiosNotify}
@@ -41,7 +43,12 @@ import org.junit.jupiter.api.Timeout;
  * decoded with the demo codec {@link DemoLeiosNotify} over the lenient {@link
  * MuxChannel#receiveItem()}. Proves bean follows the live Leios EB layer (not just the base Praos
  * chain). Opt-in; skipped if unreachable. Override via {@code -Dleios.relay.host/port/magic}.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class LeiosNotifyTestnetIT {
 
   private static final String HOST =

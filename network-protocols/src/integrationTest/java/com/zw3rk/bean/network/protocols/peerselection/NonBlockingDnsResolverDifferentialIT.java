@@ -25,9 +25,11 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * TP-4 differential, live: the hand-rolled UDP resolver must agree with the JDK's {@code
@@ -35,7 +37,12 @@ import org.junit.jupiter.api.Timeout;
  * is not exported (no {@code --add-exports java.base/sun.net.dns=ALL-UNNAMED}, so there is no UDP
  * fast path to compare) or when the network/name is unavailable — so offline CI stays green. Run
  * with {@code make test-integration} once the module flag is on the test JVM.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class NonBlockingDnsResolverDifferentialIT {
 
   // A name with stable, well-known addresses (Cloudflare's resolver): 1.1.1.1 / 1.0.0.1 (+ IPv6).

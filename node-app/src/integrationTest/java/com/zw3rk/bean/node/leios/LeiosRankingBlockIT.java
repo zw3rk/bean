@@ -30,9 +30,11 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import java.util.List;
+import com.zw3rk.bean.node.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Live decode of a Leios-testnet <b>Ranking Block</b> body. Follows to the tip, fetches an RB, and
@@ -41,7 +43,12 @@ import org.junit.jupiter.api.Timeout;
  * segments are all understood), and reporting whether it announces/certifies an EB. The durable
  * regression for this decode is {@code DijkstraBlockTest} (a captured golden block); this IT proves
  * it still holds against the moving testnet. Opt-in; skipped if unreachable.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class LeiosRankingBlockIT {
 
   private static final String HOST =

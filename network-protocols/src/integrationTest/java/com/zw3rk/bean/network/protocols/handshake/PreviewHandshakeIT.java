@@ -22,16 +22,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.protocols.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Gate 1: connect to a live Preview relay over TCP, run the Node-to-Node
  * handshake, and assert the peer accepts a version with the Preview network
  * magic (2). Skipped (not failed) when the relay is unreachable, so offline CI
  * stays green; run it with {@code make test-integration NETWORK=preview}.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class PreviewHandshakeIT {
 
   private static final String HOST =

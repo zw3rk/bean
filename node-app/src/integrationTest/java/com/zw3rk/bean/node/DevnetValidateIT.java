@@ -35,6 +35,7 @@ import java.util.List;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Phase 2 of the M3 cross-check: cardano-bean <em>consumes</em> a stock cardano-node's output. It
@@ -47,7 +48,12 @@ import org.junit.jupiter.api.Timeout;
  * as {@code -Ddevnet.epoch.nonce=<hex>} — without it the test still asserts connectivity + a Conway
  * decode. Run: {@code nix develop -c gradle :node-app:integrationTest --tests '*DevnetValidateIT*'
  * -Ddevnet.epoch.nonce=<hex>} with the devnet running ({@code scripts/devnet/run.sh}).
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class DevnetValidateIT {
 
   private static final String HOST = System.getProperty("devnet.host", "127.0.0.1");

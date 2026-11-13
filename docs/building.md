@@ -72,6 +72,11 @@ unless the XML shows that tests actually ran, and they fail on a skipped test th
 with its reason in `config/architecture/junit-permitted-skips.txt`. `make test-report` prints what
 the XML says ran.
 
+The integration tests that dial a live public network (Preview, the Leios testnet, a local devnet,
+public DNS) are opt-in, because they assert on a third party's current state. `make integration-check`
+skips them; `make integration-check-live` (or `BEAN_IT_LIVE=1`, or
+`-Dcardano.bean.it.live=true`) runs them, and they still skip if the endpoint is unreachable.
+
 Many integration suites need inputs this repository does not contain (recorded chain data, local
 snapshots). Those suites skip with a declared reason when the input is missing.
 
@@ -83,7 +88,8 @@ snapshots). Those suites skip with a declared reason when the input is missing.
 |---|---|
 | `build` | Gradle `build` with strict dependency verification |
 | `check` | unit and property tests, with the JUnit evidence check |
-| `integration-check` | the integration suites, with the same check |
+| `integration-check` | the integration suites, with the same check; hermetic, live-network tests are skipped |
+| `integration-check-live` | `integration-check` with `BEAN_IT_LIVE=1`: also runs the live-network tests (Preview, Leios testnet, devnet) |
 | `policy-check` | the repository boundary checks: closure, notices, licence headers, native access, secret scan, conformance index |
 | `secret-scan` | gitleaks over the tracked tree |
 | `install-hooks` | link the committed git hooks into `.git/hooks` |

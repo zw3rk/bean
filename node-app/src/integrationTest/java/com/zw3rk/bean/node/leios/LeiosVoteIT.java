@@ -31,9 +31,11 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.util.List;
+import com.zw3rk.bean.node.LiveNetwork;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 
 /**
  * Live characterisation of the Leios testnet's <b>committee votes</b>. Drains {@code LeiosNotify}
@@ -43,7 +45,12 @@ import org.junit.jupiter.api.Timeout;
  * older source snapshot suggested. bean already has the blst-backed BLS stack to verify them; full
  * verification additionally needs the committee key registry (per {@code voterId}), which the
  * mocked prototype does not expose. Opt-in; skipped if unreachable.
+ *
+ * <p>Live-network test. Opt-in: set {@code BEAN_IT_LIVE=1} (or {@code -Dcardano.bean.it.live=true},
+ * or run {@code make integration-check-live}); otherwise it is skipped. With live mode on it is
+ * skipped only if the endpoint is unreachable.
  */
+@ExtendWith(LiveNetwork.class)
 final class LeiosVoteIT {
 
   private static final String HOST =

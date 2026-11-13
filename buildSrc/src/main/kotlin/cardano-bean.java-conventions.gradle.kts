@@ -100,6 +100,19 @@ tasks.withType<Test>().configureEach {
     maxHeapSize = System.getProperty("zw3rk.test.maxHeap") ?: "2g"
 }
 
+// Live-network integration tests (Preview, the Leios testnet, a local devnet, public DNS) are opt-in:
+// they depend on a third party's availability and state, so they must not gate a merge. The test
+// class side is LiveNetwork (an ExecutionCondition reading `cardano.bean.it.live`). Enable with
+// BEAN_IT_LIVE=1 in the environment (what `make integration-check-live` does) or with
+// -Dcardano.bean.it.live=true on the gradle CLI. Declared as a task input, so flipping it reruns.
+if (hasIntegrationTestSources) {
+    tasks.named<Test>("integrationTest") {
+        val live = providers.environmentVariable("BEAN_IT_LIVE").map { it == "1" || it == "true" }
+            .orElse(System.getProperty("cardano.bean.it.live", "false").toBoolean())
+        systemProperty("cardano.bean.it.live", live.get().toString())
+    }
+}
+
 if (hasPropertyTestSources) {
     tasks.named("check") {
         dependsOn(testing.suites.named("propertyTest"))
