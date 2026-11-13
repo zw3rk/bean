@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.egress;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -233,5 +234,68 @@ final class EgressWiringTest {
     assertEquals(
         "leios-node.play.dev.cardano.org",
         EgressWiring.hostOf("leios-node.play.dev.cardano.org:3001"));
+  }
+
+  // ---- E45 W3: a dead local-root name is dropped after a bounded number of failed rounds ----
+
+  private static InetAddress[] addr(int last) {
+    try {
+      return new InetAddress[] {InetAddress.getByAddress(new byte[] {10, 0, 0, (byte) last})};
+    } catch (java.net.UnknownHostException e) {
+      throw new AssertionError(e);
+    }
+  }
+
+  @Test
+  void aDeadNameKeepsItsLastAnswerForABoundedNumberOfRoundsThenIsDropped() {
+    java.util.Map<String, List<InetAddress>> known = new java.util.HashMap<>();
+    java.util.Map<String, Integer> failed = new java.util.HashMap<>();
+    java.util.Set<String> hosts = java.util.Set.of("live.example", "dead.example");
+    boolean[] deadAnswers = {true};
+    EgressWiring.NameLookup lookup =
+        h -> {
+          if (h.equals("dead.example") && !deadAnswers[0]) {
+            throw new java.net.UnknownHostException(h);
+          }
+          return addr(h.equals("live.example") ? 1 : 2);
+        };
+    EgressWiring.resolveRound(hosts, known, failed, lookup);
+    assertEquals(2, known.size());
+
+    deadAnswers[0] = false; // the name dies
+    for (int round = 1; round < EgressWiring.EVICT_AFTER_FAILED_ROUNDS; round++) {
+      EgressWiring.resolveRound(hosts, known, failed, lookup);
+      assertTrue(known.containsKey("dead.example"), "round " + round + ": last answer is kept");
+    }
+    EgressWiring.resolveRound(hosts, known, failed, lookup);
+    assertFalse(known.containsKey("dead.example"), "after the bound the dead name is dropped");
+    assertTrue(known.containsKey("live.example"), "a live name is untouched");
+  }
+
+  @Test
+  void aNameThatAnswersAgainResetsItsFailureCount() {
+    java.util.Map<String, List<InetAddress>> known = new java.util.HashMap<>();
+    java.util.Map<String, Integer> failed = new java.util.HashMap<>();
+    java.util.Set<String> hosts = java.util.Set.of("flaky.example");
+    boolean[] up = {true};
+    EgressWiring.NameLookup lookup =
+        h -> {
+          if (!up[0]) {
+            throw new java.net.UnknownHostException(h);
+          }
+          return addr(3);
+        };
+    EgressWiring.resolveRound(hosts, known, failed, lookup);
+    up[0] = false;
+    for (int i = 0; i < EgressWiring.EVICT_AFTER_FAILED_ROUNDS - 1; i++) {
+      EgressWiring.resolveRound(hosts, known, failed, lookup);
+    }
+    up[0] = true;
+    EgressWiring.resolveRound(hosts, known, failed, lookup); // answers: count reset
+    up[0] = false;
+    for (int i = 0; i < EgressWiring.EVICT_AFTER_FAILED_ROUNDS - 1; i++) {
+      EgressWiring.resolveRound(hosts, known, failed, lookup);
+    }
+    assertTrue(known.containsKey("flaky.example"), "failures are consecutive, not cumulative");
   }
 }

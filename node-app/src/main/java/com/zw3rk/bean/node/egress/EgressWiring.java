@@ -361,22 +361,10 @@ public final class EgressWiring implements AutoCloseable {
             .unstarted(
                 () -> {
                   java.util.Map<String, List<InetAddress>> known = new java.util.HashMap<>();
+                  java.util.Map<String, Integer> failedRounds = new java.util.HashMap<>();
                   while (!closed) {
                     try {
-                      for (String h : hosts) {
-                        try {
-                          known.put(h, List.of(InetAddress.getAllByName(h)));
-                        } catch (UnknownHostException e) {
-                          LOG.log(
-                              System.Logger.Level.WARNING,
-                              "egress: local root "
-                                  + h
-                                  + " did not resolve ("
-                                  + e.getMessage()
-                                  + "); keeping "
-                                  + known.getOrDefault(h, List.of()));
-                        }
-                      }
+                      resolveRound(hosts, known, failedRounds, h -> InetAddress.getAllByName(h));
                       Set<InetAddress> all = new HashSet<>(literalAddresses(hosts));
                       known.values().forEach(all::addAll);
                       policy.localRootAddresses(all);
@@ -390,6 +378,62 @@ public final class EgressWiring implements AutoCloseable {
                 });
     threads.add(t);
     t.start();
+  }
+
+  /** A name that fails to resolve this many rounds in a row is dropped (3 x 1871 s, about 94 min). */
+  static final int EVICT_AFTER_FAILED_ROUNDS = 3;
+
+  /** A name lookup; the seam of {@link #resolveRound}. */
+  @FunctionalInterface
+  interface NameLookup {
+    InetAddress[] lookup(String host) throws UnknownHostException;
+  }
+
+  /**
+   * One resolution round over the local roots' names. A name that answers replaces its entry in
+   * {@code known}. A name that fails keeps its last answer, as upstream does, for {@link
+   * #EVICT_AFTER_FAILED_ROUNDS} rounds in a row; then it is evicted, so a dead name does not stay
+   * a local root (and free egress) for the life of the process. {@code failedRounds} counts the
+   * consecutive failures per name.
+   */
+  static void resolveRound(
+      Set<String> hosts,
+      java.util.Map<String, List<InetAddress>> known,
+      java.util.Map<String, Integer> failedRounds,
+      NameLookup lookup) {
+    for (String h : hosts) {
+      try {
+        InetAddress[] got = lookup.lookup(h);
+        if (got == null || got.length == 0) {
+          throw new UnknownHostException(h + " answered no address");
+        }
+        known.put(h, List.of(got));
+        failedRounds.remove(h);
+      } catch (UnknownHostException e) {
+        int failed = failedRounds.merge(h, 1, Integer::sum);
+        if (failed >= EVICT_AFTER_FAILED_ROUNDS) {
+          known.remove(h);
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "egress: local root "
+                  + h
+                  + " did not resolve for "
+                  + failed
+                  + " rounds ("
+                  + e.getMessage()
+                  + "); dropped from the local-root addresses");
+        } else {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "egress: local root "
+                  + h
+                  + " did not resolve ("
+                  + e.getMessage()
+                  + "); keeping "
+                  + known.getOrDefault(h, List.of()));
+        }
+      }
+    }
   }
 
   private void startMeterLog(EgressMeter meter, EgressBudget budget) {
