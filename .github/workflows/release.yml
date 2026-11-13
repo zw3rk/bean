@@ -10,6 +10,7 @@ name: release
 on:
   push:
     tags: ['v*']
+    branches: [dcw/ci]   # TEMPORARY: proves the path before the file exists on the default branch
   workflow_dispatch:
 
 permissions:
