@@ -84,3 +84,28 @@ jobs:
             /tmp/turbo-sync-e2e.out
           if-no-files-found: warn
           retention-days: 30
+
+  # The live-network integration suites (Preview relays, the Leios testnet, a devnet, public DNS):
+  # they assert on third-party state, so they never gate a merge. ci.yml's `integration` job runs
+  # the hermetic `make integration-check`; this job runs the same suites with BEAN_IT_LIVE=1.
+  integration-live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+      - name: Live-network integration suites
+        run: nix develop -c make integration-check-live 2>&1 | tee /tmp/integration-live.out
+      - name: Upload JUnit XML
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: integration-live-junit
+          path: |
+            */build/test-results/integrationTest/*.xml
+            /tmp/integration-live.out
+          if-no-files-found: warn
+          retention-days: 30
