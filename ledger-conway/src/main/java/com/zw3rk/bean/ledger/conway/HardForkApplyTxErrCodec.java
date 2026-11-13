@@ -1702,7 +1702,6 @@ public final class HardForkApplyTxErrCodec {
     return creds;
   }
 
-  /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
   /**
    * A protocol-version minor of a {@code Mismatch ProtVer}: a {@code Natural} as {@code
    * decodeInteger} reads it, a bignum included, never negative.
@@ -1715,6 +1714,7 @@ public final class HardForkApplyTxErrCodec {
     return minor;
   }
 
+  /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
   private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
     readSetTag(r); // 258 (set) when tagged; untagged tolerated
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();

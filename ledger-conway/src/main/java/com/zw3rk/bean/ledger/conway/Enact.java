@@ -571,6 +571,10 @@ public final class Enact {
 
   /**
    * The protocol version currently in the served PParams array (idx 12, {@code [major, minor]}).
+   * The minor is read as the exact {@code Natural} that {@link #applyHardFork} writes with {@code
+   * writeInteger}: a uint up to {@code 2^64-1}, or a tag-2 bignum beyond it. Reading it with {@code
+   * readUInt} would make every later read fail once a bignum minor was enacted. A negative minor is
+   * refused by {@link ProtocolVersion}.
    */
   public static ProtocolVersion protocolVersionOf(byte[] pparamsArray) {
     CborReader r = new CborReader(MemorySegment.ofArray(pparamsArray));
@@ -579,7 +583,8 @@ public final class Enact {
       r.skipValue();
     }
     r.readArrayHeader(); // protocol_version = [major, minor]
-    return new ProtocolVersion(r.readUInt(), r.readUInt());
+    long major = r.readUInt();
+    return new ProtocolVersion(major, ConwayCbor.readInteger(r));
   }
 
   /**
