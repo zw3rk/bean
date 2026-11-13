@@ -202,13 +202,14 @@ public final class TurboChunkSync {
         // Each chunk's blocks validated + stored in one batch — the store's shard-parallel fold +
         // witness check run across all cores (the chunk is all-segwit for the deep eras).
         List<ImmutableChunk.Block> blocks = ImmutableChunk.blocks(chunk);
-        if (blocks.isEmpty() && !source.certifiesEmptyChunks()) {
+        if (blocks.isEmpty() && !acceptsEmptyChunks(source)) {
           // P33: an announced chunk holds blocks. An empty body decodes to no block, links to
           // nothing and fails nothing, so a source could end the chain at any chunk boundary and
           // the run would still report every index as applied. Refuse it as a truncation, unless
           // the source has checked the empty file against a certified digest: the ImmutableDB
           // writes a chunk file for every chunk number, and a chunk no block landed in (a slow
-          // stretch on preprod) is a legitimate, certified, empty file.
+          // stretch on preprod) is a legitimate, certified, empty file. Fail closed: only the
+          // final CertifiedChunkSource qualifies, see acceptsEmptyChunks.
           throw new IllegalStateException(
               "chunk " + idx + " is empty (" + chunk.length + " bytes): the source is truncated");
         }
@@ -256,5 +257,16 @@ public final class TurboChunkSync {
         store.storedBlocks(),
         store.chainLinkViolations(),
         store.replay().witnessViolations());
+  }
+
+  /**
+   * Whether an empty chunk from {@code source} is a certified empty file rather than a truncation.
+   * Fail closed: the source must BE a {@link CertifiedChunkSource} (a final class that checks every
+   * chunk against the certified digest list) and say so. A wrapper that merely forwards {@link
+   * ChunkSource#certifiesEmptyChunks()} is not enough, it may sit above a source that checks
+   * nothing.
+   */
+  static boolean acceptsEmptyChunks(ChunkSource source) {
+    return source instanceof CertifiedChunkSource && source.certifiesEmptyChunks();
   }
 }

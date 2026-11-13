@@ -45,6 +45,10 @@ public interface ChunkSource {
    * True when every chunk this source returns, an empty one included, was checked against a
    * certified digest before it was returned. Only then is an empty chunk (one no block landed in,
    * which the ImmutableDB still writes as a file) accepted rather than refused as a truncation.
+   *
+   * <p>The flag alone is not trusted: {@link TurboChunkSync} also requires the source to be a
+   * {@link CertifiedChunkSource}, so a wrapper that forwards this flag does not reopen the P33
+   * refusal. Do not override it elsewhere.
    */
   default boolean certifiesEmptyChunks() {
     return false;
