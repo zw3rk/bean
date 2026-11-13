@@ -48,6 +48,7 @@ import com.zw3rk.bean.storage.SettledStore;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import com.zw3rk.bean.storage.UtxoRun;
+import com.zw3rk.bean.testkit.DijkstraSubTxWire;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -458,6 +459,95 @@ final class Regression_p10_branch_judge_folds_certified_closures {
     assertEquals(INVALID, enforce(c2, c3).decision(), "ttl 305 had passed at the announce slot");
   }
 
+  /**
+   * ZD9, end to end: a raw-parts Dijkstra hierarchy (key 23, kept undecoded by the Conway decoder)
+   * is judged and FOLDED through the gate on a fork. Block c2 carries a hierarchy whose SUB level
+   * spends {@code A} into a new output; c3 spends that sub-level output. The branch is valid only
+   * if the hierarchy's levels reach the candidate state. (-) the same c3 against a hierarchy-free
+   * c2 finds no input.
+   */
+  @Test
+  void aRawPartsHierarchyIsJudgedAndFoldedThroughTheGate() {
+    com.zw3rk.bean.ledger.conway.TxLevelProjection.resetForTesting();
+    com.zw3rk.bean.ledger.conway.TxLevelProjection.arm(
+        com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels.INSTANCE);
+    try {
+      byte[] inputA = filled(32, 0xA8);
+      byte[] inputB = filled(32, 0xB8);
+      settled.put(inputA, 0, keyTxOut(2_000_000), 0);
+      settled.put(inputB, 0, keyTxOut(2_000_000), 0);
+      byte[] address = new byte[29];
+      address[0] = 0x60;
+      System.arraycopy(KEY_HASH, 0, address, 1, 28);
+      byte[] sub = DijkstraSubTxWire.subTransactionBody(inputA, 0, address, 2_000_000);
+      byte[] subTx = DijkstraSubTxWire.tx3(sub, witnesses(sub));
+      byte[] parent =
+          DijkstraSubTxWire.bodyWithSubTransactions(
+              inputB, 0, address, 1_800_000, 200_000, List.of(subTx));
+      byte[] hierarchyTx = DijkstraSubTxWire.tx3(parent, witnesses(parent));
+      byte[] subId = Blake2b.hash256(sub);
+
+      Built hier = leiosRaw(3, 310, a1.hash(), hierarchyTx);
+      Built spendsSubOutput = leios(4, 340, hier.hash(), null, false, spend(subId, 0, -1, 2_000_000));
+      var ok = enforce(hier, spendsSubOutput);
+      assertEquals(VALID, ok.decision(), "the sub-level output is in the candidate state: " + ok);
+      assertFalse(ok.refuse());
+
+      // (-) without the hierarchy the sub output does not exist: the spend is refused.
+      Built plain = leios(3, 310, a1.hash(), null, false);
+      Built spendsMissing = leios(4, 340, plain.hash(), null, false, spend(subId, 0, -1, 2_000_000));
+      var bad = enforce(plain, spendsMissing);
+      assertEquals(INVALID, bad.decision(), "no such output: " + bad);
+      assertTrue(bad.refuse());
+    } finally {
+      com.zw3rk.bean.ledger.conway.TxLevelProjection.resetForTesting();
+    }
+  }
+
+  /** First slot of preview epoch 1: the certifying block lies past the anchor's epoch. */
+  private static final long EPOCH1_SLOT = 86_400L * 5 + 7;
+
+  private MultiPeerBranchLedgerGate cutGate(MultiPeerBranchLedgerGate.Mode mode) {
+    BlockValidator v = validator();
+    return MultiPeerBranchLedgerGate.configure(
+        v,
+        mode,
+        false,
+        new AnchoredBranchLedger(sink, v, null, null)
+            .withClosures(closures())
+            .withBoundaryCut());
+  }
+
+  /**
+   * ZD8: an Endorser Block announced in epoch E and certified in epoch E+1. The adopting fold
+   * applies its closure on the parent's state BEFORE the certifying block's fold crosses the
+   * boundary ({@code Forker.hs:596-664}), so the closure leg belongs to the announce slot's epoch
+   * and is judged on the anchor's state; only the certifying block, past the boundary, is cut.
+   * (The TODO suggested cutting the closure leg by the certifying block's epoch: that would leave
+   * the closure unjudged for no reason.)
+   */
+  @Test
+  void aClosureAnnouncedBeforeTheBoundaryIsJudgedAndOnlyTheCertifyingBlockIsCut() {
+    Built certifier = leios(4, EPOCH1_SLOT, c2.hash(), null, true);
+
+    // (+) a sound closure: the branch is clean, the certifying block alone is boundary-unjudged,
+    // and the verdict is the partial one, not a validation.
+    MultiPeerBranchLedgerGate good = cutGate(MultiPeerBranchLedgerGate.Mode.ENFORCE);
+    var ok = good.validate(a1.point(), false, List.of(c2.forkBlock(), certifier.forkBlock()));
+    assertEquals(VALID, ok.decision(), ok.toString());
+    assertEquals(1, good.boundaryUnjudged(), "only the certifying block lies past the boundary");
+    assertEquals(0, good.validatedBranches());
+    assertEquals(1, good.validatedPartialBranches());
+
+    // (-) a closure whose input does not exist is found although its certifier is cut.
+    held.set(List.of(standalone(spend(filled(32, 0x7A), 0, -1, 1_000))));
+    var bad =
+        cutGate(MultiPeerBranchLedgerGate.Mode.ENFORCE)
+            .validate(a1.point(), false, List.of(c2.forkBlock(), certifier.forkBlock()));
+    assertEquals(INVALID, bad.decision(), "the closure leg is judged before the cut: " + bad);
+    assertTrue(bad.refuse());
+  }
+
   // ── The production wiring ───────────────────────────────────────────────────────────────────
 
   /**
@@ -640,6 +730,21 @@ final class Regression_p10_branch_judge_folds_certified_closures {
                 .toList());
     BlockView view = BlockView.decode(block.block());
     // The stored header form: [telescope index 7 (Dijkstra), #6.24(header)].
+    byte[] storedHeader =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(7)
+            .writeCborInCbor(view.headerCbor())
+            .toByteArray();
+    return built(block.block(), view.header(), storedHeader);
+  }
+
+  /** A Dijkstra ranking block carrying already-encoded transactions (a raw-parts hierarchy). */
+  private static Built leiosRaw(long blockNo, long slot, byte[] prevHash, byte[]... transactions) {
+    SyntheticLeiosBlocks.Built block =
+        SyntheticLeiosBlocks.v2Block(
+            blockNo, slot, prevHash, null, false, null, Arrays.asList(transactions));
+    BlockView view = BlockView.decode(block.block());
     byte[] storedHeader =
         new CborWriter()
             .writeArrayHeader(2)
