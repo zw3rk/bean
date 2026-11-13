@@ -787,28 +787,24 @@ final class ForgeRetention {
         return producer;
       }
     }
-    Set<String> producedSoFar = new java.util.HashSet<>();
+    // No intra-hierarchy skip: a level's collateral is judged against the UTxO before the whole
+    // hierarchy too (E30).
     for (TxLevelProjection.TxLevel level : tx.levels()) {
       Transaction.Collateral collateral = level.conway().collateral();
       if (collateral != null) {
         for (Transaction.Input in : collateral.inputs()) {
           String producer = HEX.formatHex(in.txId());
-          if (!producedSoFar.contains(producer)
-              && mempoolIds.contains(producer)
-              && !keptIds.contains(producer)) {
+          if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
             return producer;
           }
         }
       }
-      producedSoFar.add(HEX.formatHex(level.txId()));
     }
     Transaction.Collateral collateral = tx.transaction().collateral();
     if (collateral != null) {
       for (Transaction.Input in : collateral.inputs()) {
         String producer = HEX.formatHex(in.txId());
-        if (!producedSoFar.contains(producer)
-            && mempoolIds.contains(producer)
-            && !keptIds.contains(producer)) {
+        if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
           return producer;
         }
       }

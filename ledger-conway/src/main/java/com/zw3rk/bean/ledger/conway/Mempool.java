@@ -18,7 +18,6 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
-import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.AbstractMap;
@@ -9129,8 +9128,11 @@ public final class Mempool {
   }
 
   /**
-   * External spend ∪ reference inputs across all levels of {@code tx} (excluding intra-hierarchy
-   * inputs produced by an earlier level of {@code tx} itself).
+   * Spend ∪ reference inputs across all levels of {@code tx}. No input is skipped for being
+   * produced by an earlier level of {@code tx} itself: Dijkstra resolves the parent ({@code
+   * Dijkstra/Rules/Utxo.hs:388-389}, {@code allInputs ⊆ dom utxo0}) and every sub-transaction
+   * ({@code SubUtxo.hs:247}, inputs ∪ refInputs ⊆ {@code dom originalUtxo}) against the UTxO before
+   * the whole hierarchy (cardano-ledger {@code a8202cd7f3}), so such an input is missing.
    */
   static Iterable<Transaction.Input> externalReadInputs(Tx tx) {
     List<TxLevelProjection.TxLevel> levels = tx.levels();
@@ -9138,17 +9140,10 @@ public final class Mempool {
       return tx.transaction().readInputs();
     }
     LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>();
-    // Borrowed views: ByteBuffer equals/hashCode are content-based, so no per-input key wrapper
-    // is allocated for the membership probes. The wrapped arrays are never mutated through the
-    // views (the set only probes membership).
-    Set<ByteBuffer> producedEarlier = new HashSet<>();
     for (TxLevelProjection.TxLevel level : levels) {
       for (Transaction.Input in : level.readInputs()) {
-        if (!producedEarlier.contains(ByteBuffer.wrap(in.txIdReadOnly()))) {
-          all.add(in);
-        }
+        all.add(in);
       }
-      producedEarlier.add(ByteBuffer.wrap(level.txId()));
     }
     return all;
   }
