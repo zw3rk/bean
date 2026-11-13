@@ -16,12 +16,18 @@
  */
 package com.zw3rk.bean.node.genesis;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HexFormat;
@@ -80,10 +86,14 @@ import java.util.Optional;
  * configuration (a relay-only or fund-less net), not a parse failure.
  *
  * <p>{@code InjectionData}'s third form — {@code {"file": [...], "hash": "..."}}, an external
- * hash-verified sidecar streamed by upstream's {@code foldInjectionData} — is <b>not supported</b>
- * and is rejected with a named error. bean does not resolve genesis-relative sidecar paths, and
- * silently treating an unread sidecar as "no funds" is the exact failure mode this class exists to
- * prevent.
+ * hash-verified sidecar streamed by upstream's {@code foldInjectionData} — is read for {@code
+ * initialFunds} when the caller names the genesis directory ({@link #parse(String, Path)}), exactly
+ * as {@code LedgerAccountingGenesisSeed} reads it (X17 b): the segments resolve under that
+ * directory (one that leaves it is refused), the file's Blake2b-256 must equal {@code "hash"}
+ * ({@code InjectionHashMismatch}), and its content is the {@code address: coin} object {@code
+ * "data"} would hold. Without a directory ({@link #parse(String)}), and for {@code
+ * stakeCredentials} and {@code stakePools}, the form is rejected with a named error: silently
+ * treating an unread sidecar as "no funds" is the exact failure mode this class exists to prevent.
  *
  * <p>{@link #parse} consumes only the {@code vrf} field of a genesis pool (the VRF key hash that
  * keeps the pool in {@code StakeSnapshots.distributionOf}). {@link #stakePoolParameters} also reads
@@ -129,6 +139,18 @@ public record ShelleyGenesisInjection(
    *     twice
    */
   public static ShelleyGenesisInjection parse(String shelleyGenesisJson) {
+    return parse(shelleyGenesisJson, null);
+  }
+
+  /**
+   * As {@link #parse(String)}, reading an {@code extraConfig.initialFunds} {@code "file"} injection
+   * from beneath {@code genesisDirectory} (the directory holding the genesis file). A {@code null}
+   * directory refuses that form, as {@link #parse(String)} does.
+   *
+   * @throws IllegalArgumentException as {@link #parse(String)}, and for a file that is missing, whose
+   *     Blake2b-256 differs from its {@code "hash"}, or whose path leaves the directory
+   */
+  public static ShelleyGenesisInjection parse(String shelleyGenesisJson, Path genesisDirectory) {
     Object root = DiagnosticsJson.parse(shelleyGenesisJson);
     if (!(root instanceof Map<?, ?> genesis)) {
       throw new IllegalArgumentException("shelley-genesis must be a JSON object");
@@ -140,7 +162,8 @@ public record ShelleyGenesisInjection(
             resolve(
                 extraConfig,
                 "initialFunds",
-                objectOrEmpty(genesis, "initialFunds", "initialFunds"))),
+                objectOrEmpty(genesis, "initialFunds", "initialFunds"),
+                genesisDirectory)),
         poolIds(
             resolve(
                 extraConfig, "stakeCredentials", objectOrEmpty(staking, "stake", "staking.stake"))),
@@ -307,6 +330,11 @@ public record ShelleyGenesisInjection(
    * legacy block. See the class doc — this is {@code resolveInjectionSource} verbatim.
    */
   private static Map<?, ?> resolve(Map<?, ?> extraConfig, String name, Map<?, ?> legacy) {
+    return resolve(extraConfig, name, legacy, null);
+  }
+
+  private static Map<?, ?> resolve(
+      Map<?, ?> extraConfig, String name, Map<?, ?> legacy, Path genesisDirectory) {
     if (extraConfig == null || !legacy.isEmpty()) {
       return legacy; // X17: a populated legacy block is what the relays' release reads
     }
@@ -321,6 +349,9 @@ public record ShelleyGenesisInjection(
       throw new IllegalArgumentException(
           "shelley-genesis: " + path + " cannot specify both \"file\" and \"data\"");
     }
+    if (fromFile && genesisDirectory != null && name.equals("initialFunds")) {
+      return injectedFundsFile(injection, injection.get("file"), genesisDirectory);
+    }
     if (fromFile) {
       throw new IllegalArgumentException(
           "shelley-genesis: "
@@ -332,6 +363,66 @@ public record ShelleyGenesisInjection(
       return legacy; // NoInjection: an InjectionData object with neither "data" nor "file"
     }
     return data;
+  }
+
+  /**
+   * The funds of an {@code InjectionFromFile} ({@code {"file": [segment, ...], "hash": "..."}}):
+   * read beneath {@code genesisDirectory} and checked against the Blake2b-256 {@code "hash"}. The
+   * same rules as {@code LedgerAccountingGenesisSeed.injectedFundsFile}, which this must stay in
+   * step with: a path segment that is empty, {@code .}, {@code ..} or holds a separator is
+   * refused, so the path cannot leave the directory.
+   */
+  private static Map<?, ?> injectedFundsFile(
+      Map<?, ?> injection, Object file, Path genesisDirectory) {
+    String path = "extraConfig.initialFunds";
+    if (!(file instanceof List<?> segments) || segments.isEmpty()) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: " + path + ".file must be a list of path segments");
+    }
+    Path resolved = genesisDirectory;
+    for (Object segment : segments) {
+      if (!(segment instanceof String name)
+          || name.isEmpty()
+          || name.equals("..")
+          || name.equals(".")
+          || name.indexOf('/') >= 0
+          || name.indexOf('\\') >= 0) {
+        throw new IllegalArgumentException(
+            "shelley-genesis: " + path + ".file has an unusable path segment: " + segment);
+      }
+      resolved = resolved.resolve(name);
+    }
+    if (!(injection.get("hash") instanceof String hashText)) {
+      throw new IllegalArgumentException("shelley-genesis: " + path + ".file needs a \"hash\"");
+    }
+    byte[] expected;
+    try {
+      expected = HexFormat.of().parseHex(hashText);
+    } catch (IllegalArgumentException notHex) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: " + path + ".hash is not hexadecimal: " + hashText, notHex);
+    }
+    if (expected.length != 32) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: " + path + ".hash is not 32 bytes: " + hashText);
+    }
+    byte[] content;
+    try {
+      content = Files.readAllBytes(resolved);
+    } catch (IOException unreadable) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: cannot read the initial funds file " + resolved, unreadable);
+    }
+    if (!Arrays.equals(expected, Blake2b.hash256(content))) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: hash mismatch for the initial funds file " + resolved);
+    }
+    if (!(DiagnosticsJson.parse(new String(content, StandardCharsets.UTF_8))
+        instanceof Map<?, ?> funds)) {
+      throw new IllegalArgumentException(
+          "shelley-genesis: initial funds file " + resolved + " must be a JSON object");
+    }
+    return funds;
   }
 
   /** {@code addressHex → coin}. A coin must be an exact integer; a float would round lovelace. */

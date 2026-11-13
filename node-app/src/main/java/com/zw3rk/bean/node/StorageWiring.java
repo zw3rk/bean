@@ -91,6 +91,10 @@ final class StorageWiring {
   private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
       throws IOException {
     return GenesisUtxo.fromShelleyInitialFunds(
-        ShelleyGenesisInjection.parse(Files.readString(shelleyGenesisFile)).initialFunds());
+        ShelleyGenesisInjection.parse(
+                Files.readString(shelleyGenesisFile),
+                // an `extraConfig.initialFunds.file` sidecar sits beside the genesis file
+                shelleyGenesisFile.toAbsolutePath().getParent())
+            .initialFunds());
   }
 }

@@ -857,8 +857,14 @@ public final class SnapshotGovStateLoader {
     // three rules read — rather than at each call site, where one could be missed.
     long ratifyEpoch = enteringEpoch - 1;
     Map<Credential, Long> dRepExpiry = seed.dRepExpiry();
+    // ZD131 sibling: a DRep expiry is an EpochNo (Word64) too, compared as one
+    // (`reCurrentEpoch > drepExpiry`, Conway/Rules/Ratify.hs:264-267). A DRep with no recorded
+    // expiry is not registered and is left out of the ratio, as before.
     Predicate<Credential> dRepExpired =
-        cred -> ratifyEpoch > dRepExpiry.getOrDefault(cred, Long.MIN_VALUE);
+        cred -> {
+          Long expiry = dRepExpiry.get(cred);
+          return expiry == null || Long.compareUnsigned(ratifyEpoch, expiry) > 0;
+        };
 
     List<SpoStake> spoStakes = new ArrayList<>(seed.poolStakes().size());
     long totalActiveStake = 0;
