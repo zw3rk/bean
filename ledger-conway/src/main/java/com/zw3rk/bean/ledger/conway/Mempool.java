@@ -6823,8 +6823,10 @@ public final class Mempool {
 
   /**
    * The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. One
-   * field: shadow passes are assumed not to overlap ({@code pruneConfirmed} has one caller thread);
-   * an overlap can only turn a skip into a false divergence, never hide one.
+   * field: shadow passes must not overlap. If pass A and pass B overlapped while this field names B,
+   * A's own funnel calls would count as foreign, A would skip, and a real divergence would be
+   * hidden. Overlap cannot happen today: the only production caller is {@code
+   * MempoolPruneBlockSink} (:509/:832), which is serialized, and {@code Mempool} starts no threads.
    */
   private Thread shadowPassThread;
 
