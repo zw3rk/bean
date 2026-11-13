@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.List;
 import java.util.Optional;
@@ -39,19 +40,35 @@ final class LedgerAccountingProtocolEraTest {
   /**
    * − A Dijkstra (major 12) block is not a Conway block: the provider refuses a major-12 block
    * without a stated certified closure, and is left unchanged.
+   *
+   * <p>The provider is built under the W42 generation, which a Dijkstra fold needs: a provider
+   * pinned below W42 refuses every Dijkstra block earlier, with an {@link IllegalStateException}
+   * ({@code Regression_indexer_dijkstra_levels.unarmedConstructionRefusesDijkstra}). The
+   * generation is process-global, so the test arms it itself instead of depending on what an
+   * earlier test class left armed, and restores the prior value.
    */
   @Test
   void protocolMajorTwelveIsNotFoldedAsConway() {
-    LedgerAccountingProvider provider = genesisProvider();
-    LedgerAccountingProvider.StateView before = provider.state();
+    LeiosPrototype prior = LeiosPrototype.active();
+    LeiosPrototype.resetForTesting();
+    try {
+      LeiosPrototype.arm(LeiosPrototype.W42);
+      LedgerAccountingProvider provider = genesisProvider();
+      LedgerAccountingProvider.StateView before = provider.state();
 
-    IllegalArgumentException refused =
-        assertThrows(IllegalArgumentException.class, () -> provider.apply(block(provider, 12)));
+      IllegalArgumentException refused =
+          assertThrows(IllegalArgumentException.class, () -> provider.apply(block(provider, 12)));
 
-    assertTrue(
-        refused.getMessage().contains("protocol major 12"),
-        "the refusal names the major: " + refused.getMessage());
-    assertEquals(before, provider.state(), "a refused block leaves the provider untouched");
+      assertTrue(
+          refused.getMessage().contains("protocol major 12"),
+          "the refusal names the major: " + refused.getMessage());
+      assertEquals(before, provider.state(), "a refused block leaves the provider untouched");
+    } finally {
+      LeiosPrototype.resetForTesting();
+      if (prior != LeiosPrototype.NONE) {
+        LeiosPrototype.arm(prior);
+      }
+    }
   }
 
   /** − Majors beyond every modelled era fail closed rather than defaulting to Conway. */

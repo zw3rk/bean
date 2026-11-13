@@ -35,26 +35,27 @@ import org.junit.jupiter.api.Test;
  * one-argument {@code Mempool.Tx.decode}, which pins protocol major 9, so a Dijkstra block's
  * transactions got the Conway-era rules (and never the Dijkstra admission seam) and the
  * pending-parent speculation silently never ran on the current era. The discriminating
- * transaction proposes a hard fork to major 13: the Dijkstra bound (12 + 1) accepts it, the Conway
- * bound (12) refuses it (cardano-ledger BaseTypes.hs:253-263, Procedures.hs:940/:956).
+ * transaction names a {@code required_signers} element as a key credential array: Dijkstra's
+ * {@code decodeGuards} takes it at decoder version 12, Conway's {@code Set (KeyHash Guard)}
+ * refuses it (Q9: cardano-ledger {@code Conway/TxBody.hs:134, :227}, {@code
+ * Dijkstra/TxBody.hs:1418-1438} at {@code a8202cd7f3}). It used to propose a hard fork to major
+ * 13, which T1 (accept what either revision accepts: conway-1.22.1.0 admits major 13 at every
+ * decoder version) made valid under Conway too, so it no longer discriminated.
  */
 final class Regression_zd64_pending_parent_decodes_at_the_blocks_major {
 
   private static final HexFormat HEX = HexFormat.of();
 
-  /** {@code {0: [], 1: [], 2: 0, 20: [[0, reward-account, hard-fork-to-13, anchor]]}} */
-  private static byte[] hardForkBody() {
+  /** {@code {0: [], 1: [], 2: 0, 14: [[0, key-hash]]}}: a required signer as a key credential. */
+  private static byte[] credentialSignerBody() {
     return HEX.parseHex(
         "a4008001800200" // 0: [], 1: [], 2: 0
-            + "1481" // 20: [proposal]
-            + "8400" // [deposit 0,
-            + "581de1" + "00".repeat(28) // reward account,
-            + "8301f682" + "0d" + "00" // hard_fork_initiation(null, [13, 0]),
-            + "826058" + "20" + "00".repeat(32)); // anchor ["", h32]]
+            + "0e81" // 14: [signer]
+            + "8200" + "581c" + "61".repeat(28)); // [0, h28]
   }
 
   private static ConwayBlockBody blockOfOneTx() {
-    byte[] body = hardForkBody();
+    byte[] body = credentialSignerBody();
     Transaction placeholder = new Transaction(ConwayTx.txId(body), List.of(), List.of(), 0L);
     return new ConwayBlockBody(
         List.of(
