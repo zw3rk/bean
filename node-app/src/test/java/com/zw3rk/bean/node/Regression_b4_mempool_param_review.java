@@ -152,7 +152,9 @@ final class Regression_b4_mempool_param_review {
     assertFalse(c.containsKey("would_reject_deposit_conservation"), c.toString());
     assertEquals(1L, c.get("probe_disagrees_drep_deposit"), c.toString());
     assertEquals(1L, c.get("probe_disagrees_deposit_conservation"), c.toString());
-    assertEquals(1L, c.get("skipped_probe_disagrees"), c.toString());
+    // The sample is judged, not skipped: it is not counted a second time as a skip.
+    assertEquals(1L, c.get("judged_local"), c.toString());
+    assertFalse(c.containsKey("skipped_probe_disagrees"), c.toString());
 
     // Only the artefact: no would-reject at all, and the epoch stays clean.
     MempoolParamShadow only =

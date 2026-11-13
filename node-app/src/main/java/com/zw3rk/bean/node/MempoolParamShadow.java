@@ -426,9 +426,6 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
           wouldReject.incrementAndGet(r.ordinal() * 2 + o);
           example("WOULD-REJECT", r, o, id, epoch, "ADMITTED", "pass", out.b1Detail().get(r));
         }
-        if (artefact) {
-          skipped.incrementAndGet(Skip.PROBE_DISAGREES.ordinal());
-        }
         if (any) {
           wouldRejectTxs.incrementAndGet(o);
           epochWouldReject++;
@@ -597,7 +594,7 @@ final class MempoolParamShadow implements ParamShadow, AutoCloseable {
             " fails under B1 AND under the mempool's own parameters (G), so it is an artefact of")
         .append(" the probe (no cert state or accounts), not a parameter difference. Not in")
         .append(
-            " would_reject; the tx is also counted once in skipped_total{reason=probe_disagrees}.")
+            " would_reject; the tx is judged (judged_total) and is not counted as a skip.")
         .append("\n# TYPE bean_mempool_param_shadow_probe_disagrees_total counter\n");
     for (ParamRule r : RULES) {
       out.append("bean_mempool_param_shadow_probe_disagrees_total{rule=\"")
