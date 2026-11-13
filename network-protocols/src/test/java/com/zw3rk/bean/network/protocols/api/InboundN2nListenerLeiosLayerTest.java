@@ -106,12 +106,15 @@ final class InboundN2nListenerLeiosLayerTest {
     FixedVoteSource source = new FixedVoteSource(vote);
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(
-            0, 2, 1, false, false, false, true, 32, false, List.of(), false,
-            Optional.empty(), Optional.of(source));
+                0, 2, 1, false, false, false, true, 32, false, List.of(), false,
+                Optional.empty(), Optional.of(source))
+            // Loopback ephemeral bind: no other process can take this port number (L3).
+            .withBindAddress(java.net.InetAddress.getLoopbackAddress());
 
     try (N2nResponderSession listener = InboundN2nListener.open(settings, emptyChain())) {
       listener.start();
-      try (Socket socket = new Socket("localhost", listener.port())) {
+      try (Socket socket =
+          new Socket(java.net.InetAddress.getLoopbackAddress(), listener.port())) {
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         try {
           mux.start();
@@ -137,11 +140,13 @@ final class InboundN2nListenerLeiosLayerTest {
     // true — exactly today's RelayServiceLeiosWiringTest / RelayLeiosEmptyStoreTcpTest contract.
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(
-            0, 2, 1, false, false, false, true, 32, false, List.of(), true, Optional.empty());
+                0, 2, 1, false, false, false, true, 32, false, List.of(), true, Optional.empty())
+            .withBindAddress(java.net.InetAddress.getLoopbackAddress()); // L3: loopback ephemeral
 
     try (N2nResponderSession listener = InboundN2nListener.open(settings, emptyChain())) {
       listener.start();
-      try (Socket socket = new Socket("localhost", listener.port())) {
+      try (Socket socket =
+          new Socket(java.net.InetAddress.getLoopbackAddress(), listener.port())) {
         Mux mux = new Mux(new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
         try {
           mux.start();

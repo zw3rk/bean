@@ -976,7 +976,40 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       boolean expectProxyHeader)
       throws IOException {
     this(
-        new ServerSocket(port),
+        port,
+        networkMagic,
+        reader,
+        txConsumer,
+        perPeerReader,
+        onPeerConnected,
+        onPeerDisconnected,
+        maxConnections,
+        forwardedInbound,
+        expectProxyHeader,
+        null);
+  }
+
+  /**
+   * As the canonical constructor, listening on {@code bindAddress} instead of every interface
+   * ({@code null} keeps the wildcard bind, the historical behaviour). A loopback address keeps the
+   * port off the network and, on platforms where a specific-address bind can take a port from a
+   * wildcard listener, out of reach of another process's bind to it (L3).
+   */
+  public RelayServer(
+      int port,
+      long networkMagic,
+      ChainReader reader,
+      TxConsumer txConsumer,
+      BiFunction<ChainReader, String, ChainReader> perPeerReader,
+      Consumer<String> onPeerConnected,
+      Consumer<String> onPeerDisconnected,
+      int maxConnections,
+      boolean forwardedInbound,
+      boolean expectProxyHeader,
+      java.net.InetAddress bindAddress)
+      throws IOException {
+    this(
+        bindAddress == null ? new ServerSocket(port) : new ServerSocket(port, 50, bindAddress),
         networkMagic,
         reader,
         txConsumer,
