@@ -251,4 +251,47 @@ class Phase2OracleLacksInputsTest {
     assertEquals(
         total - cap, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
   }
+
+  /** E47: the depth-16 rollback shape: carried, rolled back, resubmitted, carried again. */
+  @Test
+  void aResubmittedAndCarriedTxIsRecarriedNotCountedTwice() {
+    Phase2InclusionDifferential d = differential();
+    byte[] tx = id(0x31);
+    byte[] child = id(0x32);
+    d.record(tx, Phase2InclusionDifferential.Verdict.VALID);
+    d.record(child, Phase2InclusionDifferential.Verdict.VALID);
+    carry(d, 1000, tx, child);
+    assertEquals(2, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    // The rollback returns both; the client resubmits them, and bean judges them afresh.
+    d.record(tx, Phase2InclusionDifferential.Verdict.VALID);
+    d.record(child, Phase2InclusionDifferential.Verdict.VALID);
+    carry(d, 1010, tx, child);
+    assertEquals(2, d.outcome(Phase2InclusionDifferential.Outcome.AGREE), "counted once");
+    assertEquals(2, d.recarried());
+    assertEquals(0, d.unseen());
+    assertEquals(0, d.outcome(Phase2InclusionDifferential.Outcome.ADMITTED_NEVER_CARRIED));
+  }
+
+  /** E47 control: a repeat that disagrees with bean is evidence and is still counted. */
+  @Test
+  void aResubmittedTxThatDisagreesOnTheSecondCarryIsStillCounted() {
+    Phase2InclusionDifferential d = differential();
+    byte[] tx = id(0x33);
+    d.record(tx, Phase2InclusionDifferential.Verdict.VALID);
+    carry(d, 1000, tx);
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    // Resubmitted; bean's scripts now fail, and the network carries it valid.
+    d.record(tx, Phase2InclusionDifferential.Verdict.SCRIPT_FAILED);
+    carry(d, 1010, tx);
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.SAFE_DIRECTION));
+    assertEquals(1, d.outcome(Phase2InclusionDifferential.Outcome.AGREE));
+    assertEquals(0, d.recarried());
+  }
+
+  private static void carry(Phase2InclusionDifferential d, long slot, byte[]... ids) {
+    d.onBlock(
+        slot,
+        new com.zw3rk.bean.ledger.conway.ConwayBlockBody(List.of()),
+        List.of(ids));
+  }
 }

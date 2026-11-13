@@ -150,6 +150,14 @@ final class Phase2InclusionDifferential {
    */
   private final Set<String> neverCarriedCounted = new LinkedHashSet<>();
 
+  /**
+   * Ids whose first carry was already compared. {@link #record} drops such an id from {@link
+   * #resolved} when it is judged again, so without this a tx the network carried, a rollback
+   * returned and the client resubmitted would be counted a second time (E47: depth-16 rollback of
+   * 2026-11-02, f7098b51 and its child 08bc7d6b).
+   */
+  private final Set<String> carriedBefore = new LinkedHashSet<>();
+
   private final long[] judged = new long[Verdict.values().length];
   private final long[] outcomes = new long[Outcome.values().length];
   private long unseen;
@@ -390,6 +398,18 @@ final class Phase2InclusionDifferential {
       o = networkValid ? Outcome.AGREE : Outcome.DANGEROUS;
     } else {
       o = networkValid ? Outcome.SAFE_DIRECTION : Outcome.AGREE;
+    }
+    boolean carriedAlready = !carriedBefore.add(id);
+    if (carriedBefore.size() > CAP) {
+      var it = carriedBefore.iterator();
+      it.next();
+      it.remove();
+    }
+    if (carriedAlready && o == Outcome.AGREE) {
+      // Resubmitted after a rollback and carried again: the first carry counted it. Only the
+      // benign repeat is folded; a repeat that disagrees is still evidence and is counted.
+      recarried++;
+      return;
     }
     outcomes[o.ordinal()]++;
     epochOutcomes[o.ordinal()]++;

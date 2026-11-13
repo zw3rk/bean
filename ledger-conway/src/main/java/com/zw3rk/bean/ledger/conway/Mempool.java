@@ -6212,7 +6212,7 @@ public final class Mempool {
     // ancestor produced) is gone. Upstream allInputs is the union of those three.
     for (Transaction.Input input : adoptionInputs(tx)) {
       if (!working.containsKey(input)) {
-        return "input spent on-chain: " + input;
+        return "input not in UTxO: " + input;
       }
     }
     // TX-4: the advanced slot may now fall outside the validity interval. Reuse the ledger's own
