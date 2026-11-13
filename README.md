@@ -1,62 +1,175 @@
-# zw3rk bean node
+# cardano-bean
 
-This CUT-08 repository is the complete zw3rk bean node source, and only that: a Cardano full node —
-its CBOR codecs, cryptography, Byron/Conway/Dijkstra ledgers, consensus, network protocols and
-multiplexer, chain storage, diagnostics, an observability seam, and the node application, plus the
-benchmark and test-fixture support they are verified with. The project list is exact and
-unconditional: `bean-platform`, `benchmark`, `cbor`, `consensus`, `crypto`, `crypto-ffi-sodium`,
-`ledger-byron`, `ledger-conway`, `ledger-dijkstra`, `network-mux`, `network-protocols`, `node-app`,
-`node-diagnostics`, `node-diffusion`, `node-observability-api`, `plutus-uplc`, `storage`, and
-`testkit`. Anything outside that list belongs to a separate repository.
+Bean is a Cardano full node written in Java 25 by zw3rk. It follows the chain, validates every
+block, serves other nodes and local clients, and forges blocks as a stake pool.
 
-Implemented performance optimizations, benchmark results, and a source review of algorithm and data-structure costs are in [PERF.md](PERF.md), and the remaining UPLC optimization backlog is in [TODO.PERF.md](TODO.PERF.md).
+- **Ledgers:** Byron through Conway, plus the Dijkstra era behind `--leios`.
+- **Consensus:** Ouroboros Praos: VRF leader election, KES, operational certificates, fork choice.
+- **Networking:** the node-to-node (N2N) and node-to-client (N2C) mini-protocols over the Cardano
+  multiplexer. `cardano-cli` talks to Bean through its N2C socket.
+- **Plutus:** its own UPLC evaluator for Plutus V1, V2 and V3, with exact CPU and memory budgets.
+- **Mithril:** boots from a verified Mithril snapshot, downloaded by the node itself, and can run as
+  a Mithril signer inside the node process.
+- **Leios:** an Ouroboros Leios prototype (endorser blocks, votes, certificates), off unless you
+  pass `--leios`.
 
-The committed dependency helper keeps this root on in-tree zw3rk projects. Ordinary retained-node
-builds therefore need no owner-artifact environment. If a build resolves an external
-`com.zw3rk.bean` coordinate, repository settings demand and verify an exact local artifact
-URI, immutable cut version, and producer checksum ledger at resolution time. Gradle also verifies
-the committed third-party dependency metadata. Configure `ZW3RK_ARTIFACT_REPOSITORY_URI`,
-`ZW3RK_ARTIFACT_VERSION`, and `ZW3RK_ARTIFACT_LEDGER_SHA256` for external-consumer and cold-owner
-proofs. `make cut-cold-check` additionally requires an absolute, nonexistent `GRADLE_USER_HOME`
-and proves strict empty-cache resolution.
+Website and conformance scoreboard: <https://bean.zw3rk.com>.
 
-For example, this retained-source compilation succeeds with all owner-artifact inputs absent:
+## Conformance
+
+Bean is measured with the
+[node-diversity-conformance](https://github.com/pragma-org/node-diversity-conformance) suite.
+Results as of 2026-11-09 (see <https://bean.zw3rk.com> for the current numbers and the raw JSON
+reports):
+
+| Scenario | Result |
+|---|---|
+| CBOR decoding (Conway CDDL samples) | 43,434 / 43,434 |
+| Ledger rules (Phase-1, Phase-2, governance fixtures) | 368 / 368 |
+| UPLC conformance (V1, V2, V3) | 1,064 / 1,064, with exact budget agreement |
+| UPLC turbo (mainnet scripts, Temurin 25 and GraalVM 25) | 3,997 / 3,997 |
+
+You can produce the same reports locally with `make ndc-fetch` and `make ndc-reports`
+([docs/building.md](docs/building.md)).
+
+## Status
+
+Bean is **pre-release** software. The open-source release is planned for the end of November 2026.
+
+What runs today:
+
+- the ZW3RK block producer on **mainnet**;
+- block producers on **preprod** and **preview**;
+- a block producer on the **Leios testnet** (network magic 164), with `--leios`.
+
+What is not done yet (open release items):
+
+- A full **from-genesis mainnet sync** with full historical validation has not been verified. Use a
+  Mithril snapshot to start a node. See [docs/turbo-sync.md](docs/turbo-sync.md).
+- **History truncation** (running in constant disk space) is not verified. `--history-retention`
+  exists, but treat it as experimental. The default keeps the full chain.
+- The **Mithril** client and signer are not yet verified end to end on all three public networks.
+  See [docs/mithril.md](docs/mithril.md).
+
+Expect flags and defaults to change before the release. Read the release notes before you upgrade.
+
+## Install
+
+### Pre-built distribution
+
+Download a tarball from the [Releases page](https://github.com/zw3rk/bean/releases). Each release
+has one tarball per platform:
+
+- `cardano-bean-node-<version>-linux-x86_64.tar.gz`
+- `cardano-bean-node-<version>-linux-aarch64.tar.gz`
+- `cardano-bean-node-<version>-darwin-aarch64.tar.gz`
+
+The tarball has everything Bean needs to run: the Temurin JDK 25 runtime, the native crypto
+libraries (libsodium with VRF, blst, libsecp256k1), the jars, `LICENSE`, `NOTICE` and
+`THIRD-PARTY-NOTICES.md`. You do not need Java or Nix on the host. Each release also has
+`sha256sums.tsv`, a CycloneDX SBOM (`sbom.cdx.json`) and `provenance.properties`.
+
+Check the tarball against `sha256sums.tsv` before you unpack it:
 
 ```sh
-env -u ZW3RK_ARTIFACT_REPOSITORY_URI \
-  -u ZW3RK_ARTIFACT_VERSION \
-  -u ZW3RK_ARTIFACT_LEDGER_SHA256 \
-  nix develop -c gradle :cbor:compileJava
+F=cardano-bean-node-<version>-linux-x86_64.tar.gz
+awk -F'\t' -v f="$F" '$1 == f { print $2 "  " $1 }' sha256sums.tsv | sha256sum -c -
+# macOS: replace `sha256sum -c -` with `shasum -a 256 -c -`
 ```
 
-`architecture-tests/external-consumer-node-diagnostics` is a standalone Gradle fixture, not an
-included root project. Run it with `--project-dir` and the exact `-Pzw3rkCutRepository` and
-`-Pzw3rkCutVersion` values. It fails closed when either property is absent and verifies that the
-published `node-diagnostics` artifact has no compile-dependency leak. The root settings independently
-require and verify all three environment inputs when any external `com.zw3rk.bean` coordinate
-is resolved.
+The command must print `<file>: OK`. If it prints nothing, the file name is not in that
+`sha256sums.tsv`. Then unpack and check that the native libraries load:
 
-This file does not carry an accepted producer-source/artifact tuple, and never will as a static
-value: `ZW3RK_ARTIFACT_VERSION` names the exact commit a build was cut from (see
-`exactZw3rkArtifactVersion` in `build.gradle.kts`), so a commit that quoted its own tuple here would
-be quoting a SHA computed before this text existed — self-referential and, by the next commit,
-stale. The tuple from the last accepted acceptance run is recorded in the restricted evidence
-repository (not this tree) and re-asserted in each downstream consumer's own build configuration,
-which pins the exact version/ledger digest it was accepted against. Set
-`ZW3RK_ARTIFACT_REPOSITORY_URI`, `ZW3RK_ARTIFACT_VERSION`, and `ZW3RK_ARTIFACT_LEDGER_SHA256` from
-that record when reproducing a specific accepted build locally; none of the three is committed here
-because all three are machine-local or acceptance-run-specific.
+```sh
+tar -xzf "$F"
+cd cardano-bean-node-<version>-linux-x86_64
+bin/cardano-bean native-smoke
+```
 
-The shared `LICENSE` remains byte-exact across the three owner repositories. Each repository's
-`config/license-header.txt` is instead an owner-local template for newly authored files; downstream
-templates do not inherit this zw3rk template. The completed split materializer was retired after
-CUT-08, and this repository's `materialize` target remains fail-closed. This repository carries the
-owner-specific `NOTICE` granted by all three owners; downstream notices retain the upstream Input
-Output Group attribution required by Apache-2.0 section 4(d).
-Legal readiness: `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
+`bin/cardano-bean <flags>` runs the full node. Set JVM options, such as the heap size, with
+`BEAN_JAVA_OPTS`, for example `BEAN_JAVA_OPTS="-Xmx5g"`.
 
-The manual CI workflow is read-only and policy-only. Local build, test, native verification, and
-distribution verification are supported. Publication, release, deployment, and materialization
-remain fail-closed and require separate authority.
+### Build from source
 
-Readiness: `READY_ZW3RK_NODE_ONLY`.
+You need [Nix](https://nixos.org) with flakes enabled. The dev shell provides JDK 25, Gradle and
+the native libraries.
+
+```sh
+git clone https://github.com/zw3rk/bean.git && cd bean
+nix develop -c gradle :node-app:installDist     # build
+nix develop -c make check                       # unit and property tests
+```
+
+To build the same self-contained distribution as a release, see
+[docs/building.md](docs/building.md#build-a-distribution).
+
+## Quick start
+
+These steps start a **relay** (a full node that does not forge) on preprod. Steps for mainnet,
+preview, the Leios testnet and block producers are in [docs/networks.md](docs/networks.md). Run
+the commands from the unpacked distribution directory.
+
+1. Get the network's configuration files. Bean reads `config.json`, `alonzo-genesis.json` and
+   `conway-genesis.json` from the directory of the Shelley genesis you pass.
+
+   ```sh
+   mkdir -p config/preprod && cd config/preprod
+   for f in config.json byron-genesis.json shelley-genesis.json alonzo-genesis.json conway-genesis.json; do
+     curl -fsSLO "https://book.play.dev.cardano.org/environments/preprod/$f"
+   done
+   cd ../..
+   ```
+
+2. Download and verify the latest Mithril snapshot. It holds the ledger state, so you do not have
+   to replay the chain:
+
+   ```sh
+   jdk/bin/java -cp 'lib/*' com.zw3rk.bean.node.SnapshotMain --network preprod --db snapshots/preprod
+   ls snapshots/preprod/ledger          # one directory, named by its slot
+   ```
+
+   From a source checkout use
+   `nix develop -c gradle :node-app:downloadSnapshot -PsnapshotArgs="--network preprod --db $PWD/snapshots/preprod"`.
+
+3. Start the node:
+
+   ```sh
+   BEAN_JAVA_OPTS="-Xmx5g" bin/cardano-bean \
+     --network preprod \
+     --shelley-genesis config/preprod/shelley-genesis.json \
+     --snapshot snapshots/preprod/ledger/<slot> \
+     --db-dir db/preprod \
+     --socket db/preprod/node.socket \
+     --peers preprod-node.play.dev.cardano.org:3001 --ledger-peers 20 \
+     --listen 3001 \
+     --metrics-port 12798
+   ```
+
+4. Check it from another shell:
+
+   ```sh
+   curl -s http://127.0.0.1:12798/metrics | head
+   CARDANO_NODE_SOCKET_PATH=db/preprod/node.socket cardano-cli query tip --testnet-magic 1
+   ```
+
+## Documentation
+
+| Guide | What it covers |
+|---|---|
+| [docs/networks.md](docs/networks.md) | Each network: config files, ports, peers, producer keys, metrics, memory, the Leios flag |
+| [docs/mithril.md](docs/mithril.md) | Starting from a Mithril snapshot, trust roots, running the Mithril signer |
+| [docs/turbo-sync.md](docs/turbo-sync.md) | Fast catch-up and from-genesis sync, and their limits |
+| [docs/building.md](docs/building.md) | The dev shell, make targets, test suites, distributions, licence checks |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to contribute: commits, branches, checks, dependency rules |
+| [USAGE.md](USAGE.md) | Reference for flags, `-D` properties, runtime paths and tools |
+| [docs/man/](docs/man/) | Man pages for the node's command-line flags |
+| [lode/runbooks/](lode/runbooks/) | Operator runbooks, such as the Mithril full signer |
+| [PERF.md](PERF.md) | Performance work and benchmark results |
+
+## Licence
+
+Bean is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE). The
+third-party components in a distribution, with their licences, are listed in
+[legal/THIRD-PARTY-NOTICES.md](legal/THIRD-PARTY-NOTICES.md).
+
+Copyright 2026 zw3rk pte. ltd. and Moritz Angermann.
