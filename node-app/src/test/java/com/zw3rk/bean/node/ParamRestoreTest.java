@@ -349,6 +349,37 @@ final class ParamRestoreTest {
             .problem(again));
   }
 
+  /**
+   * W43 nit 1 (Opus review): a sidecar whose origin is ahead of the snapshot base aborts the seed
+   * with a message that names the file and the way out, not a bare schedule error.
+   */
+  @Test
+  void aSidecarOriginAheadOfTheSnapshotBaseAbortsNamingTheFile(@TempDir Path dir)
+      throws Exception {
+    LeiosParamsSchedule writer =
+        new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    ParamRestore.apply(
+        writer, null, stateAround(dijkstraArray(308_000, 2_000_000)), 27, dir.resolve("w"), null);
+    Point settled = Point.at(2_000, new byte[32]);
+    ParamHistorySidecarStore.write(dir, settled, ParamRestore.encodePayload(writer, null, 40));
+
+    LeiosParamsSchedule resumed =
+        new LeiosParamsSchedule(GENESIS, 1_000, 90_112, LeiosPrototype.W42);
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                ParamRestore.apply(
+                    resumed,
+                    null,
+                    stateAround(dijkstraArray(308_000, 2_000_000)),
+                    20, // the snapshot is at epoch 20, the sidecar's origin at 27
+                    dir,
+                    new LedgerPoint(2_000, new byte[32])));
+    assertTrue(e.getMessage().contains("ledger-checkpoint"), e.getMessage());
+    assertTrue(e.getMessage().contains("ahead of the base"), e.getMessage());
+  }
+
   /** A v1 payload has no origin: it is refused by the payload check that validate runs. */
   @Test
   void aV1PayloadIsRefusedByThePayloadCheck() {

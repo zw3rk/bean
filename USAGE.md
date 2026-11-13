@@ -426,7 +426,8 @@ Endorser-block offers on an rc-2026w41 LeiosNotify link (`--leios-wire demo`):
   snapshot or TRUST base above the ceiling takes its last valid limits from the enacted history up
   to its epoch (the sidecar) or from a previous array under the ceiling; with neither the boot is
   refused. A sidecar whose origin epoch is ahead of the snapshot base, or whose history folded
-  from its origin does not reproduce the base's keys 45/46, is refused. A pre-v2
+  from its origin does not reproduce the base's keys 45/46, aborts the boot with a message naming
+  `ledger-checkpoint.params`; delete it and `ledger-checkpoint` and the node folds afresh. A pre-v2
   `ledger-checkpoint.params` (no origin) is refused once by the resume check: the node folds afresh
   and writes a v2 one; this is not a fault. The header check (`LeiosEbTooBig`) reads the enacted key 45, as upstream does; a header
   above the kept limit but within the enacted value is accepted and counted in

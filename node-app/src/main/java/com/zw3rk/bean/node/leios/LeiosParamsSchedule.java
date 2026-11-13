@@ -514,7 +514,7 @@ public final class LeiosParamsSchedule {
               + baseNet.maxEndorserBlockReferencesSize()
               + " / "
               + baseNet.maxEndorserBlockTxsSize()
-              + ". Refusing the sidecar; a fresh fold rebuilds it");
+              + ". Refusing the seed: the sidecar is not this snapshot's history");
     }
   }
 

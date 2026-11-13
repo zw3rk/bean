@@ -120,14 +120,26 @@ final class ParamRestore {
             corrupt);
       }
       if (fromArray.isPresent()) {
-        leios.seedBase(
-            baseEpoch,
-            toGenesisParams(fromArray.get()),
-            previousLeiosParams(snapshotStateBytes)
-                .map(ParamRestore::toGenesisParams)
-                .orElse(null),
-            leiosHistory,
-            leiosOrigin);
+        LeiosGenesisParams previous =
+            previousLeiosParams(snapshotStateBytes).map(ParamRestore::toGenesisParams).orElse(null);
+        try {
+          leios.seedBase(
+              baseEpoch, toGenesisParams(fromArray.get()), previous, leiosHistory, leiosOrigin);
+        } catch (IllegalStateException refused) {
+          if (leiosHistory == null || dbDir == null) {
+            throw refused;
+          }
+          // The sidecar's origin or history does not explain this snapshot's base (the check
+          // validate cannot make: it has no snapshot base). Name the file and the way out.
+          throw new IllegalStateException(
+              "PARAM-RESTORE: "
+                  + ParamHistorySidecarStore.defaultPath(dbDir)
+                  + " does not match the snapshot ("
+                  + refused.getMessage()
+                  + "). Delete that file (and ledger-checkpoint beside it); the node then folds"
+                  + " afresh and writes a new one.",
+              refused);
+        }
         leiosKeys = true;
       } else {
         LOG.log(
