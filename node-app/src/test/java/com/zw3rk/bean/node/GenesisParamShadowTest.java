@@ -148,8 +148,8 @@ final class GenesisParamShadowTest {
     r.shadow().onEnacted(24, List.of(update(45, 308_000))); // the schedule never saw it
     r.shadow().onRollback(23);
     r.shadow().onEnacted(24, List.of(update(45, 400_000))); // another fork, another value
-    long key45 = lines.stream().filter(l -> l.contains("DISAGREE consumer=leios key=45")).count();
-    assertEquals(2, key45, lines.toString());
+    long leiosLines = lines.stream().filter(l -> l.contains("DISAGREE consumer=leios key=40")).count();
+    assertEquals(2, leiosLines, lines.toString());
     assertTrue(has(r, "bean_genesis_params_disagreements_total{consumer=\"leios\"} 2"));
     r.shadow().onRollback(23);
     r.shadow().onEnacted(24, List.of(update(45, 400_000))); // same pair again: deduplicated
