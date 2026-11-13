@@ -103,9 +103,9 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
         (ConwayApplyTxErr.ProposalCantFollow) refused.structuredError().orElseThrow();
     assertNull(structured.prevAction(), "the previous action as proposed: none");
     assertEquals(10, structured.proposedMajor());
-    assertEquals(0, structured.proposedMinor());
+    assertEquals(java.math.BigInteger.ZERO, structured.proposedMinor());
     assertEquals(10, structured.currentMajor(), "expected: the version it had to follow");
-    assertEquals(0, structured.currentMinor());
+    assertEquals(java.math.BigInteger.ZERO, structured.currentMinor());
   }
 
   /**
@@ -173,7 +173,10 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
         (ConwayApplyTxErr.ProposalCantFollow) repeat.structuredError().orElseThrow();
     assertEquals(new Transaction.Input(parent.txId(), parent.index()), structured.prevAction());
     assertEquals(10, structured.currentMajor());
-    assertEquals(1, structured.currentMinor(), "expected: the parent's version, not the enacted");
+    assertEquals(
+        java.math.BigInteger.ONE,
+        structured.currentMinor(),
+        "expected: the parent's version, not the enacted");
 
     refuses(validatorAt(V10_0, Optional.of(ROOT), tabled), hardFork(7, Optional.of(parent), 10, 3));
   }

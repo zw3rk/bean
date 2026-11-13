@@ -4916,19 +4916,19 @@ public final class LedgerValidator implements AdmissionRules {
         "hard-fork initiation proposes protocol version "
             + Long.toUnsignedString(proposed.major())
             + "."
-            + Long.toUnsignedString(proposed.minor())
+            + proposed.exactMinor()
             + ", which cannot follow "
             + Long.toUnsignedString(followed.major())
             + "."
-            + Long.toUnsignedString(followed.minor())
+            + followed.exactMinor()
             + " (ProposalCantFollow) in tx "
             + id(tx),
         new ConwayApplyTxErr.ProposalCantFollow(
             previous.map(p -> new Transaction.Input(p.txId(), p.index())).orElse(null),
             proposed.major(),
-            proposed.minor(),
+            proposed.exactMinor(),
             followed.major(),
-            followed.minor()));
+            followed.exactMinor()));
   }
 
   /**
@@ -4959,14 +4959,17 @@ public final class LedgerValidator implements AdmissionRules {
       Governance.ProtocolVersion followed, Governance.ProtocolVersion proposed) {
     if (followed.major() != -1L
         && proposed.major() == followed.major() + 1
-        && proposed.minor() == 0) {
+        && proposed.exactMinor().signum() == 0) {
       return true;
     }
     if (proposed.major() != followed.major()) {
       return false;
     }
-    boolean nextNatural = followed.minor() != -1L && proposed.minor() == followed.minor() + 1;
-    boolean nextWord32 = followed.minor() == 0xFFFF_FFFFL && proposed.minor() == 0;
+    boolean nextNatural =
+        proposed.exactMinor().equals(followed.exactMinor().add(java.math.BigInteger.ONE));
+    boolean nextWord32 =
+        followed.exactMinor().equals(java.math.BigInteger.valueOf(0xFFFF_FFFFL))
+            && proposed.exactMinor().signum() == 0;
     return nextNatural || nextWord32;
   }
 

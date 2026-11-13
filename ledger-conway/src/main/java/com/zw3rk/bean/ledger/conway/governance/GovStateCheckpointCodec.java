@@ -413,7 +413,7 @@ public final class GovStateCheckpointCodec {
   }
 
   private static void writeProtocolVersion(CborWriter w, ProtocolVersion pv) {
-    w.writeArrayHeader(2).writeUInt(pv.major()).writeUInt(pv.minor());
+    w.writeArrayHeader(2).writeUInt(pv.major()).writeInteger(pv.exactMinor());
   }
 
   private static void writeUnitInterval(CborWriter w, UnitInterval ui) {
@@ -760,7 +760,8 @@ public final class GovStateCheckpointCodec {
 
   private static ProtocolVersion readProtocolVersion(CborReader r) {
     LedgerStateCheckpointCodec.requireArray(r, 2, "protocol version");
-    return new ProtocolVersion(r.readUInt(), r.readUInt());
+    long major = r.readUInt();
+    return new ProtocolVersion(major, readUnsignedInteger(r));
   }
 
   private static UnitInterval readUnitInterval(CborReader r) {

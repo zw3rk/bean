@@ -148,8 +148,42 @@ public final class Governance {
     }
   }
 
-  /** {@code protocol_version = [major, minor]}. */
-  public record ProtocolVersion(long major, long minor) {}
+  /**
+   * {@code protocol_version = [major, minor]}. The minor is held exactly as an unbounded {@link
+   * BigInteger}: below decoder version 12 upstream's minor is a {@code Natural} ({@code
+   * BaseTypes.hs:241}), so a {@code hard_fork_initiation} may carry one beyond {@code Word64}. The
+   * long constructor reads its argument as unsigned, as {@code CborReader.readUInt} yields it.
+   * {@link #minor()} is the unsigned {@code long} view and <em>throws</em> beyond {@code Word64};
+   * it never saturates. Code that can see a proposed version uses {@link #exactMinor()}.
+   */
+  public record ProtocolVersion(long major, BigInteger exactMinor) {
+    public ProtocolVersion {
+      java.util.Objects.requireNonNull(exactMinor, "exactMinor");
+      if (exactMinor.signum() < 0) {
+        throw new IllegalArgumentException("protocol minor version must not be negative");
+      }
+    }
+
+    /** A version whose minor is the unsigned value of {@code minor}. */
+    public ProtocolVersion(long major, long minor) {
+      this(major, unsignedMinor(minor));
+    }
+
+    /** The unsigned {@code long} value of {@code v}. */
+    public static BigInteger unsignedMinor(long v) {
+      BigInteger b = BigInteger.valueOf(v);
+      return v < 0 ? b.add(BigInteger.ONE.shiftLeft(64)) : b;
+    }
+
+    /** The minor as the unsigned {@code long} bit pattern; throws beyond {@code Word64}. */
+    public long minor() {
+      if (exactMinor.bitLength() > 64) {
+        throw new ArithmeticException(
+            "protocol minor version " + exactMinor + " does not fit Word64; use exactMinor()");
+      }
+      return exactMinor.longValue();
+    }
+  }
 
   /**
    * A {@code unit_interval}/{@code nonnegative_interval} rational (wire: {@code #6.30([num,
@@ -1035,9 +1069,8 @@ public final class Governance {
    *   <li>from decoder version 12 the minor is a {@code Word32}.
    * </ul>
    *
-   * A minor beyond {@code Word64} cannot be held in {@link ProtocolVersion}; it saturates to the
-   * all-ones value {@code -1L}, which no enactable version equals. The lenient readers take the
-   * widest form and never throw on a value the verdict admitted.
+   * The minor is carried exactly ({@link ProtocolVersion#exactMinor()}), a bignum included. The
+   * lenient readers take the widest form and never throw on a value the verdict admitted.
    */
   private static ProtocolVersion readProtocolVersion(CborReader r, Rules rules) {
     long major = r.readUInt();
@@ -1057,7 +1090,7 @@ public final class Governance {
     if (minor.signum() < 0) {
       throw new TxFieldRefused("hard fork minor version must not be negative (got " + minor + ")");
     }
-    return new ProtocolVersion(major, minor.bitLength() > 64 ? -1L : minor.longValue());
+    return new ProtocolVersion(major, minor);
   }
 
   private static void checkMajor(long major, Rules rules) {

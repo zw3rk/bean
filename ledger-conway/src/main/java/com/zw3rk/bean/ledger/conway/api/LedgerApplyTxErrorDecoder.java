@@ -785,10 +785,25 @@ public final class LedgerApplyTxErrorDecoder {
   public record ProposalCantFollow(
       LedgerTransactionProjection.Input prevAction,
       long proposedMajor,
-      long proposedMinor,
+      java.math.BigInteger proposedMinor,
       long currentMajor,
-      long currentMinor)
+      java.math.BigInteger currentMinor)
       implements Failure {
+
+    /** Minors that fit an unsigned {@code long}; the minor is a {@code Natural}, held exactly. */
+    public ProposalCantFollow(
+        LedgerTransactionProjection.Input prevAction,
+        long proposedMajor,
+        long proposedMinor,
+        long currentMajor,
+        long currentMinor) {
+      this(
+          prevAction,
+          proposedMajor,
+          com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion.unsignedMinor(proposedMinor),
+          currentMajor,
+          com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion.unsignedMinor(currentMinor));
+    }
 
     /** {@link #prevAction()} without the null: empty when the proposal names no previous action. */
     public Optional<LedgerTransactionProjection.Input> previousAction() {

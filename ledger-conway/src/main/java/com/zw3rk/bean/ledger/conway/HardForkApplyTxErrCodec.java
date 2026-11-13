@@ -230,10 +230,10 @@ public final class HardForkApplyTxErrCodec {
           }
           r.readArrayHeader(); // proposedVer [major, minor]
           long pMaj = r.readUInt();
-          long pMin = r.readUInt();
+          java.math.BigInteger pMin = readNaturalMinor(r);
           r.readArrayHeader(); // currentVer [major, minor]
           long cMaj = r.readUInt();
-          long cMin = r.readUInt();
+          java.math.BigInteger cMin = readNaturalMinor(r);
           return Optional.of(
               new ConwayApplyTxErr.ProposalCantFollow(prevAction, pMaj, pMin, cMaj, cMin));
         }
@@ -1103,8 +1103,8 @@ public final class HardForkApplyTxErrCodec {
         } else {
           w.writeArrayHeader(0);
         }
-        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeUInt(pcf.proposedMinor());
-        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeUInt(pcf.currentMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeInteger(pcf.proposedMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeInteger(pcf.currentMinor());
       }
       case ConwayApplyTxErr.InvalidGuardrailsScriptHash ig -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
@@ -1703,6 +1703,18 @@ public final class HardForkApplyTxErrCodec {
   }
 
   /** Read a {@code Set Credential} ({@code 258([ [kind, hash], … ])}); kind 0=key, 1=script. */
+  /**
+   * A protocol-version minor of a {@code Mismatch ProtVer}: a {@code Natural} as {@code
+   * decodeInteger} reads it, a bignum included, never negative.
+   */
+  private static java.math.BigInteger readNaturalMinor(CborReader r) {
+    java.math.BigInteger minor = ConwayCbor.readInteger(r);
+    if (minor.signum() < 0) {
+      throw new IllegalStateException("protocol minor version must not be negative: " + minor);
+    }
+    return minor;
+  }
+
   private static List<ConwayApplyTxErr.Cred> readCredentialSet(CborReader r) {
     readSetTag(r); // 258 (set) when tagged; untagged tolerated
     List<ConwayApplyTxErr.Cred> creds = new ArrayList<>();
@@ -2166,10 +2178,10 @@ public final class HardForkApplyTxErrCodec {
         r.readArrayHeader(); // Mismatch ProtVer [proposedVer, currentVer]
         r.readArrayHeader();
         long pMaj = r.readUInt();
-        long pMin = r.readUInt();
+        java.math.BigInteger pMin = readNaturalMinor(r);
         r.readArrayHeader();
         long cMaj = r.readUInt();
-        long cMin = r.readUInt();
+        java.math.BigInteger cMin = readNaturalMinor(r);
         return Optional.of(
             new ConwayApplyTxErr.ProposalCantFollow(prevAction, pMaj, pMin, cMaj, cMin));
       }
@@ -2826,8 +2838,8 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(0);
         }
         w.writeArrayHeader(2);
-        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeUInt(pcf.proposedMinor());
-        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeUInt(pcf.currentMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.proposedMajor()).writeInteger(pcf.proposedMinor());
+        w.writeArrayHeader(2).writeUInt(pcf.currentMajor()).writeInteger(pcf.currentMinor());
       }
       case ConwayApplyTxErr.StakeKeyAlreadyRegistered sar -> {
         beginDijkstraDelegFailure(w);

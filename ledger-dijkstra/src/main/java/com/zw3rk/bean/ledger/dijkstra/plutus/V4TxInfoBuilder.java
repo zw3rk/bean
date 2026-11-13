@@ -1123,7 +1123,7 @@ public final class V4TxInfoBuilder {
           PlutusV4Data.hardForkInitiation(
               prev(hf.prevActionId()),
               PlutusV4Data.protocolVersion(
-                  hf.protocolVersion().major(), hf.protocolVersion().minor()));
+                  hf.protocolVersion().major(), hf.protocolVersion().exactMinor()));
       case Governance.GovAction.TreasuryWithdrawals tw -> {
         List<Account> accounts = new ArrayList<>();
         for (int k = 0; k < tw.rewardAccounts().size(); k++) {

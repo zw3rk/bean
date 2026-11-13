@@ -127,7 +127,7 @@ public final class LedgerGovernanceProjection {
           new HardForkInitiation(
               actionId(hardFork.prevActionId()),
               new ProtocolVersion(
-                  hardFork.protocolVersion().major(), hardFork.protocolVersion().minor()));
+                  hardFork.protocolVersion().major(), hardFork.protocolVersion().exactMinor()));
       case Governance.GovAction.TreasuryWithdrawals treasury ->
           new TreasuryWithdrawals(
               withdrawals(treasury.rewardAccounts(), treasury.coins()),
@@ -572,12 +572,23 @@ public final class LedgerGovernanceProjection {
     }
   }
 
-  /** A protocol version pair. */
-  public record ProtocolVersion(long major, long minor) {
+  /**
+   * A protocol version pair. The minor is exact: a proposal read below decoder version 12 carries a
+   * {@code Natural} that may exceed {@code Word64}.
+   */
+  public record ProtocolVersion(long major, BigInteger minor) {
 
     public ProtocolVersion {
       requireNonnegative(major, "major");
-      requireNonnegative(minor, "minor");
+      Objects.requireNonNull(minor, "minor");
+      if (minor.signum() < 0) {
+        throw new IllegalArgumentException("minor must be nonnegative");
+      }
+    }
+
+    /** A version whose minor is the (nonnegative) {@code long} {@code minor}. */
+    public ProtocolVersion(long major, long minor) {
+      this(major, nonnegativeBig(minor));
     }
   }
 
@@ -661,6 +672,11 @@ public final class LedgerGovernanceProjection {
           label + " must be " + length + " bytes, was " + snapshot.length);
     }
     return snapshot;
+  }
+
+  private static BigInteger nonnegativeBig(long value) {
+    requireNonnegative(value, "minor");
+    return BigInteger.valueOf(value);
   }
 
   private static void requireNonnegative(long value, String label) {

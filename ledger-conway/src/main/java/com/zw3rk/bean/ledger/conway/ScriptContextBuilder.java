@@ -1555,7 +1555,7 @@ public final class ScriptContextBuilder {
 
   /** Plutus V3 {@code ProtocolVersion} = {@code Constr 0 [I major, I minor]}. */
   public static byte[] protocolVersion(Governance.ProtocolVersion pv) {
-    return constr(0, List.of(i(pv.major()), i(pv.minor())));
+    return constr(0, List.of(i(pv.major()), iBig(pv.exactMinor())));
   }
 
   /**

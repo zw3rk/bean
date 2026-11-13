@@ -1096,10 +1096,26 @@ public sealed interface ConwayApplyTxErr
   record ProposalCantFollow(
       Transaction.Input prevAction, // nullable (StrictMaybe)
       long proposedMajor,
-      long proposedMinor,
+      java.math.BigInteger proposedMinor,
       long currentMajor,
-      long currentMinor)
-      implements ConwayApplyTxErr {}
+      java.math.BigInteger currentMinor)
+      implements ConwayApplyTxErr {
+
+    /** Minors that fit an unsigned {@code long}; the minor is a {@code Natural}, held exactly. */
+    public ProposalCantFollow(
+        Transaction.Input prevAction,
+        long proposedMajor,
+        long proposedMinor,
+        long currentMajor,
+        long currentMinor) {
+      this(
+          prevAction,
+          proposedMajor,
+          Governance.ProtocolVersion.unsignedMinor(proposedMinor),
+          currentMajor,
+          Governance.ProtocolVersion.unsignedMinor(currentMinor));
+    }
+  }
 
   /**
    * {@code ConwayGovPredFailure.InvalidGuardrailsScriptHash} (GOV Sum 11) — a proposal's guardrails

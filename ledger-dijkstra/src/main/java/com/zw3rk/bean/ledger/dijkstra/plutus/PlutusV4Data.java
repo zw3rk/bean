@@ -151,6 +151,10 @@ public final class PlutusV4Data {
   }
 
   /** {@code ProtocolVersion} = {@code List [I major, I minor]} ({@code V4/Contexts.hs:130-139}). */
+  public static byte[] protocolVersion(long major, BigInteger minor) {
+    return list(List.of(i(major), iBig(minor)));
+  }
+
   public static byte[] protocolVersion(long major, long minor) {
     return list(List.of(i(major), i(minor)));
   }

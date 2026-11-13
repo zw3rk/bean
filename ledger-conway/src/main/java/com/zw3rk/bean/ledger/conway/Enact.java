@@ -596,7 +596,7 @@ public final class Enact {
         new CborWriter()
             .writeArrayHeader(2)
             .writeUInt(version.major())
-            .writeUInt(version.minor())
+            .writeInteger(version.exactMinor())
             .toByteArray());
     return encodeArray(fields);
   }
