@@ -26,6 +26,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -137,7 +138,8 @@ final class SyntheticMultiForkSoakIT {
           new MultiForkUtxoSink(forks, "main", liveView, basePoint, k, foldEvery);
       // The eager candidate ledger (A2/A3) over its OWN shared backing — competing candidates live
       // here; the canonical chain advances the "main" fork via applyCandidate.
-      MultiForkCandidateLedger eager = new MultiForkCandidateLedger(liveView.settledBacking(), "main");
+      MultiForkCandidateLedger eager =
+          new MultiForkCandidateLedger(liveView.settledBacking(), "main");
 
       // The independent reference: the canonical live TxIn -> raw-Conway-TxOut map.
       Map<Transaction.Input, byte[]> ref = new HashMap<>();
@@ -264,9 +266,9 @@ final class SyntheticMultiForkSoakIT {
     }
 
     System.out.printf(
-        "[synthetic-fork-soak] blocks=%d across %d boundaries, %d competing candidates built, "
-            + "%d duplicates injected, %d rollbacks injected, falseReorgs=%d, divergences=%d "
-            + "(0/0 = the multi-fork path never false-reorged nor diverged from the canonical UTxO)%n",
+        "[synthetic-fork-soak] blocks=%d across %d boundaries, %d competing candidates built, %d"
+            + " duplicates injected, %d rollbacks injected, falseReorgs=%d, divergences=%d (0/0 ="
+            + " the multi-fork path never false-reorged nor diverged from the canonical UTxO)%n",
         blocks,
         boundariesCrossed,
         competingCandidatesBuilt,
@@ -275,30 +277,44 @@ final class SyntheticMultiForkSoakIT {
         falseReorgs,
         divergences);
 
-    assertTrue(boundariesCrossed >= 10, "the soak crossed many epoch boundaries: " + boundariesCrossed);
+    assertTrue(
+        boundariesCrossed >= 10, "the soak crossed many epoch boundaries: " + boundariesCrossed);
     assertTrue(competingCandidatesBuilt > 0, "exercised competing concurrent candidates");
     assertTrue(dupesInjected > 0, "exercised duplicate/out-of-order re-delivery");
     assertTrue(rollbacksInjected > 0, "exercised reorg rollbacks");
-    assertEquals(0, falseReorgs, "the multi-fork path must never false-reorg to a non-canonical fork");
+    assertEquals(
+        0, falseReorgs, "the multi-fork path must never false-reorg to a non-canonical fork");
     assertEquals(
         0, divergences, "the committed multi-fork view must equal the canonical UTxO throughout");
   }
 
   // ------------------------------------------------------------------- oracle
 
+  // The reference holds each output's raw bytes (as the block carried them); the live view serves
+  // GetUTxOByTxIn as a stock node encodes the output (WS80, StockTxOut), so the comparison is
+  // against the stock encoding of the reference -- the same UTxO set, keys and output contents.
+
   private static boolean viewEqualsReference(
       SnapshotUtxoLsm view, Map<Transaction.Input, byte[]> ref) {
     Map<Transaction.Input, byte[]> got = decodeUtxoMap(view.byTxIn(txInSetOf(ref.keySet())));
-    return hexValues(ref).equals(hexValues(got));
+    return hexValues(stock(ref)).equals(hexValues(got));
   }
 
   private static void assertViewEqualsReference(
       SnapshotUtxoLsm view, Map<Transaction.Input, byte[]> ref, String when, Runnable onFail) {
     Map<Transaction.Input, byte[]> got = decodeUtxoMap(view.byTxIn(txInSetOf(ref.keySet())));
-    if (!hexValues(ref).equals(hexValues(got))) {
+    Map<Transaction.Input, String> want = hexValues(stock(ref));
+    if (!want.equals(hexValues(got))) {
       onFail.run();
     }
-    assertEquals(hexValues(ref), hexValues(got), "committed view diverged from the canonical UTxO " + when);
+    assertEquals(want, hexValues(got), "committed view diverged from the canonical UTxO " + when);
+  }
+
+  /** The held outputs as a stock node serves them (WS80, StockTxOut). */
+  private static Map<Transaction.Input, byte[]> stock(Map<Transaction.Input, byte[]> held) {
+    Map<Transaction.Input, byte[]> out = new HashMap<>();
+    held.forEach((in, txOut) -> out.put(in, StockTxOut.encode(txOut)));
+    return out;
   }
 
   // ------------------------------------------------------------- block builders
@@ -345,7 +361,7 @@ final class SyntheticMultiForkSoakIT {
   }
 
   private static byte[] txBody(List<Transaction.Input> spends, List<byte[]> outs) {
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(spends.size());
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(spends.size());
     for (Transaction.Input s : spends) {
       w.writeArrayHeader(2).writeBytes(s.txId()).writeUInt(s.index());
     }
@@ -353,6 +369,8 @@ final class SyntheticMultiForkSoakIT {
     for (byte[] o : outs) {
       w.writeEncoded(o);
     }
+    // key 2 (fee) is required by the strict Conway body decoder.
+    w.writeUInt(2).writeUInt(0);
     return w.toByteArray();
   }
 
@@ -416,11 +434,16 @@ final class SyntheticMultiForkSoakIT {
     return w.toByteArray();
   }
 
+  /**
+   * Reads both map forms the live view serves: definite up to 23 entries, indefinite (closed by a
+   * break) above, as a stock node encodes a UTxO reply. A definite-only reader would decode every
+   * reply above 23 entries as an empty map.
+   */
   private static Map<Transaction.Input, byte[]> decodeUtxoMap(byte[] cbor) {
     Map<Transaction.Input, byte[]> m = new LinkedHashMap<>();
     CborReader r = new CborReader(MemorySegment.ofArray(cbor));
     long n = r.readMapHeader();
-    for (long i = 0; i < n; i++) {
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader();
       byte[] tx = r.readByteString().toArray(JAVA_BYTE);
       long ix = r.readUInt();
