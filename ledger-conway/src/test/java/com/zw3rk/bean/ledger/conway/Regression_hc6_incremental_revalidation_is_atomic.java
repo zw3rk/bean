@@ -91,12 +91,9 @@ final class Regression_hc6_incremental_revalidation_is_atomic {
 
     assertEquals(3, mempool.size(), "the held set is untouched by the failed pass");
     // tx 2 and tx 3 were not yet replayed when the fault hit; their inputs must still be spent.
-    assertFalse(
-        mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)), "double-spend of held tx 2");
-    assertFalse(
-        mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)), "double-spend of held tx 3");
-    assertFalse(
-        mempool.add(tx(11, List.of(input(0x0A)), 10_000_000)), "double-spend of held tx 1");
+    assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)), "double-spend of held tx 2");
+    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)), "double-spend of held tx 3");
+    assertFalse(mempool.add(tx(11, List.of(input(0x0A)), 10_000_000)), "double-spend of held tx 1");
   }
 
   @Test
@@ -109,5 +106,54 @@ final class Regression_hc6_incremental_revalidation_is_atomic {
     assertEquals(3, mempool.size());
     assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)));
     assertTrue(mempool.add(tx(14, List.of(new Transaction.Input(id(2), 0)), 10_000_000)));
+  }
+
+  // ---- F1: the sibling held-set replays are atomic too ----------------------------------------
+
+  @Test
+  @DisplayName("(-) a fault in the remove() overlay rebuild keeps the held inputs spent")
+  void aFaultInRemoveRebuildKeepsTheHeldInputsSpent() {
+    Mempool mempool = held();
+    mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
+    assertThrows(IllegalStateException.class, () -> mempool.remove(List.of(id(1)), 100));
+
+    assertEquals(2, mempool.size(), "tx 1 was removed before the rebuild");
+    assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)), "double-spend of held tx 2");
+    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)), "double-spend of held tx 3");
+  }
+
+  @Test
+  @DisplayName("(+) remove() rebuilds normally after a failed rebuild")
+  void removeRebuildsNormallyAfterAFailedRebuild() {
+    Mempool mempool = held();
+    mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
+    assertThrows(IllegalStateException.class, () -> mempool.remove(List.of(id(1)), 100));
+    mempool.remove(List.of(id(2)), 101);
+    assertEquals(1, mempool.size());
+    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)));
+    assertTrue(mempool.add(tx(15, List.of(input(0x0B)), 10_000_000)), "tx 2 is gone; input free");
+  }
+
+  @Test
+  @DisplayName("(-) a fault in the re-admit replay keeps the held inputs spent")
+  void aFaultInReAdmitReplayKeepsTheHeldInputsSpent() {
+    Mempool mempool = held();
+    mempool.remove(List.of(id(1)), 100); // tx 1 drained into the re-admit buffer
+    mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
+    assertThrows(IllegalStateException.class, () -> mempool.reAdmitDrainedAbove(50));
+
+    assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)), "double-spend of held tx 2");
+    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)), "double-spend of held tx 3");
+  }
+
+  @Test
+  @DisplayName("(+) the re-admit pass works after a failed one")
+  void reAdmitWorksAfterAFailedPass() {
+    Mempool mempool = held();
+    mempool.remove(List.of(id(1)), 100);
+    mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
+    assertThrows(IllegalStateException.class, () -> mempool.reAdmitDrainedAbove(50));
+    assertEquals(1, mempool.reAdmitDrainedAbove(50));
+    assertEquals(3, mempool.size());
   }
 }

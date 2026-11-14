@@ -6056,8 +6056,6 @@ public final class Mempool {
     final LedgerValidator priorValidator = this.validator;
     final int priorDropRecords = dropRecorder == null ? 0 : dropRecorder.size();
     boolean passComplete = false;
-    this.working = new OverlayUtxoMap(validationBase);
-    this.validator = newValidator(working, pparams);
     // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
     // keyed entry, so collect the ids to drop and apply the removals after the pass.
     List<String> toDrop = new ArrayList<>();
@@ -6069,6 +6067,12 @@ public final class Mempool {
     // version — see the class of failure described above this method.
     RewardAccountView.Overlay accountsForPass = null;
     try {
+      // F2: build both into locals first, so a throw from newValidator (it reads the externally
+      // installed tip supplier) cannot leave a fresh overlay paired with the prior validator.
+      OverlayUtxoMap freshWorking = new OverlayUtxoMap(validationBase);
+      LedgerValidator freshValidator = newValidator(freshWorking, pparams);
+      this.working = freshWorking;
+      this.validator = freshValidator;
       accountsForPass = beginAccountsPass(List.of(), accepted.values());
       for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
         String idHex = entry.getKey();
@@ -6620,10 +6624,39 @@ public final class Mempool {
       return; // relaxed mode: no UTxO overlay to maintain
     }
     revalidationPasses++; // instrumentation: a second O(mempool) rebuild (Fix B collapses this)
-    this.working = new OverlayUtxoMap(validationBase);
-    this.validator = newValidator(working, pparams);
+    // HC6/F1: build into locals and publish only on success. A fault mid-replay (decode-on-demand
+    // entryOf) then leaves the prior overlay in place, whose spends still cover every held input,
+    // instead of a prefix that lets the next admit double-spend a later held tx's input.
+    OverlayUtxoMap fresh = new OverlayUtxoMap(validationBase);
+    LedgerValidator freshValidator = newValidator(fresh, pparams);
+    int replayed = 0;
     for (Tx tx : accepted.values()) {
-      applyDeltaTo(working, tx);
+      throwInjectedReplayFault(replayed++);
+      applyDeltaTo(fresh, tx);
+    }
+    this.working = fresh;
+    this.validator = freshValidator;
+  }
+
+  /**
+   * Test seam (HC6/F1): the next {@link #rebuildWorkingOverlay} or re-admit replay throws {@code
+   * fault} once it has replayed {@code afterTxs} held transactions. One shot.
+   */
+  void failNextOverlayReplay(int afterTxs, RuntimeException fault) {
+    synchronized (this) {
+      this.replayFaultAfter = afterTxs;
+      this.replayFault = Objects.requireNonNull(fault, "fault");
+    }
+  }
+
+  private RuntimeException replayFault;
+  private int replayFaultAfter;
+
+  private void throwInjectedReplayFault(int replayed) {
+    if (replayFault != null && replayed >= replayFaultAfter) {
+      RuntimeException fault = replayFault;
+      replayFault = null;
+      throw fault;
     }
   }
 
@@ -7496,10 +7529,24 @@ public final class Mempool {
     // over an empty base permanently upgraded its admission posture: validate() starts judging
     // validity interval, script well-formedness and ex-units once a validator exists.
     if (fullValidation) {
-      this.working = new OverlayUtxoMap(validationBase != null ? validationBase : Map.of());
-      this.validator = newValidator(working, pparams);
-      for (Tx held : accepted.values()) {
-        applyDelta(held);
+      // HC6/F1: restore the prior pair if the replay throws, so no prefix overlay survives.
+      final Map<Transaction.Input, UtxoEntry> priorWorking = this.working;
+      final LedgerValidator priorValidator = this.validator;
+      boolean replayed = false;
+      try {
+        this.working = new OverlayUtxoMap(validationBase != null ? validationBase : Map.of());
+        this.validator = newValidator(working, pparams);
+        int n = 0;
+        for (Tx held : accepted.values()) {
+          throwInjectedReplayFault(n++);
+          applyDelta(held);
+        }
+        replayed = true;
+      } finally {
+        if (!replayed) {
+          this.working = priorWorking;
+          this.validator = priorValidator;
+        }
       }
     }
     int readmitted = 0;
@@ -7518,8 +7565,9 @@ public final class Mempool {
         candidates.add(d.tx());
       }
     }
-    beginAccountsPass(List.copyOf(accepted.values()), candidates);
     try {
+      // HC6/F1: inside the try, so a throw here does not strand accountsPass.
+      beginAccountsPass(List.copyOf(accepted.values()), candidates);
       // Snapshot the entries so removals during the pass do not disturb iteration; oldest-first so
       // a
       // chained batch re-admits in arrival order (validate() applies each delta to `working`).
