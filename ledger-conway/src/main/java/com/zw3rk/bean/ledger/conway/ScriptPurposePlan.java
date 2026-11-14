@@ -1055,7 +1055,12 @@ public final class ScriptPurposePlan {
     return a.isEmpty() || Arrays.equals(a.get(), b.get());
   }
 
-  private static Credential certScriptCredential(Cert cert) {
+  /**
+   * The script credential a certificate's Certifying purpose is guarded by, or {@code null} when no
+   * script can be (cardano-ledger {@code a8202cd7f3} {@code Conway/TxCert.hs:808-829}). The one
+   * copy: {@link Phase2Validator}'s plan-less redeemer resolution reads it too (HC10).
+   */
+  static Credential certScriptCredential(Cert cert) {
     return switch (cert) {
       // Conway keeps the Shelley-era no-witness exception only for the transitional
       // registration form whose deposit is absent. A registration with an explicit deposit has

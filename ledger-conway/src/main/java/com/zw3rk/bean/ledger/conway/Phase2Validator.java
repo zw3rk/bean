@@ -1997,7 +1997,9 @@ public final class Phase2Validator {
         // The validator's hash is the (script) credential of the cert at the redeemer's index (the
         // ledger creates a CERT redeemer only for script-credential certs, in tx order).
         List<Cert> certs = tx.certificates().certs();
-        Credential c = certScriptCredential(certs.get(redeemer.index()));
+        // HC10: the one Certifying-need table (getScriptWitnessConwayTxCert), shared with the
+        // plan, so a deposit-less registration — which upstream never collects — resolves none.
+        Credential c = ScriptPurposePlan.certScriptCredential(certs.get(redeemer.index()));
         yield resolveByScriptCredential(c, allScripts, tx, utxo, scriptIndex);
       }
       case VOTE ->
@@ -2076,31 +2078,6 @@ public final class Phase2Validator {
       return resolveByHash(c.hash(), allScripts, tx, utxo, scriptIndex);
     }
     return null;
-  }
-
-  /**
-   * The script-controllable credential a cert is guarded by, or {@code null} for key-only certs.
-   */
-  private static Credential certScriptCredential(Cert cert) {
-    return switch (cert) {
-      case Cert.RegStaking r -> r.stake();
-      case Cert.UnRegStaking u -> u.stake();
-      case Cert.DelegStaking d -> d.stake();
-      case Cert.RegDeleg rd -> rd.stake();
-      case Cert.RegDRep r -> r.drep();
-      case Cert.UpdateDRep u -> u.drep();
-      case Cert.UnRegDRep u -> u.drep();
-      case Cert.AuthHotCommittee a -> a.cold();
-      case Cert.ResignColdCommittee r -> r.cold();
-      case Cert.PoolRegister p -> null;
-      case Cert.PoolRetire p -> null;
-      // Key-only, like the pool certificates: upstream's getScriptWitnessDijkstraTxCert is Nothing
-      // for the Leios key registration, so no script ever guards it.
-      case Cert.LeiosKeyRegister p -> null;
-      // PLT37-1: pre-Conway genesis delegation and MIR are never script-guarded certs.
-      case Cert.GenesisDelegCert ignored -> null;
-      case Cert.MirCert ignored -> null;
-    };
   }
 
   /**
