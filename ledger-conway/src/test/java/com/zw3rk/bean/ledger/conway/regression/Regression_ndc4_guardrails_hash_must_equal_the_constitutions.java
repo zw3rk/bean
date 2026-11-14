@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
@@ -76,6 +77,9 @@ final class Regression_ndc4_guardrails_hash_must_equal_the_constitutions {
 
   private static LedgerValidator admission(Optional<byte[]> guardrails) {
     LedgerValidator v = admissionValidator(input(1));
+    // The governance state an admission validator places a proposal's parent in (G1 follow-up:
+    // without it the parent rule cannot run, and the proposal is refused).
+    v.setGovState(GovState.EMPTY);
     v.setEnactedGovView(constitution(guardrails));
     return v;
   }
@@ -167,6 +171,9 @@ final class Regression_ndc4_guardrails_hash_must_equal_the_constitutions {
   @Test
   void aValidatorWithoutTheConstitutionDoesNotJudge() {
     LedgerValidator v = admissionValidator(input(1));
+    // The roots, so the parent is placed; the constitution's guardrails are not known.
+    v.setGovState(GovState.EMPTY);
+    v.setEnactedGovView(new LedgerValidator.EnactedGovView(GovStateChecks.PrevRoots.GENESIS, null));
     assertDoesNotThrow(() -> v.applyTransaction(changing(Optional.of(SCRIPT)), noWits()));
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_GUARDRAILS));
   }

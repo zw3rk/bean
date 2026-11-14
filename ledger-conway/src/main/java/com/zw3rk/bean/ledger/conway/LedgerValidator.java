@@ -1356,6 +1356,16 @@ public final class LedgerValidator implements AdmissionRules {
    * treasury declaration (F4). Production wiring has both: {@code
    * StatefulValidationWiring.wireGovernanceValidation} sets the source and arms {@link
    * #requireGovState} together, and the treasury view is the ledger state tracker's pots.
+   *
+   * <p>The same holds for the parent rule ({@code InvalidPrevGovActionId}, every purpose): an armed
+   * validator treats its governance state as the tabled set, and refuses a proposal whose parent it
+   * cannot place without the governance state or the enacted roots ({@link EnactedGovView}). Known
+   * residuals, where a verdict can differ from upstream's only if bean's own record is behind: the
+   * enacted roots are not withheld while the RATIFY monitor's chain is stale (a skipped boundary;
+   * the hard-fork base is, so hard-fork proposals are refused, but other purposes are judged
+   * against the stale roots), and a from-genesis node resumed from a checkpoint whose parameters
+   * were already lifted to 9.0 at the Conway translation does not know that version was assumed
+   * (configuration-triggered devnets only).
    */
   public void enforceRegistrationRules() {
     this.registrationRules = true;
@@ -4793,13 +4803,33 @@ public final class LedgerValidator implements AdmissionRules {
     // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
     try {
       final int index = proposalIndex;
+      // G1 follow-up (every purpose, as H1 for a hard fork): an admission validator treats the
+      // governance state it holds as the tabled set (as G2 does for votes), and refuses a proposal
+      // whose parent the rule cannot place, for want of the state or the enacted roots, rather than
+      // admit and forge what upstream may refuse with InvalidPrevGovActionId. Chain data unchanged.
+      final boolean admission = gate == armedGate && registrationRules;
       gate.judge(
           MonitoredRule.GOV_PREV_ACTION,
-          () ->
-              settle(
-                  MonitoredRule.GOV_PREV_ACTION,
-                  GovTxRules.prevActionChains(
-                      tx, index, govState, enactedGovView, govStateRequired, prevCursor)));
+          () -> {
+            GovTxRules.Verdict verdict =
+                GovTxRules.prevActionChains(
+                    tx, index, govState, enactedGovView, govStateRequired || admission, prevCursor);
+            if (admission
+                && !verdict.judged()
+                && RatifyRules.purposeOf(proposal.action()).isPresent()
+                && !chainsOnTheKnownHardForkRoot(proposal)) {
+              throw new ValidationException(
+                  (govState == null ? "governance state" : "enacted governance roots")
+                      + " unknown: InvalidPrevGovActionId cannot be checked for the "
+                      + proposal.action().getClass().getSimpleName()
+                      + " proposal "
+                      + index
+                      + " in tx "
+                      + id(tx)
+                      + " (fail-closed admission)");
+            }
+            settle(MonitoredRule.GOV_PREV_ACTION, verdict);
+          });
     } catch (ValidationException prevActionFailure) {
       firstFailure = collectProposalFailure(firstFailure, extras, prevActionFailure);
     }
@@ -5032,6 +5062,21 @@ public final class LedgerValidator implements AdmissionRules {
             proposed.exactMinor(),
             followed.major(),
             followed.exactMinor()));
+  }
+
+  /**
+   * Whether {@code proposal} is a {@code HardForkInitiation} whose parent is the enacted hard-fork
+   * root of a usable {@link HardForkBase}: that base places it (upstream {@code mPrev ==
+   * grHardForkL}) without the {@link EnactedGovView}, the hard-fork lineage's root being exactly
+   * the base's.
+   */
+  private boolean chainsOnTheKnownHardForkRoot(Governance.ProposalProcedure proposal) {
+    HardForkBase base = hardForkBase;
+    return proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork
+        && base != null
+        && !base.boundaryPending()
+        && base.enacted().major() == protocolMajor
+        && hardFork.prevActionId().equals(base.root());
   }
 
   /**

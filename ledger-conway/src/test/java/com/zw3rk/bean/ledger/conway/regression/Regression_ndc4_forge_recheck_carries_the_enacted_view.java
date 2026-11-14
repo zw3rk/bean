@@ -47,7 +47,8 @@ import org.junit.jupiter.api.Test;
  * a8202cd7f3}). When the forge ticks the ledger to a slot whose rules differ from the tip's ({@code
  * ProducerWiring}: {@link Mempool.ForgeValidationState#under}), a boundary lies between the view
  * and the block, which may have enacted a root or a constitution the view does not show: the view
- * is dropped, and the rules judge less, never more.
+ * is dropped. Owner flip (2026-11-14, G1 follow-up): without the view the re-check cannot place a
+ * proposal's parent, and refuses it rather than sign it unjudged; it stays held.
  */
 final class Regression_ndc4_forge_recheck_carries_the_enacted_view {
 
@@ -63,15 +64,23 @@ final class Regression_ndc4_forge_recheck_carries_the_enacted_view {
         1, input(1), proposal(account(0x60), parameterChange(Optional.empty(), Optional.empty())));
   }
 
+  /** The roots (no lineage enacted) without the constitution's guardrails. */
+  private static LedgerValidator.EnactedGovView rootsOnly() {
+    return new LedgerValidator.EnactedGovView(GovStateChecks.PrevRoots.GENESIS, null);
+  }
+
   /**
-   * A mempool that admitted the transaction while it had no view, then learns a constitution that
-   * names a script the transaction omits.
+   * A mempool that admitted the transaction while it knew the roots but not the constitution, then
+   * learns a constitution that names a script the transaction omits.
    */
   private static Mempool admittedBeforeTheConstitutionIsKnown(
       AtomicReference<LedgerValidator.EnactedGovView> view) {
+    view.set(rootsOnly());
     Mempool mempool = NdcGovFixtures.mempool(input(1));
     mempool.setEnactedGovViewSource(view::get);
-    assertTrue(mempool.add(NdcGovFixtures.held(changingWithoutAPolicy())), "no view: admitted");
+    assertTrue(
+        mempool.add(NdcGovFixtures.held(changingWithoutAPolicy())),
+        "roots known, constitution not: admitted");
     return mempool;
   }
 
@@ -91,20 +100,38 @@ final class Regression_ndc4_forge_recheck_carries_the_enacted_view {
         "a transaction the enacted constitution refuses is not signed into a block");
   }
 
-  /** (+) Without the view the re-check judges less: the transaction stays. */
+  /** (+) With the roots and still no constitution the re-check keeps it. */
   @Test
-  void withoutTheViewTheForgeRecheckDoesNotRefuseIt() {
+  void withTheRootsAndNoConstitutionTheForgeRecheckKeepsIt() {
     AtomicReference<LedgerValidator.EnactedGovView> view = new AtomicReference<>();
     Mempool mempool = admittedBeforeTheConstitutionIsKnown(view);
     List<Mempool.Tx> held = mempool.snapshot();
 
+    assertEquals(
+        1, Mempool.retainForgeable(held, held, null, mempool.forgeValidationState()).size());
+  }
+
+  /**
+   * (-) Owner flip: without the view the re-check cannot place the parent and does not sign it; it
+   * judged less, and kept it, before.
+   */
+  @Test
+  void withoutTheViewTheForgeRecheckRefusesIt() {
+    AtomicReference<LedgerValidator.EnactedGovView> view = new AtomicReference<>();
+    Mempool mempool = admittedBeforeTheConstitutionIsKnown(view);
+    List<Mempool.Tx> held = mempool.snapshot();
+    view.set(null);
+
     Mempool.ForgeValidationState parent = mempool.forgeValidationState();
 
     assertNull(parent.enactedGovView());
-    assertEquals(1, Mempool.retainForgeable(held, held, null, parent).size());
+    assertTrue(Mempool.retainForgeable(held, held, null, parent).isEmpty());
   }
 
-  /** (+) A state ticked across a boundary does not carry the tip's view. */
+  /**
+   * A state ticked across a boundary does not carry the tip's view; owner flip: the re-check then
+   * does not sign the proposal (−), which stays held for the next block (+).
+   */
   @Test
   void aStateTickedAcrossABoundaryDropsTheView() {
     AtomicReference<LedgerValidator.EnactedGovView> view = new AtomicReference<>();
@@ -116,7 +143,8 @@ final class Regression_ndc4_forge_recheck_carries_the_enacted_view {
         mempool.forgeValidationState().under(new ProtocolParams(0, 0), 11);
 
     assertNull(ticked.enactedGovView());
-    assertEquals(1, Mempool.retainForgeable(held, held, null, ticked).size());
+    assertTrue(Mempool.retainForgeable(held, held, null, ticked).isEmpty());
+    assertEquals(1, mempool.snapshot().size(), "held, not dropped");
   }
 
   /** The 14-argument form that predates the view carries none. */

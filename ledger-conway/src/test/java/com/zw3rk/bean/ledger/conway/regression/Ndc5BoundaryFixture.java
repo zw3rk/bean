@@ -28,7 +28,9 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -92,6 +94,10 @@ final class Ndc5BoundaryFixture {
     Mempool mempool = new Mempool(utxo, new ProtocolParams(0, 0), -1, 1 << 20);
     mempool.setGovStateSource(Ndc4CommitteeFixture::gov);
     mempool.requireGovState();
+    // The enacted roots, as production wires them: an admission validator refuses a proposal whose
+    // parent it cannot place without them (G1 follow-up). No lineage enacted; guardrails unknown.
+    mempool.setEnactedGovViewSource(
+        () -> new LedgerValidator.EnactedGovView(GovStateChecks.PrevRoots.GENESIS, null));
     CertState certState = certState(committee);
     mempool.setCertStateSource((credentials, pools) -> certState);
     mempool.requireCertState();
