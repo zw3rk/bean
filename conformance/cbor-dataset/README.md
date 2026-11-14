@@ -195,7 +195,8 @@ lines.
 ### Conway (protocol 11.0)
 
 CBD-C maps all 25 Conway rules; every acknowledged Conway entry is `UNTRIAGED` (triage, meaning
-fixing bean or classifying a divergence as accepted, is the next workstream).
+fixing bean or classifying a divergence as accepted, is the next workstream), except the verified
+`ACCEPTED` set `gov_action` (the hard-fork protocol version union rule, see its row).
 
 Wire rules run through `ConwayTx.decodeTransaction(tx, 11)` (the TxSubmission2/mempool decoder:
 `TxEnvelope.read`, the framing gate at decoder version 9, then `decodeBody`/`decodeWitnessSet`) with
@@ -235,7 +236,7 @@ decoder version 9, `BaseTypes.hs:645-698`), a relay that is not tag 0..2 of exac
 whose address is not 4 or 16 bytes (`StakePool.hs:435-449`), an anchor that is not a two-field record of text and a 32-byte
 hash (a proposal and a constitution anchor is not optional), a legacy output with a datum hash that is not 32 bytes or
 with more than three terms (`Babbage/TxOut.hs:559-582`), an input index above 65535 (`TxIx` is a `Word16` at the pin,
-`BaseTypes.hs:925-928`), a hard-fork major above the era's bound (Conway 12, Dijkstra 13) or a minor above `Word32`,
+`BaseTypes.hs:925-928`), a hard-fork major above 13 or, from decoder version 12, a minor above `Word32` (below 12 a `Natural`: the union rule of the `gov_action` row),
 and a vkey witness of the wrong size. `ConwayBlockBody` rethrows `TxFieldRefused`, so the block is refused as the network
 refuses it instead of the transaction being contained. Stored data is read as it stands (the stored-output read, the
 stored native-script reader, the archive, fold and snapshot governance readers). Cleared: 129 Conway and 815 Dijkstra
@@ -251,7 +252,7 @@ witness owner gate); no valid sample is refused because of a bound.
 | `credential` | `ROUND_TRIP` (`StockShapes.CREDENTIAL`) | 50/50 | 50/50 | 100/100 | 0 | the 50 unmutated generator credentials the reference rejects hold a chunked string, refused below decoder version 12 (`TxPartGrammar`, `CborReader.skipValueDefiniteStrings`) |
 | `datum_option` | `ROUND_TRIP` (`ConwayEncoders.datumOption`) | 55/55 | 45/45 | 300/300 | 0 | the inline datum must be `#6.24` over bytes holding exactly one Plutus Data value (`TxPartGrammar`, T2-G) |
 | `drep` | `ROUND_TRIP` (`ConwayEncoders.drep`) | 29/60 | 40/40 | 100/100 | 0 | the 31 refused valid samples are indefinite-length |
-| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 33/33 | 67/67 | 300/300 | 0 | agrees on every sample; the `protocol_param_update` of a parameter change is typed by the grammar walk (T2-I) |
+| `gov_action` | `ROUND_TRIP` (`StockShapes.GOV_ACTION`) | 365/365 | 255/255 | 1780/1800 | 0 | the `protocol_param_update` of a parameter change is typed by the grammar walk (T2-I). The 20 zap entries are `ACCEPTED`: each is a `hard_fork_initiation` whose version the dataset's ledger (`6176e413`, as bean's pin `a8202cd7f3`) refuses and the relays' release (`cardano-ledger-conway-1.22.1.0`, cardano-node 11.0.1) accepts, and bean accepts what either accepts (owner, 2026-10-13; `54cf61649`). 18 have a minor above `Word32` (15 a bignum, 3 a 64-bit head; 3 of them also major 13): at `6176e413` `pvMinor` is a `Word32` (`BaseTypes.hs:211, :243-244`), at 1.22.1.0 a `Natural` below decoder version 12 (`BaseTypes.hs:209, :240-247`). 2 have major 13 with a `Word32` minor: `6176e413` bounds the major at `succ (ProtVerHigh ConwayEra)` = 12 (`Internal/Definition/Era.hs:133`; `decodeProtVer`, `BaseTypes.hs:253-263`, `Procedures.hs:940, :956`), 1.22.1.0 reads plain `decCBOR` (`Procedures.hs:863`) bounded by `MaxVersion` 13. Checked against the Haskell decoders themselves: cardano-cli 10.15.1.0 (conway-1.21.0.0, the same ProtVer decoder as 1.22.1.0) decodes all 20; cardano-cli 11.2.2.0 (conway-1.23.0.0, the pin's rule) refuses all 20 (`expected word32` 18, `Version 13 exceeds the maximum expected version of Version 12` 2). Regression: `Regression_govaction_cbor_hard_fork_version_union_rule` |
 | `header` | `ROUND_TRIP` (hashed: `rawHeader`) | 0/0 | 100/100 | 300/300 | 0 | reject-only; fixed by T2-D (cluster header-decoder-skips-fields): every header is read by `PraosHeaderCodec` at decoder version 9 (Conway) / 12 (Dijkstra), with the exact field sizes, `Word32` bounds and chunked-string gate of the Haskell decoder |
 | `header_body` | `ROUND_TRIP` (`PraosHeaderCodec.Header.canonicalBody`; no valid sample today) | 0/0 | 100/100 | 300/300 | 0 | as `header` |
 | `native_script` | `ROUND_TRIP` (hashed: `rawScript`) | 46/46 | 54/54 | 300/300 | 0 | agrees on every sample; the size and range bounds of the typed fields (`ConwayCbor.readHash`, `readBoundedText`, `readWord16`) refuse a block that holds a field the Haskell type does not admit (T2-J) |

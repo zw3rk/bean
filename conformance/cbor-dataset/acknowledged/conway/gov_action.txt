@@ -1,0 +1,22 @@
+# Acknowledged divergences of conway/gov_action.
+# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
+gov_action/invalid-zap-1/00012-1903c24616140368	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00039-af5d9e5dd4e4f6b1	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00052-7647d8188808ff53	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00089-0f46b95bc82ca73b	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00124-30b6eca064758d6c	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00157-30ef105cc350a1c1	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00297-55d9a26e18c05f37	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00311-fa9b8af63c4eaaf7	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00322-379a6ee0212be374	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00380-b1f761ce242701e9	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00381-878ba6fbd8130c01	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00387-0fbfd61ef807f4da	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00479-86338fa750bdb5d1	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00519-1002ec47e38c5ee1	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00568-5c2e76ed3a716dea	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00569-751ef971c3c167ad	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-1/00575-aad995947540e2a6	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-2/00152-6771fd4e5b1e0e65	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-2/00369-837ff13c879ec2c5	REJECT	ACCEPT	-	ACCEPTED
+gov_action/invalid-zap-3/00187-4114e9856ecfcfbe	REJECT	ACCEPT	-	ACCEPTED
