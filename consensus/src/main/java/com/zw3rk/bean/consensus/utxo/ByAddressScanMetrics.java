@@ -61,6 +61,8 @@ final class ByAddressScanMetrics {
   private final LongAdder scanNanos = new LongAdder();
   private final LongAdder served = new LongAdder();
   private final LongAdder abandoned = new LongAdder();
+  private final LongAdder deferred = new LongAdder();
+  private final AtomicLong maxBatchCharged = new AtomicLong();
   private final AtomicInteger waiting = new AtomicInteger();
   private final AtomicInteger maxWaiting = new AtomicInteger();
   private final AtomicLong lastBacklogLogNanos =
@@ -77,6 +79,8 @@ final class ByAddressScanMetrics {
    * @param abandoned queries dropped without a scan because their client had gone
    * @param waiting callers waiting for a scan right now
    * @param maxWaiting the most callers ever seen waiting at once
+   * @param deferred requests a scan sent back to the queue to stay inside the batch byte budget
+   * @param maxBatchCharged the most answer bytes one batch ever held charged at once
    */
   record Stats(
       long requests,
@@ -86,7 +90,9 @@ final class ByAddressScanMetrics {
       long served,
       long abandoned,
       int waiting,
-      int maxWaiting) {}
+      int maxWaiting,
+      long deferred,
+      long maxBatchCharged) {}
 
   Stats snapshot() {
     return new Stats(
@@ -97,7 +103,9 @@ final class ByAddressScanMetrics {
         served.sum(),
         abandoned.sum(),
         waiting.get(),
-        maxWaiting.get());
+        maxWaiting.get(),
+        deferred.sum(),
+        maxBatchCharged.get());
   }
 
   void requested() {
@@ -141,28 +149,43 @@ final class ByAddressScanMetrics {
   }
 
   /**
-   * One finished scan.
+   * One finished scan. Lock-free; the log line (if any) is returned for the caller to write after
+   * it has released its own lock.
    *
-   * @param batch queries the scan answered
+   * @param answered queries the scan finished (answered or failed)
+   * @param deferred queries it sent back to the queue to stay inside the batch byte budget
    * @param dropped queries dropped at the scan's start because their client had gone
    * @param nanos the scan's wall time (restore-fence retries included)
+   * @return the per-scan log line, or {@code null} when {@link #LOG_PROPERTY} is off
    */
-  void scanned(int batch, int dropped, long nanos) {
+  String scanned(int answered, int deferred, int dropped, long nanos) {
     scans.increment();
     scanNanos.add(nanos);
-    served.add(batch);
-    if (perScanLog) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          "n2c utxo by-address scan: answered="
-              + batch
-              + " dropped-closed="
-              + dropped
-              + " waiting="
-              + waiting.get()
-              + " took="
-              + TimeUnit.NANOSECONDS.toMillis(nanos)
-              + " ms");
+    served.add(answered);
+    this.deferred.add(deferred);
+    if (!perScanLog) {
+      return null;
     }
+    return "n2c utxo by-address scan: answered="
+        + answered
+        + " deferred="
+        + deferred
+        + " dropped-closed="
+        + dropped
+        + " waiting="
+        + waiting.get()
+        + " took="
+        + TimeUnit.NANOSECONDS.toMillis(nanos)
+        + " ms";
+  }
+
+  /** Write a line {@link #scanned} returned. */
+  void log(String line) {
+    LOG.log(System.Logger.Level.INFO, line);
+  }
+
+  /** The most bytes one batch held charged at once (the N2 bound's witness). */
+  void batchCharged(long bytes) {
+    maxBatchCharged.accumulateAndGet(bytes, Math::max);
   }
 }

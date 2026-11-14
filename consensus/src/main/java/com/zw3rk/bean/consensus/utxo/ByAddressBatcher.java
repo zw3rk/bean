@@ -49,6 +49,10 @@ import java.util.function.BooleanSupplier;
  * way. A request already inside a running scan is answered normally — the scan is shared, so there
  * is nothing to cancel.
  *
+ * <p><b>Heap bound.</b> A batch never holds more answer bytes at once than one lone answer may (its
+ * largest {@code maxBytes}) plus one entry: the scan defers requests that would cross that budget
+ * ({@link Request#deferred}) and they return to the head of the queue for the next scan.
+ *
  * <p>{@code -Dcardano.bean.n2c.utxoScanCoalesce=false} turns batching off (one request per scan,
  * the old cost) while keeping the dead-work drop — an operational kill switch, not a tuning knob.
  */
@@ -80,6 +84,14 @@ final class ByAddressBatcher {
     private final BooleanSupplier clientOpen;
     byte[] answer;
     RuntimeException failure;
+
+    /**
+     * Set by the scan instead of an outcome when answering this request would push the batch past
+     * its byte budget ({@link SnapshotUtxoLsm}'s N2 bound): the request goes back to the head of
+     * the queue for the next scan, which still started after it arrived.
+     */
+    boolean deferred;
+
     private boolean done; // guarded by the batcher lock
 
     Request(
@@ -93,7 +105,15 @@ final class ByAddressBatcher {
       this.clientOpen = clientOpen;
     }
 
-    /** Whether the client is known to be gone. A probe that throws counts as "still there". */
+    /** Why the probe declared the client gone, when it did so by throwing an {@link Error}. */
+    private Throwable probeError;
+
+    /**
+     * Whether the client is known to be gone. A probe that throws a RuntimeException counts as
+     * "still there" (a flaky probe must not drop a live client); one that throws an {@link Error}
+     * counts as gone, so that request alone is abandoned (with the Error as cause) instead of the
+     * Error escaping into whichever caller happened to drain the queue.
+     */
     boolean clientGone() {
       if (clientOpen == null) {
         return false;
@@ -102,13 +122,17 @@ final class ByAddressBatcher {
         return !clientOpen.getAsBoolean();
       } catch (RuntimeException probeFailed) {
         return false;
+      } catch (Error probeFailed) {
+        probeError = probeFailed;
+        return true;
       }
     }
   }
 
   /**
-   * Runs one scan for a batch. Must leave every request with an {@link Request#answer} or a {@link
-   * Request#failure}; a throw fails every request it left without one.
+   * Runs one scan for a batch. Must leave every request with an {@link Request#answer}, a {@link
+   * Request#failure}, or {@link Request#deferred} set — never deferring the batch's first request,
+   * so every scan finishes at least one; a throw fails every request it left without an outcome.
    */
   @FunctionalInterface
   interface BatchScan {
@@ -144,6 +168,7 @@ final class ByAddressBatcher {
   byte[] submit(Request req, BatchScan scan) {
     boolean interrupted = false;
     Error leaderError = null;
+    List<String> logLines = new ArrayList<>(1); // per-scan log lines, written outside the lock
     metrics.enterWait();
     lock.lock();
     try {
@@ -157,17 +182,35 @@ final class ByAddressBatcher {
           scanning = true;
           int dropped = lastDropped;
           lock.unlock();
+          // The scan is shared: an interrupt meant for this caller must not fail it for the others
+          // (a FileChannel read would throw ClosedByInterruptException). Restored afterwards.
+          boolean leaderInterrupted = Thread.interrupted();
           long t0 = System.nanoTime();
           try {
             leaderError = runBatch(batch, scan);
           } finally {
             long nanos = System.nanoTime() - t0;
+            if (leaderInterrupted) {
+              interrupted = true;
+            }
             lock.lock();
             scanning = false;
-            for (Request r : batch) {
-              r.done = true;
+            int answered = 0;
+            // Deferred requests go back to the head of the queue, oldest first, ahead of newcomers.
+            for (int i = batch.size() - 1; i >= 0; i--) {
+              Request r = batch.get(i);
+              if (r.deferred) {
+                r.deferred = false;
+                pending.addFirst(r);
+              } else {
+                r.done = true;
+                answered++;
+              }
             }
-            metrics.scanned(batch.size(), dropped, nanos);
+            String line = metrics.scanned(answered, batch.size() - answered, dropped, nanos);
+            if (line != null) {
+              logLines.add(line);
+            }
             batchDone.signalAll();
           }
           continue;
@@ -189,6 +232,9 @@ final class ByAddressBatcher {
     } finally {
       lock.unlock();
       metrics.exitWait();
+      for (String line : logLines) {
+        metrics.log(line); // never under the batcher lock: a stalled logger must not stall callers
+      }
       if (interrupted) {
         Thread.currentThread().interrupt();
       }
@@ -211,7 +257,7 @@ final class ByAddressBatcher {
     int dropped = 0;
     while (!pending.isEmpty()) {
       Request r = pending.pollFirst();
-      if (r.clientGone()) {
+      if (r.clientGone()) { // never throws: an Error from the probe counts as gone
         abandonLocked(r, "N2C client connection closed before its GetUTxOByAddress scan started");
         dropped++;
         continue;
@@ -226,7 +272,11 @@ final class ByAddressBatcher {
   }
 
   private void abandonLocked(Request r, String why) {
-    r.failure = new QueryAbandonedException(why);
+    QueryAbandonedException e = new QueryAbandonedException(why);
+    if (r.probeError != null) {
+      e.initCause(r.probeError);
+    }
+    r.failure = e;
     r.done = true;
     metrics.abandoned();
     batchDone.signalAll();
@@ -246,7 +296,10 @@ final class ByAddressBatcher {
       failed = e;
     }
     for (Request r : batch) {
-      if (r.answer == null && r.failure == null) {
+      if (failed != null) {
+        r.deferred = false; // a failed scan fails the whole batch, deferred requests included
+      }
+      if (r.answer == null && r.failure == null && !r.deferred) {
         r.failure =
             failed instanceof RuntimeException re
                 ? re

@@ -622,9 +622,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   volatile Runnable byAddressScanHookForTest;
 
   /**
-   * Tests: answer {@code queries} (each with its own {@code maxBytes}) in ONE batched scan,
-   * bypassing the queue and the memo. Each element of the result is the request's answer bytes or
-   * the {@link RuntimeException} it failed with.
+   * Tests: answer {@code queries} (each with its own {@code maxBytes}) in ONE batched scan (plus
+   * one per round of budget deferrals), bypassing the queue and the memo. Each element of the
+   * result is the request's answer bytes or the {@link RuntimeException} it failed with.
    */
   List<Object> byAddressBatchForTest(List<byte[]> queries, List<Integer> maxBytes) {
     List<ByAddressBatcher.Request> batch = new ArrayList<>();
@@ -633,7 +633,19 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
           new ByAddressBatcher.Request(
               queries.get(i), decodeAddressSet(queries.get(i)), maxBytes.get(i), null));
     }
-    scanByAddressBatch(batch);
+    // Deferred requests (the batch byte budget) re-run as the next batch, as the batcher does.
+    List<ByAddressBatcher.Request> todo = batch;
+    while (!todo.isEmpty()) {
+      scanByAddressBatch(todo);
+      List<ByAddressBatcher.Request> next = new ArrayList<>();
+      for (ByAddressBatcher.Request r : todo) {
+        if (r.deferred) {
+          r.deferred = false;
+          next.add(r);
+        }
+      }
+      todo = next;
+    }
     List<Object> out = new ArrayList<>();
     for (ByAddressBatcher.Request r : batch) {
       out.add(r.failure != null ? r.failure : r.answer.clone());
@@ -654,30 +666,94 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /**
    * One request's share of a batched scan: its outputs in scan order, its running byte charge, and
    * whether that charge ever exceeded its {@code maxBytes} — the exact accounting a lone scan does,
-   * kept per request, so a batched answer (or its limit failure) is the lone answer.
+   * kept per request, so a batched answer (or its limit failure) is the lone answer. A share leaves
+   * the scan early ("retires") when it goes over its limit, when an output it wanted cannot be
+   * converted ({@link #failure}), or when it is deferred to keep the batch inside its byte budget.
    */
   private static final class ByAddressShare {
-    final Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+    final int index;
+    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
     final int maxBytes;
     long bytes;
     boolean over;
+    boolean deferred;
+    RuntimeException failure;
 
-    ByAddressShare(int maxBytes) {
+    ByAddressShare(int index, int maxBytes) {
+      this.index = index;
       this.maxBytes = maxBytes;
+    }
+
+    boolean retired() {
+      return over || deferred || failure != null;
     }
   }
 
-  /** Mutable count of batch requests not yet over budget, shared by the scan's visitors. */
+  /**
+   * The batch-wide accounting of one scan: shares not yet retired, and the answer bytes all live
+   * shares hold together against {@link #budget}.
+   *
+   * <p><b>N2 (heap bound).</b> The single-flight gate exists so concurrent scans cannot multiply
+   * answer heap; a batch must not undo that by building N maximal answers at once. The budget is
+   * the largest {@code maxBytes} in the batch — what ONE lone answer may hold. A share whose charge
+   * would push the batch past it is deferred: its partial result is dropped and it goes back to the
+   * head of the queue for the next scan. The batch's first share is never deferred (every scan
+   * finishes at least one request); when ITS growth crosses the budget, later shares are deferred,
+   * newest first, until the total fits again. So a batch holds at most one request's maximum plus
+   * one entry.
+   */
   private static final class Remaining {
-    int notOver;
+    int live;
+    final long budget;
+    long charged;
+    long peak;
+    private final ByAddressShare[] shares;
 
-    Remaining(int n) {
-      notOver = n;
+    Remaining(ByAddressShare[] shares, long budget) {
+      this.shares = shares;
+      this.live = shares.length;
+      this.budget = budget;
     }
 
     void over(ByAddressShare s) {
+      charged -= s.bytes;
       s.over = true;
-      notOver--;
+      s.result = null;
+      live--;
+    }
+
+    void fail(ByAddressShare s, RuntimeException e) {
+      charged -= s.bytes;
+      s.failure = e;
+      s.result = null;
+      live--;
+    }
+
+    void defer(ByAddressShare s) {
+      charged -= s.bytes;
+      s.deferred = true;
+      s.result = null;
+      live--;
+    }
+
+    /** Account {@code s}'s new charge; false (and {@code s} retired) if it cannot keep it. */
+    boolean admit(ByAddressShare s, long delta) {
+      charged += delta;
+      if (charged <= budget) {
+        peak = Math.max(peak, charged);
+        return true;
+      }
+      if (s.index != 0) {
+        defer(s);
+        return false;
+      }
+      for (int i = shares.length - 1; i > 0 && charged > budget; i--) {
+        if (!shares[i].retired()) {
+          defer(shares[i]);
+        }
+      }
+      peak = Math.max(peak, charged);
+      return true;
     }
   }
 
@@ -687,7 +763,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * want its address. Per request, the result, the byte accounting and the limit failure are those
    * of the lone scan this replaces (base snapshot outputs minus settled-overlay and volatile
    * spends, the overlay's settled creates minus volatile spends, the volatile creates; T118
-   * restore-fence retry; PERF-10 memo of one answer when no mutation landed mid-scan).
+   * restore-fence retry; PERF-10 memo of one answer when no mutation landed mid-scan). Requests
+   * deferred by the batch byte budget ({@link Remaining}) are marked so the batcher re-queues them.
    */
   private void scanByAddressBatch(List<ByAddressBatcher.Request> batch) {
     // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
@@ -695,8 +772,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // never served — the cache can go stale-and-dead, never stale-and-served.
     long generation = storeGeneration;
     List<AddressSet> sets = new ArrayList<>(batch.size());
+    long budget = 0;
     for (ByAddressBatcher.Request r : batch) {
       sets.add(r.wanted);
+      budget = Math.max(budget, r.maxBytes);
     }
     AddressOwners owners = AddressOwners.of(sets);
     // T118: retry across a racing below-frontier restore — a scan that overlapped one may have
@@ -711,25 +790,37 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         }
         ByAddressShare[] shares = new ByAddressShare[batch.size()];
         for (int i = 0; i < shares.length; i++) {
-          shares[i] = new ByAddressShare(batch.get(i).maxBytes);
+          shares[i] = new ByAddressShare(i, batch.get(i).maxBytes);
         }
+        Remaining remaining = new Remaining(shares, budget);
         try {
-          scanByAddressInto(owners, shares, new Remaining(shares.length));
-        } catch (AllOverBudget everyRequestOver) {
-          // every share is marked over; the rest of the scan cannot change an answer
+          scanByAddressInto(owners, shares, remaining);
+        } catch (AllOverBudget everyShareRetired) {
+          // every share is retired; the rest of the scan cannot change an answer
         }
         if (restoreEpoch != fence) {
           continue; // a below-frontier restore landed mid-scan — re-run, never serve or cache
         }
+        byAddressMetrics.batchCharged(remaining.peak);
         ByAddressBatcher.Request memo = null;
         for (int i = 0; i < shares.length; i++) {
           ByAddressBatcher.Request r = batch.get(i);
-          if (shares[i].over) {
+          ByAddressShare share = shares[i];
+          shares[i] = null; // each result map is released as soon as it is encoded
+          if (share.deferred) {
+            r.deferred = true;
+            continue;
+          }
+          if (share.over) {
             r.failure = overLimit(r.maxBytes);
             continue;
           }
+          if (share.failure != null) {
+            r.failure = share.failure; // only the requests that wanted the bad output fail (N3)
+            continue;
+          }
           try {
-            byte[] encoded = encodeUtxoMap(shares[i].result);
+            byte[] encoded = encodeUtxoMap(share.result);
             if (encoded.length > r.maxBytes) {
               r.failure = overLimit(r.maxBytes);
             } else {
@@ -761,14 +852,29 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
   }
 
-  /** Charge {@code entryBytes} to {@code s}; false (and marked over) if that exceeds its budget. */
+  /**
+   * Charge {@code entryBytes} to {@code s}; false (and {@code s} retired) if that exceeds its own
+   * limit — the lone scan's rule — or the batch budget ({@link Remaining#admit}).
+   */
   private static boolean charge(ByAddressShare s, long entryBytes, Remaining remaining) {
-    s.bytes += entryBytes;
-    if (s.bytes > s.maxBytes) {
+    if (s.bytes + entryBytes > s.maxBytes) {
+      s.bytes += entryBytes;
+      remaining.charged += entryBytes;
       remaining.over(s);
       return false;
     }
-    return true;
+    s.bytes += entryBytes;
+    return remaining.admit(s, entryBytes);
+  }
+
+  /** Every share wanting {@code who}'s output fails with {@code e} (N3: not the whole batch). */
+  private static void failOwners(
+      int[] who, ByAddressShare[] shares, Remaining remaining, RuntimeException e) {
+    for (int o : who) {
+      if (!shares[o].retired()) {
+        remaining.fail(shares[o], e);
+      }
+    }
   }
 
   /** The scan body of {@link #scanByAddressBatch}, filling each request's share. */
@@ -792,14 +898,22 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
               return;
             }
-            byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
-            for (int o : who) {
-              ByAddressShare s = shares[o];
-              if (!s.over && charge(s, 36L + outBytes.length, remaining)) {
-                s.result.put(input, outBytes);
+            byte[] outBytes;
+            try {
+              outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+            } catch (RuntimeException unconvertible) {
+              failOwners(who, shares, remaining, unconvertible);
+              outBytes = null;
+            }
+            if (outBytes != null) {
+              for (int o : who) {
+                ByAddressShare s = shares[o];
+                if (!s.retired() && charge(s, 36L + outBytes.length, remaining)) {
+                  s.result.put(input, outBytes);
+                }
               }
             }
-            if (remaining.notOver == 0) {
+            if (remaining.live == 0) {
               throw AllOverBudget.INSTANCE;
             }
           });
@@ -822,21 +936,21 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             Transaction.Input input = new Transaction.Input(txId, ix);
             for (int o : who) {
               ByAddressShare s = shares[o];
-              if (!s.over && charge(s, 36L + value.length, remaining)) {
+              if (!s.retired() && charge(s, 36L + value.length, remaining)) {
                 s.result.put(input, value);
               }
             }
-            if (remaining.notOver == 0) {
+            if (remaining.live == 0) {
               throw AllOverBudget.INSTANCE;
             }
           });
     }
     // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer spend.
     // Never throw IllegalStateException inside overlay.scanLive (W3-S300-2.1): the visitor only
-    // marks shares over; the limit failures are raised after the scan.
+    // retires shares; the limit failures are raised after the scan.
     overlay.scanLive(
         (key, txOut) -> {
-          if (remaining.notOver == 0) {
+          if (remaining.live == 0) {
             return;
           }
           // Filter on the address first: the volatile-net lookup and the key copy below are skipped
@@ -852,7 +966,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
           Transaction.Input input = null;
           for (int o : who) {
             ByAddressShare s = shares[o];
-            if (!s.over && charge(s, 36L + txOut.length, remaining)) {
+            if (!s.retired() && charge(s, 36L + txOut.length, remaining)) {
               if (input == null) {
                 input = inputOfKey(key);
               }
@@ -873,7 +987,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
             Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
             for (int o : who) {
               ByAddressShare s = shares[o];
-              if (s.over) {
+              if (s.retired()) {
                 continue;
               }
               byte[] prev = s.result.put(input, p.value());
@@ -882,6 +996,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
                 remaining.over(s);
               } else {
                 s.bytes += entryBytes;
+                remaining.admit(s, entryBytes);
               }
             }
           }

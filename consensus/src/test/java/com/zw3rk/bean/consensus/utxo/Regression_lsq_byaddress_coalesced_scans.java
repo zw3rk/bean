@@ -313,10 +313,11 @@ final class Regression_lsq_byaddress_coalesced_scans {
       utxo.byAddressScanHookForTest = stallFirstScan(firstScan2, release2);
       AtomicBoolean gone = new AtomicBoolean(true);
       try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-        Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(5)))));
+        // Addresses never asked before: none can be the PERF-10 memo of the previous phase.
+        Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(40)))));
         assertTrue(firstScan2.await(10, TimeUnit.SECONDS));
         List<Future<byte[]>> dead = new ArrayList<>();
-        for (int w = 6; w < 12; w++) {
+        for (int w = 41; w < 47; w++) {
           byte[] q = addrQuery(List.of(addr(w)));
           dead.add(pool.submit(() -> utxo.byAddress(q, gone::get)));
         }
@@ -369,6 +370,150 @@ final class Regression_lsq_byaddress_coalesced_scans {
         leader.get();
         assertEquals(scans + 1, utxo.byAddressStats().scans(), "no scan for the interrupted one");
       }
+    }
+  }
+
+  // ---- review N2-N4 -----------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("(-) N2: a batch never holds more than one answer's budget; the rest roll over")
+  void aBatchHoldsAtMostOneAnswerBudget(@TempDir Path dir) throws Exception {
+    byte[] heavy = addr(7);
+    List<RawUtxoStore.Entry> entries = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      entries.add(new RawUtxoStore.Entry(txId(i), 0, conwayTxOut(heavy, 2_000_000 + i)));
+    }
+    entries.sort((a, b) -> Arrays.compareUnsigned(a.txId(), b.txId()));
+    try (RawUtxoStore base = RawUtxoStore.build(dir.resolve("base"), entries.iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(
+              null, 0, base, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
+      byte[] q = addrQuery(List.of(heavy));
+      byte[] lone = utxo.byAddress(q, LARGE);
+      int limit = 1000; // one answer (~750 B charged) fits, two do not
+      AtomicInteger passes = new AtomicInteger();
+      utxo.byAddressScanHookForTest = passes::incrementAndGet;
+      List<Object> out = utxo.byAddressBatchForTest(List.of(q, q, q), List.of(limit, limit, limit));
+      utxo.byAddressScanHookForTest = null;
+      for (Object o : out) {
+        assertArrayEquals(lone, (byte[]) o, "a deferred request still gets the lone answer");
+      }
+      ByAddressScanMetrics.Stats s1 = utxo.byAddressStats();
+      assertEquals(3, passes.get(), "one heavy answer per scan");
+      assertTrue(s1.maxBatchCharged() <= limit, "charged at once: " + s1.maxBatchCharged());
+
+      // Through the queue: three heavy queries behind a stalled scan are each answered, one per
+      // scan, without ever holding two answers at once.
+      CountDownLatch firstScan = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      utxo.byAddressScanHookForTest = stallFirstScan(firstScan, release);
+      long scans = utxo.byAddressStats().scans();
+      long deferred = utxo.byAddressStats().deferred();
+      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(8)))));
+        assertTrue(firstScan.await(10, TimeUnit.SECONDS));
+        List<Future<byte[]>> heavies = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+          // distinct CBOR (a duplicate address in the set) so no memo hit short-cuts a scan
+          List<byte[]> set = new ArrayList<>();
+          for (int k = 0; k <= i + 1; k++) { // 2..4 copies: never the memoised 1-copy query
+            set.add(heavy);
+          }
+          byte[] qi = addrQuery(set);
+          heavies.add(pool.submit(() -> utxo.byAddress(qi, limit)));
+        }
+        awaitWaiting(utxo, 4);
+        release.countDown();
+        leader.get();
+        for (Future<byte[]> h : heavies) {
+          assertArrayEquals(lone, h.get());
+        }
+      }
+      assertEquals(scans + 4, utxo.byAddressStats().scans(), "stalled scan + one per heavy");
+      assertEquals(deferred + 3, utxo.byAddressStats().deferred(), "2 deferred, then 1");
+      assertTrue(utxo.byAddressStats().maxBatchCharged() <= limit);
+    }
+  }
+
+  @Test
+  @DisplayName("(-) N3: an output that cannot be converted fails only the queries that wanted it")
+  void anUnconvertibleOutputFailsOnlyItsOwners(@TempDir Path dir) throws Exception {
+    byte[] poison = Arrays.copyOf(TAG0, 31); // tag, length, address — and no value
+    MemorySegment poisonSeg = MemorySegment.ofArray(poison);
+    byte[] poisonAddr = MemPackTxOut.addressOf(poisonSeg, NET);
+    assertTrue(poisonAddr != null && poisonAddr.length == 29, "precondition: address readable");
+    assertThrows(RuntimeException.class, () -> MemPackTxOut.toConwayTxOut(poisonSeg, NET));
+    byte[] goodAddr = addressOf(MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET));
+
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeMapHeader(2);
+    w.writeBytes(memPackTxIn(0xAA, 0)).writeBytes(poison);
+    w.writeBytes(memPackTxIn(0xBB, 1)).writeBytes(TAG2);
+    Path tables = dir.resolve("tables");
+    Files.write(tables, w.toByteArray());
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(
+                            fill(0xBB),
+                            1,
+                            MemPackTxOut.toConwayTxOut(MemorySegment.ofArray(TAG2), NET)))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(
+              tables, NET, base, overlay, new LedgerPoint(100, hash(0)), 6, 3, null);
+      byte[] qPoison = addrQuery(List.of(poisonAddr));
+      byte[] qGood = addrQuery(List.of(goodAddr));
+      byte[] lone = utxo.byAddress(qGood, LARGE);
+      assertEquals(1, decode(lone).size());
+      assertThrows(RuntimeException.class, () -> utxo.byAddress(qPoison, LARGE), "lone fails");
+
+      List<Object> out =
+          utxo.byAddressBatchForTest(
+              List.of(qPoison, qGood, qPoison), List.of(LARGE, LARGE, LARGE));
+      assertInstanceOf(RuntimeException.class, out.get(0));
+      assertArrayEquals(lone, (byte[]) out.get(1), "the co-batched query is still answered");
+      assertInstanceOf(RuntimeException.class, out.get(2));
+    }
+  }
+
+  @Test
+  @DisplayName("(-) N4: a probe that throws an Error abandons only its own query")
+  void aThrowingProbeAbandonsOnlyItsOwnQuery(@TempDir Path dir) throws Exception {
+    try (Fixture f = Fixture.open(dir, 4)) {
+      SnapshotUtxoLsm utxo = f.utxo;
+      CountDownLatch firstScan = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      utxo.byAddressScanHookForTest = stallFirstScan(firstScan, release);
+      long scans = utxo.byAddressStats().scans();
+      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(0)))));
+        assertTrue(firstScan.await(10, TimeUnit.SECONDS));
+        AtomicBoolean armed = new AtomicBoolean();
+        Future<byte[]> broken =
+            pool.submit(
+                () ->
+                    utxo.byAddress(
+                        addrQuery(List.of(addr(1))),
+                        () -> {
+                          if (armed.get()) {
+                            throw new StackOverflowError("probe");
+                          }
+                          return true;
+                        }));
+        Future<byte[]> healthy = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(2)))));
+        awaitWaiting(utxo, 3);
+        armed.set(true);
+        release.countDown();
+        leader.get();
+        ExecutionException e = assertThrows(ExecutionException.class, broken::get);
+        assertInstanceOf(ByAddressBatcher.QueryAbandonedException.class, e.getCause());
+        assertInstanceOf(StackOverflowError.class, e.getCause().getCause());
+        assertEquals(Fixture.owned(2), decode(healthy.get()).size(), "the other query is served");
+      }
+      assertEquals(scans + 2, utxo.byAddressStats().scans());
     }
   }
 
