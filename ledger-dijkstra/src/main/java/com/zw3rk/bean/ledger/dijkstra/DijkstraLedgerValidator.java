@@ -3042,7 +3042,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static Transaction withoutWithdrawals(Transaction tx) {
@@ -3070,7 +3071,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static Transaction withoutCertificateDepositChecks(Transaction tx) {
@@ -3116,7 +3118,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {
