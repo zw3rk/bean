@@ -239,7 +239,7 @@ final class RatifyEnactShadow implements RatifyMonitor.ShadowTap, AutoCloseable 
           configured != null && !configured.isBlank()
               ? Path.of(configured)
               : dbDir == null ? null : dbDir.resolve("ratify-enact-shadow.csv");
-      boolean flag = Boolean.getBoolean("cardano.bean.ratify.enact");
+      boolean flag = com.zw3rk.bean.ledger.conway.Enact.ratifyEnactConfigured();
       RatifyEnactShadow shadow = new RatifyEnactShadow(epochOf, csv, flag, false);
       monitor.setShadowServed(served);
       monitor.setShadowTap(shadow);

@@ -136,7 +136,8 @@ final class Regression_x26_recrossed_boundary_first_block_rules {
   @BeforeEach
   void unsetTheFlag() {
     previous = System.getProperty(PROPERTY);
-    System.clearProperty(PROPERTY);
+    // C5-PP: ON by default since 2026-11-14; these cases pin the =false escape hatch.
+    System.setProperty(PROPERTY, "false");
   }
 
   @AfterEach
@@ -261,7 +262,7 @@ final class Regression_x26_recrossed_boundary_first_block_rules {
   @Test
   void theReceiveCeilingOfTheReCrossedBoundarysFirstBlockIsTheChildBound(@TempDir Path dir)
       throws IOException {
-    Node n = boot(dir, true); // the shipped default: a monitor, recurring enactment off
+    Node n = boot(dir, true); // the =false escape hatch: a monitor, recurring enactment off
     crossAndRollBack(n);
     assertEquals(PARENT_BODY_SIZE, n.blocks().maxBlockBodySize(), "fixture: the live bound");
     Fetched f = fetched(CROSSING_AGAIN, PARENT_BODY_SIZE + 1);

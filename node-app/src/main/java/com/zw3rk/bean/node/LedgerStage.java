@@ -869,6 +869,12 @@ final class LedgerStage {
             "from-genesis block validator stays on the genesis scalars (no network parameter"
                 + " state, see the PPARAMS-SOURCE line): an enacted change is NOT followed, so"
                 + " its divergence counts are unreliable");
+        // C5-PP: and the multi-peer gate, which judges with it and enforces by default, must not
+        // refuse a branch for a rule those scalars may get wrong: such a branch is held instead.
+        blockValidator.markProtocolParamsUncertain(
+            0L,
+            "this from-genesis boot follows no enacted parameter change (no network parameter"
+                + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);

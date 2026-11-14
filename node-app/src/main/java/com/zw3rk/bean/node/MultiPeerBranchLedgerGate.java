@@ -1268,6 +1268,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
+    // C5-PP: why a block of the branch could not be judged (its epoch's parameters may not be the
+    // chain's, BlockValidator#protocolParamsUncertainty); the walk stops there.
+    String[] unjudged = new String[1];
     AnchoredBranchLedger.Outcome outcome;
     try {
       AnchoredBranchLedger.BlockJudge perBlock =
@@ -1276,6 +1279,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
                 timing == null
                     ? fork.judgeBranchFromLiveTip(List.of(block))
                     : fork.judgeBranchFromLiveTip(List.of(block), timing);
+            if (j.unjudgeable() != null) {
+              unjudged[0] = j.unjudgeable(); // not a verdict, and never "no divergences found"
+              return false;
+            }
             phase1.addAll(j.phase1());
             phase2.addAll(j.phase2());
             return true; // record every block, as the forward path does
@@ -1286,6 +1293,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
+    }
+    if (unjudged[0] != null) {
+      return unavailableVerdict(unjudged[0], async); // C5-PP: held, judged again next round
     }
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       // P10, owner ruling of 2026-10-13: hold the switch. The branch was not judged, so nothing

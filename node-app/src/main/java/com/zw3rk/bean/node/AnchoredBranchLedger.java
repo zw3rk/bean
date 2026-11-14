@@ -108,7 +108,11 @@ public final class AnchoredBranchLedger {
   /** Judges one block with a validator forked onto the candidate state entering that block. */
   @FunctionalInterface
   public interface BlockJudge {
-    /** {@code false} stops the walk with {@link Outcome#INVALID}. */
+    /**
+     * {@code false} stops the walk with {@link Outcome#INVALID}, or with {@link
+     * Outcome#STATE_UNAVAILABLE} when the fork's parameters may not be the chain's (C5-PP, {@link
+     * BlockValidator#protocolParamsUncertainty}).
+     */
     boolean accept(BlockValidator fork, BlockValidator.BranchBlock block);
   }
 
@@ -347,7 +351,10 @@ public final class AnchoredBranchLedger {
       ProtocolParams params = effectiveParams.orElseThrow();
       BlockValidator validator = fork.orElseThrow();
       if (!judge.accept(validator, block)) {
-        return Outcome.INVALID;
+        // C5-PP: refused under parameters that may not be the chain's is not a verdict.
+        return validator.protocolParamsUncertainty(epoch) != null
+            ? Outcome.STATE_UNAVAILABLE
+            : Outcome.INVALID;
       }
       for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
         if (!transaction.valid()) {

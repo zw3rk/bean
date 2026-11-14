@@ -150,7 +150,7 @@ final class ValidationStage {
               .ifPresent(
                   pp ->
                       GovernanceBoot.resumeFromFreeze(
-                          Boolean.getBoolean("cardano.bean.ratify.enact"),
+                          com.zw3rk.bean.ledger.conway.Enact.ratifyEnactConfigured(),
                           govEnactor,
                           bootStorage.ledgerResume().get().settledPoint(),
                           freezeEpoch,

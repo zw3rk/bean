@@ -121,7 +121,8 @@ final class Regression_n21_one_shot_rollback_restores_the_parent_epoch_pparams {
   @BeforeEach
   void unsetTheFlag() {
     previous = System.getProperty(PROPERTY);
-    System.clearProperty(PROPERTY);
+    // C5-PP: ON by default since 2026-11-14; these cases pin the =false escape hatch.
+    System.setProperty(PROPERTY, "false");
   }
 
   @AfterEach

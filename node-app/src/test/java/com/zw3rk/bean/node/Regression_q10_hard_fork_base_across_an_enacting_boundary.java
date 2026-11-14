@@ -109,7 +109,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
   @BeforeEach
   void unsetTheFlag() {
     previous = System.getProperty(PROPERTY);
-    System.clearProperty(PROPERTY); // the shipped default: only the version follows the monitor
+    System.setProperty(PROPERTY, "false"); // the escape hatch: only the version follows (C5-PP)
   }
 
   @AfterEach

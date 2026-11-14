@@ -1,0 +1,523 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.RatifyLoop;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * C5-PP (supervisor, 2026-11-14, live data): the darwin-2 PREPROD producer logged 28 "multi-peer
+ * branch ledger divergence" lines, all {@code tx execution units (17465877 mem, 5557924974 steps)
+ * exceed maxTxExUnits (16500000 mem, 10000000000 steps, ExUnitsTooBigUTxO)} (tx 163bbdc1…, block
+ * 372c6e6a… at slot 138835238; block 8a65571b… at slot 138901227). Preprod enacted {@code
+ * maxTxExUnits.mem} 16.5M to 17.5M (and {@code maxBlockExUnits.mem} 72M to 77.5M) at epoch 305
+ * (Koios {@code epoch_params}); the whole network accepted those blocks. With C5's ENFORCE default
+ * the gate would have refused them and bean would have forked off preprod.
+ *
+ * <p>Root cause: on a snapshot boot the block validator's parameters are the snapshot's {@code
+ * curPParams} (SnapshotBoot.buildSnapshotValidators) plus the one-shot enactment at {@code
+ * bootstrapEpoch + 1}. Every later boundary's enacted {@code ParameterChange} reached the
+ * validator, the mempool and the served pparams only with {@code -Dcardano.bean.ratify.enact=true},
+ * and that flag was off by default (GovernanceBoot.buildRatifyMonitor). Upstream the parameters
+ * every rule reads are the ledger state's {@code curPParams}, replaced at each EPOCH by the enacted
+ * {@code nextEpochPParams}. The flag is now on by default; {@code =false} remains the escape hatch,
+ * and under it (or after any boundary the monitor could not tally) a divergence judged under
+ * parameters that may not be the chain's is unjudged, never a verdict.
+ *
+ * <p>Fixture: the {@code Regression_ws76_served_major_follows_ratify} shape through the real {@link
+ * GovernanceBoot#buildRatifyMonitor}. The first monitored boundary {@link #E} takes the snapshot's
+ * own outcome; the pulser frozen on entering {@link #E} enacts the preprod epoch-305 change at
+ * {@link #E}{@code + 1}. A block is judged with {@link BlockValidator#judgeBranchFromLiveTip}, the
+ * call the multi-peer gate's forward path makes (MultiPeerBranchLedgerGate.validateNow).
+ */
+final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
+
+  private static final String PROPERTY = "cardano.bean.ratify.enact";
+  private static final EpochSchedule EPOCHS = new EpochSchedule(100, 0, 0, 100);
+  private static final long BOOTSTRAP = 4;
+  private static final long E = BOOTSTRAP + 1;
+  private static final int MAJOR = 10;
+
+  private static final long OLD_TX_MEM = 16_500_000L;
+  private static final long NEW_TX_MEM = 17_500_000L;
+  private static final long TX_STEPS = 10_000_000_000L;
+  private static final long OLD_BLOCK_MEM = 72_000_000L;
+  private static final long NEW_BLOCK_MEM = 77_500_000L;
+  private static final long BLOCK_STEPS = 20_000_000_000L;
+
+  /** The live preprod transaction 163bbdc1…: 17,465,877 mem, 5,557,924,974 steps. */
+  private static final long PREPROD_MEM = 17_465_877L;
+
+  private static final long PREPROD_STEPS = 5_557_924_974L;
+
+  private String previous;
+
+  @BeforeEach
+  void unsetTheFlag() {
+    previous = System.getProperty(PROPERTY);
+    System.clearProperty(PROPERTY);
+  }
+
+  @AfterEach
+  void restoreTheFlag() {
+    if (previous != null) {
+      System.setProperty(PROPERTY, previous);
+    } else {
+      System.clearProperty(PROPERTY);
+    }
+  }
+
+  // ---- the shipped default ------------------------------------------------------------------
+
+  /**
+   * (−) The preprod case. Before the fix the validator kept the snapshot's 16.5M after the enacting
+   * boundary and reported ExUnitsTooBigUTxO for the 17,465,877-mem transaction; the gate under
+   * ENFORCE refuses on that. After the fix it judges under the enacted 17.5M.
+   */
+  @Test
+  void theEnactedRaiseIsWhatTheValidatorJudgesUnder(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 1), new byte[0]); // cross the enacting boundary
+
+    assertEquals(NEW_TX_MEM, b.blocks().rulesForSlot(slot(E + 1) + 10).params().maxTxExUnitsMem());
+    BlockValidator.BranchJudgement j = judge(b.blocks(), slot(E + 1) + 10, PREPROD_MEM);
+    assertEquals(List.of(), j.phase1(), "the network accepted this transaction");
+    assertNull(j.unjudgeable());
+    // The siblings the same sink feeds: the mempool (admission, forge re-check) and N2C.
+    assertEquals(NEW_TX_MEM, b.mempool().publishedProtocolParams().maxTxExUnitsMem(), "mempool");
+    ProtocolParams served =
+        SnapshotLoader.protocolParamsFromArray(b.served().protocolParametersCbor());
+    assertEquals(NEW_TX_MEM, served.maxTxExUnitsMem(), "served pparams (GetCurrentPParams)");
+    assertEquals(NEW_BLOCK_MEM, served.maxBlockExUnitsMem(), "maxBlockExUnits follows too");
+    assertEquals(
+        NEW_BLOCK_MEM,
+        b.blocks().rulesForSlot(slot(E + 1) + 10).params().maxBlockExUnitsMem(),
+        "the validator's maxBlockExUnits");
+  }
+
+  /**
+   * (−) The first block of the enacting epoch is judged BEFORE the tip crosses into it, as upstream
+   * ticks the ledger across the boundary first: under the decided 17.5M, not the tip's 16.5M.
+   */
+  @Test
+  void theCrossingBlockIsJudgedUnderTheDecidedLimit(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+
+    BlockValidator.BranchJudgement crossing = judge(b.blocks(), slot(E + 1), PREPROD_MEM);
+    assertEquals(List.of(), crossing.phase1());
+    assertNull(crossing.unjudgeable());
+  }
+
+  /** (+) A transaction above the CURRENT (enacted) limit is still refused. */
+  @Test
+  void aTransactionAboveTheEnactedLimitIsStillRefused(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+
+    BlockValidator.BranchJudgement j = judge(b.blocks(), slot(E + 1) + 10, NEW_TX_MEM + 1);
+    assertNull(j.unjudgeable());
+    assertTrue(
+        j.phase1().stream()
+            .anyMatch(d -> d.contains("ExUnitsTooBigUTxO") && d.contains(NEW_TX_MEM + " mem")),
+        "refused against the enacted 17.5M: " + j.phase1());
+  }
+
+  /** (+) Before the enacting boundary the old limit is the chain's, and it binds. */
+  @Test
+  void beforeTheBoundaryTheOldLimitStillBinds(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+
+    BlockValidator.BranchJudgement j = judge(b.blocks(), slot(E) + 10, PREPROD_MEM);
+    assertNull(j.unjudgeable());
+    assertTrue(
+        j.phase1().stream()
+            .anyMatch(d -> d.contains("ExUnitsTooBigUTxO") && d.contains(OLD_TX_MEM + " mem")),
+        "epoch E is still under 16.5M: " + j.phase1());
+  }
+
+  /**
+   * (−/+) A rollback across the enacting boundary puts the old limit back for the earlier epoch,
+   * everywhere the sink wrote it, and re-crossing applies the new one again.
+   */
+  @Test
+  void aRollbackAcrossTheBoundaryRestoresTheOldLimitAndReCrossingRaisesItAgain(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+    assertEquals(NEW_TX_MEM, b.mempool().publishedProtocolParams().maxTxExUnitsMem());
+
+    b.monitor().rollbackTo(new LedgerPoint(slot(E) + 1, new byte[32]));
+
+    assertEquals(OLD_TX_MEM, b.mempool().publishedProtocolParams().maxTxExUnitsMem(), "mempool");
+    assertEquals(
+        OLD_TX_MEM,
+        SnapshotLoader.protocolParamsFromArray(b.served().protocolParametersCbor())
+            .maxTxExUnitsMem(),
+        "served");
+    BlockValidator.BranchJudgement inE = judge(b.blocks(), slot(E) + 10, PREPROD_MEM);
+    assertTrue(
+        inE.phase1().stream().anyMatch(d -> d.contains("ExUnitsTooBigUTxO")),
+        "epoch E re-judged after the rollback is under 16.5M again: " + inE.phase1());
+
+    b.monitor().applyBlock(point(E + 1), new byte[0]); // the replacement branch re-crosses
+    BlockValidator.BranchJudgement again = judge(b.blocks(), slot(E + 1) + 10, PREPROD_MEM);
+    assertEquals(List.of(), again.phase1());
+    assertEquals(NEW_TX_MEM, b.mempool().publishedProtocolParams().maxTxExUnitsMem());
+  }
+
+  // ---- when the parameters cannot be known ---------------------------------------------------
+
+  /**
+   * (−) The escape hatch {@code =false} keeps the snapshot's parameters (the old behaviour). The
+   * monitor still sees the enacted change, so the validator knows its 16.5M may not be the chain's:
+   * the divergence is unjudged (the gate holds), not a verdict that the block is invalid.
+   */
+  @Test
+  void withTheEscapeHatchADivergenceUnderStaleParametersIsUnjudged(@TempDir Path dir)
+      throws IOException {
+    System.setProperty(PROPERTY, "false");
+    Boot b = boot(dir, true);
+    // The crossing block, judged before the tip enters E + 1: the monitor decided 17.5M for it.
+    BlockValidator.BranchJudgement crossing = judge(b.blocks(), slot(E + 1), PREPROD_MEM);
+    assertNotNull(crossing.unjudgeable(), "not a verdict: " + crossing.phase1());
+    assertEquals(List.of(), crossing.phase1());
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+
+    assertEquals(OLD_TX_MEM, b.blocks().rulesForSlot(slot(E + 1) + 10).params().maxTxExUnitsMem());
+    BlockValidator.BranchJudgement j = judge(b.blocks(), slot(E + 1) + 10, PREPROD_MEM);
+    assertNotNull(j.unjudgeable(), "not a verdict: " + j.phase1());
+    assertEquals(List.of(), j.phase1());
+    assertTrue(j.unjudgeable().contains("ExUnitsTooBigUTxO"), j.unjudgeable());
+
+    // (+) A block that is clean under the held parameters is still judged and passes.
+    BlockValidator.BranchJudgement clean = judge(b.blocks(), slot(E + 1) + 20, 1_000_000L);
+    assertNull(clean.unjudgeable());
+    assertEquals(List.of(), clean.phase1());
+    // (+) An epoch whose parameters are known (E) is still refused normally.
+    BlockValidator.BranchJudgement inE = judge(b.blocks(), slot(E) + 10, PREPROD_MEM);
+    assertNull(inE.unjudgeable());
+    assertTrue(inE.phase1().stream().anyMatch(d -> d.contains("ExUnitsTooBigUTxO")));
+  }
+
+  /**
+   * (−) A boundary the monitor could not tally (here: no block in E + 1, so no pulser was frozen
+   * for the boundary into E + 2) enacted nothing bean knows of, so from that epoch on a divergence
+   * is unjudged; a rollback below it forgets that, and the re-crossing decides again.
+   */
+  @Test
+  void afterASkippedBoundaryADivergenceIsUnjudgedUntilRolledBack(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 2), new byte[0]); // E + 1 had no block: E + 2 is skipped
+    String why = b.blocks().protocolParamsUncertainty(E + 2);
+    assertNotNull(why);
+    assertTrue(why.contains("could not tally"), why);
+    assertNull(b.blocks().protocolParamsUncertainty(E), "epoch E was tallied");
+
+    BlockValidator.BranchJudgement j = judge(b.blocks(), slot(E + 2) + 10, PREPROD_MEM);
+    assertNotNull(j.unjudgeable(), "not a verdict: " + j.phase1());
+    assertEquals(List.of(), j.phase1());
+    // (+) A clean block of the same epoch is still judged and passes.
+    BlockValidator.BranchJudgement clean = judge(b.blocks(), slot(E + 2) + 20, 1_000_000L);
+    assertNull(clean.unjudgeable());
+    assertEquals(List.of(), clean.phase1());
+
+    b.monitor().rollbackTo(new LedgerPoint(slot(E) + 1, new byte[32]));
+    String after = b.blocks().protocolParamsUncertainty(E + 2);
+    assertTrue(
+        after == null || !after.contains("could not tally"), "the re-crossing decides again");
+  }
+
+  /** (−) A per-epoch fork (the anchored judge's validator) carries the same uncertainty. */
+  @Test
+  void anAnchoredForkInsideAnUncertainEpochIsUnjudged(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 2), new byte[0]);
+    BlockValidator fork =
+        b.blocks().forkForEpoch(E + 2, baseView(), null, null, null).orElseThrow();
+    BlockValidator.BranchJudgement j = judge(fork, slot(E + 2) + 10, PREPROD_MEM);
+    assertNotNull(j.unjudgeable(), "not a verdict: " + j.phase1());
+    assertEquals(List.of(), j.phase1());
+    // (+) A fork of a tallied epoch still refuses.
+    BlockValidator tallied = b.blocks().forkForEpoch(E, baseView(), null, null, null).orElseThrow();
+    BlockValidator.BranchJudgement inE = judge(tallied, slot(E) + 10, PREPROD_MEM);
+    assertNull(inE.unjudgeable());
+    assertTrue(inE.phase1().stream().anyMatch(d -> d.contains("ExUnitsTooBigUTxO")));
+  }
+
+  // ---- fixture -------------------------------------------------------------------------------
+
+  private record Boot(
+      SnapshotNodeQueryState served,
+      BlockValidator blocks,
+      Mempool mempool,
+      GovernanceTracker governance,
+      RatifyMonitor monitor) {}
+
+  private static Boot boot(Path dir, boolean seedSnapshotOutcome) throws IOException {
+    Path state = dir.resolve("state");
+    SnapshotBootFixture.writeState(state);
+    SnapshotNodeQueryState served = new SnapshotNodeQueryState(Files.readAllBytes(state), null);
+    byte[] snapshotParams = pparams(OLD_TX_MEM, OLD_BLOCK_MEM);
+    served.enact(snapshotParams); // the snapshot's curPParams: preprod before epoch 305
+    ProtocolParams params = SnapshotLoader.protocolParamsFromArray(snapshotParams);
+    BlockValidator blocks = new BlockValidator(baseView(), params, 0, true);
+    blocks.setEpochOfSlot(EPOCHS::epochOf);
+    Mempool mempool = new Mempool(new HashMap<>(), params, 0, 1 << 20);
+    mempool.setProtocolMajor(MAJOR);
+    GovernanceTracker governance =
+        new GovernanceTracker(
+            GovState.seeded(Map.of(proposalId(), procedure(exUnitsRaise())), Map.of()),
+            VoteDelegationState.EMPTY);
+    GovernanceBoot.RatifySeed seed =
+        new GovernanceBoot.RatifySeed(
+            EPOCHS,
+            BOOTSTRAP,
+            GovRelation.ROOT,
+            served::protocolParametersCbor, // the snapshot arm reads the served pparams
+            bestEffortInputs(),
+            pp -> {
+              /* the snapshot arm discards the candidate */
+            },
+            "snapshot",
+            (g, o) -> {
+              /* nothing else consumes the outcome in this fixture */
+            });
+    RatifyMonitor monitor =
+        GovernanceBoot.buildRatifyMonitor(
+            seed, governance, new LedgerStateTracker(), served, blocks, mempool);
+    if (seedSnapshotOutcome) {
+      // As the snapshot arm does: the first boundary takes the snapshot's own outcome (nothing
+      // enacted); the pulser frozen on entering E decides the raise for E + 1.
+      monitor.seedSnapshotOutcome(
+          E, new RatifyLoop.Outcome(snapshotParams, GovRelation.ROOT, List.of(), List.of()));
+    }
+    monitor.applyBlock(point(E), new byte[0]); // the tip enters E
+    return new Boot(served, blocks, mempool, governance, monitor);
+  }
+
+  private static BlockValidator.BranchJudgement judge(BlockValidator v, long slot, long mem) {
+    ConwayBlockBody body = new ConwayBlockBody(List.of(plutusSpendTx(mem, PREPROD_STEPS)));
+    return v.judgeBranchFromLiveTip(
+        List.of(new BlockValidator.BranchBlock(slot, new byte[32], body)));
+  }
+
+  /** Preprod epoch 305: maxTxExUnits.mem 16.5M to 17.5M, maxBlockExUnits.mem 72M to 77.5M. */
+  private static GovAction exUnitsRaise() {
+    CborWriter w = new CborWriter().writeMapHeader(2);
+    w.writeUInt(20).writeArrayHeader(2).writeUInt(NEW_TX_MEM).writeUInt(TX_STEPS);
+    w.writeUInt(21).writeArrayHeader(2).writeUInt(NEW_BLOCK_MEM).writeUInt(BLOCK_STEPS);
+    return new GovAction.ParameterChange(Optional.empty(), w.toByteArray(), Optional.empty());
+  }
+
+  private static java.util.function.LongFunction<Inputs> bestEffortInputs() {
+    return epoch ->
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            List.of(),
+            0L,
+            // healthy: committeeGate auto-rejects an unhealthy, non-bootstrap committee.
+            new CommitteeState(List.of(), Ratio.ZERO, false, true),
+            id -> 1_000_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
+  }
+
+  private static ProposalProcedure procedure(GovAction action) {
+    return new ProposalProcedure(0, new byte[0], action);
+  }
+
+  private static GovActionId proposalId() {
+    byte[] tx = new byte[32];
+    tx[0] = 7;
+    return new GovActionId(tx, 0);
+  }
+
+  private static long slot(long epoch) {
+    return EPOCHS.shelleyFirstSlot()
+        + (epoch - EPOCHS.shelleyFirstEpoch()) * EPOCHS.shelleyEpochLength();
+  }
+
+  private static LedgerPoint point(long epoch) {
+    return new LedgerPoint(slot(epoch), new byte[32]);
+  }
+
+  // A Plutus V3 spend, its redeemer declaring the given budget (Regression_z_blockexu's shape).
+
+  private static final WitnessSet.PlutusScript VALIDATOR_V3 =
+      new WitnessSet.PlutusScript(
+          WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("450101002499"));
+
+  private static final byte[] SEED = filled(32, 0x42);
+  private static final Transaction.Input INPUT = new Transaction.Input(filled(32, 0x0A), 0);
+  private static final Transaction.Input COLLATERAL = new Transaction.Input(filled(32, 0x0C), 0);
+
+  private static Map<Transaction.Input, UtxoEntry> baseView() {
+    Map<Transaction.Input, UtxoEntry> view = new HashMap<>();
+    Credential scriptCred = Credential.scriptHash(VALIDATOR_V3.scriptHash());
+    Credential keyCred = Credential.keyHash(Blake2b.hash224(Ed25519.derivePublicKey(SEED)));
+    view.put(INPUT, new UtxoEntry(5_000_000L, scriptCred, MultiAsset.EMPTY));
+    view.put(COLLATERAL, new UtxoEntry(5_000_000L, keyCred, MultiAsset.EMPTY));
+    return view;
+  }
+
+  private static ConwayBlockBody.BlockTransaction plutusSpendTx(long mem, long steps) {
+    byte[] txId = Blake2b.hash256(new byte[] {(byte) (mem & 0x7f), 1});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(INPUT),
+            List.of(new Transaction.Output(keyAddress(), Transaction.Value.ada(5_000_000L))),
+            0,
+            0,
+            0,
+            Certificates.NONE,
+            new Transaction.Collateral(List.of(COLLATERAL), null, 0),
+            List.of(),
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(),
+            -1,
+            -1,
+            List.of(),
+            List.of());
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(SEED, txId))),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(VALIDATOR_V3),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, mem, steps)));
+    return new ConwayBlockBody.BlockTransaction(tx, filled(10, 0), ws, filled(10, 0), null, true);
+  }
+
+  private static byte[] keyAddress() {
+    byte[] addr = new byte[29];
+    addr[0] = 0x60;
+    System.arraycopy(Blake2b.hash224(Ed25519.derivePublicKey(SEED)), 0, addr, 1, 28);
+    return addr;
+  }
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  /**
+   * Conway PParams, 31 fields, every voting threshold zero (the ws76 fixture's array), the preprod
+   * size, collateral and execution-unit caps, and zero fees and deposits.
+   */
+  private static byte[] pparams(long maxTxMem, long maxBlockMem) {
+    CborWriter w = new CborWriter().writeArrayHeader(31);
+    w.writeUInt(0); // 0 minFeeA
+    w.writeUInt(0); // 1 minFeeB
+    w.writeUInt(90_112); // 2 maxBlockBodySize (preprod)
+    w.writeUInt(16_384); // 3 maxTxSize (preprod)
+    w.writeUInt(1_100); // 4 maxBlockHeaderSize (preprod)
+    for (int i = 5; i <= 8; i++) {
+      w.writeUInt(0); // 5..8 keyDeposit .. nOpt
+    }
+    zeroRational(w); // 9 a0
+    zeroRational(w); // 10 rho
+    zeroRational(w); // 11 tau
+    w.writeArrayHeader(2).writeUInt(MAJOR).writeUInt(0); // 12 protocolVersion
+    w.writeUInt(0); // 13 minPoolCost
+    w.writeUInt(0); // 14 coinsPerUTxOByte
+    w.writeMapHeader(0); // 15 costModels
+    w.writeArrayHeader(2); // 16 prices
+    zeroRational(w);
+    zeroRational(w);
+    w.writeArrayHeader(2).writeUInt(maxTxMem).writeUInt(TX_STEPS); // 17 maxTxExUnits
+    w.writeArrayHeader(2).writeUInt(maxBlockMem).writeUInt(BLOCK_STEPS); // 18 maxBlockExUnits
+    w.writeUInt(5_000); // 19 maxValSize (preprod)
+    w.writeUInt(150); // 20 collateralPercentage (preprod)
+    w.writeUInt(3); // 21 maxCollateralInputs (preprod)
+    zeroThresholds(w, 5); // 22 poolVotingThresholds
+    zeroThresholds(w, 10); // 23 dRepVotingThresholds
+    w.writeUInt(0); // 24 committeeMinSize
+    w.writeUInt(0); // 25 committeeMaxTermLength
+    w.writeUInt(0); // 26 govActionLifetime
+    w.writeUInt(0); // 27 govActionDeposit
+    w.writeUInt(0); // 28 dRepDeposit
+    w.writeUInt(0); // 29 dRepActivity
+    zeroRational(w); // 30 minFeeRefScriptCostPerByte
+    return w.toByteArray();
+  }
+
+  private static void zeroThresholds(CborWriter w, int n) {
+    w.writeArrayHeader(n);
+    for (int i = 0; i <= n - 1; i++) {
+      zeroRational(w);
+    }
+  }
+
+  private static void zeroRational(CborWriter w) {
+    w.writeTag(30).writeArrayHeader(2).writeUInt(0).writeUInt(1);
+  }
+}

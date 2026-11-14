@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -134,12 +135,18 @@ final class Regression_z_w36guard_folded_in_block_validator {
     LeiosPrototype.resetForTesting();
     LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection.arm(W42);
+    // C5-PP: BLOCK_EX_UNITS follows -Dcardano.bean.ratify.enact, on by default now, and this
+    // fixture's maxBlockExUnits is (0, 0), a zero budget (PLT-1). This class pins the guard rules,
+    // not the block budget (Regression_z_blockexu_max_block_ex_units does), so the block rule stays
+    // count-only here, as it was by default before C5-PP.
+    System.setProperty(MonitoredRule.BLOCK_EX_UNITS.property(), "false");
   }
 
   @AfterEach
   void restore() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
+    System.clearProperty(MonitoredRule.BLOCK_EX_UNITS.property());
   }
 
   @Test

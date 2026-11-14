@@ -137,7 +137,8 @@ final class Regression_z_blockexu_max_block_ex_units {
   @BeforeEach
   void armDijkstraProjection() {
     System.clearProperty(MonitoredRule.BLOCK_EX_UNITS.property());
-    System.clearProperty("cardano.bean.ratify.enact");
+    // C5-PP: on by default; the count-only cases are =false.
+    System.setProperty("cardano.bean.ratify.enact", "false");
     System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
@@ -163,6 +164,13 @@ final class Regression_z_blockexu_max_block_ex_units {
         plutusSpendTx(new byte[] {2}, INPUT_2, COLLATERAL_2, 8_000_000L, 8_000_000_000L, true);
     ConwayBlockBody body = new ConwayBlockBody(List.of(tx1, tx2));
 
+    // C5-PP: unset, ratify.enact is ON (the enacted parameters are the validator's), so the rule
+    // enforces by default; the cases below pin =false, the escape hatch.
+    System.clearProperty("cardano.bean.ratify.enact");
+    assertTrue(
+        MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured(),
+        "BLOCK_EX_UNITS follows the ratify.enact default (on)");
+    System.setProperty("cardano.bean.ratify.enact", "false");
     // W4-S302-3: Without ratifyEnact or explicit -Dcardano.bean.blockExUnits.blockEnforce=true,
     // BLOCK_EX_UNITS is count-only by default (NOT in DEFAULT_ENFORCED).
     assertFalse(
@@ -205,7 +213,7 @@ final class Regression_z_blockexu_max_block_ex_units {
     assertTrue(
         MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured(),
         "BLOCK_EX_UNITS.enforcementConfigured() must reflect cardano.bean.ratify.enact=true");
-    System.clearProperty("cardano.bean.ratify.enact");
+    System.setProperty("cardano.bean.ratify.enact", "false");
 
     // Explicit -Dcardano.bean.blockExUnits.blockEnforce=true also enforces even when ratifyEnact is
     // false, and returns early before per-tx phase-1 failures.
@@ -242,7 +250,7 @@ final class Regression_z_blockexu_max_block_ex_units {
             + " ratifyEnact=true");
     assertEquals(List.of(), killedWithRatify.divergences(10L, body));
     assertEquals(2L, killedWithRatify.monitoredDivergenceCount(MonitoredRule.BLOCK_EX_UNITS));
-    System.clearProperty("cardano.bean.ratify.enact");
+    System.setProperty("cardano.bean.ratify.enact", "false");
 
     // IF-BLOCKEXU-6: is_valid=false transactions count toward maxBlockExUnits, memory-only over and
     // steps-only over are rejected, and Long.MAX_VALUE overflow is refused cleanly.

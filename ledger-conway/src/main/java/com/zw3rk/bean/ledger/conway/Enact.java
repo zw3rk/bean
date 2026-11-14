@@ -233,6 +233,29 @@ public final class Enact {
 
   private Enact() {}
 
+  /**
+   * The switch that makes the protocol parameters the RATIFY monitor enacts at each epoch boundary
+   * the ones bean validates, admits, forges and serves under ({@code GovernanceBoot}'s enact sink).
+   */
+  public static final String RATIFY_ENACT_PROPERTY = "cardano.bean.ratify.enact";
+
+  /**
+   * C5-PP: whether the RATIFY monitor's enacted parameters are applied. ON unless the property is
+   * {@code false}. Upstream every rule reads the ledger state's {@code curPParams}, which EPOCH
+   * replaces with the enacted {@code nextEpochPParams} at each boundary (cardano-ledger {@code
+   * a8202cd7f3} {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:327}, the {@code
+   * ParameterChange} applied by {@code Rules/Enact.hs:89-91}), and BBODY judges a block under them
+   * ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Validation.hs:222}). Off, a snapshot
+   * boot kept the snapshot's parameters for ever: the live preprod producer judged 17,465,877-mem
+   * transactions against the 16.5M {@code maxTxExUnits} preprod raised to 17.5M at epoch 305, and
+   * an enforcing gate would have refused those blocks. {@code =false} is the escape hatch it always
+   * was.
+   */
+  public static boolean ratifyEnactConfigured() {
+    String value = System.getProperty(RATIFY_ENACT_PROPERTY);
+    return value == null || !value.trim().equalsIgnoreCase("false");
+  }
+
   /** The positional index of {@code protocolVersion} in the Conway PParams array. */
   public static final int PROTOCOL_VERSION_INDEX = 12;
 

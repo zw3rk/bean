@@ -1194,12 +1194,18 @@ Nothing reads the result.
 
 ## RATIFY-enact shadow (count, then flip)
 
-On a snapshot boot (mainnet, preview, preprod) without `-Dcardano.bean.ratify.enact=true`, the
-RATIFY monitor's enacted parameters reach the served pparams (N2C `GetCurrentPParams`), the block
-validator, the mempool and the forge only for the protocol major. The other parameters stay at the
-snapshot's values. With the flag the whole array is applied (and σ takes the reward parameters).
-The flag is to become the default only after this shadow shows zero disagreements with the chain
-over at least 3 consecutive epoch boundaries.
+`-Dcardano.bean.ratify.enact` is ON by default (C5-PP, 2026-11-14): on a snapshot boot (mainnet,
+preview, preprod) the whole array the RATIFY monitor enacts at each boundary reaches the served
+pparams (N2C `GetCurrentPParams`), the block validator and the multi-peer gate, the mempool and the
+forge, and σ takes the reward parameters, as upstream's ledger state replaces `curPParams` at each
+EPOCH. Before, the snapshot's parameters stayed for ever: preprod raised `maxTxExUnits.mem` to
+17.5M at epoch 305, and a node booted from an earlier snapshot judged 17.4M-mem transactions the
+network accepted as `ExUnitsTooBigUTxO`. `-Dcardano.bean.ratify.enact=false` is the escape hatch:
+only the protocol major follows the monitor and the other parameters stay at the snapshot's. Under
+it, and after any boundary the monitor could not tally, a divergence judged under parameters that
+may not be the chain's is not a verdict: the gate holds the branch (unjudged) instead of refusing it,
+and logs `PPARAMS-UNKNOWN from epoch <e>` once. The shadow below still records what the flag applies
+and checks it against chain evidence.
 
 At each boundary the shadow records the array the flag would apply (the array the monitor hands its
 enact consumer), whether it decodes as the flag's sink decodes it, the positions whose value differs

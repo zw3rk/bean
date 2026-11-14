@@ -1014,6 +1014,146 @@ public final class BlockValidator {
   public synchronized void discardProtocolParamsAfter(long epoch) {
     protocolParamsByEpoch.tailMap(epoch, false).clear();
     enactedMajorByEpoch.tailMap(epoch, false).clear();
+    paramsUncertainFrom.tailMap(epoch, false).clear(); // C5-PP: the re-crossing decides again
+  }
+
+  /**
+   * C5-PP: epochs from which the parameters this validator holds may not be the chain's, with the
+   * reason, keyed by the first such epoch (a floor lookup answers every later epoch). Upstream
+   * always knows them: they are the ledger state's {@code curPParams}, which EPOCH replaces at each
+   * boundary (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:327}). Bean learns
+   * them from its RATIFY monitor, so a boundary the monitor could not tally, an enactment this
+   * validator does not apply ({@code -Dcardano.bean.ratify.enact=false}), or a from-genesis boot
+   * with no parameter follower leaves them unknown from that epoch on. A divergence judged under
+   * them is then not a verdict ({@link #judgeLeg}): the gate holds the branch (C5's {@code
+   * HELD_UNJUDGED}) instead of refusing it as invalid. A rollback below the epoch forgets the mark
+   * ({@link #discardProtocolParamsAfter}, {@link #forgetProtocolParamsUncertaintyAfter}). Guarded
+   * by this validator's monitor.
+   */
+  private final NavigableMap<Long, String> paramsUncertainFrom = new TreeMap<>();
+
+  /** C5-PP: a {@link #forkForEpoch} fork's uncertainty, fixed when it was forked; null if none. */
+  private String forkParamsUncertainty;
+
+  /** C5-PP: legs whose refusable divergences were left unjudged for unknown parameters. */
+  private final java.util.concurrent.atomic.LongAdder paramsUncertainUnjudged =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /**
+   * C5-PP: the parameters held for {@code epoch} and every later epoch may not be the chain's
+   * ({@link #paramsUncertainFrom}). An earlier mark already covers it and is kept.
+   */
+  public synchronized void markProtocolParamsUncertain(long epoch, String why) {
+    Map.Entry<Long, String> covering = paramsUncertainFrom.floorEntry(epoch);
+    if (covering != null) {
+      return;
+    }
+    paramsUncertainFrom.tailMap(epoch, true).clear();
+    paramsUncertainFrom.put(epoch, why);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "⚠ PPARAMS-UNKNOWN from epoch "
+            + epoch
+            + ": "
+            + why
+            + ". A phase-1 divergence judged under the held parameters is NOT a verdict there:"
+            + " the multi-peer gate holds such a branch (unjudged) instead of refusing it (C5-PP)");
+  }
+
+  /** C5-PP: a rollback lowered the entered epoch to {@code epoch}; later marks are undone. */
+  public synchronized void forgetProtocolParamsUncertaintyAfter(long epoch) {
+    paramsUncertainFrom.tailMap(epoch, false).clear();
+  }
+
+  /** C5-PP: legs whose divergences were left unjudged because the parameters were unknown. */
+  public long protocolParamsUncertainUnjudged() {
+    return paramsUncertainUnjudged.sum();
+  }
+
+  /**
+   * C5-PP: why the parameters this validator judges {@code epoch} under may not be the chain's, or
+   * {@code null} when they are known. Besides a mark ({@link #markProtocolParamsUncertain}): no
+   * parameters are decided for an epoch the tip has not entered (the frozen pulser has no answer,
+   * so {@link #rulesForEpoch} falls back to the live ones), or, with the parameters left on the
+   * floor ({@code -Dcardano.bean.ratify.enact=false}, {@link #followFrozenPulserMajor}), the
+   * monitor decided different ones for it.
+   */
+  String protocolParamsUncertainty(long epoch) {
+    if (forkParamsUncertainty != null) {
+      return forkParamsUncertainty;
+    }
+    synchronized (this) {
+      Map.Entry<Long, String> marked = paramsUncertainFrom.floorEntry(epoch);
+      if (marked != null) {
+        return marked.getValue();
+      }
+    }
+    if (pparams == null) {
+      return null; // nothing parameter-dependent is enforced without parameters
+    }
+    Optional<ProtocolParams> held = protocolParamsForEpoch(epoch);
+    if (held.isEmpty()) {
+      return "no protocol parameters are decided for epoch "
+          + epoch
+          + " (the RATIFY monitor's frozen pulser has no answer for it), so the last known ones"
+          + " stand in";
+    }
+    ProtocolParams decided = decidedParamsBesideTheFloor(epoch);
+    if (decided != null && !decided.equals(held.orElseThrow())) {
+      return "the RATIFY monitor decided protocol parameters for epoch "
+          + epoch
+          + " that this validator does not apply (-D"
+          + Enact.RATIFY_ENACT_PROPERTY
+          + "=false)";
+    }
+    return null;
+  }
+
+  /**
+   * C5-PP: the parameters {@link #followFrozenPulserMajor}'s monitor decided for an epoch ahead of
+   * its tip, decoded, or {@code null} when that wiring is absent, the epoch is not ahead, the
+   * snapshot's schedule covers it, or the answer is unavailable (the same filter as {@link
+   * #decidedMajor}).
+   */
+  private ProtocolParams decidedParamsBesideTheFloor(long epoch) {
+    Supplier<OptionalLong> tipSource = this.majorTipEpoch;
+    LongFunction<Optional<byte[]>> source = this.decidedMajorArray;
+    if (tipSource == null || source == null) {
+      return null;
+    }
+    try {
+      OptionalLong tip = tipSource.get();
+      if (tip.isEmpty() || epoch <= tip.getAsLong()) {
+        return null;
+      }
+      synchronized (this) {
+        if (scheduledExact(epoch) != null) {
+          return null;
+        }
+      }
+      Optional<byte[]> raw = source.apply(epoch);
+      return raw == null || raw.isEmpty()
+          ? null
+          : SnapshotLoader.protocolParamsFromArray(raw.orElseThrow());
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * C5-PP: the leg starting at {@code firstSlot} is judged under parameters that may not be the
+   * chain's, or {@code null}. A MONITOR hand-off ({@link #capturedRules}) never refuses and keeps
+   * its divergences as they are.
+   */
+  private String legParamsUncertainty(long firstSlot) {
+    if (forkParamsUncertainty != null) {
+      return forkParamsUncertainty;
+    }
+    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    if (capturedRules != null || epochs == null) {
+      return null;
+    }
+    return protocolParamsUncertainty(epochs.applyAsLong(firstSlot));
   }
 
   /**
@@ -1226,6 +1366,8 @@ public final class BlockValidator {
     BlockValidator fork = forkFor(utxo, accounts, govState, certState, params.orElseThrow());
     int major = enactedProtocolMajorForEpoch(epoch);
     fork.enactedProtocolMajor = () -> major;
+    // C5-PP: the fork judges this epoch only, so whether its parameters are known is fixed now.
+    fork.forkParamsUncertainty = protocolParamsUncertainty(epoch);
     // Q10: the candidate's governance state is the caller's, anchored up to k blocks back, and no
     // epoch transition is run on it; the base is the live tip's. An epoch boundary can lie between
     // the two on either side, so the base is marked: the tests that hold across one are kept.
@@ -3069,6 +3211,25 @@ public final class BlockValidator {
       return new StaleAwareJudgement(
           new BranchJudgement(phase1, phase2, branch.size(), 0, unjudgeable), 0);
     }
+    // C5-PP: a divergence that would refuse, found under parameters that may not be the chain's,
+    // is not a verdict on the block: the leg is unjudged (the gate holds it), never refused as
+    // invalid. A clean leg passes whatever the parameters: it broke no rule under them.
+    boolean refusable = !phase1.isEmpty() || (phase2Enforce && !phase2.isEmpty());
+    String uncertain =
+        refusable && !branch.isEmpty() ? legParamsUncertainty(branch.get(0).slot()) : null;
+    if (uncertain != null) {
+      paramsUncertainUnjudged.increment();
+      String first = !phase1.isEmpty() ? phase1.get(0) : "phase-2 " + phase2.get(0);
+      String why =
+          "the protocol parameters this leg would be judged under may not be the chain's ("
+              + uncertain
+              + "); "
+              + (phase1.size() + phase2.size())
+              + " divergence(s) under them are not a verdict, the first: "
+              + first;
+      return new StaleAwareJudgement(
+          new BranchJudgement(new ArrayList<>(), new ArrayList<>(), branch.size(), 0, why), 0);
+    }
     return new StaleAwareJudgement(
         new BranchJudgement(phase1, phase2, branch.size() - legLength, abstained, null),
         judgedCount);
@@ -3264,8 +3425,7 @@ public final class BlockValidator {
         boolean enforceBlockExUnits =
             System.getProperty(MonitoredRule.BLOCK_EX_UNITS.property()) != null
                 ? MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured()
-                : (this.enforce
-                    && (this.ratifyEnact || Boolean.getBoolean("cardano.bean.ratify.enact")));
+                : (this.enforce && (this.ratifyEnact || Enact.ratifyEnactConfigured()));
         if (enforceBlockExUnits) {
           out.add(blockExUnits);
           lastMonitoredEnforcedCause = MonitoredRule.BLOCK_EX_UNITS.name();
