@@ -62,8 +62,8 @@ interface CostingFun {
 
   /**
    * Saturating {@code Int64} addition — Plutus's {@code CostingInteger = SatInt}: positive overflow
-   * saturates at {@code +Long.MAX_VALUE} (see {@link Sat}) and negative overflow at {@code
-   * -Long.MAX_VALUE}.
+   * saturates at {@code Long.MAX_VALUE} (see {@link Sat}) and negative overflow at {@code
+   * Long.MIN_VALUE}.
    */
   static long satAdd(long a, long b) {
     return Sat.add(a, b);
@@ -1088,8 +1088,12 @@ interface CostingFun {
     /** {@code +(2^63-1)} — the SatInt upper bound. */
     static final long MAX = Long.MAX_VALUE;
 
-    /** {@code -(2^63-1)} — the SatInt lower bound (NOT {@code Long.MIN_VALUE}). */
-    static final long MIN = -Long.MAX_VALUE;
+    /**
+     * {@code -2^63} = {@link Long#MIN_VALUE} — the SatInt lower bound. Upstream {@code SatInt}
+     * derives {@code Bounded} from {@code Int64} ({@code Data/SatInt.hs}, plutus d42f3e6897:31-32,
+     * 252301cbb7:51-52), so its negative saturations return {@code minBound = -2^63} (HC33).
+     */
+    static final long MIN = Long.MIN_VALUE;
 
     static long add(long a, long b) {
       long r = a + b;
@@ -1115,9 +1119,13 @@ interface CostingFun {
       }
     }
 
+    /**
+     * The identity since {@code [MIN, MAX]} is the whole {@code long} range: an exact result is
+     * never clamped (upstream returns an in-range {@code addIntC#}/{@code subIntC#}/{@code
+     * timesInt2#} result unchanged, including {@code -2^63}). Kept as the single seam the three
+     * operations share.
+     */
     private static long clamp(long r) {
-      if (r < MIN) return MIN;
-      if (r > MAX) return MAX;
       return r;
     }
   }
