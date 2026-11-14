@@ -739,7 +739,9 @@ public sealed interface ConwayApplyTxErr
    * {@code StakePoolRetirementWrongEpochPOOL} (POOL Sum 1) — a pool retirement names an epoch
    * outside the valid window. Two coupled {@code Mismatch}es over the declared epoch; the wire
    * carries {@code [currentEpoch, declaredEpoch, firstInvalidEpoch]} (gtExpected, ltSupplied,
-   * ltExpected). Maps to 3142 {@code {currentEpoch, declaredEpoch, firstInvalidEpoch}}.
+   * ltExpected). Maps to 3142 {@code {currentEpoch, declaredEpoch, firstInvalidEpoch}}. Despite the
+   * Ogmios name, {@code firstInvalidEpoch} is upstream's {@code limitEpoch = currentEpoch + eMax}:
+   * the LAST epoch a retirement may name ({@code Shelley/Rules/Pool.hs:309-321}, HC27).
    */
   record StakePoolRetirementWrongEpoch(
       long currentEpoch, long declaredEpoch, long firstInvalidEpoch) implements ConwayApplyTxErr {}

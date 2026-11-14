@@ -5747,7 +5747,9 @@ public final class LedgerValidator implements AdmissionRules {
       if (currentEpoch < declared && declared <= currentEpoch + eMax) {
         continue;
       }
-      // firstInvalidEpoch is the wire's third field: the first epoch the upper bound excludes.
+      // HC27: the wire's third field is upstream's ltExpected = limitEpoch = cEpoch + eMax, the
+      // LAST epoch the bound admits (Shelley/Rules/Pool.hs:309-321 at a8202cd7f3); Ogmios labels
+      // it firstInvalidEpoch but carries the same value.
       throw new ValidationException(
           "pool retirement epoch "
               + declared
@@ -5758,7 +5760,7 @@ public final class LedgerValidator implements AdmissionRules {
               + "] (StakePoolRetirementWrongEpochPOOL) in tx "
               + id(tx),
           new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
-              currentEpoch, declared, currentEpoch + eMax + 1));
+              currentEpoch, declared, currentEpoch + eMax));
     }
     // GOV23-2: a held UpdateCommittee whose added members no longer outlive the current epoch is
     // dropped on revalidation too, so the mempool and forge retention shed it (the same call the

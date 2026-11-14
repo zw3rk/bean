@@ -101,7 +101,9 @@ final class Regression_lpret_pool_retirement_epoch_bound {
             "the N2C reject must be the real POOL error, not a text string");
     assertEquals(CURRENT_EPOCH, structured.currentEpoch());
     assertEquals(0, structured.declaredEpoch());
-    assertEquals(CURRENT_EPOCH + E_MAX + 1, structured.firstInvalidEpoch());
+    // HC27: upstream's ltExpected is limitEpoch = cEpoch + eMax (Shelley/Rules/Pool.hs:309-321),
+    // not one above it; this assertion pinned the old +1.
+    assertEquals(CURRENT_EPOCH + E_MAX, structured.firstInvalidEpoch());
   }
 
   @Test
@@ -119,6 +121,32 @@ final class Regression_lpret_pool_retirement_epoch_bound {
         ValidationException.class,
         () -> followBlockRetiring(CURRENT_EPOCH + E_MAX + 1),
         "e <= cepoch + eMax is the upper half of the POOL bound");
+  }
+
+  @Test
+  void beyondEMaxCarriesUpstreamsLimitEpochOnTheWire() {
+    // HC27 (-): one epoch past eMax. Upstream encodes [1, gtExpected=cEpoch, ltSupplied=e,
+    // ltExpected=limitEpoch] with limitEpoch = cEpoch + eMax (Shelley/Rules/Pool.hs:157-162,
+    // :309-321 at a8202cd7f3); bean wrote cEpoch + eMax + 1 in the last word.
+    ValidationException rejected =
+        assertThrows(
+            ValidationException.class, () -> followBlockRetiring(CURRENT_EPOCH + E_MAX + 1));
+    ConwayApplyTxErr failure = rejected.structuredError().orElseThrow();
+    assertEquals(
+        new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
+            CURRENT_EPOCH, CURRENT_EPOCH + E_MAX + 1, CURRENT_EPOCH + E_MAX),
+        failure);
+    // The POOL array on the wire: [1, 500, 519, 518].
+    byte[] wire =
+        com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec.encodePoolFailure(
+            failure, com.zw3rk.bean.ledger.conway.LeiosPrototype.NONE);
+    assertEquals("84011901f4190207190206", java.util.HexFormat.of().formatHex(wire));
+    // (+) and bean's own decoder reads the identical wire word back unchanged.
+    assertEquals(
+        failure,
+        com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec.decodePoolFailure(
+                wire, com.zw3rk.bean.ledger.conway.LeiosPrototype.NONE)
+            .orElseThrow());
   }
 
   @Test
