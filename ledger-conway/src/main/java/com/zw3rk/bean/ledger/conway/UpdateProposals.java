@@ -122,8 +122,11 @@ public final class UpdateProposals {
    * change would take effect.
    *
    * <p>The map is keyed by hex (not {@code byte[]}) because a {@code byte[]} map key uses identity
-   * equality — the same convention as {@code PreConwayPParamUpdate}. Iteration order is the wire
-   * order of the proposals map.
+   * equality — the same convention as {@code PreConwayPParamUpdate}. The map is an immutable copy
+   * ({@link Map#copyOf}), so its iteration order is unspecified, not the wire order of the
+   * proposals map (HC89). Every consumer is order-independent: the keys are distinct genesis keys,
+   * so the last-write-wins merge does not depend on order, and the {@code PreConwayUpdateState}
+   * quorum tally counts by value and picks the winning bytes deterministically.
    */
   public record Update(Map<String, ParamsUpdate> byGenesisKey, long targetEpoch) {
     public Update {
