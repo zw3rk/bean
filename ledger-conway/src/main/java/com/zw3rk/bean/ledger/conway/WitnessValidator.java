@@ -587,14 +587,6 @@ final class WitnessValidator {
     }
   }
 
-  /**
-   * TX-9: for each script hash a tx <em>needs</em> (here: minting policies; later:
-   * script-credential certificates and reward accounts), require its native script — when the
-   * transaction provides one, in the witness set or by reference — to evaluate true against the
-   * present signers and the validity interval. A hash with no matching native script is a Plutus
-   * script or is not provided, and is deferred, not rejected (the same policy as for script-locked
-   * inputs).
-   */
   /** {@link Witnessing#presentKeyHashes}, computed on first use and then reused. */
   private static final class PresentKeyHashes {
     private final WitnessSet witnessSet;
@@ -612,6 +604,15 @@ final class WitnessValidator {
     }
   }
 
+  /**
+   * TX-9: for each script hash a tx <em>needs</em> (minting policies, script-credential reward
+   * accounts, certificates, voters, proposal guardrails), judge its native script — when the
+   * transaction provides one, in the witness set or by reference — against the present signers and
+   * the validity interval, and collect every failing hash into {@code failing} (HC41: upstream
+   * reports the whole set). A hash with no matching native script is a Plutus script or is not
+   * provided, and is deferred, not rejected (the same policy as for script-locked inputs). Returns
+   * the description of the first failure seen so far.
+   */
   private String collectFailingNativeScripts(
       Transaction tx,
       Set<String> neededHashes,
