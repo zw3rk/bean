@@ -420,10 +420,132 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
         "an assumed version judges nothing");
   }
 
+  /**
+   * R4 (L1 recovery): the assumed version stops being assumed once the monitor enacts a hard fork.
+   * Before the enacting boundary (−) a valid proposal is refused; after it the chain has a
+   * hard-fork root and the version is the enacted one, so (+) the successor chained on it is
+   * admitted. This is the path that restores admission on a from-genesis mainnet, preview or
+   * preprod node.
+   */
+  @Test
+  void fromGenesisTheAssumedVersionIsKnownOnceAHardForkIsEnacted() {
+    ProtocolVersion next = new ProtocolVersion(11, 0);
+    GovernanceTracker governance =
+        new GovernanceTracker(
+            GovState.seeded(
+                Map.of(
+                    PARENT,
+                    new ProposalProcedure(
+                        0, new byte[0], new HardForkInitiation(Optional.empty(), next))),
+                Map.of()),
+            VoteDelegationState.EMPTY);
+    FromGenesis g = fromGenesis(true, governance, (gov, o) -> {});
+    g.monitor().applyBlock(point(E), new byte[0]); // stores the pulser; enacts nothing yet
+    assertFalse(g.mempool().add(wrap(hardFork(1, Optional.empty(), next))), "assumed: refused");
+
+    g.monitor().applyBlock(point(E + 1), new byte[0]); // enacts PARENT
+
+    assertEquals(Optional.of(PARENT), g.monitor().enactedChain().relation().hardFork());
+    assertTrue(
+        g.mempool().add(wrap(hardFork(2, Optional.of(PARENT), new ProtocolVersion(11, 1)))),
+        "known once a hard fork is enacted");
+  }
+
+  /**
+   * R4 (M1 recovery, a tally that threw): the boundary is skipped and the chain stale (−); the
+   * pulser was stored before the tally, so the next boundary tallies and clears the mark (+).
+   */
+  @Test
+  void fromGenesisATallyThatThrewIsRepairedByTheNextTalliedBoundary() {
+    java.util.concurrent.atomic.AtomicBoolean failing =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    FromGenesis g =
+        fromGenesis(
+            false,
+            new GovernanceTracker(),
+            (gov, o) -> {
+              if (failing.get()) {
+                throw new IllegalStateException("the tally's adoption throws");
+              }
+            });
+    g.monitor().applyBlock(point(E), new byte[0]);
+    failing.set(true);
+
+    g.monitor().applyBlock(point(E + 1), new byte[0]);
+    assertTrue(g.monitor().enactedChainStale(), "a tally that threw skips the boundary");
+    assertFalse(g.mempool().add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))));
+
+    failing.set(false);
+    g.monitor().applyBlock(point(E + 2), new byte[0]);
+    assertFalse(g.monitor().enactedChainStale(), "the next boundary tallies");
+    assertTrue(g.mempool().add(wrap(hardFork(2, Optional.empty(), new ProtocolVersion(11, 0)))));
+  }
+
+  /**
+   * R4 (M1 recovery, an abandoned enactment) and R2 (visibility): an enactment every consumer
+   * refuses is abandoned after its retries and marks the chain stale; the metrics and the status
+   * line say so (−). The next tallied boundary clears the mark, and both say that too (+).
+   */
+  @Test
+  void anAbandonedEnactmentMarksTheChainStaleVisiblyUntilTheNextTalliedBoundary() {
+    java.util.concurrent.atomic.AtomicBoolean failing =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    RatifyMonitor monitor =
+        new RatifyMonitor(
+            EPOCHS,
+            BOOTSTRAP,
+            GovRelation.ROOT,
+            () -> GovState.EMPTY,
+            () -> VoteDelegationState.EMPTY,
+            c -> 0L,
+            Map::of,
+            () -> pparams(OLD),
+            bestEffortInputs(),
+            pp -> {
+              if (failing.get()) {
+                throw new IllegalStateException("every enact consumer refuses");
+              }
+            });
+    assertTrue(monitor.healthPrometheus().contains("bean_ratify_monitor_chain_stale 0\n"));
+
+    monitor.applyBlock(point(E), new byte[0]);
+    for (int block = 1; block <= 20 && !monitor.enactedChainStale(); block++) {
+      monitor.applyBlock(new LedgerPoint(slot(E) + block, new byte[32]), new byte[0]);
+    }
+
+    assertTrue(monitor.enactedChainStale(), "abandoned after its retries");
+    assertEquals(1, monitor.skippedEnactments());
+    String stale = monitor.healthPrometheus();
+    assertTrue(stale.contains("bean_ratify_monitor_chain_stale 1\n"), stale);
+    assertTrue(stale.contains("bean_ratify_monitor_chain_stale_from_epoch " + E + "\n"), stale);
+    assertTrue(stale.contains("bean_ratify_monitor_skipped_enactments_total 1\n"), stale);
+    assertTrue(stale.contains("bean_ratify_monitor_missing_pulser_epochs_total 0\n"), stale);
+    assertTrue(
+        monitor.healthLine(E, "check").contains("STALE since epoch " + E),
+        monitor.healthLine(E, "check"));
+
+    failing.set(false);
+    monitor.applyBlock(point(E + 1), new byte[0]);
+
+    assertFalse(monitor.enactedChainStale(), "the next tallied boundary clears it");
+    assertTrue(monitor.healthPrometheus().contains("bean_ratify_monitor_chain_stale 0\n"));
+    assertTrue(monitor.healthLine(E + 1, "check").contains("enacted chain current"));
+  }
+
   private record FromGenesis(Mempool mempool, BlockValidator blocks, RatifyMonitor monitor) {}
 
   /** A from-genesis boot (no snapshot state) at 10.0, its seed's version assumed or not. */
   private static FromGenesis fromGenesis(boolean conwayVersionAssumed) {
+    return fromGenesis(conwayVersionAssumed, new GovernanceTracker(), (g, o) -> {});
+  }
+
+  /**
+   * As above, over {@code governance}, with the seed adopting each outcome through {@code adopt}.
+   */
+  private static FromGenesis fromGenesis(
+      boolean conwayVersionAssumed,
+      GovernanceTracker governance,
+      java.util.function.BiConsumer<GovState, RatifyLoop.Outcome> adopt) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     for (int tag = 1; tag <= 5; tag++) {
       tip.put(input(tag), UtxoEntry.ofCoin(1_000));
@@ -432,7 +554,6 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
     blocks.setGovStateSource(() -> GovState.EMPTY);
     blocks.setEnactedProtocolMajor(() -> 10);
     Mempool mempool = new Mempool(new HashMap<>(tip), new ProtocolParams(0, 0), -1, 1 << 20);
-    GovernanceTracker governance = new GovernanceTracker();
     StatefulValidationWiring.wireGovernanceValidation(mempool, blocks, governance, null);
     mempool.setProtocolMajor(10);
     java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams =
@@ -446,7 +567,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
             bestEffortInputs(),
             genesisPParams::set,
             "conway-genesis",
-            (g, o) -> {},
+            adopt,
             null,
             0L,
             null,
