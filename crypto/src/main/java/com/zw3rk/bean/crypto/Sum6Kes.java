@@ -105,8 +105,20 @@ public final class Sum6Kes {
     return deriveVerKey(LEVEL, key);
   }
 
-  /** Sign {@code message} at the key's current {@code period} (the key must be at that period). */
+  /**
+   * Sign {@code message} at the key's current {@code period} (the key must be at that period).
+   *
+   * <p>HC77: a period outside {@code [0, PERIODS)} throws {@link IllegalArgumentException}. The
+   * recursion halves the period per level and the Ed25519 leaf never reads what is left, so an
+   * out-of-range period used to yield a signature no verifier accepts ({@link #verify} refuses the
+   * same range). Upstream's leaf asserts {@code t == 0} (cardano-base fbfb3f05 cardano-crypto-class
+   * Cardano/Crypto/KES/Single.hs:124-126, {@code signKES}).
+   */
   public static byte[] sign(SignKey key, int period, byte[] message) {
+    if (period < 0 || period >= PERIODS) {
+      throw new IllegalArgumentException(
+          "KES period " + period + " is outside [0, " + PERIODS + ")");
+    }
     return sign(LEVEL, key, period, message);
   }
 
