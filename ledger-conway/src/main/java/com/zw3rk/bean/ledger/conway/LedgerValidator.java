@@ -81,12 +81,10 @@ public final class LedgerValidator implements AdmissionRules {
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id check
-  // GOV: resolves a referenced gov-action id to its tabled action (the live GovState), for the
-  // DisallowedVoters vote check. Defaults to "unknown" — when the action can't be resolved the
-  // check
-  // defers (lenient), so an incomplete view can never cause a false reject. Only votes on actions
-  // it
-  // positively resolves are checked.
+  // GOV: resolves a referenced gov-action id to its tabled action when no GovState is pinned, for
+  // the vote checks. Defaults to "unknown". On chain data an unresolved action defers (an
+  // incomplete view never refuses a followed block) unless the state is required; an admission
+  // validator (enforceRegistrationRules) refuses a vote it cannot resolve (G2).
   private final java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
       govActionResolver;
   private GovState govState;
@@ -1132,8 +1130,9 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * As above, with a governance-action resolver (the live {@link GovState}) so the GOV {@code
-   * DisallowedVoters} check can look up each voted action's type. Pass {@code id ->
-   * Optional.empty()} (the default of the other constructors) to defer all vote checks.
+   * DisallowedVoters} check can look up each voted action's type. {@code id -> Optional.empty()}
+   * (the default of the other constructors) leaves the vote checks unjudged on chain data; an
+   * admission validator refuses the votes it cannot resolve (G2).
    */
   public LedgerValidator(
       Map<Transaction.Input, UtxoEntry> utxo,
@@ -5023,11 +5022,12 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * GOV {@code DisallowedVoters}: a voter may vote only on a gov action its role is permitted to
    * vote on (cardano-ledger {@code checkVotersAreValid} / {@code voting*ThresholdInternal}). The
-   * role×action matrix is a function of the action alone, so this is enforced only for votes on
-   * actions bean can <em>resolve</em> via the live GovState ({@link #govActionResolver}); a vote on
-   * an unresolved action is deferred (bean does not yet make the {@code GovActionsDoNotExist} /
-   * completeness judgement), so an incomplete governance view can never cause a false reject. A
-   * no-op when the tx casts no votes or no resolver is configured.
+   * role×action matrix is a function of the action alone, so this judges every vote whose action
+   * resolves. A vote on an unresolved action never reaches it on an admission validator or with the
+   * state required: {@link #requireVoteActionsAndBootstrap} refuses it first ({@code
+   * GovActionsDoNotExist}, or the state is unavailable; G2). Only chain data judged without a
+   * required governance state leaves it unjudged, so an incomplete record never refuses a followed
+   * block. A no-op when the tx casts no votes.
    *
    * <p>This is the last test of the vote group. {@code GovActionsDoNotExist} and {@code
    * DisallowedVotesDuringBootstrap} come before it, and {@code VotingOnExpiredGovAction} between
@@ -5065,7 +5065,8 @@ public final class LedgerValidator implements AdmissionRules {
    * The first two tests of the vote group, in the order {@code conwayGovTransition} runs them
    * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-607}; the same lines in
    * {@code cardano-ledger-conway-1.22.1.0}): {@code GovActionsDoNotExist} when the governance state
-   * is required (a vote on an action bean cannot resolve is otherwise deferred), then {@code
+   * is required or the validator is an admission validator (G2: one without any governance state
+   * refuses the vote as unjudgeable; chain data without a required state defers), then {@code
    * DisallowedVotesDuringBootstrap} while {@link #protocolMajor} is the bootstrap major. They run
    * before {@code VotingOnExpiredGovAction} ({@link #requireVotesNotExpired}), which runs before
    * the role matrix ({@link #requireDisallowedVoters}), so a transaction with several of these
@@ -5078,7 +5079,26 @@ public final class LedgerValidator implements AdmissionRules {
       Governance.Voter voter = entry.getKey();
       for (Governance.GovActionId actionId : entry.getValue().keySet()) {
         Optional<Governance.GovAction> action = votedAction(tx, actionId);
-        if (action.isEmpty() && govStateRequired) {
+        if (action.isEmpty() && !govStateRequired && registrationRules && govState == null) {
+          // G2: an admission validator (the mempool, the forge re-check) without the governance
+          // state cannot tell an unknown action from one it does not hold, so it cannot judge
+          // GovActionsDoNotExist, DisallowedVotesDuringBootstrap or DisallowedVoters. It refuses
+          // the vote rather than admit (and forge) one every stock node may refuse.
+          throw new ValidationException(
+              "governance state unavailable: GovActionsDoNotExist / DisallowedVoters cannot be"
+                  + " checked for the vote on "
+                  + HEX.formatHex(actionId.txId())
+                  + "#"
+                  + actionId.index()
+                  + " in tx "
+                  + id(tx)
+                  + " (G2, fail-closed admission)");
+        }
+        if (action.isEmpty() && (govStateRequired || registrationRules)) {
+          // GOV GovActionsDoNotExist: the action is neither in the governance state the vote is
+          // judged against nor proposed by this transaction (Gov.hs:604-605 at a8202cd7f3). An
+          // admission validator judges it against the state it holds (G2); chain data only when
+          // the state is required, so an incomplete record never refuses a followed block.
           throw new ValidationException(
               "governance action does not exist (GovActionsDoNotExist) in tx " + id(tx),
               new ConwayApplyTxErr.GovActionsDoNotExist(

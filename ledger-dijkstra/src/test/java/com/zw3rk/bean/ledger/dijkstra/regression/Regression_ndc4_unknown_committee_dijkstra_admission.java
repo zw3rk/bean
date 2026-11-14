@@ -30,11 +30,14 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.regression.HierarchyWire.Field;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -94,8 +97,24 @@ final class Regression_ndc4_unknown_committee_dijkstra_admission {
         signed(parentBody(new Field(19, committeeVote()))), LeiosPrototype.W42);
   }
 
+  /**
+   * The state tabling the action {@link #committeeVote} votes on, as an InfoAction (a committee may
+   * vote on it). An admission validator without any governance state refuses every vote it cannot
+   * resolve (G2), so the committee rule is judged with the action known.
+   */
+  private static GovState votedActionTabled() {
+    return GovState.EMPTY.applyTx(
+        HierarchyWire.filled(32, 0x70),
+        new Governance.TxGovernance(
+            List.of(
+                new Governance.ProposalProcedure(
+                    0, HierarchyWire.filled(29, 0xE0), new Governance.GovAction.InfoAction())),
+            Map.of()));
+  }
+
   private static DijkstraLedgerValidator armed(ConstitutionalCommitteeState committee) {
     DijkstraLedgerValidator v = HierarchyWire.validator(utxo());
+    v.setGovState(votedActionTabled());
     v.setCertState(CertState.EMPTY.withCommittee(committee));
     v.requireCertState();
     v.enforceRegistrationRules();

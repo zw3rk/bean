@@ -54,6 +54,10 @@ import org.junit.jupiter.api.Test;
  * source is wired before the arm. The last one is observable because arming re-validates what the
  * mempool holds: a vote on a proposal the tracker knows survives only if the arm can already see
  * the tracker.
+ *
+ * <p>G2 (owner flip, 2026-11-14): a mempool refuses a vote it cannot resolve, so the held vote is
+ * admitted through an earlier source that knows the proposal and then stops answering; it survives
+ * the arm's re-validation only through the tracker.
  */
 final class Regression_adversarial_h05_governance_wiring {
 
@@ -71,9 +75,13 @@ final class Regression_adversarial_h05_governance_wiring {
     Transaction.Input in = input(2);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
     Transaction vote = voteTx(2, in, tabled);
+    java.util.concurrent.atomic.AtomicReference<GovState> earlier =
+        new java.util.concurrent.atomic.AtomicReference<>(tracker.govState());
+    mempool.setGovStateSource(earlier::get);
     assertTrue(
         mempool.add(new Mempool.Tx(vote, noWits(), 100)),
-        "before the wiring the vote check defers, so the vote is held");
+        "admitted against an earlier source that knows the proposal");
+    earlier.set(null); // that source stops answering: only the tracker resolves the vote now
     BlockValidator validator = new BlockValidator(tip(in), PP, -1, true);
 
     StatefulValidationWiring.wireGovernanceValidation(mempool, validator, tracker, null);
@@ -94,7 +102,11 @@ final class Regression_adversarial_h05_governance_wiring {
 
     // Control: the survival check has teeth. Armed before its source, the held vote is dropped.
     Mempool armedFirst = new Mempool(tip(in), PP, -1, 1 << 20);
+    java.util.concurrent.atomic.AtomicReference<GovState> before =
+        new java.util.concurrent.atomic.AtomicReference<>(tracker.govState());
+    armedFirst.setGovStateSource(before::get);
     assertTrue(armedFirst.add(new Mempool.Tx(vote, noWits(), 100)));
+    before.set(null);
     armedFirst.requireGovState();
     assertTrue(armedFirst.snapshot().isEmpty(), "armed before its source, the vote is dropped");
   }
