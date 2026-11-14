@@ -120,22 +120,60 @@ final class BuiltinCbor {
   private static final DecodeEntry[] LEAF_CACHE = new DecodeEntry[CACHE_MASK + 1];
 
   /**
-   * HC26: the largest entry the three caches above admit, in approximate retained bytes (the key's
-   * encoding plus {@link #CACHED_ELEMENT_BYTES} per decoded container element). The caches are
-   * static and keyed by the {@code Data}'s own array, so an admitted entry keeps that array and its
-   * decoded value reachable after the evaluation ends (upstream's {@code Data} dies with it). The
-   * container builtins are constant-cost and may build arrays up to {@link
-   * #MAX_ENCODED_DATA_BYTES}, so without this bound one script could pin 4,096 such arrays per
-   * cache. A larger value is decoded, measured and returned exactly as before, only not cached.
+   * HC26: the caches above are static and keyed by the {@code Data}'s own array, so an entry keeps
+   * that array and its decoded value reachable after the evaluation ends (upstream's {@code Data}
+   * dies with it). The container and decoding builtins are constant-cost and may build arrays up to
+   * {@link #MAX_ENCODED_DATA_BYTES}, so unbounded admission let one script pin 4,096 such arrays
+   * per cache. Every admitted entry is therefore charged its approximate retained weight (twice the
+   * key's encoding, for the key and the decoded copy, plus {@link #CACHED_ELEMENT_BYTES} per
+   * decoded container element); once the weight admitted since the last clear exceeds {@link
+   * #CACHED_WEIGHT_BUDGET} all three caches are cleared, so together they never keep more than
+   * about that much reachable. A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached.
+   * The caches are transparent (a miss decodes or measures the identical value), so clearing
+   * changes no result. A per-entry size cap alone was measured to cost 4-5x on real scripts that
+   * re-destructure a large {@code ScriptContext}; the budget keeps their hits.
    */
-  static final int MAX_CACHED_WEIGHT = 16 * 1024;
+  static final long CACHED_WEIGHT_BUDGET = 64L << 20;
+
+  /** The largest single cache entry admitted, in the same approximate retained bytes. */
+  static final long MAX_CACHED_ENTRY_WEIGHT = 4L << 20;
 
   /** Approximate retained bytes per decoded container element (wrapper, array, list slot). */
   private static final int CACHED_ELEMENT_BYTES = 48;
 
-  /** Whether an entry keyed by {@code cbor} with {@code elements} decoded children is admitted. */
+  /**
+   * Weight admitted since the caches were last cleared (approximate under races; reset on clear).
+   */
+  private static final java.util.concurrent.atomic.AtomicLong CACHED_WEIGHT =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * Charge an entry keyed by {@code cbor} with {@code elements} decoded children against the cache
+   * budget, clearing the caches first when the budget is spent; false when the entry is too large
+   * to cache at all.
+   */
   private static boolean admits(byte[] cbor, int elements) {
-    return cbor.length + (long) elements * CACHED_ELEMENT_BYTES <= MAX_CACHED_WEIGHT;
+    long weight = 2L * cbor.length + (long) elements * CACHED_ELEMENT_BYTES;
+    if (weight > MAX_CACHED_ENTRY_WEIGHT) {
+      return false;
+    }
+    if (CACHED_WEIGHT.addAndGet(weight) > CACHED_WEIGHT_BUDGET) {
+      clearCaches(weight);
+    }
+    return true;
+  }
+
+  /** Drop every entry of the three caches; {@code pending} is the entry about to be stored. */
+  private static void clearCaches(long pending) {
+    java.util.Arrays.fill(DECODE_CACHE, null);
+    java.util.Arrays.fill(LEAF_CACHE, null);
+    java.util.Arrays.fill(SIZE_CACHE, null);
+    CACHED_WEIGHT.set(pending);
+  }
+
+  /** Test hook: the weight admitted since the last clear. */
+  static long cachedWeight() {
+    return CACHED_WEIGHT.get();
   }
 
   /** The decoded children a container cache entry keeps: a list's, or a constr's field list. */
