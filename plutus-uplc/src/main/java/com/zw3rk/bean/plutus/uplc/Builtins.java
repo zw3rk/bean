@@ -1122,6 +1122,16 @@ public final class Builtins {
       Objects.checkIndex(index, size);
       return root.get(drop + index);
     }
+
+    /** Whether this view shows its whole root, i.e. keeps nothing reachable it does not show. */
+    boolean spansRoot() {
+      return drop == 0 && size == root.size();
+    }
+
+    /** The list this view reads from (and keeps reachable). */
+    List<UplcAst.Const> root() {
+      return root;
+    }
   }
 
   /**

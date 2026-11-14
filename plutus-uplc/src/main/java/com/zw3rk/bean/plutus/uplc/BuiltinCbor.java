@@ -119,6 +119,36 @@ final class BuiltinCbor {
   private static final DecodeEntry[] DECODE_CACHE = new DecodeEntry[CACHE_MASK + 1];
   private static final DecodeEntry[] LEAF_CACHE = new DecodeEntry[CACHE_MASK + 1];
 
+  /**
+   * HC26: the largest entry the three caches above admit, in approximate retained bytes (the key's
+   * encoding plus {@link #CACHED_ELEMENT_BYTES} per decoded container element). The caches are
+   * static and keyed by the {@code Data}'s own array, so an admitted entry keeps that array and its
+   * decoded value reachable after the evaluation ends (upstream's {@code Data} dies with it). The
+   * container builtins are constant-cost and may build arrays up to {@link
+   * #MAX_ENCODED_DATA_BYTES}, so without this bound one script could pin 4,096 such arrays per
+   * cache. A larger value is decoded, measured and returned exactly as before, only not cached.
+   */
+  static final int MAX_CACHED_WEIGHT = 16 * 1024;
+
+  /** Approximate retained bytes per decoded container element (wrapper, array, list slot). */
+  private static final int CACHED_ELEMENT_BYTES = 48;
+
+  /** Whether an entry keyed by {@code cbor} with {@code elements} decoded children is admitted. */
+  private static boolean admits(byte[] cbor, int elements) {
+    return cbor.length + (long) elements * CACHED_ELEMENT_BYTES <= MAX_CACHED_WEIGHT;
+  }
+
+  /** The decoded children a container cache entry keeps: a list's, or a constr's field list. */
+  private static int decodedElements(UplcAst.Const decoded) {
+    if (decoded instanceof UplcAst.Const.ProtoList list) {
+      return list.elements().size();
+    }
+    if (decoded instanceof UplcAst.Const.ProtoPair(var tag, UplcAst.Const.ProtoList fields)) {
+      return fields.elements().size();
+    }
+    return 0;
+  }
+
   private static int cacheSlot(byte[] cbor) {
     int h = System.identityHashCode(cbor);
     return (h ^ (h >>> 12)) & CACHE_MASK;
@@ -151,6 +181,9 @@ final class BuiltinCbor {
 
   private static void storeContainerCache(
       byte[] cbor, int slot, UplcAst.Const decoded, boolean exact) {
+    if (!admits(cbor, decodedElements(decoded))) {
+      return;
+    }
     DecodeEntry e0 = DECODE_CACHE[slot];
     if (PROFILE) {
       UplcProfile.containerStored(e0 != null && e0.key != cbor);
@@ -162,7 +195,7 @@ final class BuiltinCbor {
   }
 
   static void seedLeafCache(byte[] cbor, UplcAst.Const leaf, long sizeWords) {
-    if (walkNodes == null && cbor.length > 0) {
+    if (walkNodes == null && cbor.length > 0 && admits(cbor, 0)) {
       int slot = cacheSlot(cbor);
       LEAF_CACHE[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
       SIZE_CACHE[slot] = new SizeEntry(cbor, sizeWords);
@@ -1036,7 +1069,9 @@ final class BuiltinCbor {
         UplcProfile.leafMiss(0);
       }
       UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
-      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (admits(cbor, 0)) {
+        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      }
       if (PROFILE) {
         UplcProfile.leafStore(0);
       }
@@ -1068,7 +1103,9 @@ final class BuiltinCbor {
       }
       UplcAst.Const.ByteStringValue v =
           UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
-      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (admits(cbor, 0)) {
+        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      }
       if (PROFILE) {
         UplcProfile.leafStore(1);
       }
@@ -2444,7 +2481,9 @@ final class BuiltinCbor {
         UplcProfile.sizeMiss();
       }
       long size = sizeAt(cbor, new int[2], 0);
-      SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      if (admits(cbor, 0)) {
+        SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      }
       if (PROFILE) {
         UplcProfile.sizeStore();
       }
