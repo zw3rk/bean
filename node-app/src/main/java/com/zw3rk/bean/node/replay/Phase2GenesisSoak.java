@@ -940,7 +940,11 @@ public final class Phase2GenesisSoak {
    */
   private void carryDijkstraBlock(ConwayBlockBody body) {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (DIJKSTRA_LEVELS.foldsAsLevels(bt.bodyBytes())) {
+      // A body the projection folds as levels, or a single-level one it claims as raw parts and
+      // the Conway decoder left undecoded (a script guard, M2): as UtxoBlockDiff.applyTx.
+      if (DIJKSTRA_LEVELS.foldsAsLevels(bt.bodyBytes())
+          || (!bt.decoded()
+              && DIJKSTRA_LEVELS.claimsRawParts(bt.bodyBytes(), bt.witnessBytes()))) {
         List<TxLevelProjection.TxLevel> levels;
         try {
           levels = DIJKSTRA_LEVELS.levelsOf(bt.bodyBytes());

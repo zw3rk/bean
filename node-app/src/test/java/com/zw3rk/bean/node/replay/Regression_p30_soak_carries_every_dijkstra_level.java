@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -175,6 +176,47 @@ final class Regression_p30_soak_carries_every_dijkstra_level {
     assertEquals(3_000_000L, soak.carried(in(FUNDING_ID, 0)).coin());
     assertEquals(4_000_000L, soak.carried(in(FUNDING_ID, 1)).coin());
     assertEquals(5_000_000L, soak.carried(in(FUNDING_ID, 2)).coin());
+  }
+
+  /**
+   * FR-M2: a single-level body whose key 14 holds a script guard {@code [1, hash]} is claimed by
+   * the projection and left undecoded by the Conway decoder (the guard script must be judged, not
+   * dropped). The soak still carries it: its input is spent and its output created, as the
+   * production fold ({@code UtxoBlockDiff.applyTx}) does. Failed before the claim was carried.
+   */
+  @Test
+  void aScriptGuardedSingleLevelTransactionIsCarried() {
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+    byte[] guarded =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(FUNDING_ID)
+            .writeUInt(0)
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(txOut(ADDRESS, 2_800_000L))
+            .writeUInt(2)
+            .writeUInt(200_000L)
+            .writeUInt(14)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(1)
+            .writeBytes(filled(28, 0x77))
+            .toByteArray();
+    Phase2GenesisSoak soak = new Phase2GenesisSoak(null, null, 0);
+    observe(soak, segregatedBlock(List.of(FUNDING), Set.of()));
+    observe(soak, segregatedBlock(List.of(guarded), Set.of()));
+    assertNull(soak.carried(in(FUNDING_ID, 0)), "the guarded transaction's input is spent");
+    assertEquals(
+        2_800_000L,
+        soak.carried(in(Blake2b.hash256(guarded), 0)).coin(),
+        "its output is created");
   }
 
   private static void assertEveryLevelCarried(Phase2GenesisSoak soak) {

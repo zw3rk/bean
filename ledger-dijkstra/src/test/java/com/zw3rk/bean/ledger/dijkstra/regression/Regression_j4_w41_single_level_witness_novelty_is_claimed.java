@@ -123,18 +123,28 @@ final class Regression_j4_w41_single_level_witness_novelty_is_claimed {
   }
 
   /**
-   * (+) Below W42, and an unarmed projection, still claim only a hierarchy. W42 claims the guarding
-   * redeemer so the body folds, and judges it.
+   * (+) Below W42, and an unarmed projection, claim a hierarchy and a script guard in key 14 (M2),
+   * but not a guarding redeemer alone. W42 claims the guarding redeemer so the body folds, and
+   * judges it.
    */
   @Test
   void beforeW42OnlyAHierarchyIsClaimedAndW42ClaimsAGuardingRedeemer() {
     byte[] body = guardedBody();
     byte[] wits = witnessSet(body, guardingRedeemer());
-    assertFalse(DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(body, wits), "below W42");
+    // The witness novelty alone is not claimed below W42. The body has no script guard: a script
+    // guard in key 14 is claimed in every generation (M2), which guardedBody() carries.
+    byte[] plain = parentBody();
+    byte[] plainWits = witnessSet(plain, guardingRedeemer());
+    assertFalse(
+        DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(plain, plainWits), "below W42");
+    assertTrue(
+        DijkstraTxLevels.of(LeiosPrototype.NONE).claimsRawParts(body, wits),
+        "a script guard is claimed unarmed too (M2)");
     assertTrue(
         DijkstraTxLevels.of(LeiosPrototype.W42).claimsRawParts(body, wits),
         "W42 folds a tag-6 body");
-    assertFalse(DijkstraTxLevels.INSTANCE.claimsRawParts(body, wits), "the armed one (unarmed)");
+    assertFalse(
+        DijkstraTxLevels.INSTANCE.claimsRawParts(plain, plainWits), "the armed one (unarmed)");
     assertTrue(
         DijkstraTxLevels.of(LeiosPrototype.W42).judgesRawParts(body, wits), "W42 judges tag 6");
     byte[] sub = subBody();
