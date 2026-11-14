@@ -152,6 +152,86 @@ final class WitnessValidator {
    */
   void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    HexFormat hex = HEX;
+    Set<BytesKey> presentKeyHashes = Witnessing.presentKeyHashes(witnessSet);
+    NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
+    // HC41: ScriptWitnessNotValidatingUTXOW is UTXOW's FIRST test (validateFailedBabbageScripts,
+    // cardano-ledger a8202cd7f3 Babbage/Rules/Utxow.hs:364), ahead of validateVerifiedWits and
+    // validateNeededWitnesses (:383-387), and it reports the whole set of failing native scripts.
+    // So every needed native script is judged before any signature, and the failures accumulate.
+    Set<String> failingNative = new java.util.TreeSet<>();
+    String firstFailing = null;
+    for (Transaction.Input input : spentInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        continue;
+      }
+      Credential cred = entry.paymentCredential();
+      if (cred != null && cred.isScript()) {
+        NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
+        if (script != null
+            && !script.satisfiedBytes(
+                presentKeyHashes,
+                tx.validityInterval().start(),
+                tx.validityInterval().end(),
+                guards)) {
+          failingNative.add(hex.formatHex(cred.hash()));
+          if (firstFailing == null) {
+            firstFailing = "input " + input;
+          }
+        }
+        // else: a Plutus script, or no script provided — deferred, not rejected.
+      }
+    }
+    // TX-9: a NATIVE minting policy must be satisfied just like a script-locked input. Each
+    // distinct policy id in the mint/burn bundle is a "minting script needed" (cardano-ledger
+    // getMintingScriptsNeeded — Conway folds it into getScriptsNeeded); when its script is
+    // provided as a native script it must evaluate true against the signers and validity
+    // interval. Plutus minting policies (a Plutus script is provided, or none) are deferred.
+    firstFailing =
+        collectFailingNativeScripts(
+            tx,
+            mintPolicyHashes(tx),
+            nativeByHash,
+            presentKeyHashes,
+            "minting policy",
+            failingNative,
+            firstFailing);
+    // TX-9: a script-credential reward account's native script must likewise be satisfied
+    // (cardano-ledger getRewardingScriptsNeeded). Key-credential reward accounts are handled via
+    // requiredKeyWitnesses below. Plutus reward scripts defer.
+    firstFailing =
+        collectFailingNativeScripts(
+            tx,
+            rewardScriptHashes(tx),
+            nativeByHash,
+            presentKeyHashes,
+            "reward account",
+            failingNative,
+            firstFailing);
+    // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
+    // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed).
+    firstFailing =
+        collectFailingNativeScripts(
+            tx,
+            scriptCredentialNeeds(tx),
+            nativeByHash,
+            presentKeyHashes,
+            "script credential",
+            failingNative,
+            firstFailing);
+    if (!failingNative.isEmpty()) {
+      // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): every failing native script by its 28-byte
+      // script hash (#102), in the Set's order.
+      throw new ValidationException(
+          "native script not satisfied for "
+              + firstFailing
+              + (failingNative.size() > 1 ? " (+" + (failingNative.size() - 1) + " more)" : "")
+              + " in tx "
+              + id(tx),
+          new ConwayApplyTxErr.FailingNativeScripts(
+              failingNative.stream().map(hex::parseHex).toList()));
+    }
     // The Ed25519 vkey-witness check is the costly part of UTXOW. Skip it here only when the
     // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
     // batch covers a superset of these (every block tx), so a true result means these are valid
@@ -170,9 +250,6 @@ final class WitnessValidator {
     // for both the bootstrap witness check and the payment-key witness loop below.
     final List<Transaction.Input> spendable = spendableInputs(tx);
     Set<String> bootstrapNeededSigners = requireBootstrapWitnesses(tx, witnessSet, spendable);
-    HexFormat hex = HEX;
-    Set<BytesKey> presentKeyHashes = Witnessing.presentKeyHashes(witnessSet);
-    NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
     List<byte[]> requiredKeys = new ArrayList<>();
     // L-COLW / catalogue UTX-32. The vkey-need set is `spendableInputsTxBodyF` = inputs ∪
     // collateral — NOT the caller's spend set and NOT the read set. It is derived from the
@@ -191,50 +268,6 @@ final class WitnessValidator {
         requiredKeys.add(cred.hash()); // key-locked input: its payment key must sign
       }
     }
-    for (Transaction.Input input : spentInputs) {
-      UtxoEntry entry = utxo.get(input);
-      if (entry == null) {
-        continue;
-      }
-      Credential cred = entry.paymentCredential();
-      if (cred != null && cred.isScript()) {
-        NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
-        if (script != null
-            && !script.satisfiedBytes(
-                presentKeyHashes,
-                tx.validityInterval().start(),
-                tx.validityInterval().end(),
-                guards)) {
-          // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the native script(s) that do not
-          // validate — by their 28-byte script hash (#102).
-          throw new ValidationException(
-              "native script not satisfied for input " + input + " in tx " + id(tx),
-              new ConwayApplyTxErr.FailingNativeScripts(List.of(cred.hash())));
-        }
-        // else: a Plutus script, or no script provided — deferred, not rejected.
-      }
-    }
-    // TX-9: a NATIVE minting policy must be satisfied just like a script-locked input. Each
-    // distinct
-    // policy id in the mint/burn bundle is a "minting script needed" (cardano-ledger
-    // getMintingScriptsNeeded — Conway folds it into getScriptsNeeded); when its script is provided
-    // as a native script it must evaluate true against the signers and validity interval. Plutus
-    // minting policies (a Plutus script is provided, or none) are deferred, not rejected,
-    // mirroring the script-locked-input treatment above.
-    requireNativeScriptCredentials(
-        tx, mintPolicyHashes(tx), nativeByHash, presentKeyHashes, "minting policy");
-    // TX-9: a script-credential reward account's native script must likewise be satisfied
-    // (cardano-ledger getRewardingScriptsNeeded). The script hashes are the 28-byte tails of the
-    // withdrawal reward accounts whose header carries the script bit (0x10); key-credential reward
-    // accounts are handled via requiredKeyWitnesses below. Plutus reward scripts defer.
-    requireNativeScriptCredentials(
-        tx, rewardScriptHashes(tx), nativeByHash, presentKeyHashes, "reward account");
-    // TX-9: a script-credential certificate / governance voter / proposal-guardrail native script
-    // must likewise be satisfied (cardano-ledger certifying/voting/proposing scripts needed). The
-    // hashes are captured at decode (cert authorizing credentials, committee/DRep script voters,
-    // parameter-change/treasury-withdrawal guardrail policies). Plutus scripts defer.
-    requireNativeScriptCredentials(
-        tx, scriptCredentialNeeds(tx), nativeByHash, presentKeyHashes, "script credential");
     requiredKeys.addAll(tx.requiredSigners());
     // Reward-account, certificate and pool-owner key-credentials must also witness (H-2): a tx that
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
@@ -560,24 +593,29 @@ final class WitnessValidator {
    * script or is not provided, and is deferred, not rejected (the same policy as for script-locked
    * inputs).
    */
-  private void requireNativeScriptCredentials(
+  private String collectFailingNativeScripts(
       Transaction tx,
       Set<String> neededHashes,
       NeededNativeScripts nativeByHash,
       Set<BytesKey> signers,
-      String what) {
+      String what,
+      Set<String> failing,
+      String firstFailing) {
+    String first = firstFailing;
     for (String hash : neededHashes) {
       NativeScript script = nativeByHash.get(hash);
       if (script != null
           && !script.satisfiedBytes(
               signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
-        // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): the failing native policy/credential
-        // script by its 28-byte hash (#102).
-        throw new ValidationException(
-            "native script not satisfied for " + what + " (" + hash + ") in tx " + id(tx),
-            new ConwayApplyTxErr.FailingNativeScripts(List.of(HEX.parseHex(hash))));
+        // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): collected; requireWitnesses reports the
+        // whole failing set (HC41).
+        failing.add(hash);
+        if (first == null) {
+          first = what + " (" + hash + ")";
+        }
       }
     }
+    return first;
   }
 
   /**
@@ -598,17 +636,19 @@ final class WitnessValidator {
    * {@link #referenceScriptHashOf}) or a reference input is unresolved in {@code utxo}.
    */
   /**
-   * TX-10 (missing + extraneous) in one pass over the shared sets: the needed script hashes and the
-   * provided witness-script hashes are computed once, then the Present check runs before the
-   * NoExtraneous check — the same order (and the same refusals) as calling {@link
-   * #requireScriptWitnessesPresent} followed by {@link #requireNoExtraneousScriptWitnesses}.
+   * TX-10 (extraneous + missing) in one pass over the shared sets: the needed script hashes and the
+   * provided witness-script hashes are computed once, then the NoExtraneous check runs before the
+   * Present check — upstream's {@code babbageMissingScripts} order ({@code failureOnNonEmptySet
+   * extra} before {@code missing}, cardano-ledger {@code a8202cd7f3} {@code
+   * Babbage/Rules/Utxow.hs:215-219}, HC41). Same refusals as calling {@link
+   * #requireNoExtraneousScriptWitnesses} followed by {@link #requireScriptWitnessesPresent}.
    */
   void requireScriptWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     Set<String> needed = neededScriptHashes(tx, spentInputs);
     Set<String> provided = providedScriptHashes(witnessSet);
-    requireScriptsPresent(tx, needed, provided, spentInputs);
     requireNoExtraneousScripts(tx, needed, provided, spentInputs);
+    requireScriptsPresent(tx, needed, provided, spentInputs);
   }
 
   void requireScriptWitnessesPresent(
@@ -624,6 +664,7 @@ final class WitnessValidator {
       List<Transaction.Input> spentInputs) {
     Set<String> references = null;
     boolean referencesNamed = true;
+    Set<String> missing = new java.util.TreeSet<>();
     for (String hash : needed) {
       if (provided.contains(hash)) {
         continue;
@@ -659,15 +700,18 @@ final class WitnessValidator {
       if (references.contains(hash) || !referencesNamed) {
         continue;
       }
-      // MissingScriptWitnessesUTXOW (UTXOW Sum 3): the needed script hash(es) not supplied
-      // (#102).
+      missing.add(hash);
+    }
+    if (!missing.isEmpty()) {
+      // MissingScriptWitnessesUTXOW (UTXOW Sum 3): every needed script hash not supplied, as the
+      // Set upstream reports (#102, HC41).
       throw new ValidationException(
           "missing script witness ("
-              + hash
+              + String.join(", ", missing)
               + ") in tx "
               + id(tx)
               + " (MissingScriptWitnessesUTXOW)",
-          new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
+          new ConwayApplyTxErr.MissingScripts(missing.stream().map(HEX::parseHex).toList()));
     }
   }
 
@@ -709,6 +753,8 @@ final class WitnessValidator {
     // sRefs is read only for a witness script that is needed, so a transaction without one costs
     // no further UTxO lookup here.
     Set<String> references = null;
+    Set<String> extraneous = new java.util.TreeSet<>();
+    String firstExtraneous = null;
     for (String hash : provided) {
       if (needed.contains(hash) && references == null) {
         List<Transaction.Input> read = new ArrayList<>(spentInputs);
@@ -716,7 +762,11 @@ final class WitnessValidator {
         references = referenceScriptHashes(read, utxo);
       }
       boolean byReference = references != null && references.contains(hash);
-      if (!needed.contains(hash) || byReference) {
+      if (needed.contains(hash) && !byReference) {
+        continue;
+      }
+      extraneous.add(hash); // HC41: the whole Set is reported; the text names the first
+      if (firstExtraneous == null) {
         StringBuilder diag = new StringBuilder(" [needed=").append(needed).append(" spent=");
         for (Transaction.Input in : spentInputs) {
           UtxoEntry e = utxo.get(in);
@@ -734,18 +784,23 @@ final class WitnessValidator {
               .append(' ');
         }
         diag.append("refIns=").append(tx.referenceInputs().size()).append(']');
-        // ExtraneousScriptWitnessesUTXOW (UTXOW Sum 9): the provided script hash(es) not needed,
-        // or needed but provided by reference (#102, X66).
-        throw new ValidationException(
+        firstExtraneous =
             "extraneous script witness ("
                 + hash
                 + (byReference ? ", also provided by reference" : "")
                 + ") in tx "
                 + id(tx)
                 + " (ExtraneousScriptWitnessesUTXOW)"
-                + diag,
-            new ConwayApplyTxErr.ExtraneousScripts(List.of(HEX.parseHex(hash))));
+                + diag;
       }
+    }
+    if (!extraneous.isEmpty()) {
+      // ExtraneousScriptWitnessesUTXOW (UTXOW Sum 9): every provided script hash not needed, or
+      // needed but provided by reference (#102, X66), as the Set upstream reports (HC41).
+      throw new ValidationException(
+          firstExtraneous
+              + (extraneous.size() > 1 ? " (+" + (extraneous.size() - 1) + " more)" : ""),
+          new ConwayApplyTxErr.ExtraneousScripts(extraneous.stream().map(HEX::parseHex).toList()));
     }
   }
 
@@ -1020,31 +1075,41 @@ final class WitnessValidator {
         }
       }
     }
+    // HC41: each failure carries the whole Set upstream reports, in the Set's order.
+    Set<String> extraneous = new java.util.TreeSet<>();
     for (String hash : received) {
       if (!needed.contains(hash) || references.contains(hash)) {
-        throw new ValidationException(
-            "extraneous script witness ("
-                + hash
-                + (references.contains(hash) ? ", also provided by reference" : "")
-                + ") in tx "
-                + id(top)
-                + " (ExtraneousScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
-            new ConwayApplyTxErr.ExtraneousScripts(List.of(HEX.parseHex(hash))));
+        extraneous.add(hash);
       }
     }
+    if (!extraneous.isEmpty()) {
+      String first = extraneous.iterator().next();
+      throw new ValidationException(
+          "extraneous script witness ("
+              + String.join(", ", extraneous)
+              + (references.contains(first) ? ", also provided by reference" : "")
+              + ") in tx "
+              + id(top)
+              + " (ExtraneousScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
+          new ConwayApplyTxErr.ExtraneousScripts(extraneous.stream().map(HEX::parseHex).toList()));
+    }
+    Set<String> missing = new java.util.TreeSet<>();
     for (int i = 0; i < levels.size(); i++) {
       for (String hash : perLevelNeeded.get(i)) {
         if (received.contains(hash) || references.contains(hash) || !referencesNamed) {
           continue;
         }
-        throw new ValidationException(
-            "missing script witness ("
-                + hash
-                + ") in tx "
-                + id(top)
-                + " (MissingScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
-            new ConwayApplyTxErr.MissingScripts(List.of(HEX.parseHex(hash))));
+        missing.add(hash);
       }
+    }
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          "missing script witness ("
+              + String.join(", ", missing)
+              + ") in tx "
+              + id(top)
+              + " (MissingScriptWitnessesUTXOW, across the sub-transaction hierarchy)",
+          new ConwayApplyTxErr.MissingScripts(missing.stream().map(HEX::parseHex).toList()));
     }
   }
 
