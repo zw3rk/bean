@@ -669,7 +669,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
       // other arity is a malformed envelope, not a query with extra items to skip.
       switch (tag) {
-        case 1, 3, 7, 11, 16, 37 -> {
+        case 0, 1, 3, 7, 11, 16, 37 -> {
           requireLen(innerLen, 1, "Conway query tag " + tag);
           arg = null;
         }
@@ -684,6 +684,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     byte[] result =
         switch (tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
+          // GetLedgerTip (no arg, HC23) — the served ledger's tip point, encodePoint (consensus
+          // 0ce94ef21 Shelley/Ledger/Query.hs:943, :1007). bean serves the ledger at the (acquired)
+          // chain tip, so it is that tip's point.
+          case 0 -> chainPoint();
           // GetEpochNo (no arg) — the current epoch (bare EpochNo, a uint). `query
           // leadership-schedule` fires this after era/pparams/protocol-state/era-history.
           case 1 -> epochNo();
