@@ -165,7 +165,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
             MultiAsset.EMPTY,
             List.of(),
             -1,
-            0L,
+            -1, // current_treasury_value: none (0 would declare one, G3)
             List.of(),
             List.of(new Transaction.Withdrawal(ACCOUNT, 5_000L)));
     return new Mempool.Tx(t, new WitnessSet(List.of()), 200);

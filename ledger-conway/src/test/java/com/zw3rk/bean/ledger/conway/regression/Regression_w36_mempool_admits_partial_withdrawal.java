@@ -248,7 +248,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
             MultiAsset.EMPTY,
             List.of(),
             -1,
-            0L,
+            -1, // current_treasury_value: none (0 would declare one, G3)
             List.of(),
             List.of(new Transaction.Withdrawal(account, declared)));
     return new Mempool.Tx(t, new WitnessSet(List.of()), 200);

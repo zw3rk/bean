@@ -477,10 +477,16 @@ public final class LedgerValidator implements AdmissionRules {
     OptionalLong treasuryInEpoch(long epoch);
   }
 
-  /** null => the treasury rule is not judged (unknown is not a mismatch). */
+  /**
+   * null => the treasury is unknown: chain data leaves the rule unjudged, an admission validator
+   * refuses a declaration (G3).
+   */
   private TreasuryView treasury;
 
-  /** Wire the treasury {@link #requireTreasuryValue} compares against; null leaves it inert. */
+  /**
+   * Wire the treasury {@link #requireTreasuryValue} compares against; null is "unknown" (inert on
+   * chain data, refused on an admission validator, G3).
+   */
   public void setTreasury(TreasuryView treasury) {
     this.treasury = treasury;
   }
@@ -3481,16 +3487,25 @@ public final class LedgerValidator implements AdmissionRules {
    * chainAccountState ^. casTreasuryL}. That treasury changes only at an epoch boundary: donations
    * wait in {@code utxosDonation} until the EPOCH rule moves them.
    *
-   * <p>Not judged when the transaction declares nothing, when no {@link TreasuryView} is wired, or
-   * when the view does not hold the treasury of the block's epoch. The last case matters at a
-   * boundary: bean's ledger state crosses it only while it applies the first block of the new
-   * epoch, so while that block is validated the state still holds the old epoch's treasury.
+   * <p>When the treasury is not known — no {@link TreasuryView} wired, no slot-to-epoch map for a
+   * block's slot, or a view that does not hold the treasury of the epoch asked for — the
+   * declaration cannot be compared. G3: an admission validator ({@link #enforceRegistrationRules}:
+   * the mempool and the forge re-check) refuses it, so a declaration nobody compared is neither
+   * admitted nor forged; the mempool re-judges a later submission once the treasury is known. Chain
+   * data is left unjudged there: bean's ledger state crosses a boundary only while it applies the
+   * first block of the new epoch, so while that block is validated without a boundary view the
+   * state still holds the old epoch's treasury, and a gap in bean's own record must not refuse a
+   * block the network accepted.
    *
    * @param slot the block's slot, or empty at admission (then the current treasury is used)
    */
   private void requireTreasuryValue(Transaction tx, OptionalLong slot) {
-    if (!tx.currentTreasuryValuePresent() || treasury == null) {
-      return; // SNothing, or no treasury wired
+    if (!tx.currentTreasuryValuePresent()) {
+      return; // SNothing
+    }
+    if (treasury == null) {
+      requireTreasuryKnownForAdmission(tx);
+      return; // no treasury wired
     }
     // The declared value is the raw bits of a Word64 (2^63 or more reads negative): equality with
     // the actual treasury (always far below 2^63) is a bit comparison, and it is printed unsigned.
@@ -3498,15 +3513,18 @@ public final class LedgerValidator implements AdmissionRules {
     long epoch = -1;
     if (slot.isPresent()) {
       if (epochOfSlot == null) {
+        requireTreasuryKnownForAdmission(tx);
         return; // the block's epoch is unknown, so its treasury is too
       }
       epoch = epochOfSlot.applyAsLong(slot.getAsLong());
     }
     OptionalLong actual = treasury.treasuryInEpoch(epoch);
-    if (actual.isPresent()) {
-      noteJudged(MonitoredRule.TREASURY_VALUE);
+    if (actual.isEmpty()) {
+      requireTreasuryKnownForAdmission(tx);
+      return; // the view does not hold that epoch's treasury
     }
-    if (actual.isPresent() && actual.getAsLong() != declared) {
+    noteJudged(MonitoredRule.TREASURY_VALUE);
+    if (actual.getAsLong() != declared) {
       throw new ValidationException(
           "current_treasury_value "
               + Long.toUnsignedString(declared)
@@ -3515,6 +3533,23 @@ public final class LedgerValidator implements AdmissionRules {
               + " (ConwayTreasuryValueMismatch) in tx "
               + id(tx),
           new ConwayApplyTxErr.TreasuryValueMismatch(actual.getAsLong(), declared));
+    }
+  }
+
+  /**
+   * G3: an admission validator does not admit a {@code current_treasury_value} it could not compare
+   * ({@code ConwayTreasuryValueMismatch} unjudged). Inert on chain data; see {@link
+   * #requireTreasuryValue}.
+   */
+  private void requireTreasuryKnownForAdmission(Transaction tx) {
+    if (registrationRules) {
+      throw new ValidationException(
+          "treasury unknown: ConwayTreasuryValueMismatch cannot be checked for"
+              + " current_treasury_value "
+              + Long.toUnsignedString(tx.currentTreasuryValue())
+              + " in tx "
+              + id(tx)
+              + " (G3, fail-closed admission)");
     }
   }
 
