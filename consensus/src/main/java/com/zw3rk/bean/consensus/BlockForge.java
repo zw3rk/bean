@@ -184,7 +184,12 @@ public final class BlockForge {
   public static VrfCert evaluateVrf(long slot, byte[] epochNonce, byte[] vrfSecretKey) {
     byte[] input = LeaderElection.vrfInput(slot, epochNonce);
     byte[] proof = Vrf.prove(vrfSecretKey, input);
-    return new VrfCert(Vrf.proofToHash(proof), proof);
+    // A proof this node just produced always has an output; upstream's evalVRF errors the same way
+    // ("Invalid Proof", cardano-crypto-praos Cardano/Crypto/VRF/Praos.hs:554) if it ever does not.
+    byte[] output =
+        Vrf.proofToHash(proof)
+            .orElseThrow(() -> new IllegalStateException("VRF output of a fresh proof: invalid"));
+    return new VrfCert(output, proof);
   }
 
   /**

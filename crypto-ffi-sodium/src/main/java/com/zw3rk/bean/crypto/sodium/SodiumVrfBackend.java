@@ -56,7 +56,7 @@ public final class SodiumVrfBackend implements Vrf.Backend {
   }
 
   @Override
-  public byte[] proofToHash(byte[] proof) {
+  public Optional<byte[]> proofToHash(byte[] proof) {
     return SodiumVrf.proofToHash(proof);
   }
 }

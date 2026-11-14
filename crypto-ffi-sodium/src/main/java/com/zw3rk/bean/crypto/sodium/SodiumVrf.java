@@ -252,8 +252,14 @@ public final class SodiumVrf {
     }
   }
 
-  /** The 64-byte VRF output of a proof, without verification (used after a separate verify). */
-  public static byte[] proofToHash(byte[] proof) {
+  /**
+   * The 64-byte VRF output of a proof, without verification (used after a separate verify), or
+   * empty when the proof does not decode to one. HC78: upstream's {@code outputFromProof :: Proof
+   * -> Maybe Output} (cardano-base fbfb3f05 cardano-crypto-praos Cardano/Crypto/VRF/Praos.hs:514-
+   * 522); a malformed proof used to throw {@link IllegalStateException}. A native-call failure
+   * still throws: that is not a verdict on the proof.
+   */
+  public static Optional<byte[]> proofToHash(byte[] proof) {
     Objects.requireNonNull(proof, "proof must not be null");
     require(proof.length == PROOF_SIZE, "proof must be " + PROOF_SIZE + " bytes");
     try {
@@ -262,19 +268,13 @@ public final class SodiumVrf {
           MemorySegment output = arena.allocate(OUTPUT_SIZE);
           MemorySegment proofSeg = copyIn(arena, proof);
           int rc = (int) PROOF_TO_HASH.invoke(output, proofSeg);
-          if (rc != 0) {
-            throw new IllegalStateException("VRF proof_to_hash failed: " + rc);
-          }
-          return output.toArray(ValueLayout.JAVA_BYTE);
+          return rc == 0 ? Optional.of(output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
         }
       }
       Scratch s = SCRATCH.get();
       MemorySegment.copy(proof, 0, s.proof, ValueLayout.JAVA_BYTE, 0, proof.length);
       int rc = (int) PROOF_TO_HASH.invoke(s.output, s.proof);
-      if (rc != 0) {
-        throw new IllegalStateException("VRF proof_to_hash failed: " + rc);
-      }
-      return s.output.toArray(ValueLayout.JAVA_BYTE);
+      return rc == 0 ? Optional.of(s.output.toArray(ValueLayout.JAVA_BYTE)) : Optional.empty();
     } catch (Throwable t) {
       throw asUnchecked(t);
     }

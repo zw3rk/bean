@@ -82,17 +82,17 @@ public final class VrfSeamPayload implements Runnable {
       if (proof == null || proof.length != Vrf.PROOF_SIZE) {
         return Optional.empty();
       }
-      return Optional.of(proofToHash(proof));
+      return proofToHash(proof);
     }
 
     @Override
-    public byte[] proofToHash(byte[] proof) {
+    public Optional<byte[]> proofToHash(byte[] proof) {
       hashes.incrementAndGet();
       byte[] out = new byte[Vrf.OUTPUT_SIZE];
       for (int i = 0; i < out.length; i++) {
         out[i] = (byte) (proof[i % proof.length] * 31 + i);
       }
-      return out;
+      return Optional.of(out);
     }
   }
 
@@ -115,7 +115,7 @@ public final class VrfSeamPayload implements Runnable {
     }
 
     @Override
-    public byte[] proofToHash(byte[] proof) {
+    public Optional<byte[]> proofToHash(byte[] proof) {
       throw new UnsupportedOperationException("never called");
     }
   }
@@ -151,7 +151,8 @@ public final class VrfSeamPayload implements Runnable {
     List<Long> expected = new ArrayList<>();
     for (long slot = FROM; slot < TO; slot++) {
       byte[] output =
-          fake.proofToHash(fake.prove(vrfSecretKey, LeaderElection.vrfInput(slot, nonce)));
+          fake.proofToHash(fake.prove(vrfSecretKey, LeaderElection.vrfInput(slot, nonce)))
+              .orElseThrow();
       if (LeaderElection.isLeader(LeaderElection.leaderValue(output), sigma, f)) {
         expected.add(slot);
       }

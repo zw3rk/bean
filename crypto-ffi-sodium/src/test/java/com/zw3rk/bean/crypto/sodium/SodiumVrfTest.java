@@ -67,7 +67,9 @@ final class SodiumVrfTest {
     assertTrue(output.isPresent(), "a valid proof verifies");
     assertEquals(SodiumVrf.OUTPUT_SIZE, output.get().length);
     assertArrayEquals(
-        output.get(), SodiumVrf.proofToHash(proof), "proof_to_hash matches verify's output");
+        output.get(),
+        SodiumVrf.proofToHash(proof).orElseThrow(),
+        "proof_to_hash matches verify's output");
 
     // ECVRF prove is deterministic: the same key and message give the same proof.
     assertArrayEquals(proof, SodiumVrf.prove(keys.secretKey(), message));

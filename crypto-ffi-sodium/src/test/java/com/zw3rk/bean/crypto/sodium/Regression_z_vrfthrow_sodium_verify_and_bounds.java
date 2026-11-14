@@ -108,4 +108,20 @@ final class Regression_z_vrfthrow_sodium_verify_and_bounds {
     assertTrue(SodiumVrf.verify(new byte[0], msg, proof).isEmpty());
     assertTrue(SodiumVrf.verify(kp.verificationKey(), msg, new byte[0]).isEmpty());
   }
+
+  @Test
+  void hc78AnUndecodableProofHasNoOutputInsteadOfThrowing() {
+    // HC78: upstream's outputFromProof is `Proof -> Maybe Output`. An 80-byte proof whose gamma is
+    // not a curve point (y = 2^256 - 1 >= p) used to throw IllegalStateException.
+    byte[] garbage = new byte[SodiumVrf.PROOF_SIZE];
+    Arrays.fill(garbage, (byte) 0xFF);
+    assertTrue(SodiumVrf.proofToHash(garbage).isEmpty());
+    assertTrue(Vrf.proofToHash(garbage).isEmpty(), "and through the facade");
+
+    byte[] seed = new byte[Vrf.SEED_SIZE];
+    Arrays.fill(seed, (byte) 7);
+    Vrf.KeyPair kp = SodiumVrf.keypairFromSeed(seed);
+    byte[] proof = SodiumVrf.prove(kp.secretKey(), "vrf-msg".getBytes());
+    assertTrue(SodiumVrf.proofToHash(proof).isPresent(), "control: a real proof has an output");
+  }
 }
