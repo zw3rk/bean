@@ -158,15 +158,11 @@ final class DijkstraBlockTest {
     assertEquals(1689116, rb.header().slot(), "slot from the Praos header");
     assertEquals(0, rb.transactionCount(), "block 81117 carries no transactions");
     // This golden is a real capture from the *superseded* play.dev prototype, whose no-cert form
-    // was
-    // `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). (The testnet
-    // later
-    // moved to the canonical `leios_certificate/ nil`, so bean now forges nil — #158.) The lenient
-    // strictMaybe decoder maps both `[]` and nil to "no cert", so carriesLeiosCert() is false for
-    // this legacy [] too. (The EB announcement is in the Praos header, not the body — see
-    // DijkstraBlock Javadoc.)
-    assertFalse(
-        rb.leiosCert().isPresent(), "seg4 leios_cert is the legacy [] placeholder (no cert)");
+    // was `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). The testnet
+    // moved to `leios_certificate / nil` (#158), where only nil is absent and upstream's LeiosCert
+    // decoder refuses [] (M7), so this legacy [] now reads as a present (refusable) certificate.
+    // (The EB announcement is in the Praos header, not the body — see DijkstraBlock Javadoc.)
+    assertTrue(rb.leiosCert().isPresent(), "seg4 leios_cert is the legacy [], not nil");
     assertFalse(rb.perasCert().isPresent(), "seg5 peras_cert is nil (no cert)");
     // The keystone: bean's recomputed body hash matches the header's declared block_body_hash.
     assertTrue(rb.bodyHashValid(), "recomputed body hash matches the header");

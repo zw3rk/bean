@@ -1024,7 +1024,13 @@ public final class EbFoldingBlockSink implements BlockSink {
   private void observeCertificate(LedgerPoint point, LeiosHeaderFacts facts) {
     String blockHex = HexFormat.of().formatHex(point.hash());
     String malformed = null;
-    if (!facts.certified() && facts.leiosCert().isPresent()) {
+    if (facts.leiosCert().isPresent() && isEmptyArray(facts.leiosCert().get())) {
+      // M7: upstream reads a non-nil leios_certificate with the LeiosCert decoder, a record of 2
+      // (cardano-ledger 9df9f98c DecCBOR.hs:721-723), which refuses the empty array: the block
+      // does not decode there, whatever leios_certified says.
+      malformed =
+          "carries leios_cert = [] (an empty array), which upstream's LeiosCert decoder refuses";
+    } else if (!facts.certified() && facts.leiosCert().isPresent()) {
       malformed = "asserts leiosCertified=false but carries a leios_cert body segment";
     } else if (facts.certified() && facts.leiosCert().isEmpty()) {
       malformed = "asserts leiosCertified=true but carries no leios_cert body segment";
@@ -1960,6 +1966,11 @@ public final class EbFoldingBlockSink implements BlockSink {
     } catch (RuntimeException undecodable) {
       return null; // never wedge the fold on a header we cannot parse — body-only apply
     }
+  }
+
+  /** Whether {@code item} is the one-byte CBOR empty array {@code []} ({@code 0x80}). */
+  private static boolean isEmptyArray(byte[] item) {
+    return item.length == 1 && (item[0] & 0xFF) == 0x80;
   }
 
   private static LeiosHeaderFacts leiosHeaderFacts(BlockView view) {

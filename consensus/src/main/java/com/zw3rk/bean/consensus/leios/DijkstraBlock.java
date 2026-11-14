@@ -61,8 +61,9 @@ import java.util.Optional;
  * <em>inner</em> shape is still a pre-freeze prototype field (the testnet Leios certificate is
  * {@code trustNoVerify}; see {@code lode/research/leios/testnet-wire.md}), so a present cert is
  * preserved as raw CBOR rather than parsed — what matters for following is presence and the
- * verified body-hash binding. Decoding stays lenient: {@link #strictMaybe} maps both {@code nil}
- * and a stray {@code []} to "no cert".
+ * verified body-hash binding. {@link #strictMaybe} reads {@code nil} as "no cert" and any other
+ * item, the empty array {@code []} included, as a present certificate, as upstream's {@code
+ * decodeNullStrictMaybe} routes it to the certificate decoder (M7).
  */
 public record DijkstraBlock(
     BlockHeader header,
@@ -82,13 +83,6 @@ public record DijkstraBlock(
 
   /** CBOR {@code null} ({@code 0xf6}) — the {@code / nil} arm of a cert slot; an absent cert. */
   private static final int CBOR_NULL = 0xF6;
-
-  /**
-   * CBOR empty array {@code []} ({@code 0x80}) — the legacy {@code leios_cert = []} no-cert
-   * placeholder of the superseded play.dev prototype (#125). Still accepted on decode ({@link
-   * #strictMaybe}) for robustness, but bean no longer emits it (canonical is {@code nil}; #158).
-   */
-  private static final int CBOR_EMPTY_ARRAY = 0x80;
 
   public DijkstraBlock {
     transactionBodies = transactionBodies.stream().map(byte[]::clone).toList();
@@ -197,8 +191,7 @@ public record DijkstraBlock(
    * decodeNullStrictMaybe decodeLeiosCert} routes the non-{@code nil} {@code []} to the cert
    * decoder, which rejects an empty array. ({@code []} was the {@code leios_cert = []} form of the
    * superseded {@code play.dev} prototype / golden {@code rb-81117}; #125.) {@link #strictMaybe}
-   * still decodes both {@code nil} and a stray {@code []} as "no cert", so following either form
-   * stays robust.
+   * reads such a {@code []} as a present certificate, as that decoder does (M7).
    */
   public static byte[] absentLeiosCertSegment() {
     return new byte[] {(byte) CBOR_NULL};
@@ -214,17 +207,23 @@ public record DijkstraBlock(
   }
 
   /**
-   * A body-segment certificate slot decoded to "absent vs present". Per dijkstra.cddl the field is
-   * {@code leios_certificate/ nil} (resp. {@code peras_certificate/ nil}); the canonical absent
-   * form is CBOR {@code nil} ({@code 0xf6}). Decoding stays lenient — both {@code nil} and the
-   * legacy empty-array {@code []} ({@code 0x80}) placeholder (play.dev / #125) map to "no
-   * certificate" — so following a peer that still emits {@code []} never misreads it as a cert. A
-   * real certificate is a populated (non-empty) structure, returned as its raw bytes.
+   * A body-segment certificate slot decoded to "absent vs present", as upstream's {@code
+   * decodeNullStrictMaybe decCBOR} reads it (cardano-ledger {@code 9df9f98c} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:202-203}; the same at
+   * {@code d93c6546} and {@code 505fa722}): CBOR {@code nil} ({@code 0xf6}) is "no certificate",
+   * and any other item is a present certificate, returned as its raw bytes.
+   *
+   * <p>M7: the empty array {@code []} ({@code 0x80}), the {@code leios_cert = []} placeholder of
+   * the superseded play.dev prototype (#125), used to read as "no certificate" too. Upstream hands
+   * it to the {@code LeiosCert} decoder, a {@code decodeRecordNamed "LeiosCert" (const 2)} that
+   * refuses an empty array ({@code
+   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:721-723} at {@code
+   * 9df9f98c}), so a block carrying it does not decode there. Here it is a present certificate, and
+   * the checks that judge one refuse it ({@code EbFoldingBlockSink}'s structural rules for {@code
+   * leios_cert}, {@code PerasCertValidationFailed} for {@code peras_cert}).
    */
   public static Optional<byte[]> strictMaybe(byte[] seg) {
-    if (seg == null
-        || (seg.length == 1
-            && ((seg[0] & 0xFF) == CBOR_NULL || (seg[0] & 0xFF) == CBOR_EMPTY_ARRAY))) {
+    if (seg == null || (seg.length == 1 && (seg[0] & 0xFF) == CBOR_NULL)) {
       return Optional.empty();
     }
     return Optional.of(seg);
@@ -242,7 +241,7 @@ public record DijkstraBlock(
    * </ul>
    *
    * <p>Returns {@link Optional#empty()} if the block is not Dijkstra, or if the certificate slot is
-   * absent (CBOR {@code nil} / 0xF6 or legacy empty array / 0x80).
+   * absent (CBOR {@code nil} / 0xF6). Any other item, an empty array included, is returned.
    */
   public static Optional<byte[]> extractLeiosCert(BlockView view) {
     if (view == null || !view.isDijkstra()) {
