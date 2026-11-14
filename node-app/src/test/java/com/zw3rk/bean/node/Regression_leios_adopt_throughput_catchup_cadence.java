@@ -205,7 +205,8 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
     private final ArrayDeque<byte[]> headerQueue;
     private final List<byte[]> streamed = new ArrayList<>();
     final AtomicBoolean bodiesAvailable = new AtomicBoolean(false);
-    private boolean sentTrailingAwaitReply;
+    private volatile boolean sentTrailingAwaitReply;
+    private volatile boolean stopped;
 
     ThrottledBacklogPeer(Point intersect, List<byte[]> headers) {
       this.intersect = intersect;
@@ -228,8 +229,38 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
       // session/fragment stay alive and no further flush is triggered by THIS peer thread once its
       // pending counter drains to zero (state.pending resets to 0 on every flush, and BATCH_HEADERS
       // only increments on a NEW RollForward) — isolating the ticker as the sole adopter.
+      if (sentTrailingAwaitReply) {
+        parkAtTheTip();
+      }
       sentTrailingAwaitReply = true;
       return new ChainSyncMessage.AwaitReply();
+    }
+
+    /**
+     * A real peer at its tip BLOCKS until it has a new header; this scripted one must not answer
+     * the next {@code AwaitReply} instantly instead. {@code requestNext} loops over AwaitReply on the
+     * peer's virtual thread without ever returning to {@code runPeer}'s {@code running} check, so an
+     * instant reply is a CPU spin that never yields its carrier and outlives the test: two such
+     * leaked spinners filled the whole carrier pool of a 2-vCPU CI runner (pool size = CPU count),
+     * starving every later virtual thread in the JVM and hanging {@code :node-app:test}. Pause like
+     * a quiet peer, and end the session (a disconnect, which {@code runPeer} answers by returning
+     * once {@code running} is false) when the test is done.
+     */
+    private void parkAtTheTip() {
+      if (stopped) {
+        throw new IllegalStateException("scripted peer stopped by the test");
+      }
+      try {
+        Thread.sleep(10);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("scripted peer interrupted", e);
+      }
+    }
+
+    /** End the parked session: the next scripted reply is a disconnect. */
+    void stop() {
+      stopped = true;
     }
 
     @Override
@@ -349,6 +380,7 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
       tickerRunning.set(false);
       ticker.join(5_000);
       peerRunning.set(false);
+      peer.stop();
       peerThread.join(5_000);
       db.close();
     }
@@ -399,6 +431,7 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
       tickerRunning.set(false);
       ticker.join(5_000);
       peerRunning.set(false);
+      peer.stop();
       peerThread.join(5_000);
       db.close();
     }
