@@ -17,8 +17,9 @@
 package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
 import java.util.List;
@@ -33,19 +34,17 @@ import org.junit.jupiter.api.Test;
  * memory budget ({@code OutOfMemoryError}), and 31 doublings overflowed the {@code int} total into
  * {@code NegativeArraySizeException}.
  *
- * <p>Oracle: checked length arithmetic plus a hard per-{@code DataValue} ceiling ({@code CEILING})
- * throwing {@code CekMachine.CekException} keeps every constructor call bounded while valid scripts
- * keep working.
+ * <p>Oracle, superseded by HC9 (owner decision 2026-11-15, option c): the 2 MiB ceiling this test
+ * once pinned rejected budget-legal scripts upstream runs. The container builtins now build
+ * structure-sharing nodes that never encode (O(1) per call, as upstream), so the doubling attack
+ * allocates nothing proportional to the value; an encoding is produced only after a
+ * size-proportional charge. The encoder keeps its checked {@code int} length arithmetic.
  */
 final class Regression_plt3_2_data_encode_size_ceiling {
 
-  /** Pinned spec ceiling: {@code CEILING = 2 * 1024 * 1024}. */
-  private static final int CEILING = 2 * 1024 * 1024;
-
   private static UplcAst.Const.DataValue bigData(int bytes) {
     // PLT31-1: constructors measure only the first CBOR Data item, so the probe must be a valid
-    // large item (a definite bytestring) rather than raw zero bytes (which decode as a 1-byte
-    // integer followed by a trailing tail that is now stripped).
+    // large item (a definite bytestring) rather than raw zero bytes.
     return new UplcAst.Const.DataValue(BuiltinCbor.encodeCborByteString(new byte[bytes]));
   }
 
@@ -54,53 +53,24 @@ final class Regression_plt3_2_data_encode_size_ceiling {
   }
 
   @Test
-  void listEncodingBeyondCeilingThrowsCek() {
-    int each = CEILING / 2 + 1;
-    var list = dataList(bigData(each), bigData(each));
-    assertThrows(
-        CekMachine.CekException.class,
-        () -> BuiltinCbor.encodeCborList(list),
-        "a listData encoding beyond the ceiling must throw CekException, not OOM");
-  }
-
-  @Test
-  void mapEncodingBeyondCeilingThrowsCek() {
-    int each = CEILING / 4 + 1;
-    var pairs =
-        List.of(
-            new UplcAst.Const.ProtoPair(bigData(each), bigData(each)),
-            new UplcAst.Const.ProtoPair(bigData(each), bigData(each)));
-    assertThrows(
-        CekMachine.CekException.class,
-        () -> BuiltinCbor.encodeCborMap(pairs),
-        "a mapData encoding beyond the ceiling must throw CekException, not OOM");
-  }
-
-  @Test
-  void constrEncodingBeyondCeilingThrowsCek() {
-    int each = CEILING / 2 + 1;
-    var args = dataList(bigData(each), bigData(each));
-    assertThrows(
-        CekMachine.CekException.class,
-        () -> BuiltinCbor.encodeCborConstr(BigInteger.ZERO, args),
-        "a constrData encoding beyond the ceiling must throw CekException, not OOM");
-  }
-
-  @Test
-  void repeatedListDataDoublingThrowsCekInsteadOfOom() {
-    // The attack shape from the audit: doubling listData(x=[x, x]) must hit the ceiling as a
-    // script failure long before heap exhaustion. Cap the loop so the pre-fix code fails the
-    // test by completing (no CekException) instead of by exhausting the test heap.
+  void repeatedListDataDoublingStaysConstantMemory() {
+    // The attack shape from the audit, now through the builtin: 64 doublings of x = [x, x] would
+    // be 2^64 bytes eagerly; as nodes nothing is encoded.
     UplcAst.Const x = new UplcAst.Const.DataValue(new byte[] {0x00});
-    for (int depth = 0; depth < 25; depth++) {
-      var list = dataList((UplcAst.Const.DataValue) x, (UplcAst.Const.DataValue) x);
-      try {
-        x = new UplcAst.Const.DataValue(BuiltinCbor.encodeCborList(list));
-      } catch (CekMachine.CekException expected) {
-        return;
-      }
+    for (int depth = 0; depth < 64; depth++) {
+      x = Builtins.evaluateBuiltin(UplcAst.BuiltinFunction.LIST_DATA, List.of(dataList(x, x)));
     }
-    fail("repeated listData doubling must throw CekException before 25 doublings");
+    var d = (UplcAst.Const.DataValue) x;
+    assertTrue(d.isNode());
+    assertNull(d.encodedOrNull());
+  }
+
+  @Test
+  void encodingsBeyondTheFormerCeilingAreProduced() {
+    int each = 1024 * 1024 + 1;
+    var list = dataList(bigData(each), bigData(each));
+    // 0x9f, two (5-byte head + payload) items, 0xff.
+    assertEquals(2 + 2 * (5 + each), BuiltinCbor.encodeCborList(list).length);
   }
 
   @Test

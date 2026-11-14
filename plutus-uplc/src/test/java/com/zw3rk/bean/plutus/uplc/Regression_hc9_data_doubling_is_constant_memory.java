@@ -104,6 +104,21 @@ final class Regression_hc9_data_doubling_is_constant_memory {
         () -> run("[(builtin equalsData) " + doubled(200) + " " + doubled(200) + "]"));
   }
 
+  /**
+   * (-) before the 2 MiB cap was removed: where the budget allows it (counting mode), a 6 MiB
+   * encoding is produced, as upstream produces it.
+   */
+  @Test
+  void serialisingAboveTheFormerCeilingSucceedsWhenTheBudgetAllows() {
+    CekMachine.EvalResult r =
+        CekMachine.evaluateWithBudget(
+            program("[(builtin serialiseData) " + doubled(21) + "]"), new CostModel());
+    var con = assertInstanceOf(CekMachine.CekValue.Con.class, r.value());
+    var bs = assertInstanceOf(UplcAst.Const.ByteStringValue.class, con.value());
+    // L(0) = 1 (0x01), L(k) = 2 + 2 L(k-1): 3 * 2^21 - 2 bytes.
+    assertEquals(3 * (1 << 21) - 2, bs.bytes().length);
+  }
+
   /** (+) A small doubled value still serialises to upstream's canonical bytes. */
   @Test
   void aSmallDoubledValueSerialisesCanonically() {

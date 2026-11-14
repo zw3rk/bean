@@ -57,36 +57,16 @@ final class BuiltinCbor {
   private static final BigInteger SEVEN = BigInteger.valueOf(7);
   private static final BigInteger ONE_TWENTY_EIGHT = BigInteger.valueOf(128);
 
-  /**
-   * Hard per-{@code DataValue} ceiling on the serialized CBOR produced by {@code constrData},
-   * {@code mapData} and {@code listData}. Those builtins cost a constant ~32 {@code ExMemory} words
-   * upstream, so without a bound each call doubles the heap: 24 doublings allocate &gt;512&nbsp;MiB
-   * for ~0.27% of the memory budget ({@code OutOfMemoryError}), and 31 doublings overflow the
-   * unchecked {@code int} total ({@code NegativeArraySizeException}). Exceeding the ceiling fails
-   * the script with {@link CekMachine.CekException} instead.
-   *
-   * <p>Known divergence (HC9, owner decision pending): upstream's container denotations are plain
-   * {@code Data} constructors that share their arguments ({@code Default/Builtins.hs}, plutus
-   * d42f3e6897:1506-1527), so a budget-legal script can build a {@code Data} whose encoding exceeds
-   * any fixed ceiling, and upstream runs it. Bean holds {@code Data} as its encoded bytes, so no
-   * ceiling is parity — only a structure-sharing representation is. The ceiling is a backstop
-   * against unbounded heap growth, not an upstream rule; {@code valueData} does not apply it (its
-   * output is bounded by upstream's own 40,000-entry limit).
-   */
-  static final int MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024;
+  // HC9: no encoded-size ceiling. Container builtins build structure-sharing nodes (DataNodes) and
+  // never encode; an encoding is produced only where bytes are the result, after a
+  // size-proportional charge, so the budget bounds it exactly as upstream's does. The former
+  // 2 MiB ceiling rejected budget-legal scripts upstream runs.
 
   private static int addExactCek(int a, int b, String what) {
     try {
       return Math.addExact(a, b);
     } catch (ArithmeticException e) {
       throw new CekMachine.CekException(what + ": encoded Data size overflows a 32-bit length");
-    }
-  }
-
-  private static void requireFits(int totalLen, String what) {
-    if (totalLen > MAX_ENCODED_DATA_BYTES) {
-      throw new CekMachine.CekException(
-          what + ": encoded Data exceeds " + MAX_ENCODED_DATA_BYTES + " bytes, got " + totalLen);
     }
   }
 
@@ -122,16 +102,16 @@ final class BuiltinCbor {
   /**
    * HC26: the caches above are static and keyed by the {@code Data}'s own array, so an entry keeps
    * that array and its decoded value reachable after the evaluation ends (upstream's {@code Data}
-   * dies with it). The container and decoding builtins are constant-cost and may build arrays up to
-   * {@link #MAX_ENCODED_DATA_BYTES}, so unbounded admission let one script pin 4,096 such arrays
-   * per cache. Every admitted entry is therefore charged its approximate retained weight (twice the
-   * key's encoding, for the key and the decoded copy, plus {@link #CACHED_ELEMENT_BYTES} per
-   * decoded container element); once the weight admitted since the last clear exceeds {@link
-   * #CACHED_WEIGHT_BUDGET} all three caches are cleared, so together they never keep more than
-   * about that much reachable. A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached.
-   * The caches are transparent (a miss decodes or measures the identical value), so clearing
-   * changes no result. A per-entry size cap alone was measured to cost 4-5x on real scripts that
-   * re-destructure a large {@code ScriptContext}; the budget keeps their hits.
+   * dies with it). The decoding builtins are constant-cost and a script can produce large encodings
+   * to decode, so unbounded admission let one script pin 4,096 megabyte arrays per cache. Every
+   * admitted entry is therefore charged its approximate retained weight (twice the key's encoding,
+   * for the key and the decoded copy, plus {@link #CACHED_ELEMENT_BYTES} per decoded container
+   * element); once the weight admitted since the last clear exceeds {@link #CACHED_WEIGHT_BUDGET}
+   * all three caches are cleared, so together they never keep more than about that much reachable.
+   * A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached. The caches are transparent
+   * (a miss decodes or measures the identical value), so clearing changes no result. A per-entry
+   * size cap alone was measured to cost 4-5x on real scripts that re-destructure a large {@code
+   * ScriptContext}; the budget keeps their hits.
    */
   static final long CACHED_WEIGHT_BUDGET = 64L << 20;
 
@@ -563,7 +543,6 @@ final class BuiltinCbor {
       int t = tag.intValueExact();
       int arrayHeaderSize = headerSize(args.elements().size());
       int totalLen = addExactCek(2 + arrayHeaderSize, argsCborLen, "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
@@ -580,7 +559,6 @@ final class BuiltinCbor {
       int cborTag = 1280 + (t - 7);
       int arrayHeaderSize = headerSize(args.elements().size());
       int totalLen = addExactCek(3 + arrayHeaderSize, argsCborLen, "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD9; // CBOR tag (2-byte argument)
@@ -605,7 +583,6 @@ final class BuiltinCbor {
                   "constrData"),
               argsCborLen,
               "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag
@@ -781,7 +758,6 @@ final class BuiltinCbor {
     }
     int headerSz = headerSize(pairs.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
-    requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
     int dst = encodeCborHeader(cbor, 0, 5, pairs.size());
     int copyIdx = 0;
@@ -836,7 +812,6 @@ final class BuiltinCbor {
     }
     int headerSz = headerSize(elements.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
-    requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
     int dst = encodeCborHeader(cbor, 0, 5, elements.size());
     int copyIdx = 0;
@@ -923,7 +898,6 @@ final class BuiltinCbor {
       totalLen = addExactCek(totalLen, len, "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
-    requireFits(totalLen, "listData");
     byte[] cbor = new byte[totalLen];
     int dst = 0;
     cbor[dst++] = (byte) 0x9f; // indefinite array
