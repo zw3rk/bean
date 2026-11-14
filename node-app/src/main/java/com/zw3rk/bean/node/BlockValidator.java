@@ -1074,12 +1074,17 @@ public final class BlockValidator {
             + " the multi-peer gate holds such a branch (unjudged) instead of refusing it (C5-PP)");
   }
 
-  /** C5-PP: a rollback lowered the entered epoch to {@code epoch}; later marks are undone. */
-  public synchronized void forgetProtocolParamsUncertaintyAfter(long epoch) {
+  /**
+   * C5-PP: a rollback lowered the entered epoch to {@code epoch}, or this boot's fold re-derives
+   * every boundary after it; later marks are undone. Returns whether one was.
+   */
+  public synchronized boolean forgetProtocolParamsUncertaintyAfter(long epoch) {
     if (paramsUncertainFrom.higherKey(epoch) != null) {
       paramsUncertainFrom.tailMap(epoch, false).clear();
       writeUncertaintyStore();
+      return true;
     }
+    return false;
   }
 
   /**
@@ -1089,45 +1094,99 @@ public final class BlockValidator {
    */
   private java.nio.file.Path uncertaintyStore;
 
+  /** C5-PP N4: the first line of the marks file, naming the db the marks belong to. */
+  static final String UNCERTAINTY_STORE_HEADER = "#db ";
+
+  /** C5-PP N4: the db identity the marks file is bound to; null when unbound (tests). */
+  private String uncertaintyStoreIdentity;
+
+  /** As {@link #persistProtocolParamsUncertainty(java.nio.file.Path, String)}, unbound. */
+  public void persistProtocolParamsUncertainty(java.nio.file.Path store) {
+    persistProtocolParamsUncertainty(store, null);
+  }
+
   /**
-   * C5-PP B2: keep the marks in {@code store} (one {@code <epoch>\t<reason>} line each) and load
-   * the ones a previous run left there. A mark is dropped only by a rollback below its epoch, as
-   * in memory; deleting the file clears them (after a re-bootstrap from a newer snapshot, say).
-   * An unreadable file is reported and ignored; it is rewritten at the next change.
+   * C5-PP B2/N4: keep the marks in {@code store} and load the ones a previous run of THIS db left
+   * there. The file is a header {@code #db <identity>} and one {@code <epoch>\t<reason>} line per
+   * mark. {@code identity} names the db (network magic, genesis hash, the boot's anchor): a file
+   * written for another identity (a re-bootstrap into the same directory, a copied db) is moved
+   * aside to {@code <store>.stale} and ignored. A line that does not parse is skipped and reported
+   * ("partly loaded"). A mark is dropped by a rollback below its epoch, or because this boot's fold
+   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage).
+   * Deleting the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
    */
-  public synchronized void persistProtocolParamsUncertainty(java.nio.file.Path store) {
+  public synchronized void persistProtocolParamsUncertainty(
+      java.nio.file.Path store, String identity) {
     this.uncertaintyStore = store;
+    this.uncertaintyStoreIdentity = identity;
     if (store == null || !java.nio.file.Files.exists(store)) {
       return;
     }
+    List<String> lines;
     try {
-      for (String line : java.nio.file.Files.readAllLines(store)) {
-        int tab = line.indexOf('\t');
-        if (tab <= 0) {
-          continue;
-        }
-        long epoch = Long.parseLong(line.substring(0, tab).trim());
-        String why = line.substring(tab + 1) + " (restored from " + store.getFileName() + ")";
-        if (paramsUncertainFrom.floorEntry(epoch) == null) {
-          paramsUncertainFrom.tailMap(epoch, true).clear();
-          paramsUncertainFrom.put(epoch, why);
-        }
-      }
-      if (!paramsUncertainFrom.isEmpty()) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "⚠ PPARAMS-UNKNOWN restored from "
-                + store
-                + ": from epoch "
-                + paramsUncertainFrom.firstKey()
-                + ", "
-                + paramsUncertainFrom.firstEntry().getValue()
-                + " (C5-PP; a divergence there is held, not refused)");
-      }
+      lines = java.nio.file.Files.readAllLines(store);
     } catch (java.io.IOException | RuntimeException unreadable) {
       LOG.log(
           System.Logger.Level.WARNING,
           "PPARAMS-UNKNOWN store " + store + " is unreadable and ignored: " + unreadable);
+      return;
+    }
+    String header = lines.isEmpty() ? "" : lines.get(0).strip();
+    boolean headed = header.startsWith(UNCERTAINTY_STORE_HEADER);
+    String found = headed ? header.substring(UNCERTAINTY_STORE_HEADER.length()) : null;
+    if (identity != null && !identity.equals(found)) {
+      java.nio.file.Path aside = store.resolveSibling(store.getFileName() + ".stale");
+      try {
+        java.nio.file.Files.move(store, aside, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      } catch (java.io.IOException | RuntimeException moveFailed) {
+        // ignored either way; rewritten at the next change
+      }
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PPARAMS-UNKNOWN store "
+              + store
+              + " belongs to another db ("
+              + (found == null ? "no identity" : found)
+              + ", this one is "
+              + identity
+              + "): ignored, moved to "
+              + aside.getFileName());
+      return;
+    }
+    int skipped = 0;
+    for (String line : headed ? lines.subList(1, lines.size()) : lines) {
+      int tab = line.indexOf('\t');
+      long epoch;
+      try {
+        if (tab <= 0) {
+          throw new NumberFormatException("no tab");
+        }
+        epoch = Long.parseLong(line.substring(0, tab).trim());
+      } catch (NumberFormatException bad) {
+        if (!line.isBlank()) {
+          skipped++;
+        }
+        continue;
+      }
+      String why = line.substring(tab + 1) + " (restored from " + store.getFileName() + ")";
+      if (paramsUncertainFrom.floorEntry(epoch) == null) {
+        paramsUncertainFrom.tailMap(epoch, true).clear();
+        paramsUncertainFrom.put(epoch, why);
+      }
+    }
+    if (!paramsUncertainFrom.isEmpty() || skipped > 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ PPARAMS-UNKNOWN restored from "
+              + store
+              + (skipped > 0 ? " (partly loaded: " + skipped + " unreadable line(s) skipped)" : "")
+              + (paramsUncertainFrom.isEmpty()
+                  ? ": no mark"
+                  : ": from epoch "
+                      + paramsUncertainFrom.firstKey()
+                      + ", "
+                      + paramsUncertainFrom.firstEntry().getValue())
+              + " (C5-PP; a divergence there is held, not refused)");
     }
   }
 
@@ -1138,6 +1197,9 @@ public final class BlockValidator {
       return;
     }
     StringBuilder out = new StringBuilder();
+    if (uncertaintyStoreIdentity != null) {
+      out.append(UNCERTAINTY_STORE_HEADER).append(uncertaintyStoreIdentity).append('\n');
+    }
     for (Map.Entry<Long, String> e : paramsUncertainFrom.entrySet()) {
       out.append(e.getKey())
           .append('\t')
@@ -1227,6 +1289,10 @@ public final class BlockValidator {
     }
     if (pparams == null) {
       return null; // nothing parameter-dependent is enforced without parameters
+    }
+    String suspect = suspectedAhead(epoch);
+    if (suspect != null) {
+      return suspect;
     }
     Optional<ProtocolParams> held = protocolParamsForEpoch(epoch);
     if (held.isEmpty()) {
@@ -1574,6 +1640,37 @@ public final class BlockValidator {
     this.decidedMajorArray = null;
     this.tipEpoch = tip;
     this.decidedRaw = decided;
+  }
+
+  /** C5-PP N1: the monitor's tip and its {@code suspectTally}; null when not wired. */
+  private volatile Supplier<OptionalLong> suspicionTip;
+
+  private volatile LongFunction<String> decisionSuspicion;
+
+  /**
+   * C5-PP N1: for an epoch ahead of {@code tip}, {@code suspect} says why the RATIFY monitor's
+   * decision for it may be wrong (RatifyMonitor#suspectTally), so the crossing block is judged as
+   * under unknown parameters; once the tip enters the epoch the monitor's sink marks it. Null
+   * clears the wiring.
+   */
+  public void followDecisionSuspicion(Supplier<OptionalLong> tip, LongFunction<String> suspect) {
+    this.suspicionTip = tip;
+    this.decisionSuspicion = suspect;
+  }
+
+  /** C5-PP N1: {@link #decisionSuspicion}'s answer for an epoch ahead of the tip, or null. */
+  private String suspectedAhead(long epoch) {
+    Supplier<OptionalLong> tipSource = suspicionTip;
+    LongFunction<String> suspect = decisionSuspicion;
+    if (tipSource == null || suspect == null) {
+      return null;
+    }
+    try {
+      OptionalLong tip = tipSource.get();
+      return tip.isEmpty() || epoch <= tip.getAsLong() ? null : suspect.apply(epoch);
+    } catch (RuntimeException unavailable) {
+      return "the RATIFY monitor's decision for epoch " + epoch + " could not be checked";
+    }
   }
 
   /**
@@ -4522,7 +4619,13 @@ public final class BlockValidator {
             + " HELD, not a verdict: the protocol parameters this block is judged under may not be"
             + " the chain's ("
             + uncertain
-            + "); "
+            + "); the block is fetched again and stays held while the mark stands. A mark clears"
+            + " on a rollback below its epoch. To adopt anyway: "
+            + GENERAL_KILL_SWITCH
+            + " (this path), -Dcardano.bean.multipeer.ledgerGate=monitor (the multi-peer gate)."
+            + " Deleting "
+            + StorageStage.PPARAMS_UNKNOWN_FILE
+            + " does NOT adopt it: the same parameters then refuse it. "
             + divergences.size()
             + " divergence(s) under them, the first: "
             + divergences.get(0));

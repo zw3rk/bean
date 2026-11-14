@@ -2424,10 +2424,13 @@ public final class RatifyMonitor implements BlockSink {
     }
     RatifyLoop.Outcome computed;
     RatifyLoop.Outcome outcome = null;
+    String suspect = null;
     try {
       outcome = candidateForEpoch(epoch);
       // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
       nameDRepTally(epoch);
+      suspect = suspectTally(epoch); // C5-PP N1: on the same pulser, before the prune
+
       // thread the monitor's own enacted chain forward (and the constitution with it)
       PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
       guardrails = guardrailsAfter(guardrails, tallied == null ? null : tallied.gov(), outcome);
@@ -2470,6 +2473,15 @@ public final class RatifyMonitor implements BlockSink {
       enterEpoch(epoch, Entry.SKIPPED);
       tapSkipped(epoch, point);
       return;
+    }
+    if (suspect != null) {
+      try {
+        suspectDecisionSink.accept(suspect, epoch); // C5-PP N1: before the epoch is entered
+      } catch (RuntimeException sinkFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-monitor: suspect-decision sink for epoch " + epoch + " failed: " + sinkFailed);
+      }
     }
     enterEpoch(epoch, Entry.TALLIED);
     // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
@@ -2543,6 +2555,72 @@ public final class RatifyMonitor implements BlockSink {
                 + sinkFailed);
       }
     }
+  }
+
+  /**
+   * C5-PP N1: why the tally of the boundary into {@code epoch} may decide the protocol parameters
+   * wrongly, or {@code null}. Only a boundary whose pulser tables a {@code ParameterChange} or a
+   * {@code HardForkInitiation} can change them; for one that does, the inputs known to mislead the
+   * tally are: a DRep tally FALLBACK (no DRep expiry tracked, so expired DReps count and a Yes
+   * needs its proof — recorded under-ratifying on mainnet epoch 645, and an under-ratified action
+   * can free a sibling or stop delaying another), an empty SPO stake distribution (every SPO
+   * threshold then fails), and a committee none of whose members has a hot key (no committee vote
+   * can pass).
+   * The snapshot's own outcome is the ledger's and is never suspect. Reads the stored pulsers only;
+   * computes no tally. Package-visible for the regression test.
+   */
+  synchronized String suspectTally(long epoch) {
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      return null;
+    }
+    PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
+    if (tallied == null || tallied.gov() == null) {
+      return null;
+    }
+    boolean parametersAtStake = false;
+    for (Governance.ProposalProcedure p : tallied.gov().tabledProposals().values()) {
+      if (p.action() instanceof Governance.GovAction.ParameterChange
+          || p.action() instanceof Governance.GovAction.HardForkInitiation) {
+        parametersAtStake = true;
+        break;
+      }
+    }
+    if (!parametersAtStake) {
+      return null;
+    }
+    List<String> why = new ArrayList<>();
+    if (!tallied.gov().drepActivity().tracked()) {
+      why.add("the DRep tally is a FALLBACK (no DRep expiry tracked)");
+    }
+    Inputs in = tallied.inputs();
+    if (in != null) {
+      if (in.spoStakes() == null || in.spoStakes().isEmpty()) {
+        why.add("the SPO stake distribution is empty");
+      }
+      CommitteeState c = in.committee();
+      if (c != null
+          && !c.members().isEmpty()
+          && c.members().stream().noneMatch(m -> m.hotCredential().isPresent())) {
+        why.add("no committee member has a hot key");
+      }
+    }
+    return why.isEmpty()
+        ? null
+        : "the RATIFY monitor decided the boundary into epoch "
+            + epoch
+            + " (which tables a parameter change or hard fork) on inputs that can mislead it: "
+            + String.join(", ", why);
+  }
+
+  /**
+   * C5-PP N1: told (why, entering epoch) when {@link #suspectTally} names a tallied boundary.
+   * Called under this monitor's lock. Default no-op.
+   */
+  private java.util.function.ObjLongConsumer<String> suspectDecisionSink = (why, epoch) -> {};
+
+  /** C5-PP N1: install {@link #suspectDecisionSink}; {@code null} restores the no-op. */
+  synchronized void setSuspectDecisionSink(java.util.function.ObjLongConsumer<String> sink) {
+    this.suspectDecisionSink = sink == null ? (why, epoch) -> {} : sink;
   }
 
   /**

@@ -338,6 +338,13 @@ final class GovernanceBoot {
       // previous parameters for that epoch on.
       final BlockValidator abandonedJudge = blockValidatorForEnact;
       ratifyMonitor.setEnactAbandonedSink(epoch -> markAbandonedEnactment(abandonedJudge, epoch));
+      // C5-PP N1: a boundary decided on inputs known to mislead the tally (DRep FALLBACK, empty SPO
+      // stake, a committee with no hot key) where parameters are at stake leaves them unknown;
+      // the crossing block, judged before the tip enters the epoch, asks the same question.
+      ratifyMonitor.setSuspectDecisionSink(
+          (why, epoch) -> abandonedJudge.markProtocolParamsUncertain(epoch, why));
+      abandonedJudge.followDecisionSuspicion(
+          ratifyMonitor::observedTipEpoch, ratifyMonitor::suspectTally);
     }
     if (seed.committee() != null || blockValidatorForEnact != null) {
       final BlockValidator paramsJudge = blockValidatorForEnact;
@@ -927,9 +934,12 @@ final class GovernanceBoot {
     // K-ENACTSEED: from genesis there is no served pparams, so the authoritative Conway parameters
     // are the genesis ones threaded forward by the monitor's own ratification chain. The holder is
     // seeded with conway-genesis + the shelley-genesis protocol version and advanced by the
-    // monitor's sink below; nothing else reads it (from genesis there is no BlockValidator, no
-    // mempool pparams and no N2C-served state), so this cannot apply a candidate parameter to
-    // anything consensus-visible — it only keeps RATIFY self-consistent across boundaries.
+    // monitor's sink below. It is NOT the network's parameters (it starts from the built-in mainnet
+    // Conway baseline plus the conway-genesis keys), so nothing consensus-visible reads it: the
+    // from-genesis block validator and mempool follow FromGenesisParamFollower, and the validator's
+    // look-ahead applies the monitor's decided updates over the follower's array (C5-PP B1,
+    // LedgerStage.followNetworkDecidedParameters). It keeps RATIFY self-consistent across
+    // boundaries.
     final java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams =
         new java.util.concurrent.atomic.AtomicReference<>(
             snapshotStateBytes == null
@@ -1680,6 +1690,30 @@ final class GovernanceBoot {
             "↻ TRUST resume at slot %d keeps the protocol version the RATIFY monitor enacted"
                 + " (%d.%d, epoch %d); the other parameters stay deferred (WS76)",
             settledPoint.slot(), enacted.major(), enacted.minor(), freezeEpoch));
+  }
+
+  /**
+   * C5-PP: a boot with a block validator but no RATIFY monitor (a snapshot boot whose governance
+   * seed did not decode, or a from-genesis boot without a ratify-capable conway genesis) follows no
+   * enacted parameter change: past the snapshot's epoch, or from genesis, the parameters may not be
+   * the chain's. {@code snapshotEpoch} is null from genesis. Package-visible for the test.
+   */
+  static void markNoRatifyMonitor(BlockValidator validator, Long snapshotEpoch) {
+    if (validator == null) {
+      return;
+    }
+    if (snapshotEpoch != null) {
+      validator.markProtocolParamsUncertain(
+          snapshotEpoch + 1,
+          "this snapshot boot has no RATIFY monitor, so no boundary after the snapshot's epoch "
+              + snapshotEpoch
+              + " is followed");
+    } else {
+      validator.markProtocolParamsUncertain(
+          0L,
+          "this from-genesis boot has no RATIFY monitor, so no enacted parameter change is"
+              + " followed");
+    }
   }
 
   /**

@@ -170,6 +170,15 @@ final class ValidationStage {
         }
       }
     }
+    if (ratifyMonitor == null && blockValidatorForEnact != null) {
+      // C5-PP: no monitor, so no enacted parameter change reaches the validator.
+      byte[] snapshotState = bootStorage.snapshotStateBytes();
+      GovernanceBoot.markNoRatifyMonitor(
+          blockValidatorForEnact,
+          snapshotState == null
+              ? null
+              : com.zw3rk.bean.ledger.conway.SnapshotLoader.loadEpoch(snapshotState));
+    }
     if (ratifyMonitor == null && bootStorage.fromGenesisMempoolBase() != null) {
       LOG.log(
           System.Logger.Level.WARNING,

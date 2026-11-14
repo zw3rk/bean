@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Certificates;
@@ -187,7 +186,12 @@ final class Regression_c5pp_from_genesis_crossing_block_network_params {
             ConwayGenesis.parse(B4Rig.text("conway-genesis.json"))
                 .conwayPParams(B4Rig.shelley().protocolMajor(), B4Rig.shelley().protocolMinor()),
             zeroThresholds());
-    GovernanceTracker governance = new GovernanceTracker(gov, VoteDelegationState.EMPTY);
+    // C5-PP N1: inputs the monitor can trust (tracked DRep activity, one staked SPO), so its
+    // decision is not suspect and the crossing block is judged.
+    GovernanceTracker governance =
+        new GovernanceTracker(
+            gov.withDRepActivity(com.zw3rk.bean.ledger.conway.DRepActivity.EMPTY),
+            VoteDelegationState.EMPTY);
     GovernanceBoot.RatifySeed seed =
         new GovernanceBoot.RatifySeed(
             epochs,
@@ -200,7 +204,13 @@ final class Regression_c5pp_from_genesis_crossing_block_network_params {
             (g, o) -> {});
     RatifyMonitor monitor =
         GovernanceBoot.buildRatifyMonitor(
-            seed, governance, new LedgerStateTracker(), null, validator, mempool);
+            seed,
+            governance,
+            Regression_c5pp_enacted_tx_ex_units_follow_the_chain.trackerWithOnePool(
+                BOOTSTRAP, true),
+            null,
+            validator,
+            mempool);
     if (lookahead) {
       LedgerStage.followNetworkDecidedParameters(validator, follower, monitor);
     }
@@ -253,8 +263,12 @@ final class Regression_c5pp_from_genesis_crossing_block_network_params {
         new Inputs(
             new DRepStakeDistribution(Map.of()),
             cred -> false,
-            List.of(),
-            0L,
+            List.of(
+                new GovernanceEnactment.SpoStake(
+                    Credential.keyHash(filled(28, 0x51)),
+                    1_000_000L,
+                    com.zw3rk.bean.ledger.conway.VoteTally.DefaultVote.ABSTAIN)),
+            1_000_000L,
             new CommitteeState(List.of(), Ratio.ZERO, false, true),
             id -> 1_000_000L,
             GovernanceEnactment.UNBOUNDED_TREASURY);

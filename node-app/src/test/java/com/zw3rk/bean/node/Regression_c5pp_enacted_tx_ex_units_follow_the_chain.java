@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,6 +32,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
@@ -419,6 +421,169 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     assertEquals("", Files.readString(store), "the rollback is persisted too");
   }
 
+  // ---- round 3 (review of 18b908a91): suspect RATIFY inputs, no monitor, db-bound marks ------
+
+  /**
+   * (−) N1, DRep FALLBACK: the boundary into E + 1 tables a ParameterChange and is tallied with no
+   * DRep expiry tracked (recorded under-ratifying on mainnet 645). Its decision may be confidently
+   * wrong: the crossing block (before the tip enters E + 1) and the epoch after it are held, not
+   * refused. (+) With tracked activity the same boundary is not suspect and refuses normally.
+   */
+  @Test
+  void aFallbackDRepTallyOverAParameterChangeLeavesTheEpochUnknown(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true, sound(), DRepActivity.UNTRACKED);
+    assertSuspectBoundary(b, "FALLBACK");
+  }
+
+  /** (−) N1, an empty SPO stake distribution: every SPO threshold fails, so held. */
+  @Test
+  void anEmptySpoDistributionOverAParameterChangeLeavesTheEpochUnknown(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true, inputs(List.of(), List.of()), DRepActivity.EMPTY, false);
+    assertSuspectBoundary(b, "SPO stake distribution is empty");
+  }
+
+  /** (−) N1, a committee none of whose members has a hot key: no committee vote can pass. */
+  @Test
+  void aCommitteeWithoutHotKeysOverAParameterChangeLeavesTheEpochUnknown(@TempDir Path dir)
+      throws IOException {
+    java.util.function.LongFunction<Inputs> noHotKeys =
+        inputs(
+            ((Inputs) sound().apply(0)).spoStakes(),
+            List.of(new GovernanceEnactment.CommitteeMember(Optional.empty(), true)));
+    Boot b = boot(dir, true, noHotKeys, DRepActivity.EMPTY);
+    assertSuspectBoundary(b, "no committee member has a hot key");
+  }
+
+  /** (+) N1: sound inputs are not suspect; the refusal at E + 1 stands. */
+  @Test
+  void soundInputsAreNotSuspect(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+    assertNull(b.monitor().suspectTally(E + 1));
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+    assertNull(b.blocks().protocolParamsUncertainty(E + 1));
+    assertNull(judge(b.blocks(), slot(E + 1) + 10, NEW_TX_MEM + 1).unjudgeable());
+  }
+
+  private static void assertSuspectBoundary(Boot b, String reason) {
+    String ahead = b.monitor().suspectTally(E + 1);
+    assertNotNull(ahead, "suspect");
+    assertTrue(ahead.contains(reason), ahead);
+    BlockValidator.BranchJudgement crossing = judge(b.blocks(), slot(E + 1), NEW_TX_MEM + 1);
+    assertNotNull(crossing.unjudgeable(), "crossing block held: " + crossing.phase1());
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+    String marked = b.blocks().protocolParamsUncertainty(E + 1);
+    assertNotNull(marked, "marked when the tip enters E + 1");
+    assertTrue(marked.contains(reason), marked);
+    assertNotNull(judge(b.blocks(), slot(E + 1) + 10, NEW_TX_MEM + 1).unjudgeable());
+    // (+) the epoch before is untouched and still refuses
+    assertNull(judge(b.blocks(), slot(E) + 10, PREPROD_MEM).unjudgeable());
+  }
+
+  /** (−) A boot with a block validator but no RATIFY monitor follows nothing: marked. */
+  @Test
+  void aBootWithoutARatifyMonitorIsMarked() {
+    BlockValidator snapshotBoot =
+        new BlockValidator(
+            baseView(),
+            SnapshotLoader.protocolParamsFromArray(pparams(OLD_TX_MEM, OLD_BLOCK_MEM)),
+            0,
+            true);
+    snapshotBoot.setEpochOfSlot(EPOCHS::epochOf);
+    GovernanceBoot.markNoRatifyMonitor(snapshotBoot, BOOTSTRAP);
+    assertNull(snapshotBoot.protocolParamsUncertainty(BOOTSTRAP), "the snapshot's own epoch");
+    assertTrue(snapshotBoot.protocolParamsUncertainty(E).contains("no RATIFY monitor"));
+
+    BlockValidator fromGenesis =
+        new BlockValidator(
+            baseView(),
+            SnapshotLoader.protocolParamsFromArray(pparams(OLD_TX_MEM, OLD_BLOCK_MEM)),
+            0,
+            true);
+    fromGenesis.setEpochOfSlot(EPOCHS::epochOf);
+    GovernanceBoot.markNoRatifyMonitor(fromGenesis, null);
+    assertTrue(fromGenesis.protocolParamsUncertainty(0).contains("no RATIFY monitor"));
+  }
+
+  /** N2: the hold message names the escape and says deleting the marks file does not adopt. */
+  @Test
+  void theHoldMessageNamesTheOperatorsEscape(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().applyBlock(point(E + 2), new byte[0]); // skipped
+    ValidationException held =
+        assertThrows(
+            ValidationException.class,
+            () -> b.blocks().check(slot(E + 2) + 10, body(PREPROD_MEM)));
+    assertTrue(held.getMessage().contains(BlockValidator.GENERAL_KILL_SWITCH), held.getMessage());
+    assertTrue(held.getMessage().contains("-Dcardano.bean.multipeer.ledgerGate=monitor"));
+    assertTrue(held.getMessage().contains("does NOT adopt it"));
+    assertTrue(held.getMessage().contains("rollback below its epoch"));
+  }
+
+  /**
+   * (−) N4: a marks file written for another db is ignored and moved aside; (+) one written for
+   * this db is restored, and a boot that re-folds forgets the marks its fold re-derives.
+   */
+  @Test
+  void theMarksFileIsBoundToItsDbAndRederivedMarksAreForgotten(@TempDir Path dir)
+      throws IOException {
+    Path store = dir.resolve(StorageStage.PPARAMS_UNKNOWN_FILE);
+    String thisDb = StorageStage.pparamsUnknownIdentity(1L, null, point(BOOTSTRAP));
+    String otherDb = StorageStage.pparamsUnknownIdentity(1L, null, point(BOOTSTRAP + 1));
+    BlockValidator writer = fresh();
+    writer.persistProtocolParamsUncertainty(store, otherDb);
+    writer.markProtocolParamsUncertain(E + 2, "a skip in another db");
+
+    BlockValidator reader = fresh();
+    reader.persistProtocolParamsUncertainty(store, thisDb);
+    assertNull(reader.protocolParamsUncertainty(E + 2), "another db's mark is not this one's");
+    assertTrue(Files.exists(dir.resolve(StorageStage.PPARAMS_UNKNOWN_FILE + ".stale")));
+    assertFalse(Files.exists(store), "moved aside");
+
+    BlockValidator ours = fresh();
+    ours.persistProtocolParamsUncertainty(store, thisDb);
+    ours.markProtocolParamsUncertain(E + 2, "a skip in this db");
+    assertTrue(Files.readString(store).startsWith("#db " + thisDb + "\n"));
+    BlockValidator restarted = fresh();
+    restarted.persistProtocolParamsUncertainty(store, thisDb);
+    assertNotNull(restarted.protocolParamsUncertainty(E + 2), "this db's mark is restored");
+
+    // A TRUST replay from a settled point in epoch E re-derives E + 1 onwards.
+    StorageStage.forgetRederivedPparamsMarks(restarted, slot(E) + 5, null, EPOCHS);
+    assertNull(restarted.protocolParamsUncertainty(E + 2), "re-derived by the replay");
+    // A TRUST replay from a settled point after the mark keeps it.
+    BlockValidator later = fresh();
+    later.persistProtocolParamsUncertainty(store, thisDb);
+    later.markProtocolParamsUncertain(E + 2, "a skip in this db");
+    StorageStage.forgetRederivedPparamsMarks(later, slot(E + 3) + 5, null, EPOCHS);
+    assertNotNull(later.protocolParamsUncertainty(E + 2), "below the replay: kept");
+    // A re-fold from genesis re-derives everything.
+    StorageStage.forgetRederivedPparamsMarks(later, null, null, EPOCHS);
+    assertNull(later.protocolParamsUncertainty(E + 2));
+  }
+
+  /** A line that does not parse is skipped; the rest of the file loads (N3). */
+  @Test
+  void anUnreadableLineIsSkippedAndTheRestLoads(@TempDir Path dir) throws IOException {
+    Path store = dir.resolve(StorageStage.PPARAMS_UNKNOWN_FILE);
+    Files.writeString(store, "#db x\nnot-a-number\tbroken\n" + (E + 2) + "\tkept\n");
+    BlockValidator v = fresh();
+    v.persistProtocolParamsUncertainty(store, "x");
+    assertNotNull(v.protocolParamsUncertainty(E + 2));
+  }
+
+  private static BlockValidator fresh() {
+    BlockValidator v =
+        new BlockValidator(
+            baseView(),
+            SnapshotLoader.protocolParamsFromArray(pparams(OLD_TX_MEM, OLD_BLOCK_MEM)),
+            0,
+            true);
+    v.setEpochOfSlot(EPOCHS::epochOf);
+    return v;
+  }
+
   // ---- fixture -------------------------------------------------------------------------------
 
   private record Boot(
@@ -429,6 +594,33 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
       RatifyMonitor monitor) {}
 
   private static Boot boot(Path dir, boolean seedSnapshotOutcome) throws IOException {
+    return boot(dir, seedSnapshotOutcome, sound(), DRepActivity.EMPTY, true);
+  }
+
+  private static Boot boot(
+      Path dir,
+      boolean seedSnapshotOutcome,
+      java.util.function.LongFunction<Inputs> inputs,
+      DRepActivity drepActivity)
+      throws IOException {
+    return boot(dir, seedSnapshotOutcome, inputs, drepActivity, true);
+  }
+
+  /**
+   * @param inputs the RATIFY inputs each freeze takes ({@link #sound()}: one staked SPO, no
+   *     committee)
+   * @param drepActivity the governance state's DRep activity ({@link DRepActivity#EMPTY} is
+   *     tracked; {@link DRepActivity#UNTRACKED} makes the tally a FALLBACK)
+   * @param spoStake whether the ledger tracker holds a pool distribution (the SPO electorate is
+   *     live, LiveRatifyInputs; none is an empty SPO stake distribution)
+   */
+  private static Boot boot(
+      Path dir,
+      boolean seedSnapshotOutcome,
+      java.util.function.LongFunction<Inputs> inputs,
+      DRepActivity drepActivity,
+      boolean spoStake)
+      throws IOException {
     Path state = dir.resolve("state");
     SnapshotBootFixture.writeState(state);
     SnapshotNodeQueryState served = new SnapshotNodeQueryState(Files.readAllBytes(state), null);
@@ -441,7 +633,8 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     mempool.setProtocolMajor(MAJOR);
     GovernanceTracker governance =
         new GovernanceTracker(
-            GovState.seeded(Map.of(proposalId(), procedure(exUnitsRaise())), Map.of()),
+            GovState.seeded(Map.of(proposalId(), procedure(exUnitsRaise())), Map.of())
+                .withDRepActivity(drepActivity),
             VoteDelegationState.EMPTY);
     GovernanceBoot.RatifySeed seed =
         new GovernanceBoot.RatifySeed(
@@ -449,7 +642,7 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
             BOOTSTRAP,
             GovRelation.ROOT,
             served::protocolParametersCbor, // the snapshot arm reads the served pparams
-            bestEffortInputs(),
+            inputs,
             pp -> {
               /* the snapshot arm discards the candidate */
             },
@@ -459,7 +652,7 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
             });
     RatifyMonitor monitor =
         GovernanceBoot.buildRatifyMonitor(
-            seed, governance, new LedgerStateTracker(), served, blocks, mempool);
+            seed, governance, trackerWithOnePool(BOOTSTRAP, spoStake), served, blocks, mempool);
     if (seedSnapshotOutcome) {
       // As the snapshot arm does: the first boundary takes the snapshot's own outcome (nothing
       // enacted); the pulser frozen on entering E decides the raise for E + 1.
@@ -485,6 +678,63 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     w.writeUInt(20).writeArrayHeader(2).writeUInt(NEW_TX_MEM).writeUInt(TX_STEPS);
     w.writeUInt(21).writeArrayHeader(2).writeUInt(NEW_BLOCK_MEM).writeUInt(BLOCK_STEPS);
     return new GovAction.ParameterChange(Optional.empty(), w.toByteArray(), Optional.empty());
+  }
+
+  /**
+   * C5-PP N1: a ledger tracker in {@code epoch} whose stake snapshots seat one pool, so the RATIFY
+   * monitor's live SPO electorate (FullNodeMain.spoVotingPoolStakes) is not empty; {@code false}
+   * gives the empty tracker. Package-visible: the from-genesis regression shares it.
+   */
+  static LedgerStateTracker trackerWithOnePool(long epoch, boolean spoStake) {
+    if (!spoStake) {
+      return new LedgerStateTracker();
+    }
+    com.zw3rk.bean.ledger.conway.LedgerState s = new com.zw3rk.bean.ledger.conway.LedgerState();
+    byte[] pool = filled(28, 0x51);
+    String poolHex = HexFormat.of().formatHex(pool);
+    Credential delegator = Credential.keyHash(filled(28, 0x52));
+    com.zw3rk.bean.ledger.conway.StakeSnapshot snapshot =
+        new com.zw3rk.bean.ledger.conway.StakeSnapshot(
+            Map.of(delegator, 1_000_000_000L),
+            Map.of(delegator, pool),
+            Map.of(poolHex, filled(32, 0x53)),
+            Map.of(
+                poolHex,
+                new com.zw3rk.bean.ledger.conway.PoolParameters(
+                    1_000L,
+                    340L,
+                    Ratio.of(1, 50),
+                    Credential.keyHash(filled(28, 0x54)),
+                    List.of())));
+    s.seedSnapshots(snapshot, snapshot, snapshot, epoch);
+    return new LedgerStateTracker(s);
+  }
+
+  /**
+   * C5-PP N1: inputs the monitor can trust: one staked SPO (an empty SPO distribution is a
+   * suspect tally) and no committee (members without hot keys would be).
+   */
+  private static java.util.function.LongFunction<Inputs> sound() {
+    return inputs(
+        List.of(
+            new GovernanceEnactment.SpoStake(
+                Credential.keyHash(filled(28, 0x51)),
+                1_000_000L,
+                com.zw3rk.bean.ledger.conway.VoteTally.DefaultVote.ABSTAIN)),
+        List.of());
+  }
+
+  private static java.util.function.LongFunction<Inputs> inputs(
+      List<GovernanceEnactment.SpoStake> spos, List<GovernanceEnactment.CommitteeMember> members) {
+    return epoch ->
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            spos,
+            1_000_000L,
+            new CommitteeState(members, Ratio.ZERO, false, true),
+            id -> 1_000_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
   }
 
   private static java.util.function.LongFunction<Inputs> bestEffortInputs() {

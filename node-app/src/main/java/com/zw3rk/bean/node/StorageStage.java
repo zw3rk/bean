@@ -80,6 +80,72 @@ final class StorageStage {
   /** C5-PP B2: the file in the db directory that keeps the PPARAMS-UNKNOWN marks. */
   static final String PPARAMS_UNKNOWN_FILE = "pparams-unknown.tsv";
 
+  /**
+   * C5-PP N4: the db the PPARAMS-UNKNOWN marks belong to: the network magic, the shelley genesis
+   * file's hash, and the boot's anchor (the snapshot point, or the origin from genesis). A file
+   * written under another identity is ignored ({@link
+   * BlockValidator#persistProtocolParamsUncertainty}).
+   */
+  static String pparamsUnknownIdentity(long magic, Path shelleyGenesisFile, LedgerPoint anchor) {
+    String genesis = "none";
+    if (shelleyGenesisFile != null) {
+      try {
+        genesis =
+            java.util.HexFormat.of()
+                .formatHex(
+                    com.zw3rk.bean.crypto.Blake2b.hash256(
+                        java.nio.file.Files.readAllBytes(shelleyGenesisFile)));
+      } catch (java.io.IOException | RuntimeException unreadable) {
+        genesis = "unreadable";
+      }
+    }
+    return "magic="
+        + magic
+        + " genesis="
+        + genesis
+        + " anchor="
+        + (anchor == null
+            ? "origin"
+            : anchor.slot() + ":" + java.util.HexFormat.of().formatHex(anchor.hash()));
+  }
+
+  /**
+   * C5-PP N4: forget the restored PPARAMS-UNKNOWN marks this boot re-derives. A TRUST resume
+   * replays from {@code trustSettledSlot}, so marks after its epoch go; otherwise the boot folds
+   * from the snapshot (marks after its epoch go) or from genesis (all go). The replay sets again
+   * whatever is still unknown. Package-visible for the regression test.
+   */
+  static void forgetRederivedPparamsMarks(
+      BlockValidator validator,
+      Long trustSettledSlot,
+      byte[] snapshotStateBytes,
+      com.zw3rk.bean.consensus.runtime.EpochSchedule epochs) {
+    long from;
+    String how;
+    if (trustSettledSlot != null) {
+      if (epochs == null) {
+        return; // the replay's start epoch is unknown: keep the marks
+      }
+      from = epochs.epochOf(trustSettledSlot);
+      how = "the TRUST replay from slot " + trustSettledSlot;
+    } else if (snapshotStateBytes != null) {
+      from = com.zw3rk.bean.ledger.conway.SnapshotLoader.loadEpoch(snapshotStateBytes);
+      how = "the fresh fold from the snapshot";
+    } else {
+      from = -1L;
+      how = "the re-fold from genesis";
+    }
+    if (validator.forgetProtocolParamsUncertaintyAfter(from)) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "PPARAMS-UNKNOWN marks after epoch "
+              + from
+              + " forgotten: "
+              + how
+              + " re-derives those boundaries (C5-PP N4)");
+    }
+  }
+
   static boolean armsFromGenesisMempool(NodeConfig cfg) {
     return !cfg.leios() || cfg.leiosWire() != NodeConfig.LeiosWire.NONE;
   }
@@ -402,7 +468,9 @@ final class StorageStage {
     if (blockValidator != null) {
       // C5-PP B2: the PPARAMS-UNKNOWN marks outlive a restart (a TRUST resume cannot re-derive a
       // boundary whose tally threw), and /metrics reports them.
-      blockValidator.persistProtocolParamsUncertainty(dbDir.resolve(PPARAMS_UNKNOWN_FILE));
+      blockValidator.persistProtocolParamsUncertainty(
+          dbDir.resolve(PPARAMS_UNKNOWN_FILE),
+          pparamsUnknownIdentity(target.magic(), shelleyGenesisFile, basePoint));
       com.zw3rk.bean.node.perf.MetricsSections.shared()
           .register("pparams-unknown", blockValidator::protocolParamsUncertaintyMetrics);
     }
@@ -465,6 +533,17 @@ final class StorageStage {
             bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network));
     snapshotPoint = overlayResume.snapshotPoint();
     final boolean sigmaResume = overlayResume.sigmaResume();
+    if (blockValidator != null) {
+      // C5-PP N4: this boot's fold re-derives every boundary after the point it folds from, and
+      // with them the marks set there (a skip, a suspect tally): forget the restored ones.
+      forgetRederivedPparamsMarks(
+          blockValidator,
+          sigmaResume
+              ? ledgerResume.map(v -> v.checkpoint().settledPoint().slotNo()).orElse(null)
+              : null,
+          snapshotStateBytes,
+          bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network));
+    }
 
     // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,
     // so the analogous reset returns the overlay to GENESIS and the follow re-advances it from slot
