@@ -22,9 +22,13 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Objects;
@@ -72,11 +76,13 @@ import java.util.Optional;
  *
  * <p><b>Fail-safe reload.</b> {@link #load} <em>never throws</em>: a missing file, a wrong magic, a
  * truncated file (shorter than the trailer, or truncated mid-{@code CBOR}-item), or a sha256
- * mismatch (a flipped/corrupted byte anywhere in {@code body}) all yield {@link Optional#empty()} —
- * signalling the caller to fall back to today's fresh-fold-from-snapshot, exactly as an absent
- * checkpoint would. This mirrors {@code PraosNonceCheckpoint#readFrom} and {@code
- * VolatileFragmentStore#read}: the checkpoint is a disposable restart optimisation, never a source
- * of truth, so corruption must degrade gracefully rather than crash the boot path.
+ * mismatch (a flipped/corrupted byte anywhere in {@code body}), a symlink standing at the file's
+ * path (refused, never followed), or a file too large for the heap (the {@code OutOfMemoryError} is
+ * caught, HC19) all yield {@link Optional#empty()} — signalling the caller to fall back to today's
+ * fresh-fold-from-snapshot, exactly as an absent checkpoint would. This mirrors {@code
+ * PraosNonceCheckpoint#readFrom} and {@code VolatileFragmentStore#read}: the checkpoint is a
+ * disposable restart optimisation, never a source of truth, so corruption must degrade gracefully
+ * rather than crash the boot path.
  */
 public final class LedgerCheckpointStore {
 
@@ -210,15 +216,29 @@ public final class LedgerCheckpointStore {
     Objects.requireNonNull(dir, "dir");
     Path file = dir.resolve(FILE_NAME);
     byte[] bytes;
+    // HC19: the checkpoint must be the file this node wrote — a symlink is refused, never followed
+    // (as PulserFreezeSidecarStore, N34): on the check AND on the open, so a link swapped in
+    // between the two is refused too. And an OutOfMemoryError (a file between the heap and the
+    // 2 GiB array bound) is a fresh fold, not a boot abort: load never throws.
     try {
-      if (!Files.isRegularFile(file)) {
+      if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
         return Optional.empty();
       }
-      if (Files.size(file) > Integer.MAX_VALUE - 8) {
-        return Optional.empty(); // cannot fit a byte[]; readAllBytes would throw OutOfMemoryError
+      try (SeekableByteChannel ch =
+          Files.newByteChannel(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+        long size = ch.size();
+        if (size > Integer.MAX_VALUE - 8) {
+          return Optional.empty(); // cannot fit a byte[]
+        }
+        bytes = new byte[(int) size];
+        ByteBuffer dst = ByteBuffer.wrap(bytes);
+        while (dst.hasRemaining()) {
+          if (ch.read(dst) < 0) {
+            return Optional.empty(); // shrank while being read: not the file that was sized
+          }
+        }
       }
-      bytes = Files.readAllBytes(file);
-    } catch (IOException unreadable) {
+    } catch (IOException | RuntimeException | OutOfMemoryError unreadable) {
       return Optional.empty();
     }
     if (bytes.length < SHA256_LEN) {
@@ -234,7 +254,7 @@ public final class LedgerCheckpointStore {
     }
     try {
       return Optional.of(decodeBody(bytes, bodyLen));
-    } catch (RuntimeException corrupt) {
+    } catch (RuntimeException | OutOfMemoryError corrupt) {
       // The sha256 check passed (so `body` is exactly what was last written under that checksum),
       // but a deliberately-malformed test fixture — or, in principle, a checksum coincidence — can
       // still fail structurally (bad magic/version/arity, a truncated-mid-item CBOR body built by
