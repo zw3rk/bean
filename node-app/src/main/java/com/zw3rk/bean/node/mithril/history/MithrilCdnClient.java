@@ -231,10 +231,17 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
   /**
    * Passes reads through and lets {@link #check} abort a read that has been blocked for longer than
    * {@code idle} by closing the underlying body (ZD94).
+   *
+   * <p>Only time spent INSIDE a read counts. The consumer (the tar extractor writes each entry to
+   * disk between reads) may pause for longer than the budget on a loaded host, and a body nobody
+   * is reading is not stalled: timing from the last completed read closed healthy bodies.
+   * Package-private for its regression test.
    */
-  private static final class IdleGuardInputStream extends java.io.FilterInputStream {
+  static final class IdleGuardInputStream extends java.io.FilterInputStream {
     private final long idleNanos;
+    /** When the read in progress started or last delivered; meaningful while {@link #reading}. */
     private volatile long lastActivity = System.nanoTime();
+    private volatile boolean reading;
     volatile boolean timedOut;
 
     IdleGuardInputStream(InputStream in, Duration idle) {
@@ -243,7 +250,9 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
     }
 
     void check() {
-      if (!timedOut && System.nanoTime() - lastActivity > idleNanos) {
+      // `reading` is read before `lastActivity`, and a read publishes them in the opposite order,
+      // so a true `reading` always pairs with a start time no older than that read.
+      if (!timedOut && reading && System.nanoTime() - lastActivity > idleNanos) {
         timedOut = true;
         try {
           in.close();
@@ -253,18 +262,44 @@ public final class MithrilCdnClient implements ImmutableChunkSource, AutoCloseab
       }
     }
 
+    private void enter() {
+      lastActivity = System.nanoTime();
+      reading = true;
+    }
+
+    private void exit() {
+      reading = false;
+      lastActivity = System.nanoTime();
+    }
+
     @Override
     public int read() throws IOException {
-      int b = super.read();
-      lastActivity = System.nanoTime();
-      return b;
+      enter();
+      try {
+        return super.read();
+      } finally {
+        exit();
+      }
     }
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
-      int n = super.read(b, off, len);
-      lastActivity = System.nanoTime();
-      return n;
+      enter();
+      try {
+        return super.read(b, off, len);
+      } finally {
+        exit();
+      }
+    }
+
+    @Override
+    public long skip(long n) throws IOException {
+      enter();
+      try {
+        return super.skip(n);
+      } finally {
+        exit();
+      }
     }
   }
 
