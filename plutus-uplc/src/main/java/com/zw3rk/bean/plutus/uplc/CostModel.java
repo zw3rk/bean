@@ -41,6 +41,16 @@ import java.util.Map;
  * budget — the redeemer's declared {@code exUnits} — and aborts with {@link BudgetExhausted} the
  * moment either dimension exceeds the limit, exactly as the node fails a script that overruns its
  * declared budget.
+ *
+ * <p>Known reporting difference (HC30, kept): bean charges every machine step as it happens. The
+ * upstream CEK machine accumulates steps and spends them only every {@code defaultSlippage = 200}
+ * steps and at the final return ({@code Cek/Internal.hs}, plutus d42f3e6897:335-339, 748-750,
+ * 852-865). With non-negative costs (every deployed model) its verdict and its spend on success are
+ * therefore identical to bean's, but on a failure it has not charged up to 199 pending steps: it
+ * reports less spend, and at the budget boundary it reports the script's own error where bean
+ * reports {@link BudgetExhausted}. The ledger takes only success or failure from phase 2 ({@code
+ * evaluateScriptRestricting} returns no budget on failure, {@code PlutusLedgerApi/Common/Eval.hs}
+ * d42f3e6897:183-189), so the difference reaches only error text and tooling, never a verdict.
  */
 public final class CostModel {
 
