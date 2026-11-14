@@ -161,6 +161,43 @@ final class Regression_la1_gate_reconstructs_ancestor_state {
     assertTrue(enforce.refuse(), "ENFORCE refuses a fork that is invalid at its ancestor");
   }
 
+  /**
+   * C5-PP (review of f11efccf3, item 4): a fork leg the per-epoch validator cannot judge is HELD on
+   * the anchored path, never passed as clean. Before f11efccf3 the gate's anchored per-block judge
+   * read only the phase lists and dropped {@code unjudgeable}. FS-J2's boundary-view case cannot
+   * arise on a per-epoch fork (it has no epoch map and no ticked ledger,
+   * BlockValidator#boundaryViews), so the reachable trigger is parameters that may not be the
+   * chain's: an invalid fork is then STATE_UNAVAILABLE carrying the leg's reason, and a valid one
+   * stays VALID.
+   */
+  @Test
+  void underUnknownParametersAnInvalidForkIsHeldWithTheLegsReasonAndAValidOneStaysValid() {
+    BlockValidator v = validator();
+    v.markProtocolParamsUncertain(
+        EpochSchedule.forNetwork("preview").epochOf(b1.point().slot()),
+        "test: this epoch's parameters are not known");
+    MultiPeerBranchLedgerGate g =
+        MultiPeerBranchLedgerGate.configure(
+            v,
+            MultiPeerBranchLedgerGate.Mode.ENFORCE,
+            false,
+            new AnchoredBranchLedger(sink, v, null, null));
+
+    var held = g.validate(b1.point(), false, List.of(spendOfOurOwnOutput().forkBlock()));
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE,
+        held.decision(),
+        "held, not refused as invalid: " + held);
+    assertTrue(held.refuse(), "ENFORCE still does not adopt it");
+    assertTrue(
+        held.detail().contains("test: this epoch's parameters are not known"),
+        "the leg's own reason, propagated from the fork's judgement: " + held.detail());
+
+    var valid = g.validate(b1.point(), false, List.of(doubleSpendOfOurSpend().forkBlock()));
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID, valid.decision(), "" + valid);
+  }
+
   // ── Fail-closed ──────────────────────────────────────────────────────────────────────────────
 
   @Test

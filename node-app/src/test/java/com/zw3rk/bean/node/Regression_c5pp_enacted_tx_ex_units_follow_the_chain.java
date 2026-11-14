@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -48,6 +49,7 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -305,6 +307,118 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     assertTrue(inE.phase1().stream().anyMatch(d -> d.contains("ExUnitsTooBigUTxO")));
   }
 
+  // ---- round 2 (review of f11efccf3, B2): the linear path, abandoned enactments, restarts ------
+
+  /**
+   * (−) The linear follow path ({@code check}, NodeFollower.adoptDecodedBlock) holds, never refuses
+   * as invalid, a block whose divergence was found under parameters that may not be the chain's.
+   * Before round 2 it threw {@code cause=PHASE1_BASELINE ... ExUnitsTooBigUTxO} after a skipped
+   * boundary. (+) Where the parameters are known it still refuses, and a clean block passes.
+   */
+  @Test
+  void theLinearCheckHoldsAfterASkippedBoundaryAndStillRefusesWhereKnown(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true);
+    ValidationException inE =
+        assertThrows(
+            ValidationException.class, () -> b.blocks().check(slot(E) + 10, body(PREPROD_MEM)));
+    assertTrue(
+        inE.getMessage().contains("cause=" + BlockValidator.PHASE1_BASELINE_CAUSE)
+            && inE.getMessage().contains("ExUnitsTooBigUTxO"),
+        inE.getMessage());
+
+    b.monitor().applyBlock(point(E + 2), new byte[0]); // E + 1 had no block: E + 2 is skipped
+    ValidationException held =
+        assertThrows(
+            ValidationException.class, () -> b.blocks().check(slot(E + 2) + 10, body(PREPROD_MEM)));
+    assertTrue(
+        held.getMessage().contains("cause=" + BlockValidator.PARAMS_UNKNOWN_CAUSE)
+            && held.getMessage().contains("HELD, not a verdict")
+            && held.getMessage().contains("could not tally")
+            && held.getMessage().contains("ExUnitsTooBigUTxO"),
+        held.getMessage());
+    assertEquals(Optional.of(BlockValidator.PARAMS_UNKNOWN_CAUSE), b.blocks().lastRejectionCause());
+    assertTrue(b.blocks().protocolParamsUncertaintyMetrics().contains("held_total 1"));
+
+    assertTrue(b.blocks().check(slot(E + 2) + 20, body(1_000_000L)), "a clean block passes");
+  }
+
+  /**
+   * (−) An enactment the monitor gave up delivering after its retries (ABANDONED) leaves the
+   * parameters unknown from that epoch: a divergence there is held on both paths.
+   */
+  @Test
+  void anAbandonedEnactmentLeavesTheParametersUnknown() {
+    byte[] snapshotParams = pparams(OLD_TX_MEM, OLD_BLOCK_MEM);
+    BlockValidator v =
+        new BlockValidator(
+            baseView(), SnapshotLoader.protocolParamsFromArray(snapshotParams), 0, true);
+    v.setEpochOfSlot(EPOCHS::epochOf);
+    GovState gov = GovState.seeded(Map.of(proposalId(), procedure(exUnitsRaise())), Map.of());
+    RatifyMonitor m =
+        RatifyMonitor.pointAware(
+            EPOCHS,
+            BOOTSTRAP,
+            GovRelation.ROOT,
+            () -> gov,
+            () -> VoteDelegationState.EMPTY,
+            c -> 0L,
+            Map::of,
+            () -> snapshotParams,
+            bestEffortInputs(),
+            (epoch, pp) -> {
+              throw new IllegalStateException("the consumer is down");
+            });
+    m.setEnactAbandonedSink(epoch -> GovernanceBoot.markAbandonedEnactment(v, epoch));
+    m.seedSnapshotOutcome(
+        E, new RatifyLoop.Outcome(snapshotParams, GovRelation.ROOT, List.of(), List.of()));
+    m.applyBlock(point(E), new byte[0]);
+    for (int i = 1; i <= 12; i++) {
+      m.applyBlock(new LedgerPoint(slot(E + 1) + i, new byte[32]), new byte[0]);
+    }
+    String why = v.protocolParamsUncertainty(E + 1);
+    assertNotNull(why, "abandoned: unknown");
+    assertTrue(why.contains("abandoned"), why);
+    BlockValidator.BranchJudgement j = judge(v, slot(E + 1) + 30, PREPROD_MEM);
+    assertNotNull(j.unjudgeable(), "not a verdict: " + j.phase1());
+  }
+
+  /**
+   * (−) A restart keeps the marks: a validator re-armed on the same db directory reads them back,
+   * so a skipped boundary is still unknown after the restart (a TRUST resume would install the
+   * freeze's array and nothing would re-derive the skip). A rollback below the mark removes it on
+   * disk too.
+   */
+  @Test
+  void aRestartAfterASkipKeepsTheMark(@TempDir Path dir) throws IOException {
+    Path store = dir.resolve(StorageStage.PPARAMS_UNKNOWN_FILE);
+    Boot b = boot(dir, true);
+    b.blocks().persistProtocolParamsUncertainty(store);
+    b.monitor().applyBlock(point(E + 2), new byte[0]); // skipped
+    assertTrue(Files.readString(store).startsWith((E + 2) + "\t"), Files.readString(store));
+
+    BlockValidator restarted =
+        new BlockValidator(
+            baseView(),
+            SnapshotLoader.protocolParamsFromArray(pparams(OLD_TX_MEM, OLD_BLOCK_MEM)),
+            0,
+            true);
+    restarted.setEpochOfSlot(EPOCHS::epochOf);
+    assertNull(restarted.protocolParamsUncertainty(E + 2), "fixture: nothing in memory yet");
+    restarted.persistProtocolParamsUncertainty(store);
+    String why = restarted.protocolParamsUncertainty(E + 2);
+    assertNotNull(why);
+    assertTrue(why.contains("could not tally"), why);
+    assertNotNull(judge(restarted, slot(E + 2) + 10, PREPROD_MEM).unjudgeable());
+    ValidationException held =
+        assertThrows(
+            ValidationException.class, () -> restarted.check(slot(E + 2) + 10, body(PREPROD_MEM)));
+    assertTrue(held.getMessage().contains("cause=" + BlockValidator.PARAMS_UNKNOWN_CAUSE));
+
+    restarted.forgetProtocolParamsUncertaintyAfter(E);
+    assertEquals("", Files.readString(store), "the rollback is persisted too");
+  }
+
   // ---- fixture -------------------------------------------------------------------------------
 
   private record Boot(
@@ -357,9 +471,12 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
   }
 
   private static BlockValidator.BranchJudgement judge(BlockValidator v, long slot, long mem) {
-    ConwayBlockBody body = new ConwayBlockBody(List.of(plutusSpendTx(mem, PREPROD_STEPS)));
     return v.judgeBranchFromLiveTip(
-        List.of(new BlockValidator.BranchBlock(slot, new byte[32], body)));
+        List.of(new BlockValidator.BranchBlock(slot, new byte[32], body(mem))));
+  }
+
+  private static ConwayBlockBody body(long mem) {
+    return new ConwayBlockBody(List.of(plutusSpendTx(mem, PREPROD_STEPS)));
   }
 
   /** Preprod epoch 305: maxTxExUnits.mem 16.5M to 17.5M, maxBlockExUnits.mem 72M to 77.5M. */

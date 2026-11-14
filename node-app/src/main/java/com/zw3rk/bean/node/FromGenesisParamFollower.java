@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -29,6 +30,7 @@ import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * The from-genesis mempool runs on the network's CURRENT protocol parameters (OWNER 2026-11-02:
@@ -272,6 +274,35 @@ public final class FromGenesisParamFollower {
     }
     blockValidator.refreshProtocolParams(epoch, next, major);
     validatorParams = next;
+  }
+
+  /**
+   * C5-PP B1: the parameter array a block in {@code epoch} (ahead of the tip) is judged under: this
+   * follower's network parameters with the {@code ParameterChange} updates {@code monitor} decided
+   * for that boundary, and the protocol version it decided. Upstream ticks the ledger across the
+   * boundary before the block, so the first block of an epoch is judged under what EPOCH installs
+   * (cardano-ledger a8202cd7f3 Conway/Rules/Epoch.hs:327). The monitor's own decided array cannot
+   * stand in: on a from-genesis boot its holder starts from the built-in mainnet Conway baseline
+   * plus the conway-genesis keys (GovernanceBoot, ConwayGenesis.conwayPParams), not the network's.
+   * Empty when the monitor has no decision for the boundary (no pulser, or a tally that throws),
+   * which the validator treats as unknown parameters, never as the latest known ones.
+   */
+  Optional<byte[]> decidedArrayFor(long epoch, RatifyMonitor monitor) {
+    Optional<LedgerStateTracker.BoundaryGovernance> decided =
+        monitor.boundaryGovernanceForEpoch(epoch);
+    if (decided.isEmpty() || decided.get() == LedgerStateTracker.BoundaryGovernance.NONE) {
+      return Optional.empty(); // NONE: the boundary is skipped or its tally threw
+    }
+    try {
+      byte[] array = state.previewEnactedArray(epoch, decided.get().parameterUpdates());
+      Optional<byte[]> decidedArray = monitor.decidedPParamsForEpoch(epoch);
+      if (decidedArray.isPresent()) {
+        array = Enact.applyHardFork(array, Enact.protocolVersionOf(decidedArray.get()));
+      }
+      return Optional.of(array);
+    } catch (RuntimeException unreadable) {
+      return Optional.empty();
+    }
   }
 
   /** The state this follower folds; the B1 shadow reads it. */

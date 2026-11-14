@@ -1204,8 +1204,16 @@ network accepted as `ExUnitsTooBigUTxO`. `-Dcardano.bean.ratify.enact=false` is 
 only the protocol major follows the monitor and the other parameters stay at the snapshot's. Under
 it, and after any boundary the monitor could not tally, a divergence judged under parameters that
 may not be the chain's is not a verdict: the gate holds the branch (unjudged) instead of refusing it,
-and logs `PPARAMS-UNKNOWN from epoch <e>` once. The shadow below still records what the flag applies
-and checks it against chain evidence.
+and logs `PPARAMS-UNKNOWN from epoch <e>` once. The linear follow path holds such a block too
+(`[rejection] cause=PARAMS_UNKNOWN ... HELD, not a verdict`; it is fetched again). The same mark is
+set when a TRUST resume installs no pulser sidecar, or the monitor abandons delivering an
+enactment. Marks survive a restart in `<db>/pparams-unknown.tsv` (one `<epoch>\t<reason>` line
+each); a rollback below the epoch removes one, and deleting the file clears them (for example
+after re-bootstrapping from a newer snapshot). `/metrics`: `bean_pparams_unknown_from_epoch` (-1
+when known), `bean_pparams_unknown_marks`, `bean_pparams_unknown_held_total`. On a from-genesis
+boot the first block of an epoch is judged under the network's parameters with that boundary's
+decided updates, never under the RATIFY monitor's own array. The shadow below still records what the
+flag applies and checks it against chain evidence.
 
 At each boundary the shadow records the array the flag would apply (the array the monitor hands its
 enact consumer), whether it decodes as the flag's sink decodes it, the positions whose value differs

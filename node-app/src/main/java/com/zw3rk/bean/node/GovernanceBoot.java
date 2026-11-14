@@ -333,6 +333,12 @@ final class GovernanceBoot {
     // boundary enacted was never applied: the block validator then holds a branch it would refuse
     // under the parameters it has, instead of refusing it as invalid. A rollback below the epoch
     // forgets the mark, and the re-crossing decides again.
+    if (blockValidatorForEnact != null) {
+      // C5-PP B2: an enactment the monitor gave up delivering leaves the validator on the
+      // previous parameters for that epoch on.
+      final BlockValidator abandonedJudge = blockValidatorForEnact;
+      ratifyMonitor.setEnactAbandonedSink(epoch -> markAbandonedEnactment(abandonedJudge, epoch));
+    }
     if (seed.committee() != null || blockValidatorForEnact != null) {
       final BlockValidator paramsJudge = blockValidatorForEnact;
       ratifyMonitor.setBoundarySink(
@@ -496,12 +502,21 @@ final class GovernanceBoot {
     // that boundary (SinglePeerForkReorg always refuses STATE_UNAVAILABLE, so an unwired fork also
     // means "unavailable", not "the latest known parameters" — see forkForEpoch). With the flag on,
     // both paths follow the monitor.
-    if (blockValidatorForEnact != null && ratifyEnact) {
+    //
+    // C5-PP B1: the monitor's array is the live tip's parameter source only on a snapshot boot
+    // (sqs != null, the enact sink above). On a from-genesis boot its holder starts from the
+    // built-in mainnet Conway baseline plus the conway-genesis keys, not the network's parameters,
+    // and FromGenesisParamFollower feeds the validator instead: there the major-only wiring stays,
+    // and LedgerStage replaces it with the follower's own decided parameters
+    // (BlockValidator#followDecidedParameters).
+    if (blockValidatorForEnact != null && ratifyEnact && sqs != null) {
       blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
     } else if (blockValidatorForEnact != null) {
       // WS76 F2: without the flag the crossing block still takes the major the monitor decided
       // (the parameters stay on the floor, as the live tip's do).
       blockValidatorForEnact.followFrozenPulserMajor(ratifyMonitor);
+      // C5-PP: on a snapshot boot with =false the floor sits beside a monitor deciding others.
+      blockValidatorForEnact.setParamsFloorBesideMonitor(!ratifyEnact && sqs != null);
     }
     // WS80: GetProposals serves the pulser this monitor froze for the tip's epoch, as a stock node
     // serves its DRep pulser's proposals (Api/State/Query.hs:417-432 at a8202cd7f3).
@@ -1665,6 +1680,30 @@ final class GovernanceBoot {
             "↻ TRUST resume at slot %d keeps the protocol version the RATIFY monitor enacted"
                 + " (%d.%d, epoch %d); the other parameters stay deferred (WS76)",
             settledPoint.slot(), enacted.major(), enacted.minor(), freezeEpoch));
+  }
+
+  /**
+   * C5-PP B2: an enactment {@code RatifyMonitor} gave up delivering ({@code ABANDONED}) leaves
+   * {@code validator} on the previous parameters from {@code epoch} on. Package-visible for the
+   * regression test.
+   */
+  static void markAbandonedEnactment(BlockValidator validator, long epoch) {
+    validator.markProtocolParamsUncertain(
+        epoch, "the RATIFY monitor abandoned delivering the parameters enacted for epoch " + epoch);
+  }
+
+  /**
+   * C5-PP B2: a TRUST resume at {@code settledSlot} (in {@code epoch}) installed no pulser sidecar,
+   * so nothing hands {@code validator} what the boundaries since the snapshot enacted: from that
+   * epoch on its parameters may not be the chain's. Package-visible for the regression test.
+   */
+  static void markResumeWithoutSidecar(BlockValidator validator, long epoch, long settledSlot) {
+    validator.markProtocolParamsUncertain(
+        epoch,
+        "a TRUST resume at slot "
+            + settledSlot
+            + " installed no pulser sidecar, so the enacted parameters since the snapshot are not"
+            + " known");
   }
 
   /**

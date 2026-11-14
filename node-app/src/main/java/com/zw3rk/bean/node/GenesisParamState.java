@@ -244,6 +244,27 @@ public final class GenesisParamState {
     return GenesisPParams.toArray(fold(epoch, false));
   }
 
+  /**
+   * C5-PP B1: the array the boundary into {@code epoch} would put in force if it enacts {@code
+   * updates}: every enacted key before {@code epoch}, then {@code updates}, as {@link #enact}
+   * followed by {@link #enactedArrayFor} would give it, without changing this state. The protocol
+   * version is the one in force before {@code epoch}; the caller applies a decided hard fork.
+   */
+  public synchronized byte[] previewEnactedArray(long epoch, List<byte[]> updates) {
+    List<byte[]> out = fold(epoch - 1, false);
+    for (byte[] update : updates) {
+      overlay(out, update, false); // a throw: the caller has no array for that epoch
+    }
+    try {
+      out.set(
+          GenesisPParams.COST_MODELS_INDEX,
+          GenesisPParams.upstreamCostModels(out.get(GenesisPParams.COST_MODELS_INDEX)));
+    } catch (RuntimeException unreadable) {
+      // keep the entry as folded, as fold does
+    }
+    return GenesisPParams.toArray(out);
+  }
+
   /** The keys stale in {@code epoch}: key to the first epoch at or below it that made it stale. */
   public synchronized Map<Integer, Long> staleSince(long epoch) {
     Map<Integer, Long> out = new TreeMap<>();

@@ -913,6 +913,7 @@ final class LedgerStage {
       if (shadow != null) {
         shadow.endRefold();
       }
+      followNetworkDecidedParameters(blockValidator, follower, fromGenesisRatifyMonitor);
       if (fromGenesisRatifyMonitor != null) {
         // PARAM-RESTORE: a rollback past an enacting boundary drops that boundary's entries.
         final java.util.function.LongConsumer scheduleRollback =
@@ -978,6 +979,22 @@ final class LedgerStage {
         paramSeed,
         genesisParams,
         paramFollower);
+  }
+
+  /**
+   * C5-PP B1: on a from-genesis boot a block in an epoch the tip has not entered is judged under
+   * the network's parameters with the boundary's decided updates ({@link
+   * FromGenesisParamFollower#decidedArrayFor}; upstream ticks across the boundary first), not under
+   * the RATIFY monitor's holder array, whose base is the built-in mainnet Conway baseline plus the
+   * conway-genesis keys, not the network's. A no-op when any of the three is missing.
+   */
+  static void followNetworkDecidedParameters(
+      BlockValidator validator, FromGenesisParamFollower follower, RatifyMonitor monitor) {
+    if (validator == null || follower == null || monitor == null) {
+      return;
+    }
+    validator.followDecidedParameters(
+        monitor::observedTipEpoch, epoch -> follower.decidedArrayFor(epoch, monitor));
   }
 
   /**

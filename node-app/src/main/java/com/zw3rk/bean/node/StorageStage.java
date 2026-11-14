@@ -77,6 +77,9 @@ final class StorageStage {
    * without {@code --leios} always arms it; a {@code --leios} node keeps today's rule (armed unless
    * its wire is {@code NONE}), so no Leios run changes.
    */
+  /** C5-PP B2: the file in the db directory that keeps the PPARAMS-UNKNOWN marks. */
+  static final String PPARAMS_UNKNOWN_FILE = "pparams-unknown.tsv";
+
   static boolean armsFromGenesisMempool(NodeConfig cfg) {
     return !cfg.leios() || cfg.leiosWire() != NodeConfig.LeiosWire.NONE;
   }
@@ -394,6 +397,14 @@ final class StorageStage {
             "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"
                 + " parameters until the PPARAMS-SOURCE line hands it the network's)");
       }
+    }
+
+    if (blockValidator != null) {
+      // C5-PP B2: the PPARAMS-UNKNOWN marks outlive a restart (a TRUST resume cannot re-derive a
+      // boundary whose tally threw), and /metrics reports them.
+      blockValidator.persistProtocolParamsUncertainty(dbDir.resolve(PPARAMS_UNKNOWN_FILE));
+      com.zw3rk.bean.node.perf.MetricsSections.shared()
+          .register("pparams-unknown", blockValidator::protocolParamsUncertaintyMetrics);
     }
 
     // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —

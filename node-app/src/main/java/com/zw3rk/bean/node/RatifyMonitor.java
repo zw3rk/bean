@@ -2532,7 +2532,29 @@ public final class RatifyMonitor implements BlockSink {
               "RATIFY-monitor enact for epoch %d ABANDONED after %d attempts — the served pparams,"
                   + " validator and mempool may now DISAGREE: %s",
               p.epoch(), attempts, e));
+      try {
+        enactAbandonedSink.accept(p.epoch()); // C5-PP B2: those parameters are now unknown
+      } catch (RuntimeException sinkFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-monitor: abandoned-enact sink for epoch "
+                + p.epoch()
+                + " failed: "
+                + sinkFailed);
+      }
     }
+  }
+
+  /**
+   * C5-PP B2: told the entering epoch of an enactment {@link #retryPendingEnact} gave up on, so a
+   * consumer that judges under those parameters knows they may not be the chain's. Called under
+   * this monitor's lock. Default no-op.
+   */
+  private java.util.function.LongConsumer enactAbandonedSink = epoch -> {};
+
+  /** C5-PP B2: install {@link #enactAbandonedSink}; {@code null} restores the no-op. */
+  synchronized void setEnactAbandonedSink(java.util.function.LongConsumer sink) {
+    this.enactAbandonedSink = sink == null ? epoch -> {} : sink;
   }
 
   @Override

@@ -138,6 +138,14 @@ final class ValidationStage {
               "↻ #157 TRUST resume has no usable pulser sidecar at slot "
                   + settled.slotNo()
                   + " — the monitor will not ratify until a boundary-taken freeze exists");
+          // C5-PP B2: and nothing hands the validator what the boundaries since the snapshot
+          // enacted, so from the resume point its parameters may not be the chain's.
+          if (blockValidatorForEnact != null && govWiring.govEpochs() != null) {
+            GovernanceBoot.markResumeWithoutSidecar(
+                blockValidatorForEnact,
+                govWiring.govEpochs().epochOf(settled.slotNo()),
+                settled.slotNo());
+          }
         } else if (snapshotQueryState != null) {
           // WS49 item 1 / WS76 F2: a never-restarted node serves what the monitor enacted at every
           // boundary since the snapshot; the installed freeze already carries it
