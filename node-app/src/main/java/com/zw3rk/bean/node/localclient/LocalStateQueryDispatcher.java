@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.lang.foreign.MemorySegment;
@@ -162,6 +163,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@link LeiosPrototype#W42} ({@link #protocolParameters()}). Defaults to the armed generation.
    */
   private final Supplier<LeiosPrototype> generation;
+
+  /**
+   * HC22: the NodeToClient version the connection negotiated (16..23). It selects the {@code
+   * GetGenesisConfig} encoding: V16..V20 map to {@code ShelleyNodeToClientVersion8..12}, which get
+   * {@code LegacyShelleyGenesis}; V21..V23 map to {@code 13..15} (ouroboros-consensus {@code
+   * 0ce94ef21} {@code Cardano/Node.hs:448-458}, {@code Shelley/Ledger/Query.hs:1113-1125}). A
+   * dispatcher no connection has versioned answers as the newest version.
+   */
+  private final int nodeToClientVersion;
+
+  /** HC22: the first NodeToClient version whose Shelley query version is 13 (V21). */
+  private static final int FIRST_SHELLEY_V13_VERSION = 21;
 
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
@@ -306,6 +319,31 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       Long safeFromTipSlots,
       Long shelleySlotLengthMs,
       ShelleyGenesis shelleyGenesis) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        shelleyGenesis,
+        NodeToClientHandshake.MAX_VERSION);
+  }
+
+  private LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Supplier<LeiosPrototype> generation,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs,
+      ShelleyGenesis shelleyGenesis,
+      int nodeToClientVersion) {
+    this.nodeToClientVersion = nodeToClientVersion;
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
@@ -339,7 +377,31 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         generation,
         safeFromTipSlots,
         shelleySlotLengthMs,
-        shelleyGenesis);
+        shelleyGenesis,
+        nodeToClientVersion);
+  }
+
+  /**
+   * HC22: this dispatcher for a connection that negotiated NodeToClient {@code version}; see
+   * {@link #nodeToClientVersion}. The shared dispatcher keeps no per-connection state.
+   */
+  @Override
+  public LocalStateQueryHandler forNodeToClientVersion(int version) {
+    if (version < NodeToClientHandshake.MIN_VERSION
+        || version > NodeToClientHandshake.MAX_VERSION) {
+      throw new IllegalArgumentException("NodeToClient version " + version + " is not served");
+    }
+    return new LocalStateQueryDispatcher(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        shelleyGenesis,
+        version);
   }
 
   /**
@@ -650,8 +712,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
     // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
     // const True for both at that pin (:528-531): the prototype only negotiates
-    // ShelleyNodeToClientVersion15. This dispatcher has no per-session version, and bean already
-    // offers NodeToClient V23. A generation below W42 keeps the old refusal.
+    // ShelleyNodeToClientVersion15, and support on a version is a client-side check upstream, so
+    // the negotiated version (HC22) does not gate them. A generation below W42 keeps the refusal.
     if ((tag == 40 || tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
       throw new UnsupportedOperationException(
           "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -1174,7 +1236,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * ToCBOR}/{@code FromCBOR} wrapper around {@code Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}
    * itself (source-verified: {@code Ouroboros.Consensus.Shelley.Ledger.Config}'s {@code newtype
    * CompactGenesis = CompactGenesis { getCompactGenesis :: ShelleyGenesis } deriving newtype
-   * (ToCBOR, FromCBOR)} — bean's negotiated {@code ShelleyNodeToClientVersion} is {@code >=13}, the
+   * (ToCBOR, FromCBOR)} — for a connection whose {@code ShelleyNodeToClientVersion} is {@code >=13}
+   * (N2C V21+; HC22: V16..V20 get the legacy form, {@link #writeProtocolVersion}), the
    * same threshold {@code GetCurrentPParams} already crosses to use its own current/direct form
    * rather than the pre-node-10.5 {@code LegacyShelleyGenesis} shim; {@code
    * Ouroboros.Consensus.Shelley.Ledger.Query.currentPParamsEnDecoding} /{@code
@@ -1218,8 +1281,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * blocks (identical on all three save {@code protocolVersion.major}).
    */
   private byte[] genesisConfig() {
+    // HC22: below ShelleyNodeToClientVersion13 (N2C V21) the genesis is LegacyShelleyGenesis, whose
+    // sgProtocolParams is the 18-field LegacyPParams with pvMajor/pvMinor flat (consensus 0ce94ef21
+    // Query/LegacyShelleyGenesis.hs:32-53, Query/LegacyPParams.hs:43-66).
+    boolean legacy = nodeToClientVersion < FIRST_SHELLEY_V13_VERSION;
     if (shelleyGenesis != null) {
-      return genesisConfigFromShelleyGenesis(shelleyGenesis);
+      return genesisConfigFromShelleyGenesis(shelleyGenesis, legacy);
     }
     GenesisConfigConstants.Network net = GenesisConfigConstants.forMagic(networkMagic);
     CborWriter w = new CborWriter();
@@ -1235,7 +1302,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeUInt(SLOT_LENGTH_MICROS);
     w.writeUInt(UPDATE_QUORUM);
     w.writeUInt(MAX_LOVELACE_SUPPLY);
-    shelleyGenesisPParams(w, net.sgProtocolParamsMajor());
+    shelleyGenesisPParams(w, net.sgProtocolParamsMajor(), legacy);
     writeGenDelegs(w, net.genDelegs());
     w.writeMapHeader(0); // initialFunds = {}
     w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
@@ -1253,7 +1320,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
    * staking} stay empty, exactly as the table answers.
    */
-  private static byte[] genesisConfigFromShelleyGenesis(ShelleyGenesis genesis) {
+  private static byte[] genesisConfigFromShelleyGenesis(ShelleyGenesis genesis, boolean legacy) {
     ShelleyGenesis.InitialPParams pp = genesis.initialPParams();
     CborWriter w = new CborWriter();
     w.writeArrayHeader(15);
@@ -1268,7 +1335,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeUInt(genesis.slotLengthMicros());
     w.writeUInt(genesis.updateQuorum());
     w.writeUInt(genesis.maxLovelaceSupply());
-    shelleyGenesisPParamsFrom(w, pp);
+    shelleyGenesisPParamsFrom(w, pp, legacy);
     writeGenDelegs(w, genDelegsOf(genesis));
     w.writeMapHeader(0); // initialFunds = {}
     w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
@@ -1295,9 +1362,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return out;
   }
 
-  /** {@code sgProtocolParams} from the loaded genesis's genesis-time Shelley pparams. */
-  private static void shelleyGenesisPParamsFrom(CborWriter w, ShelleyGenesis.InitialPParams pp) {
-    w.writeArrayHeader(17);
+  /**
+   * {@code sgProtocolParams} from the loaded genesis's genesis-time Shelley pparams; {@code legacy}
+   * writes the 18-field {@code LegacyPParams} (HC22, see {@link #writeProtocolVersion}).
+   */
+  private static void shelleyGenesisPParamsFrom(
+      CborWriter w, ShelleyGenesis.InitialPParams pp, boolean legacy) {
+    w.writeArrayHeader(legacy ? 18 : 17);
     w.writeUInt(pp.minFeeA());
     w.writeUInt(pp.minFeeB());
     w.writeUInt(pp.maxBlockBodySize());
@@ -1312,7 +1383,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     writeRatio(w, pp.tau());
     writeRatio(w, pp.decentralisation());
     w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
-    w.writeArrayHeader(2).writeUInt(pp.protocolMajor()).writeUInt(pp.protocolMinor());
+    writeProtocolVersion(w, pp.protocolMajor(), pp.protocolMinor(), legacy);
     w.writeUInt(pp.minUTxOValue());
     w.writeUInt(pp.minPoolCost());
   }
@@ -1354,8 +1425,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * 3/1000, tau 2/10, d 1/1, extraEntropy NeutralNonce, minUTxOValue 1_000_000, minPoolCost
    * 340_000_000.
    */
-  private static void shelleyGenesisPParams(CborWriter w, int protocolVersionMajor) {
-    w.writeArrayHeader(17);
+  private static void shelleyGenesisPParams(
+      CborWriter w, int protocolVersionMajor, boolean legacy) {
+    w.writeArrayHeader(legacy ? 18 : 17);
     w.writeUInt(44); // minFeeA
     w.writeUInt(155_381); // minFeeB
     w.writeUInt(65_536); // maxBBSize
@@ -1370,9 +1442,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     boundedRatio(w, 2, 10); // tau = 2/10
     boundedRatio(w, 1, 1); // d (decentralisation) = 1/1
     w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
-    w.writeArrayHeader(2).writeUInt(protocolVersionMajor).writeUInt(0); // protocolVersion [maj,min]
+    writeProtocolVersion(w, protocolVersionMajor, 0, legacy); // protocolVersion
     w.writeUInt(1_000_000); // minUTxOValue
     w.writeUInt(340_000_000); // minPoolCost
+  }
+
+  /**
+   * The Shelley pparams' protocol version: one nested {@code [major, minor]} ({@code ProtVer}), or
+   * — HC22, the {@code LegacyPParams} form below N2C V21 — {@code major} and {@code minor} as two
+   * flat fields (consensus {@code 0ce94ef21} {@code Query/LegacyPParams.hs:61-62}).
+   */
+  private static void writeProtocolVersion(CborWriter w, long major, long minor, boolean legacy) {
+    if (!legacy) {
+      w.writeArrayHeader(2);
+    }
+    w.writeUInt(major).writeUInt(minor);
   }
 
   /**
