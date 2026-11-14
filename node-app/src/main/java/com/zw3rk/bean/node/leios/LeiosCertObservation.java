@@ -61,6 +61,53 @@ public final class LeiosCertObservation {
   private final AtomicLong error = new AtomicLong();
 
   /**
+   * F5 (review R2-1): why the forge did not embed a proven certificate it held. Each is a lost
+   * certification (a plain RB was forged instead of a CertRB this node would itself refuse).
+   */
+  public enum SelfCheckRefusal {
+    /** The certificate does not verify against the ledger committee. */
+    INVALID,
+    /** No committee for the parent's epoch, or no parent slot. */
+    UNVERIFIABLE,
+    /** The committee was not built yet; building it is not waited for inside the embed budget. */
+    COLD_COMMITTEE,
+    /** The check ran over the embed budget. */
+    BUDGET,
+    /** The check threw or was interrupted. */
+    ERROR;
+
+    String label() {
+      return name().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+    }
+  }
+
+  private final java.util.EnumMap<SelfCheckRefusal, AtomicLong> selfCheckRefused =
+      new java.util.EnumMap<>(SelfCheckRefusal.class);
+
+  {
+    for (SelfCheckRefusal r : SelfCheckRefusal.values()) {
+      selfCheckRefused.put(r, new AtomicLong());
+    }
+  }
+
+  /** Count one proven certificate the forge refused to embed, by reason. */
+  public void selfCheckRefused(SelfCheckRefusal reason) {
+    selfCheckRefused.get(reason).incrementAndGet();
+  }
+
+  public long selfCheckRefusedCount(SelfCheckRefusal reason) {
+    return selfCheckRefused.get(reason).get();
+  }
+
+  public long selfCheckRefusedCount() {
+    long n = 0;
+    for (AtomicLong c : selfCheckRefused.values()) {
+      n += c.get();
+    }
+    return n;
+  }
+
+  /**
    * The verdict for the certificate carried by {@code certBlockHex} at {@code certifyingSlot}:
    * computed by {@code verify} the first time this block is seen, counted then, and returned from
    * the cache afterwards. {@code certifyingSlot} is what {@link #rollbackTo} matches.
@@ -176,8 +223,9 @@ public final class LeiosCertObservation {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "🌿 Leios cert: block %s %s — malformed (refused unless both the structural and the"
-                  + " certificate switches are off, or the node is reapplying its own chain). %s",
+              "🌿 Leios cert: block %s %s — malformed (refused under the structural check; a block"
+                  + " claiming leios_certified is also refused under the certificate check; neither"
+                  + " acts while the node reapplies its own chain). %s",
               shortHex(certBlockHex), what, statusLine()));
     }
     return true;
@@ -224,7 +272,22 @@ public final class LeiosCertObservation {
         + " malformed="
         + malformed.get()
         + " error="
-        + error.get();
+        + error.get()
+        + " self-check-refused="
+        + selfCheckRefusedCount()
+        + selfCheckBreakdown();
+  }
+
+  /** The non-zero self-check refusal reasons, as {@code [invalid=1 cold-committee=2]}, or "". */
+  private String selfCheckBreakdown() {
+    StringBuilder b = new StringBuilder();
+    for (SelfCheckRefusal r : SelfCheckRefusal.values()) {
+      long n = selfCheckRefused.get(r).get();
+      if (n > 0) {
+        b.append(b.length() == 0 ? "[" : " ").append(r.label()).append('=').append(n);
+      }
+    }
+    return b.length() == 0 ? "" : b.append(']').toString();
   }
 
   /**
@@ -248,6 +311,20 @@ public final class LeiosCertObservation {
         "blocks whose header leios_certified bit and body certificate/txs disagree",
         malformed.get());
     metric(b, "error", "certificate verifications that threw (unverifiable)", error.get());
+    String full = "bean_leios_cert_self_check_refused_total";
+    b.append("# HELP ")
+        .append(full)
+        .append(" proven certificates the forge did not embed: its own certificate check refused")
+        .append(" them (a lost certification)\n");
+    b.append("# TYPE ").append(full).append(" counter\n");
+    for (SelfCheckRefusal r : SelfCheckRefusal.values()) {
+      b.append(full)
+          .append("{reason=\"")
+          .append(r.label())
+          .append("\"} ")
+          .append(selfCheckRefused.get(r).get())
+          .append('\n');
+    }
     return b.toString();
   }
 

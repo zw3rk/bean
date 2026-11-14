@@ -552,69 +552,188 @@ public final class LeiosProducerService {
 
   /**
    * F5: the judge a proven-bits certificate must pass before it is embedded, when certificate
+   * enforcement is on.
+   *
+   * <p>Review R2-1: the judge must not block the forge. Building an epoch's committee takes the
+   * {@code LedgerStateTracker} monitor, and a forge thread waiting on it inside the embed budget
+   * cannot be freed by {@code cancel(true)}. So the production judge answers only from a committee
+   * that is already built ({@link #verifyIfWarm}); on a miss the forge embeds nothing for that slot
+   * and the committee is built off the forge thread ({@link #warm}).
+   */
+  public interface EmbedSelfCheck {
+    /** The verdict, or empty when the judge's committee is not built yet (it must not block). */
+    Optional<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict> verifyIfWarm(
+        byte[] cert, byte[] parentHash, long parentSlot);
+
+    /** Build the committee {@code parentSlot}'s CertRB is judged against. May block. */
+    default void warm(long parentSlot) {}
+
+    /** A judge that always answers (tests, and judges with nothing to warm). */
+    static EmbedSelfCheck of(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v) {
+      return (cert, parentHash, parentSlot) -> Optional.of(v.verify(cert, parentHash, parentSlot));
+    }
+  }
+
+  /**
+   * F5: the production self-check over the ledger verifier the fold sinks use: {@link
+   * LeiosLedgerCertVerifier#verifyShadowIfWarm}, warmed by {@link
+   * LeiosLedgerCertVerifier#warmForParentSlot}. With no ledger verifier the sinks refuse every
+   * CertRB ({@code NOT_WIRED}), so the judge refuses every certificate.
+   */
+  public static EmbedSelfCheck ledgerSelfCheck(LeiosLedgerCertVerifier verifier) {
+    if (verifier == null) {
+      return EmbedSelfCheck.of(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier.NOT_WIRED);
+    }
+    return new EmbedSelfCheck() {
+      @Override
+      public Optional<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict> verifyIfWarm(
+          byte[] cert, byte[] parentHash, long parentSlot) {
+        return verifier.verifyShadowIfWarm(cert, parentHash, parentSlot);
+      }
+
+      @Override
+      public void warm(long parentSlot) {
+        verifier.warmForParentSlot(parentSlot);
+      }
+    };
+  }
+
+  /**
+   * F5: the judge a proven-bits certificate must pass before it is embedded, when certificate
    * enforcement is on: the same ledger-committee check this node's fold sinks apply when it adopts
    * the block it forges. Without it a CertRB this node would itself refuse could be forged, linked
    * into the chain store, and then refused by {@code adoptLocal}, leaving the store ahead of the
    * ledger. {@code null} (the default, and observe-only nodes) embeds as before.
    */
-  private volatile com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier embedSelfCheck;
+  private volatile EmbedSelfCheck embedSelfCheck;
 
   /** F5: see {@link #embedSelfCheck}. {@code null} detaches the check. */
   public void setEmbedSelfCheck(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v) {
-    this.embedSelfCheck = v;
+    this.embedSelfCheck = v == null ? null : EmbedSelfCheck.of(v);
+  }
+
+  /** F5: as {@link #setEmbedSelfCheck}, with a judge that never blocks on a cold committee. */
+  public void setEmbedSelfCheckIfWarm(EmbedSelfCheck check) {
+    this.embedSelfCheck = check;
+  }
+
+  /**
+   * Where self-check refusals are counted, by reason: the node's shared {@link
+   * LeiosCertObservation} in production, so they ride the leios-cert status line and metrics.
+   */
+  private volatile LeiosCertObservation selfCheckRecord = new LeiosCertObservation();
+
+  public void setCertObservation(LeiosCertObservation observation) {
+    if (observation != null) {
+      this.selfCheckRecord = observation;
+    }
   }
 
   /** Proven-bits certificates refused by {@link #embedSelfCheck} (a plain RB was forged). */
-  private final AtomicLong embedSelfRefused = new AtomicLong();
-
   public long embedSelfRefusedCount() {
-    return embedSelfRefused.get();
+    return selfCheckRecord.selfCheckRefusedCount();
+  }
+
+  public long embedSelfRefusedCount(LeiosCertObservation.SelfCheckRefusal reason) {
+    return selfCheckRecord.selfCheckRefusedCount(reason);
+  }
+
+  /** The self-check's own thread: it never queues behind a full-vote embed job. */
+  private final java.util.concurrent.ExecutorService selfCheckExecutor =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "leios-cert-selfcheck");
+            t.setDaemon(true);
+            t.setUncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER);
+            return t;
+          });
+
+  /** Builds a cold committee off the forge thread; at most one build in flight. */
+  private final java.util.concurrent.ExecutorService selfCheckWarmer =
+      java.util.concurrent.Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "leios-cert-selfcheck-warm");
+            t.setDaemon(true);
+            return t;
+          });
+
+  private final java.util.concurrent.atomic.AtomicBoolean selfCheckWarming =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  private void warmAsync(EmbedSelfCheck check, long parentSlot) {
+    if (!selfCheckWarming.compareAndSet(false, true)) {
+      return;
+    }
+    try {
+      selfCheckWarmer.execute(
+          () -> {
+            try {
+              check.warm(parentSlot);
+            } catch (RuntimeException e) {
+              LOG.log(System.Logger.Level.WARNING, "🏅 cert-embed: committee warm failed: " + e);
+            } finally {
+              selfCheckWarming.set(false);
+            }
+          });
+    } catch (RuntimeException rejected) {
+      selfCheckWarming.set(false);
+    }
   }
 
   /**
    * F5: why the proven-bits certificate {@code cert} must not be embedded, or {@code null} when it
-   * verifies VALID (or no check is wired). Runs on the embed thread under the embed budget; any
-   * doubt (INVALID, UNVERIFIABLE, over budget, a throw) refuses, so the forge falls back to a plain
-   * RB rather than a block this node would refuse at adoption.
+   * verifies VALID (or no check is wired). Runs on its own thread under the embed budget and never
+   * waits for a committee to be built; any doubt (INVALID, UNVERIFIABLE, a cold committee, over
+   * budget, a throw) refuses, so the forge falls back to a plain RB rather than a block this node
+   * would refuse at adoption.
    */
   private String embedSelfRefusal(long slot, byte[] cert, byte[] parentHash, long parentSlot) {
-    final com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v = embedSelfCheck;
+    final EmbedSelfCheck v = embedSelfCheck;
     if (v == null) {
       return null;
     }
     final long budget = certEmbed.budgetMs();
-    java.util.concurrent.Future<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict> job =
-        fullEmbedExecutor.submit(() -> v.verify(cert, parentHash, parentSlot));
-    String why;
+    java.util.concurrent.Future<Optional<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict>> job =
+        selfCheckExecutor.submit(() -> v.verifyIfWarm(cert, parentHash, parentSlot));
+    LeiosCertObservation.SelfCheckRefusal why;
     try {
-      com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict verdict =
+      Optional<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict> verdict =
           job.get(budget, java.util.concurrent.TimeUnit.MILLISECONDS);
-      why = verdict == com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict.VALID
-          ? null
-          : verdict.name().toLowerCase(java.util.Locale.ROOT);
+      if (verdict.isEmpty()) {
+        why = LeiosCertObservation.SelfCheckRefusal.COLD_COMMITTEE;
+        warmAsync(v, parentSlot);
+      } else {
+        why =
+            switch (verdict.get()) {
+              case VALID -> null;
+              case INVALID -> LeiosCertObservation.SelfCheckRefusal.INVALID;
+              case UNVERIFIABLE -> LeiosCertObservation.SelfCheckRefusal.UNVERIFIABLE;
+            };
+      }
     } catch (java.util.concurrent.TimeoutException te) {
       job.cancel(true);
-      why = "over-" + budget + "ms";
+      why = LeiosCertObservation.SelfCheckRefusal.BUDGET;
     } catch (java.util.concurrent.ExecutionException ee) {
-      why = "threw-" + ee.getCause().getClass().getSimpleName();
+      why = LeiosCertObservation.SelfCheckRefusal.ERROR;
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
       job.cancel(true);
-      why = "interrupted";
+      why = LeiosCertObservation.SelfCheckRefusal.ERROR;
     }
-    if (why != null) {
-      embedSelfRefused.incrementAndGet();
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "🏅 cert-embed: slot="
-              + slot
-              + " the proven certificate over RB "
-              + shortHex(parentHash)
-              + " does not pass this node's own certificate check ("
-              + why
-              + "); forging a plain RB instead of a CertRB this node would refuse");
+    if (why == null) {
+      return null;
     }
-    return why;
+    selfCheckRecord.selfCheckRefused(why);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "🏅 cert-embed: slot="
+            + slot
+            + " the proven certificate over RB "
+            + shortHex(parentHash)
+            + " does not pass this node's own certificate check ("
+            + why.label()
+            + "); forging a plain RB instead of a CertRB this node would refuse");
+    return why.label();
   }
 
   /** The last led slot the shadow evaluated; a re-forge of the same slot is not recounted. */

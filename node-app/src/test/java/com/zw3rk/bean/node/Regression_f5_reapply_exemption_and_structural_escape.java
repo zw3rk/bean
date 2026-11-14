@@ -157,6 +157,8 @@ final class Regression_f5_reapply_exemption_and_structural_escape {
     observe.applyBlock(new LedgerPoint(100, c.announcer.headerHash()), c.announcer.block());
     observe.applyBlock(new LedgerPoint(111, noCert.headerHash()), noCert.block());
     assertEquals(1, observe.certObservation().malformedCount());
+    assertEquals(111L, off.at.slot(), "observe-only applies the block");
+    assertEquals(List.of(2), off.closureSizes, "and, as before F5, folds the closure on the bit");
 
     Recording re = new Recording();
     EbFoldingBlockSink reapply = sink(re);

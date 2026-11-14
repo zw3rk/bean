@@ -137,7 +137,7 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   @Override
   public EbFoldingBlockSink.CertVerdict verify(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, null, true);
+    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, null, true, false);
   }
 
   /** As above, naming the certifying block, so a {@link CertifiedListener} can match by hash. */
@@ -148,7 +148,8 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       long parentSlot,
       long certifyingSlot,
       byte[] certifyingHash) {
-    return check(certBytes, parentAnnounceHash, parentSlot, certifyingSlot, certifyingHash, true);
+    return check(
+        certBytes, parentAnnounceHash, parentSlot, certifyingSlot, certifyingHash, true, false);
   }
 
   /**
@@ -158,21 +159,55 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    */
   public EbFoldingBlockSink.CertVerdict verifyShadow(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
-    return check(certBytes, parentAnnounceHash, parentSlot, -1, null, false);
+    return check(certBytes, parentAnnounceHash, parentSlot, -1, null, false, false);
   }
 
+  /**
+   * F5 (review R2-1): {@link #verifyShadow}, but only against a committee already in the cache.
+   * Empty when the committee of the parent's epoch has not been built yet: building it takes the
+   * {@code LedgerStateTracker} monitor, which the forge must not wait on inside its embed budget.
+   * The caller warms the cache off its own thread ({@link #warmForParentSlot}).
+   */
+  public Optional<EbFoldingBlockSink.CertVerdict> verifyShadowIfWarm(
+      byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+    return Optional.ofNullable(
+        check(certBytes, parentAnnounceHash, parentSlot, -1, null, false, true));
+  }
+
+  /** Build and cache the committee {@code parentSlot}'s CertRB is judged against (may block). */
+  public void warmForParentSlot(long parentSlot) {
+    if (parentSlot >= 0) {
+      warm(slotToEpoch.applyAsLong(parentSlot));
+    }
+  }
+
+  /**
+   * @param warmOnly judge only against a cached committee: {@code null} (not a verdict) when the
+   *     committee of the parent's epoch is not cached
+   */
   private EbFoldingBlockSink.CertVerdict check(
       byte[] certBytes,
       byte[] parentAnnounceHash,
       long parentSlot,
       long certifyingSlot,
       byte[] certifyingHash,
-      boolean network) {
+      boolean network,
+      boolean warmOnly) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
     }
     long epoch = slotToEpoch.applyAsLong(parentSlot);
-    Optional<EpochCommittee> committee = committeeFor(epoch);
+    Optional<EpochCommittee> committee;
+    if (warmOnly) {
+      synchronized (this) {
+        committee = Optional.ofNullable(cache.get(epoch));
+      }
+      if (committee.isEmpty()) {
+        return null;
+      }
+    } else {
+      committee = committeeFor(epoch);
+    }
     if (committee.isEmpty()) {
       return network
           ? journaled(

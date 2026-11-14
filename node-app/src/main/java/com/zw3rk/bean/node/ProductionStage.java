@@ -316,26 +316,14 @@ final class ProductionStage {
       // F5: under certificate enforcement (the default) the forge checks a proven certificate with
       // the same ledger-committee judge its own fold sinks apply at adoption, so it never forges a
       // CertRB it would refuse. With no ledger verifier the sinks refuse every CertRB (NOT_WIRED),
-      // so the forge embeds none.
+      // so the forge embeds none. The judge never waits for a committee to be built (R2-1), and its
+      // refusals ride the shared leios-cert status line and metrics.
       if (EbFoldingBlockSink.liveCertEnforce()) {
-        final com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier selfVerifier =
-            foldSinks.ledgerCertVerifier();
-        leiosProducer.setEmbedSelfCheck(
-            selfVerifier == null
-                ? EbFoldingBlockSink.CertVerifier.NOT_WIRED
-                : new EbFoldingBlockSink.CertVerifier() {
-                  @Override
-                  public EbFoldingBlockSink.CertVerdict verify(byte[] cert, byte[] parent) {
-                    return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
-                  }
-
-                  @Override
-                  public EbFoldingBlockSink.CertVerdict verify(
-                      byte[] cert, byte[] parent, long parentSlot) {
-                    return selfVerifier.verifyShadow(cert, parent, parentSlot);
-                  }
-                });
+        leiosProducer.setEmbedSelfCheckIfWarm(
+            com.zw3rk.bean.node.leios.LeiosProducerService.ledgerSelfCheck(
+                foldSinks.ledgerCertVerifier()));
       }
+      leiosProducer.setCertObservation(localServices.certObservationReport().get());
       LOG.log(
           System.Logger.Level.INFO,
           "🏅 cert: certShadow={0} {1}",

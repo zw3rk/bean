@@ -234,6 +234,22 @@ final class Regression_f5_cert_verdict_enforced_by_default {
     int arm = finish.indexOf("certEnforceGate().armLive()");
     assertTrue(replay > 0 && arm > replay, "the gate is armed after the boot replays");
 
+    // R2-2: the forge's pre-embed self-check, wired under the same posture, over the ledger
+    // verifier, never blocking on a cold committee, counted on the shared observation.
+    String production =
+        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/ProductionStage.java"));
+    int posture = production.indexOf("if (EbFoldingBlockSink.liveCertEnforce()) {");
+    int wire =
+        production.indexOf(
+            "leiosProducer.setEmbedSelfCheckIfWarm(\n"
+                + "            com.zw3rk.bean.node.leios.LeiosProducerService.ledgerSelfCheck(\n"
+                + "                foldSinks.ledgerCertVerifier()));");
+    assertTrue(posture > 0 && wire > posture, "ProductionStage wires the forge self-check");
+    assertTrue(
+        production.contains(
+            "leiosProducer.setCertObservation(localServices.certObservationReport().get());"),
+        "self-check refusals reach the shared leios-cert status line");
+
     String follow = Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FollowStage.java"));
     assertTrue(follow.contains("rederive.setReapplyScope("), "the re-derive reapplies");
   }
