@@ -88,7 +88,11 @@ nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
 ```
 
 `--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
-`0..N-1`. Disk: up to `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
+`0..N-1`. The Byron transaction rules (HC12: size, minimum fee, attributes, network magic) judge with
+the Byron genesis's `blockVersionData`; pass the node configuration's
+`--requires-network-magic RequiresNoMagic|RequiresMagic` (mainnet: `RequiresNoMagic`) for an exact
+network-magic check. The run prints `byron rules (HC12): judged=… abstained=… refused=…`; a refusal
+fails the run. Disk: up to `--window` chunks in `--stream-work-dir`, plus one unpacked archive per fetch
 thread in `java.io.tmpdir` (set `-Djava.io.tmpdir` via `JAVA_TOOL_OPTIONS` if `/tmp` is small).
 Size both for the largest chunk in the span, not the average: Byron chunks are a few MB, recent
 mainnet chunks run to ~128 MiB unpacked, so `--window 64` over mainnet Conway means up to ~8 GB of

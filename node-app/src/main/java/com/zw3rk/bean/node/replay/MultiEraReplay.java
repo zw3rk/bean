@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
+import com.zw3rk.bean.ledger.byron.ByronTxRules;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -128,6 +129,20 @@ public final class MultiEraReplay {
   // The first transaction that did not conserve value, likewise for a refusal message.
   private final java.util.concurrent.atomic.AtomicReference<String> firstValueViolation =
       new java.util.concurrent.atomic.AtomicReference<>();
+
+  // HC12 (c): the Byron size, minimum-fee, attribute and network-magic rules (ByronTxRules). The
+  // parameters are installed from the Byron genesis (installByronTxRules); without them the checks
+  // that need them abstain. The redeem outpoints are the outputs to a redeem (AVVM) address the
+  // fold holds, for the redeem exemption from the minimum fee; byronAddressesKnown turns false when
+  // an output enters the fold without its address (a checkpoint, a coin-only seed), and an input
+  // outside the set is then not known to be a non-redeem one.
+  private ByronTxRules.Context byronRules;
+  private final java.util.HashSet<java.nio.ByteBuffer> redeemOutpoints = new java.util.HashSet<>();
+  private boolean byronAddressesKnown = true;
+  private long byronRuleJudged;
+  private long byronRuleAbstained;
+  private long byronRuleViolations;
+  private String firstByronRuleViolation;
 
   /**
    * @param keyDeposit the protocol stake-key deposit (mainnet 2_000_000) for the conservation rule
@@ -240,8 +255,12 @@ public final class MultiEraReplay {
     return Witnessing.allVkeyWitnessesValid(batch);
   }
 
-  /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
+  /**
+   * Seed one genesis/snapshot output: its {@code (txId, index)} and coin. Without its address the
+   * fold no longer knows whether every input is a non-redeem one (HC12, {@link ByronTxRules}).
+   */
   public void seedOutput(byte[] txId, long index, long coin) {
+    byronAddressesKnown = false;
     utxo.put(txId, index, coin);
   }
 
@@ -250,12 +269,59 @@ public final class MultiEraReplay {
    * that a fold with the required-witness rule knows whose signature spends it.
    */
   public void seedOutput(byte[] txId, long index, long coin, byte[] address) {
+    // A Byron address in CBOR starts with 0x82 (a 2-element array); a Shelley address whose header
+    // byte is 0x82 is the Byron one (header type 8).
+    if (address.length > 0 && address[0] == (byte) 0x82) {
+      ByronTxRules.AddressFacts facts = ByronTxRules.addressFacts(address);
+      if (facts != null && facts.redeem()) {
+        redeemOutpoints.add(outpoint(txId, index));
+      }
+    }
     utxo.put(txId, index, coin, requireWitnesses ? OutputCredential.ofAddress(address) : null);
   }
 
-  /** Seed one output with its credential as a checkpoint holds it ({@link FoldCheckpoint}). */
+  /**
+   * Seed one output with its credential as a checkpoint holds it ({@link FoldCheckpoint}). A
+   * checkpoint carries neither the addresses nor the Byron update proposals before it, so the Byron
+   * size and fee checks abstain from then on (HC12).
+   */
   void seedOutputWithCredential(byte[] txId, long index, long coin, byte[] credential) {
+    byronAddressesKnown = false;
+    if (byronRules != null) {
+      byronRules.forget("the fold started from a checkpoint");
+    }
+    byronCheckpointed = true;
     utxo.put(txId, index, coin, credential);
+  }
+
+  // Set once the fold took a checkpoint's outputs: parameters installed afterwards are not known to
+  // be the ones in force at the checkpoint's block.
+  private boolean byronCheckpointed;
+
+  /**
+   * HC12 (c): judge Byron transactions by their size, minimum fee, attributes and network magic
+   * ({@link ByronTxRules}), with the network's Byron genesis parameters and the node
+   * configuration's {@code RequiresNetworkMagic}. Called once, when the fold starts at the chain's
+   * first block; a second call keeps the parameters the fold has followed since.
+   *
+   * @param networkMagic the setting, or {@code null} when it is not known (the network-magic check
+   *     then refuses only what both settings refuse)
+   */
+  public void installByronTxRules(
+      ByronTxRules.Genesis genesis, ByronTxRules.NetworkMagicSetting networkMagic) {
+    if (byronRules != null || genesis == null) {
+      return;
+    }
+    byronRules = new ByronTxRules.Context(genesis, networkMagic);
+    if (byronCheckpointed) {
+      byronRules.forget("the fold started from a checkpoint");
+    }
+  }
+
+  private static java.nio.ByteBuffer outpoint(byte[] txId, long index) {
+    java.nio.ByteBuffer key = java.nio.ByteBuffer.allocate(txId.length + Long.BYTES);
+    key.put(txId).putLong(index).flip();
+    return key;
   }
 
   /** Visit every live entry with its payment credential (all shards), for a checkpoint. */
@@ -270,6 +336,7 @@ public final class MultiEraReplay {
    */
   public void seedByronAvvm(byte[] redeemPubKey, long coin) {
     ByronGenesisUtxo.GenesisEntry e = ByronGenesisUtxo.avvmEntry(redeemPubKey, coin);
+    redeemOutpoints.add(outpoint(e.input().txId(), e.input().index()));
     utxo.put(e.input().txId(), e.input().index(), e.output().coin());
   }
 
@@ -891,20 +958,24 @@ public final class MultiEraReplay {
    * carry.
    */
   private void applyByronBlock(byte[] rawBlock) {
-    final List<ByronTx> byronTxs;
+    final ByronTx.Body body;
     try {
-      byronTxs = ByronTx.decodeBlockTxs(rawBlock);
+      body = ByronTx.decodeBlock(rawBlock);
     } catch (CborException e) {
       if (e.getMessage() != null && e.getMessage().startsWith("Byron TxOut coin out of ")) {
         throw new IllegalArgumentException(e.getMessage(), e);
       }
       throw e;
     }
-    for (ByronTx tx : byronTxs) {
+    for (ByronTx tx : body.txs()) {
       byronTxApplied++;
       java.math.BigInteger in = java.math.BigInteger.ZERO;
       boolean allResolved = true;
+      boolean allRedeem = true;
       for (ByronTx.Input input : tx.inputs()) {
+        allRedeem &=
+            !redeemOutpoints.isEmpty()
+                && redeemOutpoints.remove(outpoint(input.txId(), input.index()));
         long coin = utxo.remove(input.txId(), input.index());
         if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
@@ -916,7 +987,13 @@ public final class MultiEraReplay {
       }
       List<ByronTx.Output> outs = tx.outputs();
       java.math.BigInteger out = java.math.BigInteger.ZERO;
+      List<ByronTxRules.AddressFacts> outFacts = new ArrayList<>(outs.size());
       for (int j = 0; j < outs.size(); j++) {
+        ByronTxRules.AddressFacts facts = ByronTxRules.addressFacts(outs.get(j).address());
+        outFacts.add(facts);
+        if (facts != null && facts.redeem()) {
+          redeemOutpoints.add(outpoint(tx.txId(), j));
+        }
         long outCoin = outs.get(j).coin();
         if (outCoin < 0 || outCoin > ByronTx.MAX_LOVELACE) {
           throw new IllegalArgumentException(
@@ -941,6 +1018,30 @@ public final class MultiEraReplay {
           noteValueViolation(tx.txId(), "a Byron transaction's outputs exceed its inputs");
         }
       }
+      // HC12 (c): validateTxAux's size and minimum fee, validateTx's attributes and network magic
+      // (ByronTxRules), with the parameters in force before this block's update payload: a
+      // proposal takes effect at an epoch boundary at the earliest.
+      ByronTxRules.Judgement verdict =
+          ByronTxRules.judge(
+              byronRules,
+              tx,
+              outFacts,
+              allResolved ? in.subtract(out) : null,
+              allRedeem ? Boolean.TRUE : byronAddressesKnown ? Boolean.FALSE : null);
+      switch (verdict.verdict()) {
+        case PASS -> byronRuleJudged++;
+        case ABSTAIN -> byronRuleAbstained++;
+        case FAIL -> {
+          byronRuleViolations++;
+          if (firstByronRuleViolation == null) {
+            firstByronRuleViolation =
+                java.util.HexFormat.of().formatHex(tx.txId()) + " (" + verdict.failure() + ")";
+          }
+        }
+      }
+    }
+    if (byronRules != null) {
+      byronRules.observeUpdatePayload(body.updatePayload());
     }
   }
 
@@ -1073,6 +1174,45 @@ public final class MultiEraReplay {
   /** Byron transactions applied (UTxO carry only). */
   public long byronTxApplied() {
     return byronTxApplied;
+  }
+
+  /**
+   * Byron transactions every check of {@link ByronTxRules} judged and accepted (HC12 (c)): size,
+   * minimum fee, attributes and network magic.
+   */
+  public long byronRuleJudged() {
+    return byronRuleJudged;
+  }
+
+  /**
+   * Byron transactions accepted because at least one check of {@link ByronTxRules} abstained: it
+   * lacked a fact (the genesis parameters, an input's address, the network-magic setting) or the
+   * possible parameter values disagreed. Counted, never refused.
+   */
+  public long byronRuleAbstained() {
+    return byronRuleAbstained;
+  }
+
+  /**
+   * Byron transactions that fail a check of {@link ByronTxRules} under every parameter value that
+   * may be in force: too large, below the minimum fee, too many unknown attributes, or an output of
+   * the wrong network. 0 for a valid chain.
+   */
+  public long byronRuleViolations() {
+    return byronRuleViolations;
+  }
+
+  /**
+   * The first Byron transaction that failed {@link ByronTxRules}, as {@code txid (check)}, or
+   * {@code null} while {@link #byronRuleViolations()} is 0. For a refusal message.
+   */
+  public String firstByronRuleViolation() {
+    return firstByronRuleViolation;
+  }
+
+  /** What the Byron rules judge with, for a report line ({@code none} when not installed). */
+  public String byronRuleParameters() {
+    return byronRules == null ? "none" : byronRules.describe();
   }
 
   /**

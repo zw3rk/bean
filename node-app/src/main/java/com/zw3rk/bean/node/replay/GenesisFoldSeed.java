@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
+import com.zw3rk.bean.ledger.byron.ByronTxRules;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.io.IOException;
@@ -72,6 +73,12 @@ import java.util.OptionalLong;
  * <p>The seed also carries the two deposits of the Shelley genesis ({@code
  * protocolParams.keyDeposit}, {@code poolDeposit}): the fold's value rule judges with them ({@link
  * FoldValueRule}), and {@link #newFold} builds a fold that does.
+ *
+ * <p>HC12 (c): when the chain starts in Byron, {@link #seedInto(MultiEraReplay, boolean)} also
+ * installs the Byron transaction rules ({@link ByronTxRules}) with the Byron genesis's protocol
+ * magic and {@code blockVersionData}. The node configuration's {@code RequiresNetworkMagic} is not
+ * in a genesis file: {@link #withNetworkMagic} supplies it, and without it the network-magic check
+ * refuses only an output that both settings refuse.
  */
 public final class GenesisFoldSeed {
 
@@ -91,20 +98,34 @@ public final class GenesisFoldSeed {
   private final List<Entry> shelleyFunds;
   private final OptionalLong keyDeposit;
   private final OptionalLong poolDeposit;
+  private final ByronTxRules.Genesis byronTxRules; // null: no Byron genesis parameters
+  private final ByronTxRules.NetworkMagicSetting networkMagic; // null: not known
 
   private GenesisFoldSeed(List<Entry> byron, List<Entry> shelleyFunds) {
-    this(byron, shelleyFunds, OptionalLong.empty(), OptionalLong.empty());
+    this(byron, shelleyFunds, OptionalLong.empty(), OptionalLong.empty(), null, null);
   }
 
   private GenesisFoldSeed(
       List<Entry> byron,
       List<Entry> shelleyFunds,
       OptionalLong keyDeposit,
-      OptionalLong poolDeposit) {
+      OptionalLong poolDeposit,
+      ByronTxRules.Genesis byronTxRules,
+      ByronTxRules.NetworkMagicSetting networkMagic) {
     this.byron = byron;
     this.shelleyFunds = shelleyFunds;
     this.keyDeposit = keyDeposit;
     this.poolDeposit = poolDeposit;
+    this.byronTxRules = byronTxRules;
+    this.networkMagic = networkMagic;
+  }
+
+  /**
+   * This seed with the node configuration's {@code RequiresNetworkMagic}, which the Byron
+   * network-magic check judges by ({@link ByronTxRules}).
+   */
+  public GenesisFoldSeed withNetworkMagic(ByronTxRules.NetworkMagicSetting setting) {
+    return new GenesisFoldSeed(byron, shelleyFunds, keyDeposit, poolDeposit, byronTxRules, setting);
   }
 
   /**
@@ -163,7 +184,13 @@ public final class GenesisFoldSeed {
         funds.add(new Entry(Blake2b.hash256(address), fund.getValue(), address));
       }
     }
-    return new GenesisFoldSeed(List.copyOf(byronEntries), List.copyOf(funds));
+    return new GenesisFoldSeed(
+        List.copyOf(byronEntries),
+        List.copyOf(funds),
+        OptionalLong.empty(),
+        OptionalLong.empty(),
+        byron == null ? null : byron.txRules(),
+        null);
   }
 
   /**
@@ -188,7 +215,9 @@ public final class GenesisFoldSeed {
           outputs.byron,
           outputs.shelleyFunds,
           OptionalLong.of(protocolParam(shelleyJson, "keyDeposit")),
-          OptionalLong.of(protocolParam(shelleyJson, "poolDeposit")));
+          OptionalLong.of(protocolParam(shelleyJson, "poolDeposit")),
+          outputs.byronTxRules,
+          null);
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read a genesis file: " + e.getMessage(), e);
     }
@@ -213,7 +242,8 @@ public final class GenesisFoldSeed {
   }
 
   /**
-   * Put the genesis outputs into {@code replay}.
+   * Put the genesis outputs into {@code replay}, and for a chain that starts in Byron the Byron
+   * transaction rules' genesis parameters ({@link MultiEraReplay#installByronTxRules}).
    *
    * @param chainStartsInByron whether the chain's first block is a Byron block; the Shelley {@code
    *     initialFunds} are outputs only when it is not
@@ -224,6 +254,7 @@ public final class GenesisFoldSeed {
       replay.seedOutput(e.txId(), 0, e.coin(), e.address());
     }
     if (chainStartsInByron) {
+      replay.installByronTxRules(byronTxRules, networkMagic);
       return byron.size();
     }
     for (Entry e : shelleyFunds) {

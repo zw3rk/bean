@@ -60,6 +60,8 @@ import java.util.concurrent.Future;
  *   --lsdh-only              as --lsdh, without evaluating any script
  *   --conway-snapshot &lt;dir&gt;  a Conway snapshot dir (its state seeds the deployed V3 cost model)
  *   --network &lt;net&gt;          mainnet|preprod|preview — the SlotTime for the ScriptContext interval
+ *   --requires-network-magic &lt;RequiresNoMagic|RequiresMagic&gt;  the node configuration's setting,
+ *                            for the Byron network-magic check (default: not known, see ByronTxRules)
  * </pre>
  *
  * <p><b>Streaming chunk source.</b> {@code --mithril-stream} replaces {@code --immutable}: the
@@ -160,6 +162,7 @@ public final class GenesisReplayMain {
     // Unjudged outcomes are reported beside dangerous and fail the run only above this max.
     // The default never fails a run on unjudged alone.
     long unjudgedMax = Long.MAX_VALUE;
+    com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting networkMagic = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--immutable" -> immutable = Path.of(args[++i]);
@@ -196,6 +199,7 @@ public final class GenesisReplayMain {
         case "--cdn-template" -> cdnTemplate = args[++i];
         case "--aggregator" -> aggregator = args[++i];
         case "--unjudged-max" -> unjudgedMax = Long.parseLong(args[++i]);
+        case "--requires-network-magic" -> networkMagic = networkMagicSetting(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -291,9 +295,11 @@ public final class GenesisReplayMain {
     MultiEraReplay replay = newReplay(keyDeposit, poolDeposit);
     int seeded = 0;
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
-      replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace());
+      // With its address, so the Byron minimum-fee rule knows a redeem (AVVM) output (HC12).
+      replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace(), e.address().toCbor());
       seeded++;
     }
+    replay.installByronTxRules(genesis.txRules(), networkMagic);
     System.out.printf(
         "[genesis-replay] seeded %d genesis outputs (magic %d); replaying %s…%n",
         seeded,
@@ -606,10 +612,23 @@ public final class GenesisReplayMain {
     }
 
     long violations =
-        replay.danglingInputs() + replay.witnessViolations() + replay.conservationViolations();
+        replay.danglingInputs()
+            + replay.witnessViolations()
+            + replay.conservationViolations()
+            + replay.byronRuleViolations();
     System.out.printf(
-        "[genesis-replay] violations: dangling=%d witness=%d conservation=%d%n",
-        replay.danglingInputs(), replay.witnessViolations(), replay.conservationViolations());
+        "[genesis-replay] violations: dangling=%d witness=%d conservation=%d byronRule=%d%n",
+        replay.danglingInputs(),
+        replay.witnessViolations(),
+        replay.conservationViolations(),
+        replay.byronRuleViolations());
+    System.out.printf(
+        "[genesis-replay] byron rules (HC12): judged=%d abstained=%d refused=%d%s; %s%n",
+        replay.byronRuleJudged(),
+        replay.byronRuleAbstained(),
+        replay.byronRuleViolations(),
+        replay.byronRuleViolations() == 0 ? "" : " first=" + replay.firstByronRuleViolation(),
+        replay.byronRuleParameters());
     // ADR-0027 Incr 1: the phase-2 summary. A DANGEROUS divergence (bean VALID, chain rejected)
     // fails the run — it violates the enforce-safety property the from-genesis soak gates.
     // Unjudged outcomes are a separate count. They fail the run only when they exceed
@@ -643,6 +662,20 @@ public final class GenesisReplayMain {
     LOG.log(
         System.Logger.Level.INFO,
         "[genesis-replay] OK — validated from genesis with no violations");
+  }
+
+  /** The {@code --requires-network-magic} value, in the node configuration's words. */
+  static com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting networkMagicSetting(
+      String value) {
+    return switch (value) {
+      case "RequiresNoMagic", "NMMustBeNothing" ->
+          com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.REQUIRES_NO_MAGIC;
+      case "RequiresMagic", "NMMustBeJust" ->
+          com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC;
+      default ->
+          throw new IllegalArgumentException(
+              "--requires-network-magic must be RequiresNoMagic or RequiresMagic: " + value);
+    };
   }
 
   /**
