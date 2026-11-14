@@ -679,6 +679,52 @@ public final class ConwayTx {
     return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
   }
 
+  /**
+   * HC1: a guarded {@code transaction_body} field that is supplied must not be empty.
+   *
+   * <p>Conway wraps body keys 4 (certificates), 5 (withdrawals), 9 (mint), 13 (collateral inputs),
+   * 14 (required signers), 18 (reference inputs), 19 (voting procedures) and 20 (proposal
+   * procedures) in {@code fieldGuarded (emptyFailure name "non-empty")}, and the failure aborts the
+   * whole {@code SparseKeyed} decode ({@code eras/conway/impl/src/Cardano/Ledger/Conway/
+   * TxBody.hs:197-253}, {@code libs/cardano-ledger-binary/.../Decoding/Coders.hs:138-152} at both
+   * {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0}). Dijkstra guards the same six
+   * keys this helper covers with {@code failOnNull} ({@code Dijkstra/TxBody.hs:372-428} at {@code
+   * d93c6546}, {@code 505fa722} and {@code 9df9f98c}; {@code :364-420} at {@code a8202cd7f3}). The
+   * guard runs only for a key on the wire, so an absent field stays legal. Key 14 has its own check
+   * in {@link #decodeKeyHashes} (Dijkstra drops it there) and key 9 is the mint domain. Babbage and
+   * earlier bodies have no such guard ({@code guarded} is false for them).
+   */
+  private static void requireSuppliedNonEmpty(boolean guarded, boolean empty, String field) {
+    if (guarded && empty) {
+      throw new IllegalStateException("TxBody: '" + field + "' must be non-empty when supplied");
+    }
+  }
+
+  /**
+   * HC1 (the per-voter half of key 19): {@code VotingProcedures} is read by {@code decodeMapByKey},
+   * and each voter's map must hold a vote: {@code when (null subMap) $ fail "VotingProcedures
+   * require votes, but Voter: ... didn't have any"} ({@code eras/conway/impl/src/Cardano/Ledger/
+   * Conway/Governance/Procedures.hs:439-446} at {@code a8202cd7f3}, {@code :403-410} at {@code
+   * cardano-ledger-conway-1.22.1.0}; Dijkstra reuses the type: the same lines at {@code d93c6546},
+   * {@code :447-454} at {@code 505fa722} and {@code 9df9f98c}).
+   */
+  private static void requireVotesPerVoter(boolean guarded, Governance.TxGovernance governance) {
+    if (!guarded) {
+      return;
+    }
+    for (Map.Entry<Governance.Voter, Map<Governance.GovActionId, Governance.Vote>> voter :
+        governance.votes().entrySet()) {
+      if (voter.getValue().isEmpty()) {
+        throw new IllegalStateException(
+            "VotingProcedures require votes, but Voter "
+                + voter.getKey().role()
+                + " "
+                + HexFormat.of().formatHex(voter.getKey().hash())
+                + " didn't have any");
+      }
+    }
+  }
+
   /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
   private static void requireBodyKey(boolean present, int key, String field) {
     if (!present) {
@@ -775,6 +821,9 @@ public final class ConwayTx {
     // The withdrawals (reward account ‖ coin): the network-id check (TX-6, phase-1) needs the
     // account headers; the phase-2 TxInfo withdrawals map needs the per-account coin (B3).
     List<Transaction.Withdrawal> withdrawalEntries = new ArrayList<>();
+    // HC1: from Conway on, the verdict readers hold the guarded fields to non-empty when supplied
+    // (see requireSuppliedNonEmpty). The re-read of a stored or admitted body keeps what it holds.
+    boolean guardEmpty = !preConway && rules.verdict();
     // F3: the transaction_body is a SparseKeyed map in the node — a duplicate key is rejected.
     forEachMapEntryNoDuplicateKeys(
         r,
@@ -803,19 +852,24 @@ public final class ConwayTx {
               state.validityEnd = r.readUInt();
               state.validityEndPresent = true;
             }
-            case 4 ->
-                state.certificates =
-                    decodeCertificates(
-                        r,
-                        requiredKeyWitnesses,
-                        requiredScriptWitnesses,
-                        preConway,
-                        word64RatioTerms,
-                        rules.verdict(),
-                        dijkstraEra);
-            case 5 -> // {reward_account => coin}
-                state.withdrawals =
-                    sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
+            case 4 -> {
+              state.certificates =
+                  decodeCertificates(
+                      r,
+                      requiredKeyWitnesses,
+                      requiredScriptWitnesses,
+                      preConway,
+                      word64RatioTerms,
+                      rules.verdict(),
+                      dijkstraEra);
+              requireSuppliedNonEmpty(
+                  guardEmpty, state.certificates.certs().isEmpty(), "Certificates");
+            }
+            case 5 -> { // {reward_account => coin}
+              state.withdrawals =
+                  sumWithdrawals(r, requiredKeyWitnesses, withdrawalEntries, preConway);
+              requireSuppliedNonEmpty(guardEmpty, withdrawalEntries.isEmpty(), "Withdrawals");
+            }
             case 6 -> {
               // update (protocol-parameter update proposals) — present Shelley→Babbage, REMOVED in
               // Conway (governance replaced it). Skip it for a pre-Conway body; Conway has no key
@@ -843,7 +897,10 @@ public final class ConwayTx {
             // ScriptIntegrityHash = SafeHash, 32 bytes (Alonzo/TxBody.hs:125, Conway/TxBody.hs:136,
             // a8202cd7f3); UTXOW checks it against the computed one (L-SDH).
             case 11 -> ConwayCbor.readHash(r, 32, "script_data_hash");
-            case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
+            case 13 -> { // collateral inputs
+              collateralInputs.addAll(decodeInputs(r, preConway));
+              requireSuppliedNonEmpty(guardEmpty, collateralInputs.isEmpty(), "Collateral Inputs");
+            }
             // required_signers: Set (KeyHash Guard), each a 28-byte hash (Conway/TxBody.hs:134,
             // a8202cd7f3; DecCBOR.hs:547-553).
             case 14 ->
@@ -883,9 +940,10 @@ public final class ConwayTx {
               state.totalCollateral = r.readUInt();
               state.totalCollateralPresent = true;
             }
-            case 18 ->
-                referenceInputs.addAll(
-                    decodeInputs(r, preConway)); // reference_inputs (read, not spent)
+            case 18 -> { // reference_inputs (read, not spent)
+              referenceInputs.addAll(decodeInputs(r, preConway));
+              requireSuppliedNonEmpty(guardEmpty, referenceInputs.isEmpty(), "Reference Inputs");
+            }
             case 19 -> { // voting_procedures: script voters (committee/drep) are scripts needed
               state.hasGovernanceActions = true;
               state.rawVotes = bytes(r.readRawItem());
@@ -971,6 +1029,13 @@ public final class ConwayTx {
             ? Governance.fromTxParts(
                 state.rawVotes, state.rawProposals, state.proposalsFirst, rules)
             : Governance.TxGovernance.EMPTY;
+    if (state.rawVotes != null) {
+      requireSuppliedNonEmpty(guardEmpty, governance.votes().isEmpty(), "VotingProcedures");
+      requireVotesPerVoter(guardEmpty, governance);
+    }
+    if (state.rawProposals != null) {
+      requireSuppliedNonEmpty(guardEmpty, governance.proposals().isEmpty(), "ProposalProcedures");
+    }
     return new Transaction(
         Blake2b.hash256(body),
         inputs,
