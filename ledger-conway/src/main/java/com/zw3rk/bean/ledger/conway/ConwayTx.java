@@ -319,9 +319,9 @@ public final class ConwayTx {
    * Walk the {@code #6.259} auxiliary-data map, enforcing the key domain at {@code protocolMajor}:
    * keys are {@code 0..5} ({@code 0} metadata, {@code 1} native scripts, {@code 2..5} Plutus
    * scripts), each Plutus script key gated on the protocol major that introduced its language
-   * ({@link AuxiliaryDataRules#minMajorForAuxScriptKey}), and from {@code 12} no key repeats. Only
-   * the metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the native scripts
-   * (key {@code 1}) carry legitimately larger byte strings and are skipped, while the Plutus script
+   * ({@link AuxiliaryDataRules#minMajorForAuxScriptKey}), and no key repeats (HC7). Only the
+   * metadata map (key {@code 0}) is size-bounded ({@link #walkMetadata}); the native scripts (key
+   * {@code 1}) carry legitimately larger byte strings and are skipped, while the Plutus script
    * entries (keys {@code 2..5}) must hold a list of byte strings ({@code [PlutusBinary]}, {@code
    * Alonzo/TxAuxData.hs:277-321}).
    */
@@ -349,13 +349,15 @@ public final class ConwayTx {
           && protocolMajor < AuxiliaryDataRules.minMajorForAuxScriptKey(key)) {
         throw new CborException(AuxiliaryDataRules.auxScriptKeyMessage(key));
       }
-      if (protocolMajor >= 12) {
-        int bit = 1 << (int) key;
-        if ((seenKeys & bit) != 0) {
-          throw new CborException("duplicate auxiliary_data map key " + key);
-        }
-        seenKeys |= bit;
+      // HC7: no key repeats, at every version. Below 12 the map is the Coders SparseKeyed engine
+      // (TagD 259 $ SparseKeyed, Alonzo/TxAuxData.hs:258-261 at a8202cd7f3, :221-223 at
+      // cardano-ledger-conway-1.22.1.0), whose applyField refuses a repeated key unconditionally
+      // (Coders.hs:565-571); from 12 decodeSparseKeyed does (Decoder.hs:1267-1276).
+      int bit = 1 << (int) key;
+      if ((seenKeys & bit) != 0) {
+        throw new CborException("duplicate auxiliary_data map key " + key);
       }
+      seenKeys |= bit;
       if (key == 0) {
         walkMetadata(r); // the metadata map — size-bounded
       } else if (key >= 2 && key <= 5) {

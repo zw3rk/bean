@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
 /**
  * CBOR6-2 (batch-2 half): {@link LedgerValidator#requireAuxiliaryData(byte[], byte[], int)} judges
  * the {@code #6.259} auxiliary-data map keys — only keys {@code 0} to {@code 5}, key {@code 5}
- * (Plutus V4 scripts) only from protocol major 12, and no repeated key from protocol major 12.
+ * (Plutus V4 scripts) only from protocol major 12, and no repeated key at any version (HC7).
  *
  * <p>Before, any key passed and any key repeated at any version, so the validator applied auxiliary
  * data the network drops at decode. (Batch 1 owns the {@link ConwayTx#requireValidMetadata} wire
@@ -39,19 +39,22 @@ import org.junit.jupiter.api.Test;
 final class Regression_cbor6_2_require_auxiliary_data_keys {
 
   /**
-   * (+) the known keys pass at major 12, and repeats pass below 12. Passes before and after the
-   * fix.
+   * (+) the known keys pass at major 12; (-) HC7: a repeat is refused below 12 as well (it was
+   * tolerated there, but both upstream engines refuse it: {@code Coders.hs:565-571} below 12).
    */
   @Test
-  void knownKeysPassAndRepeatsPassBelowTwelve() {
+  void knownKeysPassAndRepeatsAreRefusedBelowTwelve() {
     byte[] aux = tag259(new long[] {0, 1, 2, 3, 4, 5});
     assertDoesNotThrow(
         () -> LedgerValidator.requireAuxiliaryData(body(aux), aux, 12), "keys 0..5 at major 12");
 
     byte[] repeated = tag259(new long[] {0, 0});
-    assertDoesNotThrow(
-        () -> LedgerValidator.requireAuxiliaryData(body(repeated), repeated, 11),
-        "a repeat below 12 is still tolerated");
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> LedgerValidator.requireAuxiliaryData(body(repeated), repeated, 11),
+            "a repeat below 12 is refused");
+    assertTrue(refused.getMessage().contains("duplicate auxiliary_data"), refused.getMessage());
   }
 
   /**

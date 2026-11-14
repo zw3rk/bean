@@ -31,7 +31,8 @@ import org.junit.jupiter.api.Test;
  * CBOR6-2: in {@code #6.259} map-form auxiliary data, upstream {@code auxDataMapDecoder} ({@code
  * Alonzo/TxAuxData.hs:226,258-301}) is {@code decodeSparseKeyed "AuxiliaryData"}: any key outside
  * {@code 0..5} is refused, key {@code 5} ({@code plutus_v4_scripts}) needs PlutusV4 (PV {@code >=
- * 12}), and from PV {@code 12} no key repeats (below it the last value is kept).
+ * 12}), and no key repeats at any version (HC7: below 12 the Coders {@code SparseKeyed} engine
+ * refuses a repeat too, {@code Coders.hs:565-571}; the version swaps the engine, not the rule).
  *
  * <p>(-) cases fail before the fix (silently skipped/kept) and pass after; (+) cases hold on both.
  */
@@ -90,19 +91,16 @@ final class Regression_cbor6_2_aux_data_259_keys {
     }
   }
 
-  /** (-) A repeated key is refused from PV 12 and kept (last wins) below it. */
+  /** (-) A repeated key is refused at every version (HC7; it was kept, last wins, below 12). */
   @Test
   void duplicateKeyRefusedAtPv12() {
-    for (int major : new int[] {12, 13}) {
+    for (int major : new int[] {0, 9, 11, 12, 13}) {
       CborException refused =
           assertThrows(
               CborException.class, () -> ConwayTx.requireValidMetadata(DUPLICATE_KEY, major));
       assertTrue(
           refused.getMessage().contains("duplicate auxiliary_data map key 0"),
           refused.getMessage());
-    }
-    for (int major : new int[] {0, 9, 11}) {
-      assertDoesNotThrow(() -> ConwayTx.requireValidMetadata(DUPLICATE_KEY, major), "PV " + major);
     }
   }
 

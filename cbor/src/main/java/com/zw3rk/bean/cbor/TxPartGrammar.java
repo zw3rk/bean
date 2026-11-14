@@ -1194,8 +1194,19 @@ public final class TxPartGrammar {
           return;
         }
         long n = r.readMapHeader();
+        int seenKeys = 0;
         for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
           long key = key();
+          // HC7: a repeated key fails at every version, in both upstream engines (TagD 259 $
+          // SparseKeyed below 12, Alonzo/TxAuxData.hs:258-261, applyField Coders.hs:565-571 at
+          // a8202cd7f3 and cardano-ledger-conway-1.22.1.0; decodeSparseKeyed from 12,
+          // Decoder.hs:1267-1276). normalize (any version) never refuses.
+          if (!any() && key >= 0 && key <= 5) {
+            if ((seenKeys & (1 << key)) != 0) {
+              throw new Refused("duplicate auxiliary_data map key " + key);
+            }
+            seenKeys |= 1 << key;
+          }
           if (key == 0) {
             metadatum(); // metadata
           } else if (key == 1) {
