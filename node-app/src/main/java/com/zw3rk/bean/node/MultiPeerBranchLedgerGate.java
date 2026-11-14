@@ -1074,6 +1074,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
       return invalidVerdict("validation threw: " + thrown, true, async);
+    } catch (StackOverflowError deep) {
+      if (async) {
+        throw deep; // T2: on the async MONITOR worker it disables the monitor (runWorker)
+      }
+      return invalidVerdict(overflowDetail(deep), true, async); // DEEP-STACK
     }
     boundaryAbstained.addAndGet(judgement.boundaryAbstained());
     if (judgement.pastBoundary() > 0) {
@@ -1222,6 +1227,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
+    } catch (StackOverflowError deep) {
+      if (async) {
+        throw deep; // T2: on the async MONITOR worker it disables the monitor (runWorker)
+      }
+      return invalidVerdict(overflowDetail(deep), true, async); // DEEP-STACK
     }
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       // P10, owner ruling of 2026-10-13: hold the switch. The branch was not judged, so nothing
@@ -1297,6 +1307,22 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     boolean refusable =
         !judgement.phase1().isEmpty() || (judged.phase2Enforce() && !judgement.phase2().isEmpty());
     return invalidVerdict(String.join("; ", detail), refusable, async);
+  }
+
+  /**
+   * DEEP-STACK: judging a branch overflowed the thread stack. The judge reads the candidate against
+   * scratch state and writes no node state, so the overflow is that branch's: it is judged INVALID
+   * (refused under ENFORCE, logged under MONITOR) as a throwing validator's branch is, instead of
+   * the {@link StackOverflowError} reaching fork selection, which halts the node for any Error.
+   * Only the synchronous judge does this: on the async MONITOR worker the overflow is rethrown and
+   * keeps its T2 handling (it disables the monitor, the node carries on). The validation walks are
+   * iterative (CBOR-DEPTH), so this names a bean defect, not a bad block.
+   */
+  private static String overflowDetail(StackOverflowError deep) {
+    StackTraceElement[] frames = deep.getStackTrace();
+    return "validation overflowed the thread stack (StackOverflowError at "
+        + (frames.length > 0 ? frames[0] : "an unknown frame")
+        + "): a bean defect, report it with the block";
   }
 
   private Verdict invalidVerdict(String detail, boolean refusable, boolean async) {
