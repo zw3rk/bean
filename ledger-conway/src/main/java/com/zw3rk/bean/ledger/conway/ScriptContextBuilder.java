@@ -1815,8 +1815,11 @@ public final class ScriptContextBuilder {
 
   // ---- withdrawals (B3) ----------------------------------------------------
 
-  /** A withdrawal resolved to its stake {@link Credential} and coin, ready to encode. */
-  private record Wdrl(Credential cred, long coin) {}
+  /**
+   * A withdrawal resolved to its stake {@link Credential} and coin, ready to encode, with its
+   * reward account's network nibble (HC87).
+   */
+  private record Wdrl(Credential cred, long coin, int network) {}
 
   /**
    * The transaction's withdrawals as {@link Wdrl}s in the ledger's {@code Ord RewardAccount} order
@@ -1838,6 +1841,13 @@ public final class ScriptContextBuilder {
    *
    * Within a group, ties break on the 28-byte hash ascending. A reward account is {@code header ‖
    * 28-byte hash}; header bit 4 ({@code 0x10}) set = script credential.
+   *
+   * <p>HC87: the ledger order compares the network FIRST — {@code AccountAddress} derives {@code
+   * Ord} over {@code (aaNetworkId, aaId)} with {@code Testnet < Mainnet} (cardano-ledger {@code
+   * a8202cd7f3} {@code Address.hs:182-186}, {@code BaseTypes.hs:885-888}) — so the ledger-order arm
+   * ({@code keyFirst=false}: V3 and the REWARD pointer plan) sorts on the header's low nibble
+   * before the credential. Latent behind {@code WrongNetworkWithdrawal}, which refuses a mixed
+   * network set in phase 1; the Plutus arm ({@code keyFirst=true}) orders credentials only.
    */
   private static List<Wdrl> sortedWithdrawals(Transaction tx, boolean keyFirst) {
     List<Wdrl> out = new ArrayList<>(tx.withdrawalEntries().size());
@@ -1848,11 +1858,15 @@ public final class ScriptContextBuilder {
       }
       boolean isScript = (account[0] & 0x10) != 0;
       byte[] hash = Arrays.copyOfRange(account, 1, 29);
-      out.add(new Wdrl(new Credential(isScript, hash), w.coin()));
+      out.add(new Wdrl(new Credential(isScript, hash), w.coin(), account[0] & 0x0F));
     }
-    out.sort(
+    Comparator<Wdrl> byCredential =
         Comparator.<Wdrl>comparingInt(e -> e.cred().isScript() == keyFirst ? 1 : 0)
-            .thenComparing((a, b) -> a.cred().compareHashUnsigned(b.cred())));
+            .thenComparing((a, b) -> a.cred().compareHashUnsigned(b.cred()));
+    out.sort(
+        keyFirst
+            ? byCredential
+            : Comparator.<Wdrl>comparingInt(Wdrl::network).thenComparing(byCredential));
     return out;
   }
 
