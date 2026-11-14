@@ -1563,6 +1563,16 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * HC62: the highest block number this store has ever adopted ({@link #maxTipBlockNo}, the CON-22
+   * high-water mark the authoritative rollback gate measures depth from), or {@code
+   * Long.MIN_VALUE} if none. Callers that pre-screen a rollback (the ChainSync deep-rollback guard)
+   * use it so their verdict matches this store's instead of measuring from the momentary tip.
+   */
+  public synchronized long highWaterBlockNo() {
+    return maxTipBlockNo;
+  }
+
+  /**
    * Atomically replace the volatile suffix after {@code commonAncestorHash} with the alternative
    * branch {@code newBlocks} (the storage half of a reorg). The ChainDb stays a single linear chain
    * — competing branches live header-only outside it; a switch re-applies the chosen branch's

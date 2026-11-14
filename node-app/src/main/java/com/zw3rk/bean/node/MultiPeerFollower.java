@@ -6218,18 +6218,23 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * #110: would rolling back to {@code target} drop more than {@code k} blocks below our adopted
-   * tip — i.e. exceed the Ouroboros common-prefix bound? Measured only when the target is a block
-   * on our OWN chain (a foreign / not-yet-seen point is not a truncation of our settled history and
-   * is handled by the fragment re-intersect path). A {@code true} verdict means the peer is
-   * offering a k+-deep fork honest Praos never produces — reject it fail-closed rather than
-   * truncate.
+   * chain — i.e. exceed the Ouroboros common-prefix bound? Measured only when the target is a block
+   * we hold (a foreign / not-yet-seen point is not a truncation of our settled history and is
+   * handled by the fragment re-intersect path). A {@code true} verdict means the peer is offering a
+   * k+-deep fork honest Praos never produces — reject it fail-closed rather than truncate.
+   *
+   * <p>HC62: depth is measured from the store's high-water mark ({@link
+   * ChainDb#highWaterBlockNo}), as the authoritative CON-22 gate in {@code ChainDb} does — upstream
+   * likewise refuses a rollback past the immutable tip, which never moves back. Measured from the
+   * momentary tip, this pre-screen was weaker exactly after a rollback had lowered the tip: a
+   * chained walk of {@code <= k} rollbacks passed here while the store refused it.
    */
   private boolean rollbackDeeperThanK(Point target) {
-    Optional<StoredBlock> tip = chainDb.tip();
+    long highWater = chainDb.highWaterBlockNo();
     Optional<StoredBlock> to = chainDb.get(target.hash());
-    return tip.isPresent()
+    return highWater != Long.MIN_VALUE
         && to.isPresent()
-        && tip.get().blockNo() - to.get().blockNo() > securityParamK;
+        && highWater - to.get().blockNo() > securityParamK;
   }
 
   /**

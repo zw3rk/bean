@@ -1024,6 +1024,49 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * HC62 (−): the #110 guard measured depth from the CURRENT tip, while the authoritative ChainDb
+   * gate (CON-22) measures from the high-water mark. After a rollback lowered the tip, a chained
+   * walk of {@code <= k} steps passed the follower and was refused only by the store. With k = 2:
+   * high-water 5, tip rolled back to 4, a peer rolling to block 2 is 3 below the high-water mark
+   * (refused by both gates now) though only 2 below the tip. (+) Rolling to block 3 — 2 below the
+   * mark — is not banned.
+   */
+  @Test
+  @Timeout(10)
+  void deepRollbackDepthIsMeasuredFromTheHighWaterMark(@TempDir java.nio.file.Path dir) {
+    for (int target : new int[] {2, 3}) {
+      ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable-" + target)), 2);
+      byte[] prev = new byte[0];
+      byte[][] hashes = new byte[6][];
+      for (int n = 0; n <= 5; n++) {
+        byte[] h = hdr(n, 100L * n, prev, 0x40);
+        db.addBlock(toBlock(h));
+        prev = hashOf(h);
+        hashes[n] = prev;
+      }
+      assertTrue(db.rollbackTo(hashes[4]), "setup: a shallow rollback lowers the tip to 4");
+      assertEquals(5, db.highWaterBlockNo());
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.at(400, hashes[4]),
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(400, hashes[4]), ANY_TIP),
+                  new ChainSyncMessage.RollBackward(
+                      Point.at(100L * target, hashes[target]), ANY_TIP)));
+      MultiPeerFollower f =
+          follower(db, true, peer, MultiPeerConfig.builder().securityParamK(2).build());
+
+      f.runPeer("chainedPeer", () -> !peer.exhausted());
+
+      assertEquals(
+          target == 2,
+          f.registry().isBanned("chainedPeer"),
+          "rollback to block " + target + " with high-water 5 and k = 2");
+      assertEquals(4, db.tip().orElseThrow().blockNo(), "the store is untouched either way");
+    }
+  }
+
+  /**
    * #183 (LF-2), test (a)/(c). The SAME k+-deep RollBackward from an operator-TRUSTED seed
    * (configured via {@code --peers} / {@code --target}) must NOT ban it — the seed is
    * authoritative, so a deep divergence means bean is on the wrong fork and must re-anchor, not
