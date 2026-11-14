@@ -246,6 +246,10 @@ public final class ImmutableDb implements AutoCloseable {
   private volatile Entry tip; // last appended block, null when empty
   private volatile Entry durableTip; // last block covered by a completed force, null when empty
   private volatile long firstNumber; // block number of the first retained block (chain start)
+  // HC51: set first thing in close(). A block read after it throws instead of answering "absent"
+  // (upstream: ClosedDBError on any read of a closed DB, ImmutableDB/Impl/State.hs at
+  // ouroboros-consensus 0ce94ef21; RethrowPolicy maps it to ShutdownNode, as StorageFailures does).
+  private volatile boolean closed;
 
   // Count of fsyncs (channel.force) this store has issued — observability + the test seam that pins
   // the deferred-fsync path: settlement appends fsync=false, so fsyncs come only from sync()/close.
@@ -794,6 +798,7 @@ public final class ImmutableDb implements AutoCloseable {
    */
   @Override
   public synchronized void close() {
+    closed = true; // HC51: reads from here on fail as closed, not absent
     RuntimeException failure = null;
     try {
       if (!readOnly) {
@@ -918,6 +923,7 @@ public final class ImmutableDb implements AutoCloseable {
    * closed and names the block so an operator can re-sync it.
    */
   private Optional<StoredBlock> read(Entry e) {
+    requireOpenForRead();
     if (e == null) {
       return Optional.empty();
     }
@@ -928,6 +934,7 @@ public final class ImmutableDb implements AutoCloseable {
     bodyReads.incrementAndGet(); // observability (PERF-6): an actual body materialisation from disk
     Segment.HeaderBody hb = seg.read(e.headerOffset(), e.headerLen(), e.bodyOffset(), e.bodyLen());
     if (hb == null) {
+      requireOpenForRead(); // HC51: retired by close(), not by a prune — not an absent block
       return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent
     }
     // Borrow the freshly-read header/body (Segment allocates them per read; nothing else holds
@@ -940,12 +947,20 @@ public final class ImmutableDb implements AutoCloseable {
     return Optional.of(block);
   }
 
+  /** HC51: a block read on a closed store is a closed-store failure, never an absent block. */
+  private void requireOpenForRead() {
+    if (closed) {
+      throw new StorageException("ImmutableDb at " + dir + " is closed; refusing a block read");
+    }
+  }
+
   /**
    * Materialise an index entry into a {@link StoredHeader} by reading only its header bytes from
    * its segment, without reading or verifying the block body or incrementing {@link #bodyReads}
    * (Z-BFPREBODY).
    */
   private Optional<StoredHeader> readHeader(Entry e) {
+    requireOpenForRead();
     if (e == null) {
       return Optional.empty();
     }
@@ -955,6 +970,7 @@ public final class ImmutableDb implements AutoCloseable {
     }
     byte[] header = seg.readHeader(e.headerOffset(), e.headerLen());
     if (header == null) {
+      requireOpenForRead(); // HC51: retired by close(), not by a prune — not an absent block
       return Optional.empty(); // segment retired mid-read (being pruned) — treat as absent
     }
     // CLONE the hash (as in read): e.hash() is the index entry's long-lived array.
