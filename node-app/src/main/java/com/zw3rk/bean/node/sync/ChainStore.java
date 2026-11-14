@@ -363,6 +363,8 @@ public final class ChainStore implements SyncStore {
       throw new ProtocolException(
           "from-genesis batch failed witness verification ("
               + batchWitnessViolations
+              + " block(s), the first bad signature in transaction "
+              + replay.firstWitnessViolation()
               + ") — refusing to append it to the permanent store; the next pass re-fetches from"
               + " the stored tip");
     }

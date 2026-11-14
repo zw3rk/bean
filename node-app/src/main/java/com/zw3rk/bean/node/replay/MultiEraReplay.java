@@ -122,6 +122,9 @@ public final class MultiEraReplay {
   // failure path only (also from the shard threads, hence the atomic reference).
   private final java.util.concurrent.atomic.AtomicReference<String> firstDanglingInput =
       new java.util.concurrent.atomic.AtomicReference<>();
+  // The first transaction id whose vkey signature failed to verify (HC70), for a refusal message.
+  private final java.util.concurrent.atomic.AtomicReference<String> firstWitnessViolation =
+      new java.util.concurrent.atomic.AtomicReference<>();
   private long missingWitnesses; // transactions that lack a signature the rule requires
   private final java.util.concurrent.atomic.AtomicReference<String> firstMissingWitness =
       new java.util.concurrent.atomic.AtomicReference<>();
@@ -238,6 +241,30 @@ public final class MultiEraReplay {
    */
   static boolean verifyWitnessBatch(List<Witnessing.TxWitnesses> batch) {
     return Witnessing.allVkeyWitnessesValid(batch);
+  }
+
+  /**
+   * After a batch failed {@link #verifyWitnessBatch}: count each block holding an invalid vkey
+   * witness and record the first offending transaction id. The batch check stays the fast path; this
+   * runs only on failure.
+   */
+  private void attributeWitnessViolations(List<Object> decoded) {
+    for (Object block : decoded) {
+      if (!(block instanceof Segwit s)) {
+        continue;
+      }
+      for (int i = 0; i < s.txs().size(); i++) {
+        Witnessing.TxWitnesses tw = new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i));
+        if (!verifyWitnessBatch(List.of(tw))) {
+          witnessViolations++;
+          if (firstWitnessViolation.get() == null) {
+            firstWitnessViolation.compareAndSet(
+                null, java.util.HexFormat.of().formatHex(tw.tx().txId()));
+          }
+          break; // one count per offending block
+        }
+      }
+    }
   }
 
   /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
@@ -511,7 +538,9 @@ public final class MultiEraReplay {
     }
     long t = phaseStart();
     if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
-      witnessViolations++;
+      // Rare failure path: re-judge block by block so the counter is per offending block and the
+      // first offending transaction is recorded for the refusal message (HC70).
+      attributeWitnessViolations(decoded);
     }
     phaseEnd(1, t);
     fold(decoded, requireWitnesses);
@@ -1027,6 +1056,14 @@ public final class MultiEraReplay {
   /** Blocks containing at least one invalid vkey witness (0 for a valid chain). */
   public long witnessViolations() {
     return witnessViolations;
+  }
+
+  /**
+   * The first transaction id with an invalid vkey signature, or {@code null} while {@link
+   * #witnessViolations()} is 0. For a refusal message.
+   */
+  public String firstWitnessViolation() {
+    return firstWitnessViolation.get();
   }
 
   /**
