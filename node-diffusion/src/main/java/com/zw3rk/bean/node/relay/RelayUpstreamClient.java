@@ -91,9 +91,9 @@ public final class RelayUpstreamClient {
   // ...@1003ms,AWAIT" in all 9 producer-side LOCAL closes). The 1 s is now only the point at which
   // a reply counts as LATE (logged); the link is dropped only if it is also silent (no SDU on any
   // mini-protocol for SILENCE) or the reply is never produced (HARD). HARD stays just above the
-  // observed 1.4-2.3 s late replies: the relay's KeepAliveServer stops answering after
-  // KeepAliveValidation.MAX_ROUNDS (~28-33 h at this 1 s cadence) while the mux stays up, and the
-  // producer must then close and redial promptly rather than wait out a long limit.
+  // observed 1.4-2.3 s late replies: a relay whose KeepAliveServer stops answering while the mux
+  // stays up must be closed and redialled promptly rather than waited out. (HC13: the responder's
+  // KeepAliveValidation bound is a per-hour rate, so this 1 s cadence never reaches it.)
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_SILENCE_MILLIS = 5_000;
   private static final long BACKHAUL_KEEPALIVE_HARD_MILLIS = 6_000;
