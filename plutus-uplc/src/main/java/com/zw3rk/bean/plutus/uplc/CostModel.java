@@ -561,6 +561,34 @@ public final class CostModel {
   }
 
   /**
+   * HC31: the {@code trace} log of the evaluation charged to this model, or {@code null} (the
+   * default — upstream's Quiet mode, nothing recorded). Upstream's {@code traceDenotation} emits
+   * its message after the builtin is charged ({@code Default/Builtins.hs} d42f3e6897:1398-1399,
+   * {@code Cek/Internal.hs} :654-661), and only Verbose evaluation keeps the log ({@code
+   * PlutusLedgerApi/Common/Eval.hs} :155-159). The log never feeds back into a charge or a verdict.
+   */
+  private List<String> traceLog;
+
+  /**
+   * Record every {@code trace} message of the evaluation charged to this model, in order, into
+   * {@code sink} (upstream Verbose mode); {@code null} turns recording off. Recording follows the
+   * evaluation this model is passed to: the plain interpreter and the compiled tier record every
+   * message; the prefix tier replays a recorded prefix's charges, not its messages, so a verbose
+   * consumer evaluates on the plain interpreter ({@link CekMachine#evaluateWithinBudget}).
+   */
+  public void collectTraces(List<String> sink) {
+    this.traceLog = sink;
+  }
+
+  /** Append one {@code trace} message to the log, if one is being collected. */
+  void emitTrace(String message) {
+    List<String> log = traceLog;
+    if (log != null) {
+      log.add(message);
+    }
+  }
+
+  /**
    * Whether this model charges plainly: no per-category tally and no NDC-1 text shadowing. Only a
    * plain model may take the memoized fast paths ({@link #chargePrefix}, {@link #chargeGroup}); any
    * other model replays charge-by-charge so its tally/shadow stays exact.

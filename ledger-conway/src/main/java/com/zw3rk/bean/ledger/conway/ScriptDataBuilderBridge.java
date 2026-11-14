@@ -144,6 +144,8 @@ public final class ScriptDataBuilderBridge {
     UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
     UplcAst.Term applied = new UplcAst.Term.Apply(program.term(), dataConst(ctx));
     var cost = new com.zw3rk.bean.plutus.uplc.CostModel();
+    java.util.List<String> traces = new java.util.ArrayList<>();
+    cost.collectTraces(traces); // HC31: a diagnostic evaluates in Verbose mode
     String verdict;
     try {
       CekMachine.evaluateWithBudget(applied, cost);
@@ -174,6 +176,7 @@ public final class ScriptDataBuilderBridge {
     } else {
       sb.append("(per-category tally disabled — set -Dcardano.bean.cek.tally=true)\n");
     }
+    appendTraces(sb, traces);
     return sb.toString();
   }
 
@@ -194,6 +197,8 @@ public final class ScriptDataBuilderBridge {
             flatV3,
             template);
     var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null, template);
+    java.util.List<String> traces = new java.util.ArrayList<>();
+    cost.collectTraces(traces); // HC31: a diagnostic evaluates in Verbose mode
     String verdict;
     try {
       CekMachine.evaluateWithBudget(applied, cost);
@@ -222,6 +227,7 @@ public final class ScriptDataBuilderBridge {
                   .append(b.memory())
                   .append('\n'));
     }
+    appendTraces(sb, traces);
     return sb.toString();
   }
 
@@ -242,6 +248,16 @@ public final class ScriptDataBuilderBridge {
    * @param variant the semantics-variant template name ({@code VARIANT_A}/{@code B}/{@code D})
    * @param argData the ordered {@code Data} arguments to apply
    */
+  /** HC31: the evaluation's {@code trace} messages, one per line, when there are any. */
+  private static void appendTraces(StringBuilder sb, java.util.List<String> traces) {
+    if (!traces.isEmpty()) {
+      sb.append("trace:\n");
+      for (String t : traces) {
+        sb.append("  ").append(t).append('\n');
+      }
+    }
+  }
+
   public static String evalV1V2Deployed(
       byte[] scriptFlat, int langId, long[] flatVector, String variant, java.util.List<byte[]> argData) {
     UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
@@ -260,6 +276,8 @@ public final class ScriptDataBuilderBridge {
     // The model must evaluate under the template's own semantics variant (HC34): the two-argument
     // constructor this replaced imposed variant E, so consByteString did not wrap under A/B/D.
     var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null, template);
+    java.util.List<String> traces = new java.util.ArrayList<>();
+    cost.collectTraces(traces); // HC31: a diagnostic evaluates in Verbose mode
     String verdict;
     try {
       CekMachine.evaluateWithBudget(applied, cost);
@@ -286,6 +304,7 @@ public final class ScriptDataBuilderBridge {
     } else {
       sb.append("(per-category tally disabled — set -Dcardano.bean.cek.tally=true)\n");
     }
+    appendTraces(sb, traces);
     return sb.toString();
   }
 

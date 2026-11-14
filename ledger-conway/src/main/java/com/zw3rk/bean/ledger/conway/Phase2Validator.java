@@ -289,6 +289,10 @@ public final class Phase2Validator {
         continue;
       }
 
+      // HC31: what a failure explanation needs to re-run this redeemer with a trace log.
+      UplcAst.Term traceTerm = null;
+      CekMachine.MachineParameters traceParams = null;
+      java.util.function.Supplier<CostModel> traceCost = null;
       try {
         // P-PEEL: a script's bytes are one CBOR byte string around flat, unwrapped exactly as the
         // pinned deserializer does (scriptFlat); then flat-decode. Redeemers invoking the same
@@ -433,6 +437,10 @@ public final class Phase2Validator {
         }
         CekMachine.MachineParameters parameters =
             new CekMachine.MachineParameters(rules, plutusMajor, program.version());
+        traceTerm = applied;
+        traceParams = parameters;
+        traceCost =
+            () -> costModelFor(script.language(), pparams, declared, plutusMajor, textMeasure);
         // Tiered evaluation (L2b compiled, L2a prefix, else the plain baseline): throws exactly
         // as the baseline would, so the catch chain below is unchanged.
         UplcAst.Term[] tierArgs =
@@ -511,7 +519,8 @@ public final class Phase2Validator {
                 + " "
                 + redeemer.tag()
                 + "): "
-                + e.getMessage());
+                + e.getMessage()
+                + traceExplanation(traceTerm, traceParams, traceCost));
         maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
         failed.set(i);
         allValid = false;
@@ -1262,6 +1271,79 @@ public final class Phase2Validator {
   }
 
   private static volatile CostModelCache COST_MODEL_CACHE;
+
+  /**
+   * HC31: when {@code true}, a failed redeemer's explanation (the {@link Result#errors()} line, the
+   * mempool rejection detail, {@code Phase2Diagnostics}) carries the script's {@code trace} log:
+   * the redeemer is re-run on the plain interpreter with a trace log (upstream Verbose mode) and
+   * its messages are appended. Default false: no re-run, nothing collected (Quiet). Read per
+   * failure; the verdict is the first run's either way. CLI: {@code --plutus-trace-failures}.
+   */
+  public static final String TRACE_FAILURES_PROPERTY = "cardano.bean.plutus.traceFailures";
+
+  /** The most trace messages, and characters, one explanation carries. */
+  private static final int TRACE_MAX_MESSAGES = 64;
+
+  private static final int TRACE_MAX_CHARS = 4096;
+
+  /**
+   * The {@code trace} suffix of a failure explanation, or {@code ""} when {@link
+   * #TRACE_FAILURES_PROPERTY} is off or the redeemer failed before it could be evaluated.
+   */
+  static String traceExplanation(
+      UplcAst.Term term,
+      CekMachine.MachineParameters params,
+      java.util.function.Supplier<CostModel> cost) {
+    if (term == null || cost == null || !Boolean.getBoolean(TRACE_FAILURES_PROPERTY)) {
+      return "";
+    }
+    List<String> log;
+    try {
+      log = traceLog(term, params, cost.get());
+    } catch (RuntimeException e) {
+      return " [trace unavailable: " + e.getMessage() + "]";
+    }
+    return " [trace: " + renderTraceLog(log) + "]";
+  }
+
+  /**
+   * Evaluate {@code term} on the plain interpreter with a trace log and return the messages in
+   * order. The outcome of the run is ignored: the log is for explanation only.
+   */
+  static List<String> traceLog(
+      UplcAst.Term term, CekMachine.MachineParameters params, CostModel cost) {
+    List<String> log = new ArrayList<>();
+    cost.collectTraces(log);
+    try {
+      CekMachine.evaluateWithinBudget(term, cost, params);
+    } catch (Throwable ignored) {
+      // the failure is the one being explained; its messages up to it are in the log
+    }
+    return log;
+  }
+
+  /** The log joined with {@code " | "}, bounded by {@link #TRACE_MAX_MESSAGES} and chars. */
+  static String renderTraceLog(List<String> log) {
+    if (log.isEmpty()) {
+      return "none";
+    }
+    StringBuilder sb = new StringBuilder();
+    int shown = 0;
+    for (String m : log) {
+      if (shown == TRACE_MAX_MESSAGES || sb.length() + m.length() > TRACE_MAX_CHARS) {
+        break;
+      }
+      if (shown > 0) {
+        sb.append(" | ");
+      }
+      sb.append(m);
+      shown++;
+    }
+    if (shown < log.size()) {
+      sb.append(" | ... (").append(log.size() - shown).append(" more)");
+    }
+    return sb.toString();
+  }
 
   static CostModel costModelFor(
       WitnessSet.PlutusScript.Language language,

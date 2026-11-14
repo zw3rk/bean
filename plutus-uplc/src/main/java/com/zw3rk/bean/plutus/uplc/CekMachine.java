@@ -4704,15 +4704,17 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the second is returned as-is (may be non-constant). The message is not emitted (HC31):
-          // bean has no Verbose mode. Upstream emits it only into a Verbose-mode log
-          // (PlutusLedgerApi/Common/Eval.hs, plutus d42f3e6897:155-159), which the ledger reads
-          // only to explain a failure; Quiet mode, the one that decides validity, drops it.
+          // the second is returned as-is (may be non-constant). The message goes to the model's
+          // trace log when one is collected (HC31, CostModel#collectTraces: upstream Verbose); by
+          // default nothing is recorded (Quiet, the mode that decides validity).
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
-            if (!(msg instanceof UplcAst.Const.StringValue))
+            if (!(msg instanceof UplcAst.Const.StringValue text))
               throw new CekException("trace first arg must be string");
+            if (costModel != null) {
+              costModel.emitTrace(text.value()); // HC31: after the charge, as upstream emits
+            }
             return satArg(prefix, last, 1);
           }
           // chooseList: may have non-constant arguments
@@ -4923,15 +4925,17 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the second is returned as-is (may be non-constant). The message is not emitted (HC31):
-          // bean has no Verbose mode. Upstream emits it only into a Verbose-mode log
-          // (PlutusLedgerApi/Common/Eval.hs, plutus d42f3e6897:155-159), which the ledger reads
-          // only to explain a failure; Quiet mode, the one that decides validity, drops it.
+          // the second is returned as-is (may be non-constant). The message goes to the model's
+          // trace log when one is collected (HC31, CostModel#collectTraces: upstream Verbose); by
+          // default nothing is recorded (Quiet, the mode that decides validity).
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
-            if (!(msg instanceof UplcAst.Const.StringValue))
+            if (!(msg instanceof UplcAst.Const.StringValue text))
               throw new CekException("trace first arg must be string");
+            if (costModel != null) {
+              costModel.emitTrace(text.value()); // HC31: after the charge, as upstream emits
+            }
             return satArg(prefix, last, 1);
           }
           // chooseList: may have non-constant arguments
