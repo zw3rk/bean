@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.egress;
 
+import com.zw3rk.bean.network.mux.EgressScheduling;
 import com.zw3rk.bean.node.NodeConfigFile;
 import java.nio.file.Path;
 import java.util.Locale;
@@ -83,12 +84,15 @@ public record EgressSettings(
   public String describe() {
     return String.format(
         Locale.ROOT,
-        "egress scheduling %s (budget %s from %s; localRootExpress=%s; meter=%s)",
+        "egress scheduling %s (budget %s from %s; localRootExpress=%s; meter=%s; per-bearer %s,"
+            + " -D%s)",
         scheduled() ? "ON" : "OFF (unscheduled, every write unthrottled)",
         scheduled() ? String.format(Locale.ROOT, "%.1f Mb/s", budgetMbps) : "none",
         source,
         localRootExpress,
-        meter ? "every " + meterIntervalSeconds + " s" : "off");
+        meter ? "every " + meterIntervalSeconds + " s" : "off",
+        EgressScheduling.configured().propertyValue(),
+        EgressScheduling.PROPERTY);
   }
 
   /**
@@ -116,6 +120,9 @@ public record EgressSettings(
    *     be used, or a non-number {@value #CONFIG_KEY}
    */
   public static EgressSettings resolve(NodeConfigFile nodeConfig, UnaryOperator<String> props) {
+    // HC59: a malformed per-bearer scheduling override refuses boot here, like a malformed budget;
+    // each Mux reads the (then valid) property when it is built (EgressScheduling.configured).
+    EgressScheduling.parse(props.apply(EgressScheduling.PROPERTY));
     boolean meter = Boolean.parseBoolean(props.apply(METER_PROPERTY));
     long interval = parseInterval(props.apply(METER_INTERVAL_PROPERTY));
     String expressRaw = props.apply(EXPRESS_PROPERTY);

@@ -687,6 +687,12 @@ dialled or accepted, with strict tiers `localRoot > partner > pool > stranger > 
   ```
   egress scheduling ON (budget 250.0 Mb/s from upstream default (.../config.json has no EgressBudgetMbps); localRootExpress=true; meter=off) [budget=250.0Mb/s capacity=262144B slice=15% floor=10% rotation=599s localRootExpress=true]; local roots [...]
   ```
+- **Per bearer (HC59).** Within one connection the mini-protocols share the socket
+  round-robin by default, as upstream's muxer (network-mux 0.11.0.0): each writer gets one SDU
+  per turn, in arrival order. `-Dcardano.bean.mux.egress=priority` selects bean's older high/low
+  gate instead (ChainSync/BlockFetch/KeepAlive ahead of tx-submission and Leios, which may then
+  wait indefinitely). A value other than `round-robin`/`priority` refuses boot. The boot log's
+  egress line ends with `per-bearer round-robin, -Dcardano.bean.mux.egress`.
 - **Lanes.** What we serve (responder side) is ranked. Our own requests (initiator side, including
   the forged-block push) are written at once and charged to the budget afterwards. The tx bodies
   peers pull from us use a 15% slice. The handshake is never scheduled.

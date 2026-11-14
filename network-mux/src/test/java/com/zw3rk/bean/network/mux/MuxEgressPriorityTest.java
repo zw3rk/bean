@@ -85,7 +85,8 @@ final class MuxEgressPriorityTest {
   @Timeout(20)
   void blockFetchPreemptsATxSubmissionFlood() throws InterruptedException {
     RecordingBearer bearer = new RecordingBearer();
-    Mux mux = new Mux(bearer); // ingress NOT started — drive writeSdu directly
+    // HC59: this pins the priority gate, now the -Dcardano.bean.mux.egress=priority override.
+    Mux mux = new Mux(bearer).egressScheduling(EgressScheduling.PRIORITY); // ingress NOT started
     EgressScheduler sched = mux.egressSchedulerForTest();
 
     byte[] small = new byte[8];

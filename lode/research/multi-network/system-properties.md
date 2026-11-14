@@ -385,6 +385,12 @@ Most Leios and forge tunables are default-off or shadow/monitor; the Note column
 | `cardano.bean.plutus.shadow` | `Phase2Validator.java:1384` (`TIER_SHADOW`) | FROZEN | (iii) | Default false; shadow. When true every tiered Plutus evaluation is also run on the plain baseline, divergences are logged, and the baseline result is used.
 | `cardano.bean.validationCostProbe` | `ValidationCostProbe.java:49` (`ENABLED`) | FROZEN | (iii) | Default false; boolean, read once at class load. When true records thread-confined work counters and inclusive phase timers for validation (raw lookup, decode, phase1, phase2, state apply, asset hashing); folded away when false.
 
+### network-mux
+
+| Property | Site | Freeze | Cat | Note |
+|---|---|---|---|---|
+| `cardano.bean.mux.egress` | `EgressScheduling.java` (`PROPERTY`, read by `configured()`) | INSTANCE | (i) | HC59: `round-robin` (default, upstream network-mux 0.11.0.0 muxer: one SDU per writer per turn, FIFO) or `priority` (bean's high/low gate: ChainSync/BlockFetch/KeepAlive ahead of tx-submission/Leios, best-effort may wait indefinitely). Read when each `Mux` is built; a malformed value refuses boot in `EgressSettings.resolve`, elsewhere falls back to the default with a WARNING. Independent of the node-wide `cardano.bean.egress.*` budget. |
+
 ### network-protocols
 
 | Property | Site | Freeze | Cat | Note |

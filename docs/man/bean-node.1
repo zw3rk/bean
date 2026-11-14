@@ -1038,6 +1038,10 @@ See the audit document.
 .TP
 \fBcardano.bean.validationCostProbe\fR
 See the audit document.
+.SS ADDED LATER: NETWORK\-MUX
+.TP
+\fBcardano.bean.mux.egress\fR
+INSTANCE, (i). HC59: round\-robin (default, upstream network\-mux 0.11.0.0 muxer: one SDU per writer per turn, FIFO) or priority (bean's high/low gate: ChainSync/BlockFetch/KeepAlive ahead of tx\-submission/Leios, best\-effort may wait indefinitely). Read when each Mux is built; a malformed value refuses boot in EgressSettings.resolve, elsewhere falls back to the default with a WARNING. Independent of the node\-wide cardano.bean.egress.* budget.
 .SS ADDED LATER: NETWORK\-PROTOCOLS
 .TP
 \fBcardano.bean.blockfetch.maxBurstBytes\fR

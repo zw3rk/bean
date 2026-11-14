@@ -65,6 +65,38 @@ import java.util.concurrent.locks.ReentrantLock;
  */
 final class EgressScheduler {
 
+  /**
+   * HC59: {@link EgressScheduling#PRIORITY} is the high/low gate this class documents; {@link
+   * EgressScheduling#ROUND_ROBIN} ignores the class and admits writers strictly in arrival order
+   * (one FIFO), the upstream muxer. Set before the mux carries traffic.
+   */
+  private volatile EgressScheduling mode = EgressScheduling.PRIORITY;
+
+  // ROUND_ROBIN: a ticket per begin(); the bearer goes to the oldest ticket (FIFO). A writer that
+  // re-enters begin() for its next SDU draws a new ticket, i.e. goes to the back of the queue.
+  private long nextTicket;
+  private long servingTicket;
+  private final java.util.concurrent.locks.Condition fifoTurn;
+
+  EgressScheduler() {
+    this(EgressScheduling.PRIORITY);
+  }
+
+  EgressScheduler(EgressScheduling mode) {
+    this.mode = mode;
+    this.fifoTurn = lock.newCondition();
+  }
+
+  /** The admission policy in force. */
+  EgressScheduling mode() {
+    return mode;
+  }
+
+  /** Select the admission policy; only before the bearer carries traffic. */
+  void mode(EgressScheduling mode) {
+    this.mode = java.util.Objects.requireNonNull(mode, "mode");
+  }
+
   private final ReentrantLock lock = new ReentrantLock();
   // Signalled when the bearer frees up for a HIGH waiter (end / shutdown). Split from
   // lowAvailable so waking one class never stamps the other awake.
@@ -97,6 +129,10 @@ final class EgressScheduler {
    * @throws MuxException if the scheduler has been {@link #shutdown()} (the bearer is gone)
    */
   void begin(EgressPriority priority) {
+    if (mode == EgressScheduling.ROUND_ROBIN) {
+      beginFifo();
+      return;
+    }
     lock.lock();
     try {
       boolean high = priority == EgressPriority.HIGH;
@@ -148,10 +184,38 @@ final class EgressScheduler {
    * Release the bearer after a message and wake the waiters so the next holder — a HIGH writer if
    * any is waiting — is admitted. Safe to call after {@link #shutdown()}.
    */
+  /** HC59 round-robin admission: wait for this writer's ticket, then take the bearer. */
+  private void beginFifo() {
+    lock.lock();
+    try {
+      long ticket = nextTicket++;
+      waitingLow++; // the test seam counts every parked writer as one class in this mode
+      try {
+        while ((busy || ticket != servingTicket) && !closed) {
+          fifoTurn.awaitUninterruptibly();
+        }
+        if (closed) {
+          fifoTurn.signalAll();
+          throw new MuxException("mux egress scheduler closed");
+        }
+        busy = true;
+        servingTicket++;
+      } finally {
+        waitingLow--;
+      }
+    } finally {
+      lock.unlock();
+    }
+  }
+
   void end() {
     lock.lock();
     try {
       busy = false;
+      if (mode == EgressScheduling.ROUND_ROBIN) {
+        fifoTurn.signalAll(); // the next ticket's holder proceeds; the others re-wait
+        return;
+      }
       // Wake a single waiter — a HIGH one if any is parked, else a LOW one. The woken thread
       // re-checks its own class gate, so a waiting HIGH writer still wins the race against any LOW
       // writer for the freed bearer, with one wakeup instead of a stampede.
@@ -176,6 +240,7 @@ final class EgressScheduler {
       closed = true;
       highAvailable.signalAll();
       lowAvailable.signalAll();
+      fifoTurn.signalAll();
     } finally {
       lock.unlock();
     }

@@ -190,10 +190,11 @@ public final class Mux implements AutoCloseable {
   // O(1) bearer-wide backlog (PERF): the sum of every channel's un-decoded bytes, maintained
   // from MuxChannel.append/compact deltas instead of re-summing every channel on every SDU.
   private final AtomicLong bufferedIngressBytes = new AtomicLong();
-  // Priority-aware egress gate (replaces the plain egress-lock monitor): serializes bearer writes
-  // AND admits a ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one, so a
-  // TxSubmission2 flood cannot starve BlockFetch/ChainSync of egress. See EgressScheduler.
-  private final EgressScheduler egress = new EgressScheduler();
+  // The egress gate: serializes bearer writes. HC59: by default upstream's round-robin (one SDU
+  // per writer per turn, FIFO); with -Dcardano.bean.mux.egress=priority bean's high/low gate,
+  // which admits a ready consensus (HIGH) writer ahead of any waiting best-effort (LOW) one. See
+  // EgressScheduling / EgressScheduler.
+  private final EgressScheduler egress = new EgressScheduler(EgressScheduling.configured());
   // Reusable egress frame (PERF): one SDU's header plus its payload slice. Only ever touched
   // while the caller holds the egress gate (begin..end), so no two writers share it; transient
   // egress garbage per SDU chunk drops from one array to none.
@@ -540,6 +541,20 @@ public final class Mux implements AutoCloseable {
     if (delta != 0) {
       bufferedIngressBytes.addAndGet(delta);
     }
+  }
+
+  /**
+   * HC59: select this bearer's egress scheduling ({@link EgressScheduling}); the default is {@link
+   * EgressScheduling#configured()}. Call before the mux carries traffic. Fluent.
+   */
+  public Mux egressScheduling(EgressScheduling mode) {
+    egress.mode(mode);
+    return this;
+  }
+
+  /** The egress scheduling this bearer uses. */
+  public EgressScheduling egressScheduling() {
+    return egress.mode();
   }
 
   /** Tag this mux with a human label for the remote end + direction (diagnostic logs only). */
@@ -1429,6 +1444,10 @@ public final class Mux implements AutoCloseable {
       noteUpstreamSend(System.nanoTime());
     }
     EgressPriority priority = EgressPriority.of(protocolId);
+    // HC59: under round-robin every message is written one SDU per turn (the yielding path, whose
+    // gate is then a plain FIFO); only the priority gate keeps a HIGH message contiguous.
+    boolean perSdu =
+        priority == EgressPriority.LOW || egress.mode() == EgressScheduling.ROUND_ROBIN;
     EgressBudget.Connection budget = egressConnection;
     if (budget != null) {
       EgressLane lane = EgressLane.of(protocolId, responder);
@@ -1441,7 +1460,7 @@ public final class Mux implements AutoCloseable {
       }
       if (lane == EgressLane.DIRECT) {
         // the node's own request: written at once, then taken on credit (Egress.hs:305-307)
-        if (priority == EgressPriority.LOW) {
+        if (perSdu) {
           writeChunksYielding(protocolId, responder, payload, off, len, priority, null, lane);
         } else {
           writeChunksAtomic(protocolId, responder, payload, off, len);
@@ -1450,7 +1469,7 @@ public final class Mux implements AutoCloseable {
         return;
       }
     }
-    if (priority == EgressPriority.LOW) {
+    if (perSdu) {
       writeChunksYielding(
           protocolId,
           responder,
