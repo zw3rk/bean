@@ -1346,6 +1346,16 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>Armed with nothing pinned, the rules are inert unless {@link #requireCertState} made missing
    * parent state fail closed, the same posture {@link #requireGovernanceProposals} takes.
+   *
+   * <p>The arming also makes three GOV/LEDGER rules fail closed where their state is unknown
+   * (G1-G3): an unjudged {@code HardForkInitiation} ({@link #requireHardForkSuccessor}), a vote on
+   * an action no governance state resolves ({@link #requireVoteActionsAndBootstrap}) and an
+   * uncompared {@code current_treasury_value} ({@link #requireTreasuryValue}) are refused rather
+   * than admitted and forged. So an armed mempool wired without a governance source refuses every
+   * vote, and one without a treasury view (a node whose ledger state holds no pots) refuses every
+   * treasury declaration (F4). Production wiring has both: {@code
+   * StatefulValidationWiring.wireGovernanceValidation} sets the source and arms {@link
+   * #requireGovState} together, and the treasury view is the ledger state tracker's pots.
    */
   public void enforceRegistrationRules() {
     this.registrationRules = true;
@@ -4921,7 +4931,12 @@ public final class LedgerValidator implements AdmissionRules {
    *       parent is refused on every path. Upstream refuses it whatever the enacted version is:
    *       with this predicate against the parent, or against the enacted version when the parent is
    *       the enacted root (the enacted version is then the parent's) or the major is beyond the
-   *       next, or with {@code InvalidPrevGovActionId} when the parent is no longer tabled.
+   *       next, or with {@code InvalidPrevGovActionId} when the parent is no longer tabled. The one
+   *       assumption (F3): the enacted hard-fork root's version is the ledger's protocol version.
+   *       That holds on every chain whose hard forks are governance actions (mainnet, preview,
+   *       preprod). A configuration-triggered hard fork ({@code Test*HardForkAtEpoch}) moves the
+   *       version without moving the root; a false refusal then also needs bean's state to still
+   *       table the enacted root, which RATIFY's prune removes.
    *   <li>Anything else cannot be judged. A validator armed for the admission rules ({@link
    *       #enforceRegistrationRules}: the mempool and the forge re-check, never chain data) refuses
    *       it, so an unjudged {@code HardForkInitiation} is neither admitted nor forged. It stays
