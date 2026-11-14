@@ -72,7 +72,7 @@ final class LedgerAccountingGenesisSeedCodecTest {
         "maxLovelaceSupply": 45000000000000000,
         "epochLength": 86400,
         "activeSlotsCoeff": 0.05,
-        "securityParam": 2160,
+        "securityParam": 432,
         "updateQuorum": 5,
         "protocolParams": {
           "minFeeA": 44,
@@ -607,6 +607,13 @@ final class LedgerAccountingGenesisSeedCodecTest {
   private static LedgerAccountingGenesisSeed.Seeded seed() {
     return factory("BYRON", BYRON, SHELLEY, ALONZO, CONWAY, CONFIGURATION);
   }
+
+  /**
+   * HC18: the last slot of an epoch of the shared genesis before its reward pulser starts, {@code
+   * ceiling (4k / f)} with preview's {@code k = 432} and {@code f = 0.05}. An epoch whose blocks
+   * all lie at or below it has no reward update; a fixture that expects one folds a block after it.
+   */
+  static final long PULSER_WAITS_THROUGH = 34_560L;
 
   static LedgerAccountingProvider.GenesisInputs providerGenesisInputs(
       LedgerAccountingProvider.EpochSchedule schedule) {

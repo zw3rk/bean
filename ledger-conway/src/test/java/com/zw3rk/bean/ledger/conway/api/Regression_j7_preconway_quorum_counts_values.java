@@ -267,8 +267,11 @@ final class Regression_j7_preconway_quorum_counts_values {
         new LedgerAccountingProvider.EpochSchedule(0L, 0L, 86_400L, 86_400L);
     LedgerAccountingProvider.GenesisInputs base =
         LedgerAccountingGenesisSeedCodecTest.providerGenesisInputs(schedule);
+    // The premise of the test below is a stability window longer than the epoch: mainnet's k
+    // (the shared genesis carries preview's k since HC18).
     String shelley =
         base.shelleyJson()
+            .replace("\"securityParam\": 432,", "\"securityParam\": 2160,")
             .replace(
                 "\"updateQuorum\": 5,",
                 "\"updateQuorum\": 2, \"genDelegs\": "

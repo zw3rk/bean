@@ -1810,6 +1810,14 @@ public final class FullNodeMain {
             snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
             MAX_LOVELACE_SUPPLY,
             undoDepthK);
+    if (tracker != null && shelleyGenesis.isPresent()) {
+      // HC18: the genesis k, not the floored undo depth above — an epoch whose last block lies
+      // inside ceiling (4k / f) has no reward update.
+      ShelleyGenesis genesis = shelleyGenesis.orElseThrow();
+      tracker.setRandomnessStabilisationWindow(
+          com.zw3rk.bean.ledger.conway.RewardsCalculator.randomnessStabilisationWindow(
+              genesis.securityParam(), genesis.activeSlotCoeffRatio()));
+    }
     seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
     return tracker;
   }

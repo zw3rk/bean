@@ -54,7 +54,7 @@ final class PreBabbageRewardChain {
         LedgerAccountingGenesisSeedCodecTest.providerGenesisInputs(
             new LedgerAccountingProvider.EpochSchedule(0L, 0L, EPOCH_SLOTS, EPOCH_SLOTS));
     String shelley =
-        replaceOnce(shared.shelleyJson(), "\"securityParam\": 2160", "\"securityParam\": 10");
+        replaceOnce(shared.shelleyJson(), "\"securityParam\": 432", "\"securityParam\": 10");
     shelley =
         replaceOnce(
             shelley,

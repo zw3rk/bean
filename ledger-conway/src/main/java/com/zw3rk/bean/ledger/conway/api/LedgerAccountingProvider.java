@@ -752,7 +752,13 @@ public final class LedgerAccountingProvider {
         // Shelley/API/ByronTranslation.hs:109, :137-148; NEWEPOCH applies an update only when one
         // exists, Shelley/Rules/NewEpoch.hs:158-164). `era` is the era of the block before this
         // one, so this covers every Byron boundary and the boundary into the first Shelley epoch.
-        RewardsCalculator.Result rewards = "BYRON".equals(era) ? null : rewardUpdate();
+        // HC18: an epoch whose last block (the tip this block extends) lies inside the randomness
+        // stabilisation window never started its pulser upstream, and its boundary applies no
+        // update (RewardsCalculator.rewardPulserStarted).
+        RewardsCalculator.Result rewards =
+            "BYRON".equals(era)
+                ? null
+                : rewardUpdate(completedEpoch, tip == null ? Long.MIN_VALUE : tip.slot());
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
           rewards
@@ -1246,9 +1252,31 @@ public final class LedgerAccountingProvider {
     return OptionalLong.of(power);
   }
 
-  private RewardsCalculator.Result rewardUpdate() {
+  /**
+   * The reward update applied at the boundary out of {@code completedEpoch}, whose last block lies
+   * at {@code lastBlockSlot}, or {@code null} when there is none. Without a pulser state (a fold
+   * resumed from a snapshot or an older checkpoint) the epoch schedule and window are unknown and
+   * every boundary computes one, as before HC18.
+   */
+  private RewardsCalculator.Result rewardUpdate(long completedEpoch, long lastBlockSlot) {
     if (configuration.slotCoefficientInverse() == 0 || configuration.epochLength() == 0) {
       return null;
+    }
+    if (rewardPulser != null && !rewardPulser.pulsed(completedEpoch, lastBlockSlot)) {
+      return null;
+    }
+    if (rewardPulser != null
+        && rewardPulser.rewardedMajor() < RewardsCalculator.FORGO_PREFILTER_MAJOR
+        && rewardPulser.registeredAtStart() == null) {
+      // HC18: the block that passed the window started the pulser and read the registrations
+      // (startsBefore), so a pulsed epoch below major 7 always holds them. Without them T3's
+      // prefilter would be silently off; refuse instead.
+      throw new IllegalStateException(
+          "epoch "
+              + completedEpoch
+              + " pulsed below protocol major "
+              + RewardsCalculator.FORGO_PREFILTER_MAJOR
+              + " but its pulser holds no registration set");
     }
     if (rewardPulser == null) {
       return ledger

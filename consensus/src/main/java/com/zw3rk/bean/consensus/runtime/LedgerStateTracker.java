@@ -99,6 +99,16 @@ public final class LedgerStateTracker
    */
   private long securityParamK = -1;
 
+  /**
+   * HC18: this network's randomness stabilisation window {@code ceiling (4k / f)} in slots, from
+   * the genesis Praos parameters, or negative (the default) when not wired. Wired, a boundary out
+   * of an epoch whose last block lies inside the window applies no reward update, as upstream's
+   * pulser never started ({@link RewardsCalculator#rewardPulserStarted}); unwired, every boundary
+   * computes one, as before. Kept apart from {@link #securityParamK}, which the composition root
+   * floors at mainnet's k for the undo depth.
+   */
+  private long randomnessWindow = -1;
+
   // Volatile: written only under this monitor (at commit / rollback), but read lock-free by
   // appliedPointLockFree() so a forge-thread pulse never waits for a fold.
   private volatile LedgerPoint currentPoint;
@@ -396,6 +406,15 @@ public final class LedgerStateTracker
    */
   public synchronized void setSecurityParamK(long k) {
     this.securityParamK = k > 0 ? k : -1;
+  }
+
+  /**
+   * HC18: wire the randomness stabilisation window {@code ceiling (4k / f)} (slots) that decides
+   * whether an epoch has a reward update ({@link #randomnessWindow}). A non-positive value clears
+   * it.
+   */
+  public synchronized void setRandomnessStabilisationWindow(long slots) {
+    this.randomnessWindow = slots > 0 ? slots : -1;
   }
 
   /**
@@ -1357,16 +1376,31 @@ public final class LedgerStateTracker
     // NEWEPOCH no-ops on multi-epoch jumps rather than single-stepping, so single-stepping here
     // would not be upstream-exact either).
     RewardsCalculator.Result lastUpdate = null;
+    // HC18: the last block folded in the epoch being completed — the parent of the crossing block
+    // for the first boundary; a further boundary of a multi-epoch advance completes an epoch with
+    // no block at all.
+    long lastBlockSlot = currentPoint == null ? Long.MIN_VALUE : currentPoint.slot();
+    boolean lastBlockKnown = currentPoint != null;
     while (ledgerState.currentEpoch() < target) {
       // Compute the epoch's reward update from the pre-tick state (go snapshot + nesBprev + pots),
       // then tick — applying it, freezing the new mark (now reflecting credited rewards) and
-      // rotating. Without the reward constants (maxSupply == 0) we tick without an update.
+      // rotating. Without the reward constants (maxSupply == 0) we tick without an update. HC18:
+      // nor when the epoch's last block lies inside the randomness stabilisation window — no
+      // pulser started upstream, so NEWEPOCH applies none (RewardsCalculator.rewardPulserStarted).
+      // Without the window, or before this tracker has folded a block, every boundary computes
+      // one, as before.
+      boolean pulsed =
+          randomnessWindow <= 0
+              || !lastBlockKnown
+              || RewardsCalculator.rewardPulserStarted(
+                  lastBlockSlot, epochs.firstSlotOf(ledgerState.currentEpoch()), randomnessWindow);
       RewardsCalculator.Result update =
-          maxSupply > 0
+          maxSupply > 0 && pulsed
               ? ledgerState
                   .computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply)
                   .orElse(null)
               : null;
+      lastBlockSlot = Long.MIN_VALUE;
       lastUpdate = update;
       // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
       // counterpart of tickEpoch's expiry return. Either way it is inside this block's undo frame

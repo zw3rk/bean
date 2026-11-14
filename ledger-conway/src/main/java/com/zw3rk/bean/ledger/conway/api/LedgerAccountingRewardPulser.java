@@ -23,7 +23,6 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import java.lang.foreign.MemorySegment;
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -54,8 +53,9 @@ import java.util.Set;
  * other lines as above).
  *
  * <p>An epoch in which no block came after the window has no pulser upstream and so no reward
- * update at all; the fold computes one at every boundary, as it always has, and without a
- * registration set it drops no reward for registration ({@link RewardsCalculator}).
+ * update at all (HC18): {@link #pulsed} tells the fold so from the epoch's last block, and the fold
+ * then applies none ({@link RewardsCalculator#rewardPulserStarted}). An epoch that did pulse below
+ * major 7 always holds its registration set, because the block that passed the window started it.
  */
 final class LedgerAccountingRewardPulser {
 
@@ -110,16 +110,7 @@ final class LedgerAccountingRewardPulser {
 
   /** {@code ceiling (4k / f)}, exact ({@code Shelley/StabilityWindow.hs:32-35}). */
   static long randomnessStabilisationWindow(long securityParam, Ratio activeSlotCoeff) {
-    if (securityParam <= 0) {
-      throw new IllegalArgumentException("securityParam must be positive: " + securityParam);
-    }
-    if (activeSlotCoeff.numerator().signum() <= 0) {
-      throw new IllegalArgumentException("activeSlotCoeff must be positive: " + activeSlotCoeff);
-    }
-    BigInteger fourK = BigInteger.valueOf(securityParam).shiftLeft(2);
-    return new Ratio(fourK.multiply(activeSlotCoeff.denominator()), activeSlotCoeff.numerator())
-        .ceiling()
-        .longValueExact();
+    return RewardsCalculator.randomnessStabilisationWindow(securityParam, activeSlotCoeff);
   }
 
   /** The protocol major in force during the epoch the next reward update rewards. */
@@ -145,6 +136,16 @@ final class LedgerAccountingRewardPulser {
         && rewardedMajor < RewardsCalculator.FORGO_PREFILTER_MAJOR
         && epoch >= 0
         && slot > Math.addExact(schedule.firstSlotOf(epoch), randomnessWindow);
+  }
+
+  /**
+   * HC18: whether {@code epoch}, whose last block lies at {@code lastBlockSlot} ({@code
+   * Long.MIN_VALUE} when it has none), started a reward pulser at all, and so has a reward update.
+   */
+  boolean pulsed(long epoch, long lastBlockSlot) {
+    return epoch >= 0
+        && RewardsCalculator.rewardPulserStarted(
+            lastBlockSlot, schedule.firstSlotOf(epoch), randomnessWindow);
   }
 
   /** This epoch's pulser, started with {@code registered}. */

@@ -259,7 +259,14 @@ final class Regression_p6_ratify_bounds_a_withdrawal_by_the_treasury_held_throug
           identity,
           nextBlockNo,
           Optional.ofNullable(tip),
-          new LedgerAccountingProvider.Point(epoch * EPOCH_SLOTS + 1L + ordinal, hash),
+          new LedgerAccountingProvider.Point(
+              // HC18: past the randomness stabilisation window, so every epoch has its reward
+              // update, as an epoch of a live chain does.
+              epoch * EPOCH_SLOTS
+                  + LedgerAccountingGenesisSeedCodecTest.PULSER_WAITS_THROUGH
+                  + 1L
+                  + ordinal,
+              hash),
           epoch,
           protocolMajor,
           0,
