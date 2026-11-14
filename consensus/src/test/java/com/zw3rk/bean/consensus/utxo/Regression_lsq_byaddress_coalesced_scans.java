@@ -437,6 +437,82 @@ final class Regression_lsq_byaddress_coalesced_scans {
   }
 
   @Test
+  @DisplayName("(-) N7: a deferred request goes back AHEAD of newcomers, so it cannot starve")
+  void aDeferredRequestIsServedBeforeLaterArrivals(@TempDir Path dir) throws Exception {
+    byte[] heavy = addr(7);
+    List<RawUtxoStore.Entry> entries = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      entries.add(new RawUtxoStore.Entry(txId(i), 0, conwayTxOut(heavy, 2_000_000 + i)));
+    }
+    entries.sort((a, b) -> Arrays.compareUnsigned(a.txId(), b.txId()));
+    try (RawUtxoStore base = RawUtxoStore.build(dir.resolve("base"), entries.iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(
+              null, 0, base, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
+      int limit = 1000; // one heavy answer (~750 B charged) per scan
+      // Distinct CBOR per query (1, 2, 3 copies of the address) so no memo hit skips a scan.
+      byte[] h1 = addrQuery(List.of(heavy));
+      byte[] h2 = addrQuery(List.of(heavy, heavy));
+      byte[] n1 = addrQuery(List.of(heavy, heavy, heavy));
+      byte[] lone = utxo.byAddress(addrQuery(List.of(heavy, heavy, heavy, heavy)), LARGE);
+      AtomicInteger finished = new AtomicInteger();
+      AtomicInteger pass = new AtomicInteger();
+      CountDownLatch firstScan = new CountDownLatch(1);
+      CountDownLatch release = new CountDownLatch(1);
+      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        List<Future<Integer>> newcomer = new ArrayList<>();
+        utxo.byAddressScanHookForTest =
+            () -> {
+              int p = pass.incrementAndGet();
+              try {
+                if (p == 1) { // the stalled leader's scan: H1 and H2 queue behind it
+                  firstScan.countDown();
+                  assertTrue(release.await(30, TimeUnit.SECONDS));
+                } else if (p == 2) { // the scan that defers H2: a heavy newcomer arrives now
+                  int before = utxo.byAddressStats().waiting();
+                  newcomer.add(
+                      pool.submit(
+                          () -> {
+                            assertArrayEquals(lone, utxo.byAddress(n1, limit));
+                            return finished.incrementAndGet();
+                          }));
+                  awaitWaiting(utxo, before + 1);
+                }
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            };
+        Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(8)))));
+        assertTrue(firstScan.await(10, TimeUnit.SECONDS));
+        Future<Integer> first =
+            pool.submit(
+                () -> {
+                  assertArrayEquals(lone, utxo.byAddress(h1, limit));
+                  return finished.incrementAndGet();
+                });
+        awaitWaiting(utxo, 2);
+        Future<Integer> second =
+            pool.submit(
+                () -> {
+                  assertArrayEquals(lone, utxo.byAddress(h2, limit));
+                  return finished.incrementAndGet();
+                });
+        awaitWaiting(utxo, 3);
+        release.countDown();
+        leader.get();
+        int h1Done = first.get(20, TimeUnit.SECONDS);
+        int h2Done = second.get(20, TimeUnit.SECONDS);
+        int n1Done = newcomer.get(0).get(20, TimeUnit.SECONDS);
+        assertTrue(h1Done < h2Done, "H1 heads the first batch");
+        assertTrue(
+            h2Done < n1Done, "deferred H2 must be served before the later newcomer (addFirst)");
+      }
+      utxo.byAddressScanHookForTest = null;
+    }
+  }
+
+  @Test
   @DisplayName("(-) N3: an output that cannot be converted fails only the queries that wanted it")
   void anUnconvertibleOutputFailsOnlyItsOwners(@TempDir Path dir) throws Exception {
     byte[] poison = Arrays.copyOf(TAG0, 31); // tag, length, address — and no value
