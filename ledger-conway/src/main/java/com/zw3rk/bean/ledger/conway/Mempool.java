@@ -3260,6 +3260,8 @@ public final class Mempool {
             into.add(c);
           }
         }
+        // HC8: the accounts a Dijkstra account_balance_intervals binds (read, never changed).
+        into.addAll(level.conway().accountReads());
       }
     }
   }

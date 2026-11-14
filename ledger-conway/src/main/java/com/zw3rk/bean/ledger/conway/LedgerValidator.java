@@ -1864,6 +1864,8 @@ public final class LedgerValidator implements AdmissionRules {
           union.add(credential);
         }
       }
+      // HC8: a Dijkstra account_balance_intervals (keys 26/27) reads an account it never changes.
+      union.addAll(tx.accountReads());
     }
     return union.isEmpty() ? null : new RewardAccountView.Overlay(view.lookup(union));
   }

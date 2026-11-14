@@ -2345,6 +2345,8 @@ public final class BlockValidator {
               withdrawing.add(c);
             }
           }
+          // HC8: and the accounts a Dijkstra account_balance_intervals binds (read, never changed).
+          withdrawing.addAll(tx.accountReads());
           if (!foldedOnly) {
             for (Cert cert : tx.certificates().certs()) {
               if (cert instanceof Cert.PoolRegister registration) {
