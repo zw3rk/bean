@@ -52,10 +52,10 @@ public final class ChainSelection {
     /** The candidate was preferred but its bodies could not be fetched yet; retry later. */
     CANNOT_FETCH,
     /**
-     * The candidate was preferred and fetched, but ledger validation refused it (A1): either its
-     * ordered blocks diverge from bean's phase-1 rules, or the state needed to judge them was not
-     * available and enforcement will not adopt what it cannot check. Nothing was committed — the
-     * chain store and every derived sink are untouched.
+     * The candidate was preferred and fetched, but ledger validation refused it (A1): its ordered
+     * blocks diverge from bean's phase-1 rules (or phase-2, when that posture enforces). Nothing
+     * was committed — the chain store and every derived sink are untouched. A branch the gate could
+     * not judge is {@link #HELD_UNJUDGED}, not this.
      *
      * <p>It also covers a branch block rejected when it was applied to the ledger sinks, where
      * {@code ExecReport.rejected()} names the block. Our own chain is then put back above the
@@ -63,7 +63,16 @@ public final class ChainSelection {
      * (upstream adopts a valid prefix that extends the chain, ouroboros-consensus {@code
      * Storage/ChainDB/Impl/ChainSel.hs:1313-1344} at {@code release-ouroboros-consensus-4.2.0.0}).
      */
-    REJECTED_INVALID
+    REJECTED_INVALID,
+    /**
+     * C5: the candidate was preferred and fetched, but the enforcing ledger gate could not judge it
+     * (its exact ancestor ledger state is not retained here, an Endorser Block closure it certifies
+     * is not held, a block could not be decoded for judging, ...), and enforcement does not adopt
+     * what it has not judged. Nothing was committed. This is not a verdict on the branch: no peer
+     * is banned for it, nothing records it as invalid, and the same branch is judged again when it
+     * is next a candidate. A hold that persists while peers are ahead raises the adopt-stuck alarm.
+     */
+    HELD_UNJUDGED
   }
 
   /**

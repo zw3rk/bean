@@ -996,8 +996,9 @@ final class BootServices {
     // instead of being dropped inside followMultiPeer.
     MultiPeerBranchLedgerGate.Mode ledgerGateMode = MultiPeerBranchLedgerGate.configuredMode();
     if (!peers.isEmpty()) {
+      // C5: only an explicit enforce request aborts; the default (enforce too) degrades loudly.
       MultiPeerBranchLedgerGate.requireValidatorUnderEnforce(
-          ledgerGateMode, blockValidator != null);
+          MultiPeerBranchLedgerGate.requestedMode(), blockValidator != null);
     }
     EnforcementPosture.print(
         enforceValidation,

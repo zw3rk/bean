@@ -303,6 +303,10 @@ final class MultiPeerFollowBoot {
       MultiPeerBranchLedgerGate.Mode gateMode,
       AnchoredBranchLedger branchAncestorLedger,
       ChainDb chainDb) {
+    // An explicit -D…ledgerGate=enforce on a node with no validator refuses to boot; the default
+    // (also enforce since C5) degrades with the "NOT INSTALLED" line, as the old default did.
+    MultiPeerBranchLedgerGate.requireValidatorUnderEnforce(
+        MultiPeerBranchLedgerGate.requestedMode(), branchBlockValidator != null);
     return MultiPeerBranchLedgerGate.configure(
         branchBlockValidator,
         gateMode,
@@ -1105,9 +1109,9 @@ final class MultiPeerFollowBoot {
       followerRef.set(follower);
     }
     // A1: install the ledger gate on every reorg executor this follower builds. Default posture is
-    // MONITOR (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): every live bean follower
-    // runs this path, so enforcing by default would change consensus admission everywhere at once.
-    // Monitor is persist-only and is deliberately NOT a claim that the branch was validated.
+    // ENFORCE since C5 (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): a branch is judged
+    // before it is adopted, and a branch that fails phase-1 is refused. Monitor (explicit opt-in)
+    // is persist-only and is deliberately NOT a claim that the branch was validated.
     // L-A1: the decision lives in MultiPeerBranchLedgerGate.configure so a test drives the same
     // code, and EVERY outcome is logged — including the two that used to be silent (no validator,
     // and mode=off), because a safety gate that is quietly not installed reads exactly like one

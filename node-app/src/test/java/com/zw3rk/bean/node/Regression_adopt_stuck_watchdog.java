@@ -161,6 +161,175 @@ final class Regression_adopt_stuck_watchdog {
   }
 
   /**
+   * C5: under the enforcing ledger gate (the default since C5), a validated chain the gate cannot
+   * judge is HELD. That must be neither a ban (it is no verdict on the branch) nor a silent stall:
+   * the hold is recorded and, sustained while the peer is ahead, raises the adopt-stuck alarm.
+   */
+  @Test
+  @Timeout(30)
+  void aChainTheLedgerGateHoldsAsUnjudgeableAlarmsAndBansNoOne(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 3; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = BlockHeader.decode(h).headerHash();
+    }
+    byte[] tip3 = db.tip().orElseThrow().hash();
+    byte[] h4 = hdr(4, 400, tip3, 0x40);
+    byte[] h5 = hdr(5, 500, BlockHeader.decode(h4).headerHash(), 0x40);
+    byte[] h6 = hdr(6, 600, BlockHeader.decode(h5).headerHash(), 0x40);
+    // The peer serves every body, so nothing but the gate stands in the way.
+    ScriptedPeer peer =
+        streamingPeer(
+            Point.at(300, tip3),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(300, tip3), ANY_TIP),
+                new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                new ChainSyncMessage.RollForward(h5, ANY_TIP),
+                new ChainSyncMessage.RollForward(h6, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()),
+            /* serveBodies= */ true);
+    MultiPeerFollower follower = follower(db, peer);
+    follower.setBranchLedgerValidator(
+        (forwardExtend, branch) ->
+            new ChainDbReorgExecutor.BranchLedgerValidator.Verdict(
+                ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE,
+                /* refuse= */ true,
+                "test: the ancestor state is not retained"));
+
+    follower.runPeer("peerAhead", () -> !peer.drained());
+
+    assertEquals(3, db.tip().orElseThrow().blockNo(), "nothing adopted unjudged");
+    assertEquals(6, follower.bestCandidateBlockNo(), "the peer's validated candidate reached 6");
+    assertFalse(follower.registry().isBanned("peerAhead"), "a hold is not a verdict: no ban");
+    MultiPeerFollower.AdoptOutcomeStamp last = follower.lastAdoptStuckOutcome();
+    assertNotNull(last, "the hold was recorded");
+    assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, last.outcome());
+
+    long frozenTv = db.tipVersion();
+    long t0 = last.atMillis();
+    AdoptStuckWatchdog wd = new AdoptStuckWatchdog(TEST_WINDOW, TEST_LEAD, frozenTv, t0);
+    assertFalse(follower.adoptStuckTick(wd, frozenTv, 3, 6, true, t0 + TEST_WINDOW));
+    assertTrue(
+        follower.adoptStuckTick(wd, frozenTv, 3, 6, true, t0 + TEST_WINDOW + 1),
+        "a sustained hold while the peer is ahead raises ADOPT-STUCK");
+    assertEquals(
+        ChainSelection.Outcome.HELD_UNJUDGED, follower.adoptStuckState().lastOutcome());
+    db.close();
+  }
+
+  /** Our chain 0..5 in a k = 2 store, and a peer's fork off block 1 (depth 4 > k) to block 9. */
+  private static final class DeepFork {
+    final ChainDb db;
+    final ScriptedPeer peer;
+
+    DeepFork(java.nio.file.Path dir) {
+      db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2);
+      byte[] prev = new byte[0];
+      byte[] b1 = null;
+      for (int n = 0; n <= 5; n++) {
+        byte[] h = hdr(n, 100L * n, prev, 0x40);
+        db.addBlock(toBlock(h));
+        prev = BlockHeader.decode(h).headerHash();
+        if (n == 1) {
+          b1 = prev;
+        }
+      }
+      // Block 1 is the deepest of the points we offer, so the peer can intersect there.
+      List<ChainSyncMessage> script = new ArrayList<>();
+      script.add(new ChainSyncMessage.RollBackward(Point.at(100, b1), ANY_TIP));
+      byte[] forkPrev = b1;
+      for (int n = 2; n <= 9; n++) {
+        byte[] h = hdr(n, 100L * n + 50, forkPrev, 0x41);
+        script.add(new ChainSyncMessage.RollForward(h, ANY_TIP));
+        forkPrev = BlockHeader.decode(h).headerHash();
+      }
+      script.add(new ChainSyncMessage.AwaitReply());
+      peer = new ScriptedPeer(Point.at(100, b1), new java.util.ArrayDeque<>(script), true);
+    }
+
+    MultiPeerFollower follower(java.util.Set<String> seeds) {
+      return new MultiPeerFollower(
+          db,
+          new ReorgCoordinator(db, new NoopSink()),
+          new MultiPeerSelection(ChainOrder.conway()),
+          validatorFactory(),
+          8,
+          address -> peer,
+          Point.ORIGIN,
+          0L,
+          MultiPeerConfig.builder().activeSlotsPerSecond(0.05).seedPeers(seeds).build());
+    }
+  }
+
+  /** An enforcing gate that can judge nothing: every branch is held. Counts its calls. */
+  private static ChainDbReorgExecutor.BranchLedgerValidator holdsEverything(
+      java.util.concurrent.atomic.AtomicInteger calls) {
+    return (forwardExtend, branch) -> {
+      calls.incrementAndGet();
+      return new ChainDbReorgExecutor.BranchLedgerValidator.Verdict(
+          ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE,
+          /* refuse= */ true,
+          "test: the ancestor state is not retained");
+    };
+  }
+
+  /**
+   * C5: under the synchronous enforcing gate a fork deeper than k was judged before the store's
+   * depth refusal, came back HELD_UNJUDGED every round, and so an UNTRUSTED long-range peer was
+   * never banned (only REJECTED_TOO_DEEP bans). It is refused as too deep before it is fetched or
+   * judged, as upstream refuses it before validating it, and banned as before C5.
+   */
+  @Test
+  @Timeout(30)
+  void anUntrustedForkDeeperThanKIsRefusedAsTooDeepBeforeTheGate(@TempDir java.nio.file.Path dir) {
+    DeepFork f = new DeepFork(dir);
+    MultiPeerFollower follower = f.follower(java.util.Set.of());
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    follower.setBranchLedgerValidator(holdsEverything(calls));
+
+    follower.runPeer("peer", () -> !f.peer.drained());
+
+    assertEquals(5, f.db.tip().orElseThrow().blockNo(), "nothing adopted");
+    assertEquals(0, calls.get(), "a fork deeper than k is not judged at all");
+    assertTrue(follower.registry().isBanned("peer"), "the untrusted long-range peer is banned");
+    f.db.close();
+  }
+
+  /**
+   * C5, the trusted deep re-anchor (#183): a trusted seed's deeper-than-k chain reaches the
+   * re-anchor, whose enforcing gate cannot judge it. The re-anchor must report that hold (not
+   * normalise it to REJECTED_TOO_DEEP, which the watchdog ignores), must not ban the seed, and must
+   * adopt nothing.
+   */
+  @Test
+  @Timeout(30)
+  void aTrustedReanchorTheGateHoldsIsRecordedAsHeldAndBansNoOne(@TempDir java.nio.file.Path dir) {
+    DeepFork f = new DeepFork(dir);
+    MultiPeerFollower follower = f.follower(java.util.Set.of("seed"));
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    follower.setBranchLedgerValidator(holdsEverything(calls));
+
+    // One tick: the shallow attempt is refused as too deep, the re-anchor is held. Stop there, so a
+    // later tick's re-anchor backoff (REJECTED_TOO_DEEP, no report) cannot overwrite the stamp.
+    follower.runPeer("seed", () -> !f.peer.drained() && calls.get() == 0);
+
+    assertEquals(1, calls.get(), "only the re-anchor consulted the gate");
+    assertEquals(5, f.db.tip().orElseThrow().blockNo(), "nothing adopted unjudged");
+    assertFalse(follower.registry().isBanned("seed"), "the trusted seed is never banned");
+    MultiPeerFollower.AdoptOutcomeStamp last = follower.lastAdoptStuckOutcome();
+    assertNotNull(last, "the hold was recorded");
+    assertEquals(
+        ChainSelection.Outcome.HELD_UNJUDGED,
+        last.outcome(),
+        "the re-anchor's gate hold reaches the watchdog as a hold, not as a depth refusal");
+    f.db.close();
+  }
+
+  /**
    * GUARDRAIL: a successful adoption clears the failing state, so the watchdog (and the gauge)
    * recover the instant we make progress — a peer ahead afterwards does not re-fire on a stale
    * failure.

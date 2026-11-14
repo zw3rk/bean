@@ -206,7 +206,8 @@ final class Regression_a1_multipeer_branch_ledger_gate {
       ChainDbReorgExecutor.ExecReport report =
           executor.executeReport(chain.get(0).headerHash(), extendedBy(chain, 2));
 
-      assertEquals(ChainSelection.Outcome.REJECTED_INVALID, report.outcome());
+      // C5: not adopted, and reported as a hold (not a verdict on the branch), not as invalid.
+      assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, report.outcome());
       assertEquals(tipBefore, db.tip().orElseThrow().blockNo(), "nothing adopted");
     }
   }

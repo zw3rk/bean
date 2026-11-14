@@ -41,7 +41,7 @@ package com.zw3rk.bean.node;
  *       BlockValidator.check}, the thing the phase-1/phase-2 "follow" column describes, runs in
  *       {@code NodeFollower} and {@code SinglePeerValidationWindow}: the <em>single-peer</em> sink.
  *       On {@code --peers} the only ledger stage before canonical publication is {@link
- *       MultiPeerBranchLedgerGate} (phase-1 and phase-2), and it is MONITOR by default. The banner
+ *       MultiPeerBranchLedgerGate} (phase-1 and phase-2), ENFORCE by default since C5. The banner
  *       therefore gives it its own row, adds a multi-peer column to each phase row (F-P2MULTI), and
  *       under the enforce posture says plainly that the posture does not cover it.
  * </ul>
@@ -208,8 +208,8 @@ public final class EnforcementPosture {
       boolean phase2Enforce,
       boolean headerMonitorWired,
       boolean blockValidatorWired) {
-    // The shipped gate default. Prefer the 7-arg form at a real call site — the gate mode is a
-    // configured value, and this overload has to assume one.
+    // The shipped gate default (ENFORCE since C5). Prefer the 7-arg form at a real call site — the
+    // gate mode is a configured value, and this overload has to assume one.
     return banner(
         enforce,
         multiPeer,
@@ -217,7 +217,7 @@ public final class EnforcementPosture {
         phase2Enforce,
         headerMonitorWired,
         blockValidatorWired,
-        MultiPeerBranchLedgerGate.Mode.MONITOR);
+        MultiPeerBranchLedgerGate.Mode.parse(null));
   }
 
   /**
@@ -225,8 +225,9 @@ public final class EnforcementPosture {
    *
    * <p>The row exists because the phase-1/phase-2 rows describe {@code BlockValidator.check}, which
    * only the single-peer follow sink calls. On {@code --peers} the sole ledger stage before
-   * canonical publication is {@link MultiPeerBranchLedgerGate}, whose default is MONITOR: it judges
-   * a forward-extension branch, logs the verdict, and adopts it regardless. Reporting "phase-1:
+   * canonical publication is {@link MultiPeerBranchLedgerGate}. Its default is ENFORCE since C5;
+   * under an explicit MONITOR it judges a branch, logs the verdict, and adopts it regardless.
+   * Reporting "phase-1:
    * follow enforce (halts)" on that topology without saying so is an overclaim of exactly the kind
    * A-HIGH-14 removed for unwired layers, so the enforce posture now carries an explicit
    * not-covered line whenever the gate is anything other than installed-and-enforcing.
@@ -373,7 +374,11 @@ public final class EnforcementPosture {
     if (!multiPeer) {
       b.append(
           "   (multi-peer --ledger-peers is the recommended enforcing topology for HEADER"
-              + " structure; it adds NO ledger admission)");
+              + " structure; "
+              + (ledgerGateEnforcing
+                  ? "its ledger admission is the branch gate, which enforces"
+                  : "it adds NO ledger admission")
+              + ")");
     }
     b.append('\n');
     b.append(" header   : single-peer ")

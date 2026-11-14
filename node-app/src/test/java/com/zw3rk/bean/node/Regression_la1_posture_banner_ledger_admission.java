@@ -51,10 +51,12 @@ final class Regression_la1_posture_banner_ledger_admission {
   // ── (−) The overclaim: enforce + multi-peer + a monitoring gate ───────────────────────────────
 
   @Test
-  void enforceOnMultiPeerWithTheDefaultGateSaysLedgerAdmissionIsNotCovered() {
-    // Deliberately the pre-existing 6-arg overload: this is the banner the node already printed,
-    // so the assertion below is red on unchanged code and green after — no new API hides the proof.
-    String b = EnforcementPosture.banner(true, true, 3, true, true, true);
+  void enforceOnMultiPeerWithAMonitoringGateSaysLedgerAdmissionIsNotCovered() {
+    // Was the 6-arg (shipped-default) overload while MONITOR was the default; C5 made the default
+    // ENFORCE, so the overclaim now needs an explicit -D…ledgerGate=monitor, named here.
+    String b =
+        EnforcementPosture.banner(
+            true, true, 3, true, true, true, MultiPeerBranchLedgerGate.Mode.MONITOR);
 
     assertTrue(
         b.contains(" ledger   : multi-peer branch gate MONITOR (judges, logs, ADOPTS ANYWAY)"),
@@ -145,13 +147,19 @@ final class Regression_la1_posture_banner_ledger_admission {
     // (−) THE DEFECT: "multi-peer --ledger-peers is the recommended enforcing topology", full stop.
     // True of header structure (PeerHeaderValidator excludes an invalid header from fork choice),
     // false of ledger admission, which is strictly WEAKER on that topology at the shipped default.
-    String b = EnforcementPosture.banner(false, false, 0, false);
+    String b =
+        EnforcementPosture.banner(
+            false, false, 0, false, true, true, MultiPeerBranchLedgerGate.Mode.MONITOR);
 
     assertTrue(b.contains("recommended enforcing topology"), "the nudge is still made: " + b);
     assertTrue(
         b.contains("recommended enforcing topology for HEADER structure"),
         "but it is now scoped to what is actually true: " + b);
     assertTrue(b.contains("adds NO ledger admission"), b);
+    // C5: under the shipped default the multi-peer branch gate enforces, and the nudge says so.
+    String shipped = EnforcementPosture.banner(false, false, 0, false);
+    assertTrue(shipped.contains("recommended enforcing topology for HEADER structure"), shipped);
+    assertTrue(shipped.contains("its ledger admission is the branch gate, which enforces"), shipped);
   }
 
   // ── The legacy overloads still describe the shipped node ─────────────────────────────────────
@@ -159,16 +167,17 @@ final class Regression_la1_posture_banner_ledger_admission {
   @Test
   void theShorterOverloadsAssumeTheShippedGateDefault() {
     // The 4- and 6-arg banners predate this row; they must keep agreeing with each other and with
-    // the shipped MONITOR default, so no caller silently starts describing a different node.
+    // the shipped default (ENFORCE since C5), so no caller silently starts describing a different
+    // node.
     assertEquals(
         EnforcementPosture.banner(
-            true, true, 3, true, true, true, MultiPeerBranchLedgerGate.Mode.MONITOR),
+            true, true, 3, true, true, true, MultiPeerBranchLedgerGate.Mode.ENFORCE),
         EnforcementPosture.banner(true, true, 3, true, true, true));
     assertEquals(
         EnforcementPosture.banner(true, true, 3, true, true, true),
         EnforcementPosture.banner(true, true, 3, true));
     assertEquals(
-        MultiPeerBranchLedgerGate.Mode.MONITOR,
+        MultiPeerBranchLedgerGate.Mode.ENFORCE,
         MultiPeerBranchLedgerGate.Mode.parse(null),
         "and that assumption is the real default, not a guess");
   }
