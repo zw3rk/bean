@@ -1100,18 +1100,43 @@ public final class LedgerState implements RewardAccountView {
       }
       return;
     }
+    // HC45: judge every delta before anything moves. Upstream's DELEG keeps each credential's
+    // accumulated MIR non-negative and the total within the pot, in unbounded Coin
+    // (Shelley/Rules/Deleg.hs:374-400, 447-463). Bean credits a MIR when it is folded, not at the
+    // boundary (the timing residual above), so a later negative delta can meet a balance already
+    // spent: it takes at most what the account holds (never a negative balance), and the pot gets
+    // back exactly what was taken. A sum beyond long range fails closed (ArithmeticException).
+    Map<Credential, Long> applied = new java.util.LinkedHashMap<>();
     long net = 0;
     for (Map.Entry<Credential, Long> e : mir.rewardDeltas().entrySet()) {
-      mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
-      net += e.getValue();
+      long delta = e.getValue();
+      if (delta < 0) {
+        long held = Math.max(0L, rewardBalances.getOrDefault(e.getKey(), 0L));
+        long taken = delta == Long.MIN_VALUE ? held : Math.min(-delta, held);
+        if (taken != -delta) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "MIR: a delta of "
+                  + delta
+                  + " meets a reward balance of "
+                  + held
+                  + "; floored at zero (σ's balance has drifted from the chain's)");
+        }
+        delta = -taken;
+      }
+      applied.put(e.getKey(), delta);
+      net = Math.addExact(net, delta);
     }
     // The source pot decreases by the net credited (a Shelley MIR is all-positive; Allegra+ deltas
     // may net differently, but the pot always changes by exactly the distributed net).
-    if (mir.fromReserves()) {
-      setPots(new Pots(pots.treasury(), pots.reserves() - net, pots.fees()));
-    } else {
-      setPots(new Pots(pots.treasury() - net, pots.reserves(), pots.fees()));
+    Pots after =
+        mir.fromReserves()
+            ? new Pots(pots.treasury(), Math.subtractExact(pots.reserves(), net), pots.fees())
+            : new Pots(Math.subtractExact(pots.treasury(), net), pots.reserves(), pots.fees());
+    for (Map.Entry<Credential, Long> e : applied.entrySet()) {
+      mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
     }
+    setPots(after);
   }
 
   // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
