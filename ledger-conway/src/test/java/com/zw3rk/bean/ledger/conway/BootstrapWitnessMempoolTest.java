@@ -372,6 +372,27 @@ final class BootstrapWitnessMempoolTest {
         "the witnessed spend is admitted with the gate off");
   }
 
+  /** Byron testnet attributes: {2: protocol magic 1097911063}, which reads as network id 0. */
+  private static final byte[] TESTNET_ATTRIBUTES =
+      java.util.HexFormat.of().parseHex("a102451a4170cb17");
+
+  @Test
+  void hc39OwnerGateSpendsAByronInputOfAnotherNetwork() {
+    // HC39 (-): upstream judges no spent input's network (validateWrongNetwork is outputs-only,
+    // cardano-ledger a8202cd7f3 Shelley/Rules/Utxo.hs:478-492); a Byron input is authorized by its
+    // root alone. The gate refused this testnet-attributed input on a mainnet (id 1) mempool.
+    DecodedSpend spend = validSpend();
+    WitnessSet.BootstrapWitness.Valid witness =
+        witness(SEED_A, CHAIN_A, TESTNET_ATTRIBUTES, spend.transaction().txId());
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(witness.addressRoot(), TESTNET_ATTRIBUTES));
+    assertEquals(0, ((Addresses.PaymentAddress.Bootstrap) address).networkId());
+    // Real parameters: a null set builds a validator without a network, which skips the arm.
+    Mempool mempool = new Mempool(bootstrapBase(address), new ProtocolParams(0, 0), 1, 1 << 20);
+    mempool.setBootstrapWitnessEnforce(true);
+    assertTrue(mempool.add(tx(spend, List.of(witness))), "a cross-network Byron input spends");
+  }
+
   private static Mempool.Tx tx(
       DecodedSpend spend, List<WitnessSet.BootstrapWitness> bootstrapWitnesses) {
     return tx(spend, bootstrapWitnesses, List.of(), List.of());

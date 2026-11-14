@@ -58,8 +58,6 @@ final class WitnessValidator {
   /** The shared, mutable UTxO — the same instance {@link LedgerValidator} applies into. */
   private final Map<Transaction.Input, UtxoEntry> utxo;
 
-  private final int networkId; // -1 => skip the network-id check
-
   // T2: when an orchestrator has already verified every vkey witness in the block in one parallel
   // batch (Witnessing.allVkeyWitnessesValid), it sets this so the per-tx UTXOW rule skips the
   // now-redundant serial Ed25519 re-verify. Default false — the mempool path (single tx) and any
@@ -96,12 +94,11 @@ final class WitnessValidator {
 
   /**
    * Wire the state the UTXOW rules share with the UTXO rules: the (mutable) UTxO the transaction is
-   * validated against, and the expected network id ({@code -1} to skip the bootstrap-address
-   * network check).
+   * validated against. {@code networkId} is accepted for the call sites but read by no UTXOW rule:
+   * upstream judges no spent input's network (HC39), so the bootstrap gate no longer does either.
    */
   WitnessValidator(Map<Transaction.Input, UtxoEntry> utxo, int networkId) {
     this.utxo = utxo;
-    this.networkId = networkId;
   }
 
   /** See {@link LedgerValidator#setVkeyWitnessesPreVerified}, which owns the public contract. */
@@ -316,15 +313,9 @@ final class WitnessValidator {
           if (bootstrap.addressType() != 0) {
             throw new ValidationException("bootstrap redeem address cannot be spent by " + input);
           }
-          if (networkId >= 0 && bootstrap.networkId() != networkId) {
-            throw new ValidationException(
-                "bootstrap input network id "
-                    + bootstrap.networkId()
-                    + " does not match expected "
-                    + networkId
-                    + " for "
-                    + input);
-          }
+          // HC39: no network test on a spent input. Upstream's network rules judge outputs and
+          // withdrawals only (validateWrongNetwork / validateWrongNetworkWithdrawal, cardano-ledger
+          // a8202cd7f3 Shelley/Rules/Utxo.hs:478-507); a bootstrap input is judged by its root.
           String root = HEX.formatHex(bootstrap.root());
           if (!witnessesByRoot.containsKey(root)) {
             // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): a Byron input's needed key hash is its
@@ -365,8 +356,8 @@ final class WitnessValidator {
    *
    * <p>Only that much. A transaction that spends no Byron input is not looked at, and the rest of
    * the family stays behind the gate: the empty key-2 set, a malformed witness, a witness nothing
-   * needs, the address type and network of the input, and an input whose retained address is
-   * malformed or unknown. Equal roots collapse to the later witness, as under the gate.
+   * needs, the address type of the input, and an input whose retained address is malformed or
+   * unknown. Equal roots collapse to the later witness, as under the gate.
    */
   private void requireByronInputWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spendable) {
