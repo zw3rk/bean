@@ -94,6 +94,9 @@ public final class PlutusProgramCache {
     /** The compiled validator IR (L2b), installed once the entry is hot. */
     private volatile CompiledProgram ir;
 
+    /** Set once the compiled IR is known not to build (HC38); the tier then always declines. */
+    private volatile boolean irRefused;
+
     public Decoded(byte[] flat, UplcAst.Program program) {
       this.flat = Objects.requireNonNull(flat, "flat").clone();
       this.program = Objects.requireNonNull(program, "program");
@@ -139,6 +142,16 @@ public final class PlutusProgramCache {
       if (ir == null) {
         ir = program;
       }
+    }
+
+    /** Whether the compiled tier declined this program (HC38: beyond its group-id range). */
+    boolean irRefused() {
+      return irRefused;
+    }
+
+    /** Record that the compiled tier declined this program, so it is not recompiled per use. */
+    void refuseIr() {
+      irRefused = true;
     }
   }
 

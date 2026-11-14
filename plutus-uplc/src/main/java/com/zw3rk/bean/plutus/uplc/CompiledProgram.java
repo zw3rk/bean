@@ -181,7 +181,18 @@ public final class CompiledProgram {
     if (program != null) {
       return program;
     }
-    CompiledProgram fresh = DeepStack.run("uplc-compile", () -> compile(decoded.program().term()));
+    if (decoded.irRefused()) {
+      return null;
+    }
+    CompiledProgram fresh;
+    try {
+      fresh = DeepStack.run("uplc-compile", () -> compile(decoded.program().term()));
+    } catch (GroupCapExceeded e) {
+      // HC38: a tier limit, not a script verdict — upstream has no such cap. Decline once and for
+      // all; the caller evaluates on the prefix or plain tier, which give the baseline verdict.
+      decoded.refuseIr();
+      return null;
+    }
     synchronized (decoded) {
       if (decoded.ir() == null) {
         decoded.installIr(fresh);
@@ -190,7 +201,20 @@ public final class CompiledProgram {
     }
   }
 
-  /** Compile a closed validator term. The caller must already be on a DeepStack thread. */
+  /**
+   * The program needs more than {@link Short#MAX_VALUE} fused groups, the {@code short} group id's
+   * range. A limit of this tier only: {@link #forUses} declines to compile instead of failing.
+   */
+  static final class GroupCapExceeded extends IllegalStateException {
+    GroupCapExceeded() {
+      super("compiled program exceeds 32767 fused groups");
+    }
+  }
+
+  /**
+   * Compile a closed validator term. The caller must already be on a DeepStack thread. Throws
+   * {@link GroupCapExceeded} for a program beyond the tier's group-id range.
+   */
   public static CompiledProgram compile(UplcAst.Term term) {
     Compiler compiler = new Compiler();
     Node root = compiler.compileTerm(term);
@@ -208,7 +232,7 @@ public final class CompiledProgram {
 
     private short newGroup(byte... kinds) {
       if (groups.size() >= Short.MAX_VALUE) {
-        throw new IllegalStateException("compiled program exceeds 32767 fused groups");
+        throw new GroupCapExceeded();
       }
       groups.add(kinds.clone());
       return (short) (groups.size() - 1);
