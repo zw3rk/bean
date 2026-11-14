@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+import java.time.Duration
+
 plugins {
     `java-library`
     `jvm-test-suite`
@@ -98,6 +100,23 @@ tasks.withType<Jar>().configureEach {
 
 tasks.withType<Test>().configureEach {
     maxHeapSize = System.getProperty("zw3rk.test.maxHeap") ?: "2g"
+    // Hang guard: CI run 43507521845 sat silent in :node-app:test for 3 h 40 min until the job
+    // limit cancelled it, naming nothing. A default JUnit timeout turns a hung test (or lifecycle
+    // method) into a failure that names it; an explicit @Timeout still wins. Generous on purpose:
+    // the slowest legitimate test on a 2-vCPU runner is well under it. Override with
+    // -Dzw3rk.test.timeout=<junit duration, e.g. 20m>.
+    systemProperty(
+        "junit.jupiter.execution.timeout.default",
+        System.getProperty("zw3rk.test.timeout") ?: "10m")
+    // Backstop for a hang JUnit cannot see (a stuck JVM exit, a wedged @TempDir cleanup): fail the
+    // task, rather than eat the whole CI job. Override with -Dzw3rk.test.taskTimeoutMinutes=<n>.
+    timeout = Duration.ofMinutes(
+        (System.getProperty("zw3rk.test.taskTimeoutMinutes") ?: "150").toLong())
+    // Extra test-JVM flags, e.g. -Dzw3rk.test.jvmArgs=-XX:ActiveProcessorCount=2 to reproduce a
+    // 2-vCPU CI runner (the virtual-thread carrier pool is sized from the CPU count) on a big host.
+    System.getProperty("zw3rk.test.jvmArgs")?.let { a ->
+        jvmArgs(a.split(" ").filter { it.isNotBlank() })
+    }
 }
 
 // Live-network integration tests (Preview, the Leios testnet, a local devnet, public DNS) are opt-in:

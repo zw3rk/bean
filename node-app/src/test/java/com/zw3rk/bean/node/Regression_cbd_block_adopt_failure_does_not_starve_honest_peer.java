@@ -94,7 +94,9 @@ final class Regression_cbd_block_adopt_failure_does_not_starve_honest_peer {
   // -------------------------------------------------------------- ticker entry
 
   @Test
-  @Timeout(120)
+  // SAME_THREAD: the closer assertion below names the JUnit "Test worker" thread that runs the
+  // selection tick; node-app's default thread mode (junit-platform.properties) is SEPARATE_THREAD.
+  @Timeout(value = 120, threadMode = Timeout.ThreadMode.SAME_THREAD)
   void aDecoderRefusalAtAdoptDoesNotKeepTheHonestCandidateOut(@TempDir Path dir) {
     try (Halts halts = new Halts();
         ChainDb db = openDb(dir, 2160)) {
