@@ -148,7 +148,7 @@ final class LocalServicesStage {
     // diverging.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         new java.util.concurrent.atomic.AtomicReference<>();
-    // L-CERT observe-only: the certificate verdict counters ride the same 30s line, and the same
+    // L-CERT: the certificate verdict counters ride the same 30s line, and the same
     // tick pre-builds the current epoch's committee so it is cached before the boundary.
     final java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport =
         new java.util.concurrent.atomic.AtomicReference<>();

@@ -331,15 +331,28 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
 
   /**
    * R3 (crypto re-review). A body carrying a certificate AND transactions is structurally invalid
-   * upstream ({@code blockMatchesHeader}). Under MONITOR it is counted as malformed and applied as
-   * before; the verdict switch alone does not reject it.
+   * upstream ({@code blockMatchesHeader}). With both switches off (MONITOR) it is counted as
+   * malformed and applied as before.
    */
   @Test
   void r3_aCertRbWithTransactionsIsMalformedButObservedOnly() {
-    Followed f = certRbWithATransaction(true, false);
-    assertEquals(2, f.rec().applied.size(), "the verdict switch does not act on structure");
+    Followed f = certRbWithATransaction(false, false);
+    assertEquals(2, f.rec().applied.size(), "both switches off: applied as before");
     assertEquals(
         1, f.sink().certObservation().malformedCount(), f.sink().certObservation().statusLine());
+  }
+
+  /**
+   * F5 (review F5-2): the verdict switch alone refuses it too. The block claims {@code
+   * leios_certified}, so applying it would fold the parent's closure on a malformed body whose
+   * certificate was never judged: with the structural check off, the certificate check still
+   * refuses it. This used to be applied ("the verdict switch does not act on structure").
+   */
+  @Test
+  void f5_theVerdictSwitchRefusesAMalformedCertifyingBlockEvenWithTheStructuralCheckOff() {
+    LeiosCertValidationException ex =
+        assertThrows(LeiosCertValidationException.class, () -> certRbWithATransaction(true, false));
+    assertTrue(ex.getMessage().contains("claims leios_certified"), ex.getMessage());
   }
 
   /** R3: the structural switch is what rejects it. */

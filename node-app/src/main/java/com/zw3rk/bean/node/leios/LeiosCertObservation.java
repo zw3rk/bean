@@ -25,11 +25,10 @@ import java.util.function.Supplier;
 /**
  * The record of what local Leios certificate verification concluded, per certifying block.
  *
- * <p><b>Observe only (owner decision 2026-09-27).</b> bean's committee is not proven equal to the
- * network's, so no node acts on its own verdict by default: every certified closure folds, as it
- * did before L-CERT, and this class counts what verification would have said. The gate for acting
- * on the verdict is a real magic-164 CertRB fixture with its ledger state and a live verified-ratio
- * soak (C4); until then {@code -Dcardano.bean.leios.cert.enforce} is the only way to act on it.
+ * <p><b>Recorded, and acted on by default (F5, owner 2026-11-14).</b> The fold sinks refuse a
+ * freshly applied CertRB whose verdict is not VALID, as upstream does; this class counts every
+ * verdict whatever the posture. {@code -Dcardano.bean.leios.cert.enforce=false} restores the old
+ * observe-only posture, in which a certified closure folds whatever the verdict.
  *
  * <p>One instance is shared by every fold sink on a node (UTxO, σ, governance). The verdict is
  * computed once per certifying block and cached, so a block seen by three sinks costs one pairing
@@ -99,7 +98,7 @@ public final class LeiosCertObservation {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "🌿 Leios cert (observe-only): block %s — verification FAILED (%s); treated as"
+                "🌿 Leios cert: block %s — verification FAILED (%s); treated as"
                     + " UNVERIFIABLE. %s",
                 shortHex(certBlockHex), failed, statusLine()));
       }
@@ -124,8 +123,9 @@ public final class LeiosCertObservation {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "🌿 Leios cert (observe-only): block %s — %s. The closure folds anyway; bean's"
-                  + " committee is not proven equal to the network's. %s",
+              "🌿 Leios cert: block %s — %s. Under certificate enforcement (the default) a"
+                  + " freshly applied CertRB is refused and its closure does not fold; with"
+                  + " -Dcardano.bean.leios.cert.enforce=false the closure folds anyway. %s",
               shortHex(certBlockHex),
               verdict == CertVerdict.INVALID
                   ? "the certificate does NOT verify against bean's committee"
@@ -176,7 +176,8 @@ public final class LeiosCertObservation {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "🌿 Leios cert (observe-only): block %s %s — applied as before. %s",
+              "🌿 Leios cert: block %s %s — malformed (refused unless both the structural and the"
+                  + " certificate switches are off, or the node is reapplying its own chain). %s",
               shortHex(certBlockHex), what, statusLine()));
     }
     return true;
@@ -214,7 +215,7 @@ public final class LeiosCertObservation {
 
   /** For the periodic status line. Every counter prints its zero. */
   public String statusLine() {
-    return "leios-cert (observe-only): verified="
+    return "leios-cert: verified="
         + verified.get()
         + " local-invalid="
         + localInvalid.get()

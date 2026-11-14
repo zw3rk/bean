@@ -35,8 +35,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * W42-DEV-8-N1, answered at the fold. A CertRB that also carries transactions is the shape {@code
- * EbFoldingBlockSink.observeCertificate} already counts as {@code malformed}. MONITOR applies it.
- * {@code -Dcardano.bean.leios.cert.structural.enforce} is the only refuse. Fetch does not.
+ * EbFoldingBlockSink.observeCertificate} already counts as {@code malformed}. MONITOR (both the
+ * structural and, since F5, the certificate switch off) applies it. Either switch refuses it: the
+ * structural check as a header/body mismatch, the certificate check (the default, F5) because a
+ * block claiming {@code leios_certified} carries no judged certificate. Fetch does not.
  */
 final class W42Dev8N1CertRbFoldTest {
 
@@ -45,6 +47,7 @@ final class W42Dev8N1CertRbFoldTest {
     Recording rec = new Recording();
     EbFoldingBlockSink sink = sink(rec);
     sink.setCertStructuralEnforce(false);
+    sink.setCertEnforce(false); // F5: MONITOR is both switches off
 
     SyntheticLeiosBlocks.Built blk = certPlusTransactions();
     sink.applyBlock(new LedgerPoint(100L, blk.headerHash()), blk.block());

@@ -749,10 +749,10 @@ LIVE (boot), (i). Default 5. A CardanoStakeDistribution is signed only once the 
 LIVE (boot), (ii). Leios\-only EB validation gate mode
 .TP
 \fBcardano.bean.leios.cert.enforce\fR
-FROZEN, (ii). L\-CERT: act on the certificate verdict — reject a CertRB whose certificate is not VALID against bean's ledger committee (INVALID or UNVERIFIABLE). Default OFF: observe\-only (owner decision 2026\-09\-27), verdicts counted on the leios\-cert status line, certified closure always folds. Gate for turning on: C4 (real magic\-164 CertRB fixture + verified\-ratio soak)
+LIVE (boot), (ii). L\-CERT / F5: act on the certificate verdict — refuse a freshly applied CertRB whose certificate is not VALID against bean's ledger committee (INVALID, or UNVERIFIABLE: no committee or no known announcing parent), as upstream Forker.applyBlock (ouroboros\-consensus 1f2984cc Forker.hs:641\-667). Default ON (owner 2026\-11\-14); false (trimmed, case\-insensitive) observes only: verdicts counted on the leios\-cert status line and the certified closure folds. Not acted on while the node reapplies its own chain (boot replays before FinishStage arms the shared LeiosCertEnforceGate, and the deep re\-anchor re\-derive), as upstream ReapplyVal skips the check. Only boots with \-\-leios (LF1)
 .TP
 \fBcardano.bean.leios.cert.structural.enforce\fR
-FROZEN, (ii). L\-CERT R3: reject a block whose header and body disagree about Leios (upstream blockMatchesHeader: leios_certified must match the body's certificate, and a body carries a certificate XOR transactions). Default OFF: counted as malformed and applied as before
+LIVE (boot), (ii). L\-CERT R3 / F5: reject a block whose header and body disagree about Leios (upstream blockMatchesHeader: leios_certified must match the body's certificate, and a body carries a certificate XOR transactions). Production default ON; false counts the mismatch as malformed and applies the block. Like cardano.bean.leios.cert.enforce, not acted on while the node reapplies its own chain (LeiosCertEnforceGate). The sink's own field default stays opt\-in for test compositions. Only boots with \-\-leios (LF1)
 .TP
 \fBcardano.bean.phase2.enforce\fR
 LIVE (boot) ×2, (ii). plus the Mempool INSTANCE reader above — 4 total readers of this one key across the codebase; all consistent (same key, same semantics) but worth knowing before touching it

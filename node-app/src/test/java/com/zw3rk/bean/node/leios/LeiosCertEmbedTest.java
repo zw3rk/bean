@@ -534,6 +534,49 @@ final class LeiosCertEmbedTest {
     assertEquals(2, embed.fullEmbeddedCount());
   }
 
+  // ---- F5: the forge never embeds a proven certificate its own fold sinks would refuse ----
+
+  /** (+) Under the self-check, a proven certificate that verifies against the ledger embeds. */
+  @Test
+  void f5AProvenCertificateThatPassesTheSelfCheckIsEmbedded() {
+    Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    r.svc.setEmbedSelfCheck(r.counting(r.ledger));
+    Optional<byte[]> cert = r.svc.certifyFor(1011, r.rbHash, 1000, P0_HEX);
+    assertTrue(cert.isPresent(), r.svc.status());
+    assertEquals(1, r.verifyCalls.get(), "the proven certificate was checked once");
+    assertEquals(CertVerdict.VALID, r.ledger.verifyShadow(cert.get(), r.rbHash, 1000));
+    assertEquals(0, r.svc.embedSelfRefusedCount());
+    assertEquals(1, r.svc.certEmbed().provenEmbeddedCount());
+  }
+
+  /**
+   * (−) A proven certificate the self-check does not call VALID (INVALID, UNVERIFIABLE, or over the
+   * embed budget) is not embedded: the forge falls back to a plain RB instead of forging a CertRB
+   * that its own adoption would refuse, which would leave the chain store ahead of the ledger.
+   */
+  @Test
+  void f5AProvenCertificateThatFailsTheSelfCheckIsNotEmbedded() {
+    // Without the check (observe-only posture, or no wiring) the same rig embeds: the control.
+    Rig control = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    assertTrue(control.svc.certifyFor(1011, control.rbHash, 1000, P0_HEX).isPresent());
+
+    long slot = 1011;
+    for (EbFoldingBlockSink.CertVerifier check :
+        List.of(
+            verdict(CertVerdict.INVALID, 0),
+            verdict(CertVerdict.UNVERIFIABLE, 0),
+            EbFoldingBlockSink.CertVerifier.NOT_WIRED,
+            verdict(CertVerdict.VALID, 600))) {
+      Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+      r.svc.setEmbedSelfCheck(check);
+      assertTrue(r.svc.certifyFor(slot, r.rbHash, 1000, P0_HEX).isEmpty(), r.svc.status());
+      assertEquals(1, r.svc.embedSelfRefusedCount());
+      assertEquals(0, r.svc.certEmbed().provenEmbeddedCount());
+      assertEquals(1, r.svc.certEmbed().plainCount());
+      assertTrue(r.svc.status().contains("last-skip=self-check-"), r.svc.status());
+    }
+  }
+
   private static EbFoldingBlockSink.CertVerifier verdict(CertVerdict v, long sleepMs) {
     return new EbFoldingBlockSink.CertVerifier() {
       @Override

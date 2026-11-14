@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.leios.LeiosCertEnforceGate;
 import com.zw3rk.bean.node.leios.LeiosCertJournal;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
@@ -216,11 +217,11 @@ public final class EbFoldingBlockSink implements BlockSink {
    * The outcome of checking an on-chain Leios certificate against bean's own committee (L-CERT).
    * Three states, not two: <b>being unable to check</b> is not a verdict.
    *
-   * <p><b>Observe only by default</b> (owner decision 2026-09-27): the sink records the verdict in
-   * {@link LeiosCertObservation} and folds the certified closure whatever it is. Only ENFORCE
-   * ({@code -Dcardano.bean.leios.cert.enforce}) acts on it, rejecting anything but VALID. bean's
-   * committee is not proven equal to the network's, so INVALID means "does not verify against
-   * bean's committee", not "invalid on the network".
+   * <p><b>Enforced by default</b> (F5, owner 2026-11-14): the sink records the verdict in {@link
+   * LeiosCertObservation} and refuses a freshly applied CertRB whose verdict is not VALID, as
+   * upstream does. {@code -Dcardano.bean.leios.cert.enforce=false} restores observe-only, where the
+   * certified closure folds whatever the verdict. INVALID means "does not verify against bean's
+   * committee".
    */
   public enum CertVerdict {
     /** The certificate was checked and verifies against the committee and threshold. */
@@ -235,7 +236,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   public interface CertVerifier {
     /**
      * Explicit "this node cannot check certificates": every certificate is {@link
-     * CertVerdict#UNVERIFIABLE}. Observed and counted; rejected only under ENFORCE.
+     * CertVerdict#UNVERIFIABLE}. Observed and counted; rejected under ENFORCE (the default).
      *
      * <p>For a wiring site that knows it has no committee. It is NOT the field default — see the
      * {@code certVerifier} field for why that hazard is guarded by a build-time check instead.
@@ -585,14 +586,19 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile LeiosClosureDivergence divergence = new LeiosClosureDivergence();
 
   /**
-   * L-CERT ENFORCE default (owner-gated, OFF unless {@code
-   * -Dcardano.bean.leios.cert.enforce=true}). Default MONITOR: verdicts are recorded, never acted
-   * on. The gate for flipping it is C4 — a real magic-164 CertRB fixture with the ledger state that
-   * seats its committee, and a live soak showing the verified ratio — because ENFORCE turns every
-   * certificate bean cannot verify, including network-valid ones under σ drift, into a hard reject.
+   * F5: the L-CERT posture default, ENFORCE unless {@code -Dcardano.bean.leios.cert.enforce=false}
+   * (owner 2026-11-14, "fix and flip"; that property only boots with {@code --leios}). Upstream
+   * refuses a CertRB whose certificate does not verify, whose parent announced nothing, or for which
+   * no committee exists (ouroboros-consensus {@code 1f2984cc} {@code
+   * Ouroboros/Consensus/Storage/LedgerDB/Forker.hs:641-667}), and only then applies the closure,
+   * without validating it, on the certificate's authority ({@code :676-683}, {@code :897-907}). The
+   * old MONITOR default let a {@code leios_certified} header bit alone fold the closure. The live
+   * evidence for the flip: every magic-164 certificate bean observed verified (WS98 15,507 of 15,507
+   * over epochs 17 to tip on the old chain; the leios-cert status line on the rc-2026w42+ chain
+   * {@code local-invalid=0 no-committee=0} through 2026-11-04; the 2026-10-29 oracle 21/21 against
+   * the Haskell committee).
    */
-  private static final boolean CERT_ENFORCE_DEFAULT =
-      Boolean.getBoolean("cardano.bean.leios.cert.enforce");
+  private static final boolean CERT_ENFORCE_DEFAULT = liveCertEnforce();
 
   /**
    * Consensus certificate verifier (L-CERT).
@@ -621,6 +627,14 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
 
   /**
+   * F5: whether the posture above binds right now. Upstream checks the certificate on a fresh
+   * application only, not on the reapplication of an adopted block ({@link LeiosCertEnforceGate}).
+   * Defaults to a gate that is live from the start; production shares one gate, armed after the
+   * boot replays, across its fold sinks ({@link #setCertEnforceGate}).
+   */
+  private volatile LeiosCertEnforceGate certEnforceGate = LeiosCertEnforceGate.live();
+
+  /**
    * R3: header/body consistency enforcement, separate from the verdict switch above. OFF unless
    * {@code -Dcardano.bean.leios.cert.structural.enforce=true}; MONITOR counts a mismatch as {@code
    * malformed} and applies the block as before.
@@ -642,6 +656,15 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public static boolean liveStructuralEnforce() {
     String v = System.getProperty("cardano.bean.leios.cert.structural.enforce");
+    return v == null || !v.trim().equalsIgnoreCase("false");
+  }
+
+  /**
+   * F5: the certificate-verdict posture, ON unless {@code -Dcardano.bean.leios.cert.enforce=false}
+   * (LF1: that property only boots with {@code --leios}). See {@link #CERT_ENFORCE_DEFAULT}.
+   */
+  public static boolean liveCertEnforce() {
+    String v = System.getProperty("cardano.bean.leios.cert.enforce");
     return v == null || !v.trim().equalsIgnoreCase("false");
   }
 
@@ -967,10 +990,11 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID; {@code false} (the
-   * default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) records the verdict and applies
+   * L-CERT posture: {@code true} (the default, F5) rejects a block whose certificate is not VALID;
+   * {@code false} ({@code -Dcardano.bean.leios.cert.enforce=false}) records the verdict and applies
    * the block, certified closure included, exactly as without L-CERT. Header/body consistency has
-   * its own switch, {@link #setCertStructuralEnforce}.
+   * its own switch, {@link #setCertStructuralEnforce}. The posture binds only while the {@link
+   * #setCertEnforceGate gate} says the block is a fresh application.
    */
   public void setCertEnforce(boolean enforce) {
     this.certEnforce = enforce;
@@ -978,6 +1002,21 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   public boolean certEnforce() {
     return certEnforce;
+  }
+
+  /**
+   * F5: share one {@link LeiosCertEnforceGate} across the node's fold sinks, so the boot replays
+   * and the deep re-anchor re-derive reapply the adopted chain without re-judging its certificates,
+   * as upstream's {@code ReapplyVal}. {@code null} keeps the current gate.
+   */
+  public void setCertEnforceGate(LeiosCertEnforceGate gate) {
+    if (gate != null) {
+      this.certEnforceGate = gate;
+    }
+  }
+
+  public LeiosCertEnforceGate certEnforceGate() {
+    return certEnforceGate;
   }
 
   /** R3 posture: {@code true} rejects a block whose header and body disagree about Leios. */
@@ -1006,20 +1045,21 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT, observe-only (owner decision 2026-09-27): check the block's Leios certificate and
-   * record the verdict, and act on it only under ENFORCE.
+   * L-CERT: check the block's Leios certificate, record the verdict, and refuse the block unless it
+   * is VALID (F5, upstream {@code Forker.applyBlock}, ouroboros-consensus {@code 1f2984cc} {@code
+   * Ouroboros/Consensus/Storage/LedgerDB/Forker.hs:641-667}). A CertRB whose announcing parent is
+   * unknown has no committee epoch and is UNVERIFIABLE, as upstream refuses {@code
+   * LeiosCertificateWithoutAnnouncement} ({@code :642-644}). Only a refused block stops here: the
+   * caller folds the closure of an accepted one on the certificate's authority.
    *
-   * <p>Under the default MONITOR nothing here changes what is applied: the certified closure folds
-   * exactly as it did before L-CERT, whatever the verdict. bean's committee is not proven equal to
-   * the network's (σ drift, and no real magic-164 certificate fixture yet), so a local failure may
-   * be a network-valid certificate, and refusing it would wedge the node (#156). The structural
-   * rules of upstream's {@code blockMatchesHeader} — {@code leios_certified} must match the body's
-   * certificate segment, and a body carries a certificate XOR transactions — are observed the same
-   * way.
+   * <p>The structural rules of upstream's {@code blockMatchesHeader} — {@code leios_certified} must
+   * match the body's certificate segment, and a body carries a certificate XOR transactions — have
+   * their own switch, {@link #setCertStructuralEnforce}.
    *
-   * <p>Two separate opt-ins, both off by default: {@code -Dcardano.bean.leios.cert.enforce} rejects
-   * a certificate that is not VALID (INVALID or UNVERIFIABLE); {@code
-   * -Dcardano.bean.leios.cert.structural.enforce} rejects a header/body mismatch.
+   * <p>Both bind on a fresh application only ({@link LeiosCertEnforceGate}): a reapplication of the
+   * adopted chain records the verdict and applies the block, as upstream's {@code ReapplyVal}
+   * skips the check. {@code -Dcardano.bean.leios.cert.enforce=false} keeps the old observe-only
+   * posture for the verdict.
    */
   private void observeCertificate(LedgerPoint point, LeiosHeaderFacts facts) {
     String blockHex = HexFormat.of().formatHex(point.hash());
@@ -1037,9 +1077,25 @@ public final class EbFoldingBlockSink implements BlockSink {
       if (certObservation.malformed(blockHex, point.slot(), malformed) && certJournal != null) {
         certJournal.malformed(point.hash(), point.slot(), malformed);
       }
-      if (certStructuralEnforce) {
+      if (certStructuralEnforce && certEnforceGate.enforcing()) {
         throw new LeiosCertValidationException(
             "block " + shortHex(point.hash()) + " (slot " + point.slot() + ") " + malformed);
+      }
+      // F5: the structural escape must not turn the header bit back into a fold authority. A block
+      // that claims leios_certified folds its parent's closure (applyWithFacts), so under
+      // certificate enforcement a malformed certifying block — no verified certificate — is refused
+      // whatever the structural switch says. Upstream applies a block without a certificate as an
+      // ordinary Praos block and folds no closure (Forker.hs:625-630).
+      if (facts.certified() && certEnforce && certEnforceGate.enforcing()) {
+        throw new LeiosCertValidationException(
+            "block "
+                + shortHex(point.hash())
+                + " (slot "
+                + point.slot()
+                + ") claims leios_certified but "
+                + malformed
+                + ": no verified certificate, refused (set"
+                + " -Dcardano.bean.leios.cert.enforce=false to observe only)");
       }
       return;
     }
@@ -1063,7 +1119,7 @@ public final class EbFoldingBlockSink implements BlockSink {
               return certVerifier.verify(
                   certBytes, parentHash, parentSlot, point.slot(), point.hash());
             });
-    if (certEnforce && verdict != CertVerdict.VALID) {
+    if (certEnforce && certEnforceGate.enforcing() && verdict != CertVerdict.VALID) {
       throw new LeiosCertValidationException(
           "cert block "
               + shortHex(point.hash())
@@ -1073,8 +1129,8 @@ public final class EbFoldingBlockSink implements BlockSink {
               + shortHex(parentHash)
               + (verdict == CertVerdict.INVALID
                   ? " that does not verify"
-                  : " that could not be verified (no committee)")
-              + " and -Dcardano.bean.leios.cert.enforce=true");
+                  : " that could not be verified (no committee, or no known announcing parent)")
+              + "; refused (set -Dcardano.bean.leios.cert.enforce=false to observe only)");
     }
   }
 
@@ -1133,7 +1189,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       }
     }
     if (facts != null) {
-      observeCertificate(point, facts); // observe-only unless ENFORCE; see the method
+      observeCertificate(point, facts); // refuses a CertRB without a VALID certificate (F5)
     }
     if (facts != null && facts.certified()) {
       Announced parent = resolveParentAnnouncement(facts.prevHash());

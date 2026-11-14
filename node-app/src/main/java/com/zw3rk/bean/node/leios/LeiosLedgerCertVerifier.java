@@ -73,10 +73,11 @@ import java.util.function.LongUnaryOperator;
  * epoch (the {@code set}, never the reorg-exposed {@code mark}), and cached per epoch. A node that
  * booted mid-epoch has no committee for the epoch before: UNVERIFIABLE.
  *
- * <h2>Verdicts are observed, not acted on</h2>
+ * <h2>Verdicts are acted on</h2>
  *
- * This class returns VALID / INVALID / UNVERIFIABLE honestly. The sink records them and folds the
- * certified closure regardless, unless {@code -Dcardano.bean.leios.cert.enforce} is set. See {@link
+ * This class returns VALID / INVALID / UNVERIFIABLE honestly. The sink records them and, by default
+ * (F5), refuses a freshly applied CertRB whose verdict is not VALID; {@code
+ * -Dcardano.bean.leios.cert.enforce=false} folds the certified closure regardless. See {@link
  * LeiosCertObservation}.
  */
 public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVerifier {

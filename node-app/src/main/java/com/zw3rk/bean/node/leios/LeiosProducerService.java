@@ -550,6 +550,73 @@ public final class LeiosProducerService {
     this.fullCertVerifier = v;
   }
 
+  /**
+   * F5: the judge a proven-bits certificate must pass before it is embedded, when certificate
+   * enforcement is on: the same ledger-committee check this node's fold sinks apply when it adopts
+   * the block it forges. Without it a CertRB this node would itself refuse could be forged, linked
+   * into the chain store, and then refused by {@code adoptLocal}, leaving the store ahead of the
+   * ledger. {@code null} (the default, and observe-only nodes) embeds as before.
+   */
+  private volatile com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier embedSelfCheck;
+
+  /** F5: see {@link #embedSelfCheck}. {@code null} detaches the check. */
+  public void setEmbedSelfCheck(com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v) {
+    this.embedSelfCheck = v;
+  }
+
+  /** Proven-bits certificates refused by {@link #embedSelfCheck} (a plain RB was forged). */
+  private final AtomicLong embedSelfRefused = new AtomicLong();
+
+  public long embedSelfRefusedCount() {
+    return embedSelfRefused.get();
+  }
+
+  /**
+   * F5: why the proven-bits certificate {@code cert} must not be embedded, or {@code null} when it
+   * verifies VALID (or no check is wired). Runs on the embed thread under the embed budget; any
+   * doubt (INVALID, UNVERIFIABLE, over budget, a throw) refuses, so the forge falls back to a plain
+   * RB rather than a block this node would refuse at adoption.
+   */
+  private String embedSelfRefusal(long slot, byte[] cert, byte[] parentHash, long parentSlot) {
+    final com.zw3rk.bean.node.EbFoldingBlockSink.CertVerifier v = embedSelfCheck;
+    if (v == null) {
+      return null;
+    }
+    final long budget = certEmbed.budgetMs();
+    java.util.concurrent.Future<com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict> job =
+        fullEmbedExecutor.submit(() -> v.verify(cert, parentHash, parentSlot));
+    String why;
+    try {
+      com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict verdict =
+          job.get(budget, java.util.concurrent.TimeUnit.MILLISECONDS);
+      why = verdict == com.zw3rk.bean.node.EbFoldingBlockSink.CertVerdict.VALID
+          ? null
+          : verdict.name().toLowerCase(java.util.Locale.ROOT);
+    } catch (java.util.concurrent.TimeoutException te) {
+      job.cancel(true);
+      why = "over-" + budget + "ms";
+    } catch (java.util.concurrent.ExecutionException ee) {
+      why = "threw-" + ee.getCause().getClass().getSimpleName();
+    } catch (InterruptedException ie) {
+      Thread.currentThread().interrupt();
+      job.cancel(true);
+      why = "interrupted";
+    }
+    if (why != null) {
+      embedSelfRefused.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🏅 cert-embed: slot="
+              + slot
+              + " the proven certificate over RB "
+              + shortHex(parentHash)
+              + " does not pass this node's own certificate check ("
+              + why
+              + "); forging a plain RB instead of a CertRB this node would refuse");
+    }
+    return why;
+  }
+
   /** The last led slot the shadow evaluated; a re-forge of the same slot is not recounted. */
   private final AtomicLong lastShadowSlot = new AtomicLong(Long.MIN_VALUE);
 
@@ -5273,6 +5340,15 @@ public final class LeiosProducerService {
       if (full.cert().isPresent()) {
         result = full.cert();
         reason = "EMBED-FULL";
+      }
+    }
+    // F5: never forge a CertRB this node's own fold sinks would refuse at adoption. The full-vote
+    // certificate was verified above; the proven one is checked here.
+    if ("EMBED".equals(reason) && result.isPresent()) {
+      String refused = embedSelfRefusal(slot, result.get(), parentHash, parentSlot);
+      if (refused != null) {
+        result = Optional.empty();
+        reason = "self-check-" + refused;
       }
     }
     // WP17-instr: one line on EVERY v2 forge's certify decision, so a live miss is self-explaining

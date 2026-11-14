@@ -38,8 +38,9 @@ import org.junit.jupiter.api.Test;
 /**
  * F5: the production fold sinks enforce upstream's {@code blockMatchesHeader} (header
  * {@code leios_certified} bit == body certificate, certificate XOR transactions) by default, and
- * the certificate verdict counters are scrapeable. {@code certEnforce} (cryptographic verdict)
- * is NOT flipped here.
+ * the certificate verdict counters are scrapeable. The cryptographic verdict ({@code
+ * certEnforce}) was flipped to ENFORCE later (owner 2026-11-14); {@code
+ * Regression_f5_cert_verdict_enforced_by_default} pins that.
  */
 final class Regression_f5_structural_enforce_and_cert_metrics {
 
@@ -137,7 +138,8 @@ final class Regression_f5_structural_enforce_and_cert_metrics {
               sink + ".setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce())"),
           sink + " must set the live structural posture");
     }
-    assertFalse(src.contains("setCertEnforce(true)"), "certEnforce must not be flipped (F5)");
+    assertFalse(
+        src.contains("setCertStructuralEnforce(false)"), "no live sink opts out of the structure");
   }
 
   private static EbFoldingBlockSink liveSink(Rec rec) {

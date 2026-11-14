@@ -452,6 +452,14 @@ final class FollowStage {
     // ancestor; the re-derive must not forget certificates in (base, ancestor].
     java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerPoint> reset =
         sink instanceof EbFoldingBlockSink eb ? eb::rollbackForRederive : sink::rollbackTo;
-    return new DeepReanchorRederive(lsm, sink, reset, coreSink, chainDb, base, orderingSink);
+    DeepReanchorRederive rederive =
+        new DeepReanchorRederive(lsm, sink, reset, coreSink, chainDb, base, orderingSink);
+    // F5: the re-fold reapplies the adopted chain; certificate verdicts do not bind inside it (the
+    // gate is shared by the UTxO, σ and governance fold sinks).
+    if (sink instanceof EbFoldingBlockSink eb) {
+      com.zw3rk.bean.node.leios.LeiosCertEnforceGate gate = eb.certEnforceGate();
+      rederive.setReapplyScope(() -> gate.reapply()::close);
+    }
+    return rederive;
   }
 }
