@@ -138,7 +138,11 @@ final class Regression_c13_starting_account_balance_intervals_are_decoded {
 
   @Test
   void anEmptyMapIsRefused() {
-    assertRefused(w -> w.writeMapHeader(0), "non-empty");
+    // HC1 (Dijkstra-only keys): the body decoder itself refuses an empty key 27 now, as upstream's
+    // failOnNull does at decode (TxBody.hs:454-461); before, only validation refused it.
+    IllegalStateException e =
+        assertThrows(IllegalStateException.class, () -> txWithKey27(w -> w.writeMapHeader(0)));
+    assertTrue(String.valueOf(e.getMessage()).contains("non-empty"), String.valueOf(e));
   }
 
   @Test
@@ -186,9 +190,12 @@ final class Regression_c13_starting_account_balance_intervals_are_decoded {
 
   @Test
   void aValueThatIsNoMapIsRefused() {
-    DijkstraTx.DecodedTransaction decoded = txWithKey27(w -> w.writeArrayHeader(0));
+    // A non-empty array reaches validation, which refuses it; an EMPTY array is refused by the
+    // body decoder's emptiness rule already (HC1).
+    DijkstraTx.DecodedTransaction decoded = txWithKey27(w -> w.writeArrayHeader(1).writeUInt(1));
     assertTrue(decoded.body().startingAccountBalanceIntervals().isPresent());
     assertThrows(RuntimeException.class, () -> validator().validate(decoded));
+    assertThrows(IllegalStateException.class, () -> txWithKey27(w -> w.writeArrayHeader(0)));
   }
 
   // ---------------------------------------------------------- still accepted ----

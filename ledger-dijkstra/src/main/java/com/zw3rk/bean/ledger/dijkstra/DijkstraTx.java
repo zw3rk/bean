@@ -460,6 +460,36 @@ public final class DijkstraTx {
   }
 
   /** {@link #decodeBody(byte[], boolean)} under an explicit prototype generation. */
+  /**
+   * HC1 (the Dijkstra-only keys): a supplied key 23 to 27 must not be empty, as the body decoder
+   * refuses it at every Leios pin. cardano-ledger {@code eras/dijkstra/impl/src/Cardano/Ledger/
+   * Dijkstra/TxBody.hs} at {@code d93c6546} and {@code 505fa722}: 23 {@code
+   * decodeNonEmptySetLikeEnforceNoDuplicatesAnn} ({@code :473-476} at 505fa722), 24/25/26/27 {@code
+   * failOnNull … "non-empty"}; at {@code 9df9f98c} (W42) the same, except that 24 is {@code
+   * decodeNonEmptyMapNoDuplicatesAnn} ({@code :472-475}); at {@code a8202cd7f3} as at d93c6546. The
+   * keys are kept raw here and typed later ({@link DirectDeposits#decode} and its siblings refuse
+   * an empty map too, but only when a rule reads them), so the emptiness is judged where the
+   * decoder judges it. A container is empty when its definite count is 0 or an indefinite one breaks at
+   * once; a tag 258 before it is looked through. Any other shape is left to the typed decoder.
+   */
+  private static void requireSuppliedNonEmpty(byte[] raw, String field) {
+    CborReader v = new CborReader(MemorySegment.ofArray(raw));
+    if (v.peekMajorType() == 6) {
+      if (v.readTag() != 258) {
+        return;
+      }
+    }
+    int major = v.peekMajorType();
+    if (major != 4 && major != 5) {
+      return;
+    }
+    long n = major == 4 ? v.readArrayHeader() : v.readMapHeader();
+    if (n == 0 || (n < 0 && v.atBreak())) {
+      throw new IllegalStateException(
+          "DijkstraTxBodyRaw: TxBody: '" + field + "' must be non-empty when supplied");
+    }
+  }
+
   static DijkstraTransaction decodeBody(
       byte[] body, boolean isSubTransactionBody, LeiosPrototype prototype) {
     byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
@@ -556,6 +586,7 @@ public final class DijkstraTx {
           long start = r.position();
           r.skipValue();
           subTransactions = Optional.of(Arrays.copyOfRange(body, (int) start, (int) r.position()));
+          requireSuppliedNonEmpty(subTransactions.get(), "SubTransactions");
         }
         case KEY_REQUIRED_TOP_LEVEL_GUARDS -> {
           // required_top_level_guards (key 24): a sub_transaction_body-only key under
@@ -569,6 +600,7 @@ public final class DijkstraTx {
                     + " legal at the top level in prototype-2026w36)");
           }
           requiredTopLevelGuards = Optional.of(CborSegments.bytes(r.readRawItem()));
+          requireSuppliedNonEmpty(requiredTopLevelGuards.get(), "RequiredTopLevelGuards");
         }
         case KEY_STARTING_ACCOUNT_BALANCE_INTERVALS -> {
           // starting_account_balance_intervals (key 27) exists only from prototype-2026w36, and
@@ -586,11 +618,17 @@ public final class DijkstraTx {
                     + " — it is a top-level-only key");
           }
           startingAccountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
+          requireSuppliedNonEmpty(
+              startingAccountBalanceIntervals.get(), "StartingAccountBalanceIntervals");
         }
-        case KEY_DIRECT_DEPOSITS ->
-            directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
-        case KEY_ACCOUNT_BALANCE_INTERVALS ->
-            accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
+        case KEY_DIRECT_DEPOSITS -> {
+          directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
+          requireSuppliedNonEmpty(directDeposits.get(), "DirectDeposits");
+        }
+        case KEY_ACCOUNT_BALANCE_INTERVALS -> {
+          accountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
+          requireSuppliedNonEmpty(accountBalanceIntervals.get(), "AccountBalanceIntervals");
+        }
         case KEY_CERTIFICATES -> {
           byte[] certs = CborSegments.bytes(r.readRawItem());
           sharedPairs.writeUInt(key).writeEncoded(certs);
