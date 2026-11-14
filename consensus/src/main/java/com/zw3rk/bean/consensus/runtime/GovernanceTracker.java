@@ -850,7 +850,9 @@ public final class GovernanceTracker implements BlockSink {
    * folded — this also guards the EB fold, whose governance must never double-apply. A DIFFERENT
    * block at the CURRENT slot with no intervening rollbackTo is a same-slot fork folded without a
    * switch: fail loud instead of silently discarding it (the losing side of the fork would stay
-   * unseen). Earlier slots and the same re-delivered point stay legitimate skips (G1).
+   * unseen). The same re-delivered point and an earlier slot stay legitimate skips (G1), unless the
+   * retained history proves the earlier block was never folded ({@link #historyProvesNovel}, HC53),
+   * which fails loud the same way.
    *
    * @return true when the caller must return without folding.
    */
@@ -865,9 +867,41 @@ public final class GovernanceTracker implements BlockSink {
                 + currentPoint
                 + ") with no intervening rollbackTo — same-slot fork folded without a switch");
       }
+      // HC53: the twin of σ's L-TRACK guard (LedgerStateTracker, journalProvesNovel) and the UTxO
+      // store's. An earlier slot is normally re-delivery, but inside the retained history every
+      // block this tracker folded has a checkpoint, so a point absent from it is a block it never
+      // folded: skipping it would leave the governance view on the losing branch with no signal.
+      if (point.slot() < currentPoint.slot() && historyProvesNovel(point)) {
+        throw new IllegalStateException(
+            "applyBlock: a block at an earlier slot ("
+                + point
+                + ", current "
+                + currentPoint
+                + ") that this tracker never applied — not re-delivery but governance loss; a fork"
+                + " switch must call rollbackTo before its blocks fold");
+      }
       return true;
     }
     return false;
+  }
+
+  /**
+   * HC53: does the retained checkpoint history <em>prove</em> that {@code point} was never folded?
+   * Every block {@link #foldChecked} folds commits a checkpoint, and {@link #history} keeps the
+   * newest {@code maxHistory}, so strictly above the oldest retained checkpoint the history is
+   * complete and an absent point is novel. At or below it (or with no history) the evidence is gone
+   * and the answer is {@code false}. Mirrors {@code LedgerState.journalProvesNovel}.
+   */
+  private boolean historyProvesNovel(LedgerPoint point) {
+    if (history.isEmpty() || point.slot() <= history.peekFirst().point().slot()) {
+      return false;
+    }
+    for (Checkpoint c : history) {
+      if (c.point().equals(point)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
