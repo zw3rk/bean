@@ -1859,6 +1859,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
               "disconnect",
               System.Logger.Level.INFO,
               String.format("📥 %s disconnected (was syncing magic %d)", peer, b.magic()));
+        } else if (handshake instanceof HandshakeResult.Refused refused && refused.queryReply()) {
+          // HC82: a legal N2N-11 version-QUERY probe, answered with MsgQueryReply. Upstream ends
+          // that exchange with a query result, not an error (Handshake/Server.hs:38-40 at
+          // ouroboros-network 1.2.0.0) — the peer did nothing wrong, so record no violation.
+          logChurn(
+              "handshake-query",
+              System.Logger.Level.INFO,
+              String.format("🔎 %s probed our handshake versions (query reply sent)", peer));
         } else if (handshake instanceof HandshakeResult.Refused refused) {
           // The peer's handshake was refused (wrong network magic / no common version / a probe).
           // Attribute it to the peer so it is logged + counted (HE — adversary attributable). B5:
