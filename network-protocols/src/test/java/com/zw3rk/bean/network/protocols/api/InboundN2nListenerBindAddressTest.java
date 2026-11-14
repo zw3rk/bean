@@ -48,7 +48,7 @@ final class InboundN2nListenerBindAddressTest {
   /** A non-loopback IPv4 address of this host, or empty when it has none. */
   private static Optional<InetAddress> nonLoopbackIpv4() throws SocketException {
     for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
-      if (!nic.isUp() || nic.isLoopback()) {
+      if (!nic.isUp() || nic.isLoopback() || nic.isPointToPoint() || nic.isVirtual()) {
         continue;
       }
       for (InetAddress a : Collections.list(nic.getInetAddresses())) {
