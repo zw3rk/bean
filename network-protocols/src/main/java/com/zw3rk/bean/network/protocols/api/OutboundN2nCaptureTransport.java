@@ -1015,7 +1015,7 @@ public final class OutboundN2nCaptureTransport
                   "serve-peer-sharing",
                   new PeerSharingServer(
                           mux.responderChannel(MiniProtocolId.PEER_SHARING),
-                          amount -> advertised.subList(0, Math.min(amount, advertised.size())))
+                          amount -> advertised) // HC15: the responder selects the reply
                       ::run));
         }
         newTasks.add(task("capture-chain", this::follow));

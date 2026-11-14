@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.peersharing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -26,6 +27,7 @@ import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -63,7 +65,8 @@ final class PeerSharingServerTest {
     clientMux.start();
     serverMux.start();
 
-    // A fixed pool of two peers; the server truncates to the requested amount.
+    // A fixed pool of two peers; the server truncates to the requested amount. HC15: which peers
+    // and in what order is PeerShareSelection's salted choice, not the pool's order.
     Thread.ofVirtual()
         .start(
             new PeerSharingServer(
@@ -73,8 +76,13 @@ final class PeerSharingServerTest {
 
     PeerSharingClient client =
         new PeerSharingClient(clientMux.channel(MiniProtocolId.PEER_SHARING));
-    assertEquals(List.of(V4, V6), client.requestPeers(5), "asks for 5, pool has 2 → both shared");
-    assertEquals(List.of(V4), client.requestPeers(1), "asks for 1 → truncated to the first");
+    assertEquals(
+        Set.of(V4, V6),
+        Set.copyOf(client.requestPeers(5)),
+        "asks for 5, pool has 2 → both shared");
+    List<PeerAddress> one = client.requestPeers(1);
+    assertEquals(1, one.size(), "asks for 1 → truncated to one");
+    assertTrue(Set.of(V4, V6).containsAll(one), "… taken from the pool");
     client.done();
   }
 

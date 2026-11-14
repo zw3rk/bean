@@ -73,10 +73,7 @@ public final class InboundN2nListener {
         settings,
         chain,
         ignored -> chain,
-        limit -> {
-          List<PeerDeliveryObserver.Peer> peers = settings.advertisedPeers();
-          return peers.subList(0, Math.min(limit, peers.size()));
-        });
+        limit -> settings.advertisedPeers()); // HC15: the whole set; the responder selects
   }
 
   /**
@@ -1295,7 +1292,10 @@ public final class InboundN2nListener {
     int limit = Math.max(0, Math.min(requestedLimit, MAX_ADVERTISED_PEERS));
     List<PeerDeliveryObserver.Peer> peers =
         List.copyOf(Objects.requireNonNull(advertisement.peers(limit), "advertised peers"));
-    return peers.subList(0, Math.min(limit, peers.size())).stream()
+    // HC15: the owner is told the requested count but may hand back more (the default
+    // advertisement hands back its whole list); the responder's PeerShareSelection picks the reply
+    // from what it got, so this keeps up to MAX_ADVERTISED_PEERS rather than the first `limit`.
+    return peers.subList(0, Math.min(MAX_ADVERTISED_PEERS, peers.size())).stream()
         .map(InboundN2nListener::toInternalPeer)
         .toList();
   }
