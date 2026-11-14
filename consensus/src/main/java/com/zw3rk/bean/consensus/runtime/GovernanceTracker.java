@@ -1720,7 +1720,9 @@ public final class GovernanceTracker implements BlockSink {
       return java.util.Set.of();
     }
     GovState before = govState;
-    Checkpoint newest = atNewestCheckpoint ? history.removeLast() : null;
+    // HC54: stage against the newest checkpoint in place and swap it only once the work below has
+    // succeeded; unlinking it first lost the block's whole undo delta on a throw in between.
+    Checkpoint newest = atNewestCheckpoint ? history.peekLast() : null;
     java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>> tabled =
         newest != null ? newest.priorTabled() : pendingTabled;
     java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> meta =
@@ -1734,6 +1736,7 @@ public final class GovernanceTracker implements BlockSink {
     }
     govState = govState.removeProposals(removed);
     if (newest != null) {
+      history.removeLast();
       history.addLast(
           new Checkpoint(
               newest.point(),
@@ -2326,7 +2329,9 @@ public final class GovernanceTracker implements BlockSink {
     if (decisionLog != null) {
       decisionLog.govMajor(currentPoint, major);
     }
-    Checkpoint newest = atNewestCommittedBlock() ? history.removeLast() : null;
+    // HC54: stage against the newest checkpoint in place and swap it only once the migration below
+    // has succeeded; unlinking it first lost the block's whole undo delta on a throw in between.
+    Checkpoint newest = atNewestCommittedBlock() ? history.peekLast() : null;
     java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationsUndo =
         newest != null ? newest.priorDelegations() : pendingDelegations;
     java.util.Map<Credential, Set<Credential>> drepSetsUndo =
@@ -2353,6 +2358,7 @@ public final class GovernanceTracker implements BlockSink {
     this.delegationState = delegationState.withEnactedMajor(major);
     this.protocolMajor = major;
     if (newest != null) {
+      history.removeLast();
       history.addLast(
           new Checkpoint(
               newest.point(),
