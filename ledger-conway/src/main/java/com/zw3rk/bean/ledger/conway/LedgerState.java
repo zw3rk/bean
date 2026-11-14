@@ -4270,7 +4270,10 @@ public final class LedgerState implements RewardAccountView {
    * bounds every enacted withdrawal by the treasury ({@code Ratify.hs:292-295}), so neither can
    * come from a ratified action.
    *
-   * @throws IllegalStateException on such a coin
+   * <p>A reward account that does not name a credential (wrong length or header) fails closed the
+   * same way (HC43).
+   *
+   * @throws IllegalStateException on such a coin or account
    * @throws ArithmeticException on such a sum
    */
   public static void mergeEnactedWithdrawals(
@@ -4284,6 +4287,16 @@ public final class LedgerState implements RewardAccountView {
                 + " lovelace is beyond any treasury: RATIFY could not have enacted it");
       }
       Credential c = Addresses.rewardAccountCredential(rewardAccounts.get(i));
+      if (c == null) {
+        // HC43: upstream's keys are decoded RewardAccounts (Enact.hs:97-103) and cannot be
+        // malformed. A null key used to be merged and then skipped as "unclaimed", stranding the
+        // coin in the treasury with no signal: this state is not the chain's.
+        byte[] account = rewardAccounts.get(i);
+        throw new IllegalStateException(
+            "enacted treasury withdrawal to a malformed reward account "
+                + (account == null ? "null" : HEX.formatHex(account))
+                + ": no ratified action names one");
+      }
       into.merge(c, coin, Math::addExact); // a wrapped sum would credit the wrong amount
     }
   }
