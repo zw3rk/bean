@@ -386,9 +386,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
    * counter and treats an issuer with no entry as {@code Just 0} when it is staked, {@code Nothing}
    * (NoCounterForKeyHashOCERT) when it is not (ouroboros-consensus 0ce94ef21
    * Protocol/Praos.hs:648-671). Both arms refuse a first counter above 1, whatever the stake
-   * distribution says, so with a complete map a first-seen issuer is bounded to {@code n ∈ {0, 1}};
-   * issuer absence itself stays the stake rule's verdict (VRFKeyUnknown, which upstream checks
-   * first).
+   * distribution says, so with a complete map a first-seen issuer is bounded to {@code n ∈ {0, 1}}.
+   * Upstream runs this KES/counter check BEFORE the VRF check ({@code updateChainDepState},
+   * Protocol/Praos.hs:489-492), so it refuses an unstaked issuer as NoCounterForKeyHashOCERT. bean
+   * leaves issuer absence to the stake rule (C26: VRFKeyUnknown, refused where leadership is in
+   * force, settled and enforced); the verdict is the same where bean judges it.
    *
    * <p>A seed is complete when its counters come from a Haskell snapshot's {@code PraosState} (or a
    * checkpoint folded forward from one over Praos headers). A from-genesis seed is not: {@link
