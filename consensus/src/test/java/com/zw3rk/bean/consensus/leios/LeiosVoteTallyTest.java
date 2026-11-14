@@ -195,7 +195,11 @@ final class LeiosVoteTallyTest {
     assertTrue(LeiosVoteTally.verify(c, keys, rb, cert, 3, 4), "control: all seats keyed");
     List<byte[]> keyless = new ArrayList<>(keys);
     keyless.set(1, LeiosVoteTally.keylessSeatKey());
+    long refusedBefore = LeiosVoteTally.keylessSignerRefusals();
     assertFalse(LeiosVoteTally.verify(c, keyless, rb, cert, 3, 4), "keyless bit 1: refused");
+    assertTrue(
+        LeiosVoteTally.keylessSignerRefusals() > refusedBefore,
+        "a keyless-signer refusal is counted, so a key bean failed to learn is visible");
     assertFalse(
         LeiosVoteTally.verify(c, keyless, rb, cert, List.of(1, 2), 3, 4),
         "and over a pre-expanded signer list");

@@ -964,6 +964,35 @@ public final class LeiosVoteTally {
     return new byte[BlsVote.PUBLIC_KEY_SIZE];
   }
 
+  /**
+   * Certificates refused because a set bit names a seat bean holds keyless (process-wide). Upstream
+   * refuses those too (SignerWithoutKey), so on an agreeing committee this stays at zero: a network
+   * certificate only sets the bits of seats that voted, and a keyless seat cannot vote. A rising
+   * count therefore means bean's committee lacks a key the network's committee holds (a seat bean
+   * failed to key), which an enforcing node turns into a refused, valid CertRB. Count first.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong KEYLESS_SIGNER_REFUSALS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** {@link #KEYLESS_SIGNER_REFUSALS}. */
+  public static long keylessSignerRefusals() {
+    return KEYLESS_SIGNER_REFUSALS.get();
+  }
+
+  private static void countKeylessSigner(int seat) {
+    long n = KEYLESS_SIGNER_REFUSALS.incrementAndGet();
+    if (Long.bitCount(n) == 1) { // the 1st, 2nd, 4th, 8th … : visible, never a flood
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[leios] certificate refused: its bit for seat %d names a seat this node holds"
+                  + " keyless (SignerWithoutKey, refusal #%d). The network's committee keys that"
+                  + " seat if its certificates verify elsewhere: check the seat's registered"
+                  + " leios_key, its proof of possession and its key age",
+              seat, n));
+    }
+  }
+
   /** Whether {@code key} is the {@link #keylessSeatKey} placeholder. */
   public static boolean isKeylessSeatKey(byte[] key) {
     if (key == null || key.length != BlsVote.PUBLIC_KEY_SIZE) {
@@ -1023,6 +1052,7 @@ public final class LeiosVoteTally {
       for (int id : ids) {
         byte[] key = committeeKeys.get(id);
         if (isKeylessSeatKey(key)) {
+          countKeylessSigner(id);
           return false; // SignerWithoutKey — before any weight is counted (HC65)
         }
         signerKeys.add(key);
