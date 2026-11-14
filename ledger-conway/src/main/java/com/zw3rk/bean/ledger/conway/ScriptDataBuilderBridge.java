@@ -187,10 +187,13 @@ public final class ScriptDataBuilderBridge {
   public static String evalV3OneArgDeployed(byte[] scriptFlat, byte[] ctx, long[] flatV3) {
     UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
     UplcAst.Term applied = new UplcAst.Term.Apply(program.term(), dataConst(ctx));
+    var template = com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate.VARIANT_E;
     var parts =
         com.zw3rk.bean.plutus.uplc.CostModel.fromFlatList(
-            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V3, flatV3);
-    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null);
+            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V3,
+            flatV3,
+            template);
+    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null, template);
     String verdict;
     try {
       CekMachine.evaluateWithBudget(applied, cost);
@@ -254,7 +257,9 @@ public final class ScriptDataBuilderBridge {
         com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate.valueOf(variant);
     var parts =
         com.zw3rk.bean.plutus.uplc.CostModel.fromFlatList(lang, flatVector, template);
-    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null);
+    // The model must evaluate under the template's own semantics variant (HC34): the two-argument
+    // constructor this replaced imposed variant E, so consByteString did not wrap under A/B/D.
+    var cost = new com.zw3rk.bean.plutus.uplc.CostModel(parts, null, template);
     String verdict;
     try {
       CekMachine.evaluateWithBudget(applied, cost);

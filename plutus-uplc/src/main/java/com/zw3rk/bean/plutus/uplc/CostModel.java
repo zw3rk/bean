@@ -30,9 +30,10 @@ import java.util.Map;
  * cost model (the conformance budget oracle — see {@code resources/cost-model/README.md}). For
  * consensus-correct phase-2 the model is instead the chain's <em>deployed,
  * per-protocol-version</em> cost model: {@link #CostModel(CostModelFromFlat.CostModelParts,
- * ExBudget)} installs the machine / builtin halves reconstructed from the on-chain {@code
- * cost_models} vector (A4). Variant-E <em>is</em> the PV11 PlutusV3 shape, so the deployed path is
- * byte-identical to the default on the current protocol version — conformance is unaffected.
+ * ExBudget, CostModelFromFlat.CostModelTemplate)} installs the machine / builtin halves
+ * reconstructed from the on-chain {@code cost_models} vector (A4) with their semantics variant.
+ * Variant-E <em>is</em> the PV11 PlutusV3 shape, so the deployed path is byte-identical to the
+ * default on the current protocol version — conformance is unaffected.
  *
  * <p>This mirrors Plutus's CEK <em>counting</em> mode (the default, {@code new CostModel()}): the
  * budget accumulates with no ceiling (the conformance goldens record total spend). On-chain
@@ -100,7 +101,7 @@ public final class CostModel {
    * The CEK machine step costs this instance charges — defaults to the static variant-E {@link
    * #MACHINE} (so the no-arg / ceiling-only constructors are byte-identical to before A4), but can
    * be overridden with the deployed per-protocol-version model via {@link
-   * #CostModel(CostModelFromFlat.CostModelParts, ExBudget)}.
+   * #CostModel(CostModelFromFlat.CostModelParts, ExBudget, CostModelFromFlat.CostModelTemplate)}.
    */
   private final CekMachineCosts machine;
 
@@ -191,27 +192,16 @@ public final class CostModel {
   /**
    * Restricting mode against a <em>deployed</em>, per-protocol-version cost model (A4) — the
    * consensus-correct path. The CEK machine costs + per-builtin functions come from {@code parts}
-   * (reconstructed from the on-chain {@code cost_models} vector via {@link #fromFlatList}) instead
-   * of the static variant-E defaults; the budget is bounded by {@code ceiling} exactly as the
-   * default restricting constructor. When the active protocol parameters carry no cost model the
-   * caller falls back to {@link #CostModel(ExBudget)} — byte-identical to today's behaviour and to
-   * the conformance oracle (variant-E <em>is</em> the PV11 PlutusV3 shape).
-   *
-   * @param parts the reconstructed CEK machine costs + per-builtin cost functions
-   * @param ceiling the restricting ceiling (the redeemer's declared {@code exUnits}), or {@code
-   *     null} for counting mode
-   */
-  public CostModel(CostModelFromFlat.CostModelParts parts, ExBudget ceiling) {
-    this(ceiling, parts.machine(), parts.builtins(), CostModelFromFlat.CostModelTemplate.VARIANT_E);
-  }
-
-  /**
-   * As {@link #CostModel(CostModelFromFlat.CostModelParts, ExBudget)}, but recording the
-   * builtin-<em>semantics</em> {@code variant} the script is evaluated under (the deployed phase-2
-   * path's PV-keyed variant). The cost-function shape still comes from {@code parts}; {@code
-   * variant} only selects the variant-sensitive denotations ({@code consByteString}, {@code
-   * constrData}, {@code shiftByteString}/{@code rotateByteString}, BLS scalar multiplication,
-   * integer/byte-string argument bounds, and text cost-measurement/shadowing).
+   * (reconstructed from the on-chain {@code cost_models} vector via {@link
+   * #fromFlatList(CostModelParamOrder.PlutusLanguage, long[],
+   * CostModelFromFlat.CostModelTemplate)}) instead of the static variant-E defaults; the budget is
+   * bounded by {@code ceiling} exactly as the default restricting constructor. {@code variant} is
+   * the builtin-<em>semantics</em> variant the script is evaluated under (the deployed phase-2
+   * path's PV-keyed variant) and must be the template {@code parts} was folded onto: it selects the
+   * variant-sensitive denotations ({@code consByteString}, {@code constrData}, {@code
+   * shiftByteString}/{@code rotateByteString}, BLS scalar multiplication, integer/byte-string
+   * argument bounds, and text cost-measurement/ shadowing). There is deliberately no overload
+   * without it (HC34): a default would impose variant-E semantics on a V1/V2 model.
    *
    * @param parts the reconstructed CEK machine costs + per-builtin cost functions
    * @param ceiling the restricting ceiling (the redeemer's declared {@code exUnits}), or {@code
@@ -275,34 +265,17 @@ public final class CostModel {
   }
 
   /**
-   * Build a usable cost model from an on-chain flat {@code cost_models} vector for {@code
-   * language}.
-   *
-   * <p>The on-chain Conway {@code cost_models} field is a map {@code {language_id -> [Int64]}}
-   * whose value is an ordered, unnamed list of cost-model parameter values; this reconstructs the
-   * CEK machine costs + per-builtin cost functions by zipping it with the canonical param order
-   * (A2) and folding it back into the vendored cost-model shape. See {@link CostModelFromFlat} for
-   * the full mapping (truncation/surplus rules, the template-shape subtlety). This is the A4 entry
-   * point — the consensus-correct model for evaluating a script under a given deployed protocol
-   * version.
-   *
-   * @param language the on-chain Plutus language (selects param order + structural shape)
-   * @param flatValues the on-chain ordered parameter values (defensively copied)
-   * @return the reconstructed CEK machine costs + per-builtin cost functions
-   */
-  public static CostModelFromFlat.CostModelParts fromFlatList(
-      CostModelParamOrder.PlutusLanguage language, long[] flatValues) {
-    return CostModelFromFlat.fromFlatList(language, flatValues);
-  }
-
-  /**
-   * As {@link #fromFlatList(CostModelParamOrder.PlutusLanguage, long[])}, but folding the flat
-   * vector onto an explicit structural {@code template} (G4). PlutusV1/V2's cost-function shape is
+   * Reconstruct a cost model from the on-chain flat vector, folding it onto the structural {@code
+   * template} (G4). The on-chain Conway {@code cost_models} field is a map {@code {language_id ->
+   * [Int64]}} whose value is an ordered, unnamed list of cost-model parameter values; this zips it
+   * with the canonical param order (A2) and folds it back into the template's shape (see {@link
+   * CostModelFromFlat}). This is the A4 entry point. PlutusV1/V2's cost-function shape is
    * protocol-version dependent (variant A/B/D — see {@link CostModelFromFlat.CostModelTemplate});
    * the caller selects it with {@link CostModelFromFlat.CostModelTemplate#forLanguageAndProtocol}.
    * The flat vector carries only coefficients, so the same vector reconstructs correctly under
    * whichever variant the deployed protocol version dictates — with no {@code maxBound} padding of
-   * the legacy integer-division leaves that the variant-E template lacked.
+   * the legacy integer-division leaves that the variant-E template lacked. There is no overload
+   * that defaults the template (HC34).
    */
   public static CostModelFromFlat.CostModelParts fromFlatList(
       CostModelParamOrder.PlutusLanguage language,
@@ -602,9 +575,12 @@ public final class CostModel {
   }
 
   /**
-   * A fresh recording counterpart of this model: the same machine halves, builtin-semantics variant
-   * and text measure, but counting text by bytes without shadowing (recording discards costs; only
-   * the charge sequence and the evaluated value matter) and bounded by {@code ceiling}. The
+   * A fresh recording counterpart of this model: the same machine halves and builtin-semantics
+   * variant, bounded by {@code ceiling}, with the text measure in {@link TextMeasureMode#ENFORCE}
+   * (the variant's own measure — characters under A-C — and no count-mode shadow), whatever this
+   * model's mode. Recording discards costs; only the charge sequence and the evaluated value
+   * matter, and the replay re-charges every recorded builtin through the live model's own measure.
+   * The measure therefore only decides where the recording run meets {@code ceiling}. The
    * denotation variant is what the recorded evaluation must share with the live run, so it is
    * carried over.
    */

@@ -87,7 +87,9 @@ final class CostModelFromFlatTest {
     // and every builtin's CPU+memory cost agrees on a sweep of argument sizes (so the reconstructed
     // CostingFun lambdas are point-wise identical, not merely the same JSON).
     long[] v3Vector = CostModelFromFlat.flattenVariantE(PlutusLanguage.PLUTUS_V3);
-    CostModelParts parts = CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3Vector);
+    CostModelParts parts =
+        CostModel.fromFlatList(
+            PlutusLanguage.PLUTUS_V3, v3Vector, CostModelFromFlat.CostModelTemplate.VARIANT_E);
     assertNotNull(parts);
 
     assertEquals(CostModel.MACHINE, parts.machine(), "CEK machine step costs");
@@ -144,7 +146,12 @@ final class CostModelFromFlatTest {
     // missing tail defaults to maxBound (Long.MAX_VALUE), mirroring upstream's maxBound pad.
     long[] shortVec = {100788L, 420L, 1L, 1L}; // just addInteger's 4 leaves
     CostModelParts parts =
-        assertDoesNotThrow(() -> CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, shortVec));
+        assertDoesNotThrow(
+            () ->
+                CostModel.fromFlatList(
+                    PlutusLanguage.PLUTUS_V3,
+                    shortVec,
+                    CostModelFromFlat.CostModelTemplate.VARIANT_E));
     assertNotNull(parts.builtins());
     assertNotNull(parts.machine());
 
@@ -193,7 +200,10 @@ final class CostModelFromFlatTest {
     for (PlutusLanguage l : List.of(PlutusLanguage.PLUTUS_V1, PlutusLanguage.PLUTUS_V2)) {
       long[] vec = CostModelFromFlat.flattenVariantE(l);
       assertEquals(CostModelParamOrder.count(l), vec.length, l + " vector length");
-      CostModelParts parts = assertDoesNotThrow(() -> CostModel.fromFlatList(l, vec), l + " build");
+      CostModelParts parts =
+          assertDoesNotThrow(
+              () -> CostModel.fromFlatList(l, vec, CostModelFromFlat.CostModelTemplate.VARIANT_E),
+              l + " build");
       assertNotNull(parts.machine(), l + " machine");
       assertNotNull(parts.builtins(), l + " builtins");
     }
@@ -266,7 +276,12 @@ final class CostModelFromFlatTest {
   void emptyVectorBuildsAnAllMaxBoundModel() {
     // The degenerate edge: no on-chain values at all → every leaf maxBound, still no crash.
     CostModelParts parts =
-        assertDoesNotThrow(() -> CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, new long[0]));
+        assertDoesNotThrow(
+            () ->
+                CostModel.fromFlatList(
+                    PlutusLanguage.PLUTUS_V3,
+                    new long[0],
+                    CostModelFromFlat.CostModelTemplate.VARIANT_E));
     assertNotNull(parts);
   }
 
