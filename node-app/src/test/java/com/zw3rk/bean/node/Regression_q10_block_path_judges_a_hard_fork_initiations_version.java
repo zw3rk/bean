@@ -272,11 +272,12 @@ final class Regression_q10_block_path_judges_a_hard_fork_initiations_version {
 
   /**
    * (+) The monitor advances its chain at a boundary before the enact sinks serve that boundary's
-   * version. A root one boundary ahead of the served version is not a base: the valid proposal
-   * chained on the action just enacted would be compared with the version before it. Here the
-   * boundary enacted 10.1 (the same major, so the validator's own major does not tell the two
-   * instants apart) and 10.0 is still served: nothing is refused, by either consumer. (−) Once 10.1
-   * is served the same source refuses a repeat of it.
+   * version. A root one boundary ahead of the served version is not paired with it: the valid
+   * proposal chained on the action just enacted would be compared with the version before it. Here
+   * the boundary enacted 10.1 (the same major, so the validator's own major does not tell the two
+   * instants apart) and 10.0 is still served: the valid proposal is refused by neither consumer.
+   * G1: in that window the base is the chain's own pair (10.1, root), so (−) a repeat of 10.1 is
+   * already refused, and still is once 10.1 is served.
    */
   @Test
   void aChainAheadOfTheServedVersionIsUnknownUntilThatVersionIsServed() {
@@ -291,6 +292,9 @@ final class Regression_q10_block_path_judges_a_hard_fork_initiations_version {
     assertEquals(
         List.of(), validator.divergences(10, block(hardFork(17, Optional.of(root), 10, 2))));
     assertTrue(mempool.add(wrap(hardFork(27, Optional.of(root), 10, 2))));
+    List<String> early = validator.divergences(10, block(hardFork(18, Optional.of(root), 10, 1)));
+    assertEquals(1, early.size(), early.toString());
+    assertTrue(early.get(0).contains("cannot follow 10.1"), early.get(0));
 
     served.set(Enact.applyHardFork(SERVED_10_0, new ProtocolVersion(10, 1)));
 

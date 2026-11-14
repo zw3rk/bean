@@ -290,9 +290,11 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
   // ── when the rule is silent ─────────────────────────────────────────────────────────────────
 
   /**
-   * (+) A validator nobody handed the enacted version and root refuses nothing, as before: the
-   * major alone cannot tell a repeated minor from its successor, and a validator on its compiled-in
-   * default major would refuse the hard forks of every other major.
+   * (+) A chain-data validator nobody handed the enacted version and root leaves a proposal with no
+   * tabled parent unjudged: the major alone cannot tell a repeated minor from its successor, and a
+   * validator on its compiled-in default major would refuse the hard forks of every other major.
+   * (G1: an admission validator refuses it instead, see {@link
+   * #aMempoolWithoutABaseRefusesWhatItCannotJudge}.)
    */
   @Test
   void aValidatorWithoutABaseRefusesNothing() {
@@ -383,12 +385,15 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
         mempool.add(wrap(hardFork(27, Optional.empty(), 11, 0))), "the next major is admitted");
   }
 
-  /** (+) A mempool nobody handed a base admits as before. */
+  /**
+   * (−) G1 (owner flip, 2026-11-14): a mempool nobody handed a base cannot judge the proposal and
+   * refuses it; it admitted it before, and the forge packed what every stock node refuses.
+   */
   @Test
-  void aMempoolWithoutABaseAdmitsAsBefore() {
+  void aMempoolWithoutABaseRefusesWhatItCannotJudge() {
     Mempool mempool = mempool(() -> GovState.EMPTY, null, 28);
 
-    assertTrue(mempool.add(wrap(hardFork(28, Optional.empty(), 10, 0))));
+    assertFalse(mempool.add(wrap(hardFork(28, Optional.empty(), 10, 0))));
   }
 
   /**
@@ -399,15 +404,18 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
    */
   @Test
   void revalidationAndTheForgeReCheckDropAHeldNonSuccessor() {
-    AtomicReference<HardForkBase> base = new AtomicReference<>();
+    // G1: an unknown base no longer admits. The held 10.1 is admitted as the successor of 10.0 and
+    // repeats the enacted version once 10.1 is enacted; 11.0 follows both.
+    AtomicReference<HardForkBase> base =
+        new AtomicReference<>(new HardForkBase(V10_0, Optional.empty()));
     Mempool mempool = mempool(() -> GovState.EMPTY, base::get, 29, 30);
-    Mempool.Tx repeat = wrap(hardFork(29, Optional.empty(), 10, 0));
+    Mempool.Tx repeat = wrap(hardFork(29, Optional.empty(), 10, 1));
     Mempool.Tx successor = wrap(hardFork(30, Optional.empty(), 11, 0));
-    assertTrue(mempool.add(repeat), "admitted while the enacted version is not known");
+    assertTrue(mempool.add(repeat), "admitted as the successor of the then-enacted version");
     assertTrue(mempool.add(successor));
     List<Mempool.Tx> held = mempool.snapshot();
 
-    base.set(new HardForkBase(V10_0, Optional.empty()));
+    base.set(new HardForkBase(V10_1, Optional.empty()));
 
     assertEquals(
         ids(List.of(successor)),
@@ -419,8 +427,10 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
   }
 
   /**
-   * (+) The forge re-judges under the rules of the forging slot's epoch. When that epoch's major is
-   * not the base's, the base is of the epoch before and is not used: version 12.0 follows 11.0.
+   * The forge re-judges under the rules of the forging slot's epoch. When that epoch's major is not
+   * the base's, the base is of the epoch before and is not used. G1 (owner flip, 2026-11-14): the
+   * forge re-check is an admission validator, so the proposal it cannot judge is not packed (−); it
+   * stays held (+), and the revalidation after the crossing block judges it against the new base.
    */
   @Test
   void theForgeReCheckUnderAnotherMajorDoesNotUseTheParentStatesBase() {
@@ -434,7 +444,8 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
     Mempool.ForgeValidationState ticked =
         mempool.forgeValidationState().under(new ProtocolParams(0, 0), 12);
 
-    assertEquals(ids(List.of(next)), ids(Mempool.retainForgeable(held, held, null, ticked)));
+    assertEquals(List.of(), ids(Mempool.retainForgeable(held, held, null, ticked)));
+    assertEquals(ids(List.of(next)), ids(mempool.snapshot()), "held, not dropped");
   }
 
   // ── builders ────────────────────────────────────────────────────────────────────────────────

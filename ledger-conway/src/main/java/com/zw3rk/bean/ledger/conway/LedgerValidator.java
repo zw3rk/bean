@@ -595,12 +595,16 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** Null: nobody supplied one, and {@link #requireHardForkSuccessor} refuses nothing. */
+  /**
+   * Null: nobody supplied one. {@link #requireHardForkSuccessor} then refuses only a non-successor
+   * of a tabled parent, and an admission validator also refuses what it cannot judge (G1).
+   */
   private HardForkBase hardForkBase;
 
   /**
    * Supply the enacted protocol version and hard-fork root (see {@link HardForkBase}), or {@code
-   * null} when they are not known. Unset, a {@code HardForkInitiation} is accepted as before.
+   * null} when they are not known. Unset, a {@code HardForkInitiation} is judged only against a
+   * tabled parent, and refused on an admission validator otherwise (G1).
    */
   public void setHardForkBase(HardForkBase base) {
     this.hardForkBase = base;
@@ -4873,9 +4877,23 @@ public final class LedgerValidator implements AdmissionRules {
    * revision accepts), so it refuses only what both refuse: {@link #govState} is folded after a
    * transaction is judged ({@link #recordGovernanceEffects}).
    *
-   * <p><b>When it is silent.</b> Without a {@link HardForkBase}, and with one whose major is not
-   * {@link #protocolMajor}: the version and the rules are then of two instants, and a version one
-   * hard fork behind would refuse the proposal that follows the hard fork.
+   * <p><b>Without a usable base</b> — none supplied, or one whose major is not {@link
+   * #protocolMajor} (the version and the rules are then of two instants, and a version one hard
+   * fork behind would refuse the proposal that follows the hard fork) — the enacted version is
+   * unknown. G1: two consequences, both strict where they can be.
+   *
+   * <ul>
+   *   <li>A proposal chained on a tabled {@code HardForkInitiation} that does not follow that
+   *       parent is refused on every path. Upstream refuses it whatever the enacted version is:
+   *       with this predicate against the parent, or against the enacted version when the parent is
+   *       the enacted root (the enacted version is then the parent's) or the major is beyond the
+   *       next, or with {@code InvalidPrevGovActionId} when the parent is no longer tabled.
+   *   <li>Anything else cannot be judged. A validator armed for the admission rules ({@link
+   *       #enforceRegistrationRules}: the mempool and the forge re-check, never chain data) refuses
+   *       it, so an unjudged {@code HardForkInitiation} is neither admitted nor forged. It stays
+   *       out until a base of the right instant is known (the held set is re-judged then). Chain
+   *       data is not refused on a gap in bean's own record: there the proposal is left unjudged.
+   * </ul>
    *
    * <p><b>A base marked {@link HardForkBase#boundaryPending}</b> keeps the two comparisons and
    * leaves out the major bound. A proposal that names this state's root, or a parent tabled in it,
@@ -4887,25 +4905,43 @@ public final class LedgerValidator implements AdmissionRules {
    * the old one is the next.
    */
   private void requireHardForkSuccessor(Transaction tx, Governance.ProposalProcedure proposal) {
-    HardForkBase base = hardForkBase;
-    if (base == null
-        || base.enacted().major() != protocolMajor
-        || !(proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork)) {
+    if (!(proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork)) {
       return;
     }
+    HardForkBase base = hardForkBase;
+    boolean baseKnown = base != null && base.enacted().major() == protocolMajor;
     Governance.ProtocolVersion proposed = hardFork.protocolVersion();
     Optional<Governance.GovActionId> previous = hardFork.prevActionId();
+    Governance.ProtocolVersion tabledParent =
+        previous
+            .flatMap(this::tabledBefore)
+            .filter(Governance.GovAction.HardForkInitiation.class::isInstance)
+            .map(parent -> ((Governance.GovAction.HardForkInitiation) parent).protocolVersion())
+            .orElse(null);
     Governance.ProtocolVersion followed;
-    if (previous.equals(base.root())
+    if (!baseKnown) {
+      // G1: the enacted version is unknown. A non-successor of a tabled parent is refused whatever
+      // it is (see above); anything else is unjudged, which an admission validator refuses.
+      if (tabledParent == null || pvCanFollow(tabledParent, proposed)) {
+        if (registrationRules) {
+          throw new ValidationException(
+              "enacted protocol version unknown: ProposalCantFollow cannot be checked for the"
+                  + " hard-fork initiation proposing "
+                  + Long.toUnsignedString(proposed.major())
+                  + "."
+                  + proposed.exactMinor()
+                  + " in tx "
+                  + id(tx)
+                  + " (G1, fail-closed admission)");
+        }
+        return;
+      }
+      followed = tabledParent;
+    } else if (previous.equals(base.root())
         || (!base.boundaryPending() && majorBeyondNext(base.enacted(), proposed))) {
       followed = base.enacted();
     } else {
-      followed =
-          previous
-              .flatMap(this::tabledBefore)
-              .filter(Governance.GovAction.HardForkInitiation.class::isInstance)
-              .map(parent -> ((Governance.GovAction.HardForkInitiation) parent).protocolVersion())
-              .orElse(null);
+      followed = tabledParent;
     }
     if (followed == null || pvCanFollow(followed, proposed)) {
       return;

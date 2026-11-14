@@ -1388,7 +1388,8 @@ public final class BlockValidator {
    * Q10: the enacted protocol version and hard-fork root of the state {@link #govStateSource}
    * answers for (see {@link LedgerValidator.HardForkBase}); the mempool reads the same source. Null
    * until wired, and a null answer is "unknown": the GOV successor test of a {@code
-   * HardForkInitiation} then refuses nothing, as before this source existed.
+   * HardForkInitiation} on a followed block then refuses only a non-successor of a tabled parent
+   * (G1; chain data is not refused on a gap in bean's own record).
    */
   private Supplier<LedgerValidator.HardForkBase> hardForkBaseSource;
 
@@ -1435,7 +1436,7 @@ public final class BlockValidator {
     try {
       return source.get();
     } catch (RuntimeException unreadable) {
-      return null; // unknown, never a guess: the successor test stays silent
+      return null; // unknown, never a guess: the successor test judges only a tabled parent
     }
   }
 

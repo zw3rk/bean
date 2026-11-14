@@ -214,9 +214,14 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
    * (+) Inside the boundary's fan-out. The probe runs in the monitor's enact sink, under the
    * monitor's lock, after the monitor's chain has advanced to {@code PARENT} and before the sink
    * has served the new version (it asserts that this is where it runs). A proposal chained on
-   * {@code PARENT} that follows its version is valid in the state the boundary leaves; the mempool
-   * admits it and the block path reports nothing. With the root read apart from its version it was
-   * compared with 10.0 here and refused.
+   * {@code PARENT} that follows its version is valid in the state the boundary leaves; the block
+   * path reports nothing. With the root read apart from its version it was compared with 10.0 here
+   * and refused.
+   *
+   * <p>G1 (owner flip, 2026-11-14): the base in this window is the chain's own pair. The mempool
+   * admits the proposal when its major already is that pair's (the next-minor fork); for the
+   * next-major fork its major moves only later in the sink, so the base is of another instant and
+   * the submission is refused as unjudged rather than admitted (−). It is never admitted on a guess.
    */
   @Test
   void whileTheBoundaryIsBeingEnactedNothingIsJudgedOnARootAheadOfItsVersion(@TempDir Path dir)
@@ -248,7 +253,9 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
 
       b.monitor().applyBlock(point(E + 1), new byte[0]);
 
-      assertEquals(List.of("admitted=true", "divergences=[]"), seen, "hard fork to " + next);
+      boolean sameMajor = next.major() == OLD.major();
+      assertEquals(
+          List.of("admitted=" + sameMajor, "divergences=[]"), seen, "hard fork to " + next);
       assertEquals(next, b.servedVersion(), "and the boundary completed");
     }
   }
@@ -289,8 +296,8 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
   /**
    * A rollback across the boundary puts the chain and the served version back together: (−) a
    * repeat of 10.0 from the (again absent) root is refused as before the boundary; (+) its
-   * successor is accepted. While the two are apart, nothing is judged (the chain's version must be
-   * the served one).
+   * successor is accepted. While the two are apart, the chain's own (version, root) pair is the
+   * base, never its root beside the served version (G1).
    */
   @Test
   void aRollbackAcrossTheBoundaryRestoresTheOldBase(@TempDir Path dir) throws IOException {

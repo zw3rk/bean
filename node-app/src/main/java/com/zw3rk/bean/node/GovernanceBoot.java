@@ -500,11 +500,16 @@ final class GovernanceBoot {
    * the hard-fork root of {@code enactedChain}. The same source for both, so that admission, the
    * forge re-check and the block path cannot disagree about a proposal.
    *
-   * <p>The source answers {@code null}, "unknown", and the GOV successor test then refuses nothing,
-   * unless the two are of one instant ({@link RatifyMonitor.EnactedChain#standsAt}). The monitor
+   * <p>The two must be of one instant ({@link RatifyMonitor.EnactedChain#standsAt}). The monitor
    * advances its chain at a boundary before the enact sinks serve that boundary's version, and a
    * root one boundary ahead of the version would refuse the valid proposal chained on the action
-   * just enacted. Unknown, too, when either supplier has nothing or the array is unreadable.
+   * just enacted. In that window the chain's own version, published with its root, is the pair
+   * (G1): the enact sinks are about to serve exactly it, and the mempool's rebuild inside the sink
+   * (after its major moved) judges a held proposal chained on the action just enacted rather than
+   * refuse it as unjudged. The source answers {@code null}, "unknown", when the chain does not
+   * know its version there, when either supplier has nothing, or when the array is unreadable; the
+   * block path then judges a proposal only against a tabled parent, and the mempool and the forge
+   * re-check refuse what they cannot judge (G1).
    *
    * <p>It is read under the mempool's monitor, so neither supplier may take a lock whose holder
    * calls into the mempool (see {@link RatifyMonitor#enactedChain()}). Either consumer may be
@@ -528,11 +533,17 @@ final class GovernanceBoot {
               return null;
             }
             Governance.ProtocolVersion version = Enact.protocolVersionOf(served);
-            return chain.standsAt(version)
-                ? new LedgerValidator.HardForkBase(version, chain.relation().hardFork())
-                : null;
+            if (chain.standsAt(version)) {
+              return new LedgerValidator.HardForkBase(version, chain.relation().hardFork());
+            }
+            // G1: between the chain's advance and the sink serving its version, the chain's own
+            // (version, root) pair; never the new root beside the old served version.
+            return chain
+                .version()
+                .map(own -> new LedgerValidator.HardForkBase(own, chain.relation().hardFork()))
+                .orElse(null);
           } catch (RuntimeException unreadable) {
-            return null; // unknown rather than a guess: nothing is refused on it
+            return null; // unknown rather than a guess (G1: admission refuses an unjudged HFI)
           }
         };
     if (blockValidator != null) {

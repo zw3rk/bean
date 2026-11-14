@@ -860,8 +860,9 @@ public final class Mempool {
   /**
    * Q10: the enacted protocol version and hard-fork root a {@code HardForkInitiation} is judged
    * against (see {@link LedgerValidator.HardForkBase}). Null until wired, and a null answer is
-   * "unknown": the successor test then refuses nothing. Read with {@link #govStateSource}, once for
-   * a pass, so the two are of one instant.
+   * "unknown": the successor test then refuses every {@code HardForkInitiation} it cannot judge
+   * (G1: this mempool's validators are admission validators). Read with {@link #govStateSource},
+   * once for a pass, so the two are of one instant.
    */
   private Supplier<LedgerValidator.HardForkBase> hardForkBaseSource;
 
@@ -2604,7 +2605,8 @@ public final class Mempool {
    * Q10: wire the enacted protocol version and hard-fork root that the GOV successor test of a
    * {@code HardForkInitiation} needs (see {@link LedgerValidator.HardForkBase}); the block path
    * reads the same source. The supplier is called under this monitor and must not block on a lock
-   * whose holder calls into this mempool. Null, or a null answer, leaves the test silent.
+   * whose holder calls into this mempool. Null, or a null answer, is "unknown": a {@code
+   * HardForkInitiation} the test cannot judge without it is refused, not admitted (G1).
    */
   public synchronized void setHardForkBaseSource(
       Supplier<LedgerValidator.HardForkBase> hardForkBaseSource) {
@@ -2707,7 +2709,7 @@ public final class Mempool {
     certStateRequired = sources.certStateRequired();
     govStateSource = sources.govState();
     govStateRequired = sources.govStateRequired();
-    hardForkBaseSource = sources.hardForkBase(); // Q10: silent when its major is not `major`
+    hardForkBaseSource = sources.hardForkBase(); // G1: of another major => HFI held, not packed
     enactedGovViewSource = sources.enactedGovView();
     protocolMajor = major;
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
