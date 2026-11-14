@@ -63,11 +63,15 @@ final class Regression_net6_n2c_server_hardening {
       try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
         channel.connect(UnixDomainSocketAddress.of(socket));
         channel.configureBlocking(false);
-        // An initiator-direction SDU for LocalTxSubmission: nothing on this side reads it.
-        byte[] payload = new byte[] {1, 2, 3, 4};
-        byte[] header = new SduHeader(0, 6, true, payload.length).encode();
+        // An initiator-direction SDU for LocalTxSubmission: nothing on this side reads it. Only
+        // its header goes out: the mux refuses the M-bit from the header alone, before it reads
+        // or allocates the payload, so payload bytes would sit unread in the server's receive
+        // queue when it closes. Linux then reports the close to this side as ECONNRESET, not EOF
+        // (af_unix unix_release_sock), and a payload write can also race the close (EPIPE) —
+        // the CI failure at the read below. The pre-fix server never tears down on the header
+        // (it waits for the payload, then parks it), so this still tells the two apart.
+        byte[] header = new SduHeader(0, 6, true, 4).encode();
         channel.write(ByteBuffer.wrap(header));
-        channel.write(ByteBuffer.wrap(payload));
         int outcome = readByteBy(System.currentTimeMillis() + 5_000, channel);
         assertEquals(
             -1, outcome, "an M=1 SDU must tear the N2C connection down instead of buffering");
