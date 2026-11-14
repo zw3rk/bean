@@ -333,6 +333,15 @@ public final class GovernanceEnactment {
    * clears that body's threshold, and the prev-action-chain check, plus the overall accept.
    * Read-only (it does not enact); used to pin down <em>why</em> a proposal the chain ratified is
    * not ratified by bean (which gate — DRep / SPO / committee / prev-action — fails).
+   *
+   * <p>Every gate is judged against the state that <em>entered</em> the pass — the entering
+   * pparams' thresholds, bootstrap phase and committee health ({@code CommitteeStatus#healthy}),
+   * the entering prev-action chain — and each proposal on its own, in tabling order. The enforcing
+   * {@link RatifyLoop} instead folds in priority order and re-derives all of these after each
+   * enactment (upstream reads the evolving {@code ensCurPParams}, cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Governance/Internal.hs:461-479}; T18 for the committee gate), and stops after a
+   * delaying action. So under a same-pass enactment {@code accept} here can differ from the loop's
+   * verdict (HC47); the loop's {@link RatifyLoop.Outcome} is authoritative.
    */
   public record ProposalDiagnostic(
       GovActionId id,
