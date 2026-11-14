@@ -460,9 +460,12 @@ final class StakingQueryCodec {
 
   /**
    * A {@code set<bytes28>} of owner key-hash credentials, in unsigned lexicographic order. Emitted
-   * as a {@code 258}-tagged definite-length array — the {@code encodeSet} convention (the {@code
-   * pool_owners} field at byte ~143 of the {@code GetStakePoolParams} golden is {@code
-   * 258(array(N))}).
+   * as upstream's {@code encodeSet} at the era version: tag {@code 258}, then a definite array up
+   * to 23 owners and an indefinite one above ({@code encCBOR (sppOwners poolParams)},
+   * cardano-ledger {@code a8202cd7f3} {@code State/StakePool.hs:686}, {@code Encoder.hs:479-490};
+   * the query is {@code LC.toEraCBOR}, ouroboros-consensus {@code Shelley/Ledger/Query.hs:1025,
+   * :1027}) (HC84). The {@code GetStakePools} id set is {@code toCBOR} and stays definite ({@link
+   * #writeSet258}).
    */
   private static void writeOwnerSet(CborWriter w, List<Credential> owners) {
     List<byte[]> hashes = new ArrayList<>(owners.size());
@@ -470,7 +473,12 @@ final class StakingQueryCodec {
       hashes.add(c.hashReadOnly());
     }
     hashes.sort(UNSIGNED_BYTES);
-    writeSet258(w, hashes, CborWriter::writeBytes);
+    w.writeTag(SET_TAG);
+    writeSeqHeader(w, hashes.size());
+    for (byte[] h : hashes) {
+      w.writeBytes(h);
+    }
+    finishSeq(w, hashes.size());
   }
 
   /**

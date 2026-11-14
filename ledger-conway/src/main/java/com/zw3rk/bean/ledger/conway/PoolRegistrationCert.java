@@ -350,9 +350,11 @@ public record PoolRegistrationCert(
   }
 
   /**
-   * {@code pool_owners = set<addr_keyhash>} as a {@code 258}-tagged definite array in unsigned
-   * lexicographic order — upstream's {@code encodeSet}, and the order a {@code Set KeyHash}
-   * serialises in.
+   * {@code pool_owners = set<addr_keyhash>} as a {@code 258}-tagged array in unsigned lexicographic
+   * order — upstream's {@code encodeSet}, and the order a {@code Set KeyHash} serialises in. The
+   * array is definite up to 23 owners and indefinite above ({@code variableListLenEncoding},
+   * cardano-ledger {@code a8202cd7f3} {@code Encoder.hs:479-490}; {@code encCBOR (sppOwners
+   * poolParams)}, {@code State/StakePool.hs:686}) (HC84).
    *
    * <p>This <b>normalises</b>: it always writes the tag and always sorts, whatever shape the owners
    * arrived in. So it re-encodes a registration read off-chain byte-identically only when that
@@ -368,9 +370,18 @@ public record PoolRegistrationCert(
       hashes.add(c.hash());
     }
     hashes.sort(UNSIGNED_BYTES);
-    w.writeTag(258).writeArrayHeader(hashes.size());
+    boolean indefinite = hashes.size() > 23;
+    w.writeTag(258);
+    if (indefinite) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(hashes.size());
+    }
     for (byte[] h : hashes) {
       w.writeBytes(h);
+    }
+    if (indefinite) {
+      w.writeBreak();
     }
   }
 

@@ -1223,10 +1223,11 @@ public final class HardForkApplyTxErrCodec {
             wm.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(entries.size());
+        boolean indefMap = beginMap(w, entries.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry e : entries) {
           w.writeBytes(e.rewardAccount()).writeUInt(e.declared());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.IncompleteWithdrawals iw -> {
         // ConwayLedgerPredFailure.ConwayIncompleteWithdrawals (LEDGER Sum 9) !> To w, where
@@ -1238,11 +1239,12 @@ public final class HardForkApplyTxErrCodec {
             iw.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(entries.size());
+        boolean indefMap = beginMap(w, entries.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : entries) {
           w.writeBytes(m.rewardAccount());
           w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.ExceededBalancesInWithdrawals ew -> {
         // The Dijkstra w36 shape, NOT a Conway LEDGER tag: DijkstraLedgerPredFailure
@@ -1264,11 +1266,12 @@ public final class HardForkApplyTxErrCodec {
             ew.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(exceeded.size());
+        boolean indefMap = beginMap(w, exceeded.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : exceeded) {
           w.writeBytes(m.rewardAccount());
           w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
@@ -1327,11 +1330,12 @@ public final class HardForkApplyTxErrCodec {
         beginConwayUtxoFailure(w);
         // ScriptsNotPaidUTxO [13, UTxO]; UTxO = CBOR map {TxIn: TxOut}.
         w.writeArrayHeader(2).writeUInt(13);
-        w.writeMapHeader(snp.entries().size());
+        boolean indefMap = beginMap(w, snp.entries().size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.CollateralEntry e : snp.entries()) {
           w.writeArrayHeader(2).writeBytes(e.input().txId()).writeUInt(e.input().index()); // TxIn
           writeBabbageOutput(w, e.output()); // TxOut
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.TooManyCollateralInputs tmc -> {
         beginConwayUtxoFailure(w);
@@ -1439,14 +1443,18 @@ public final class HardForkApplyTxErrCodec {
     NavigableMap<byte[], NavigableMap<byte[], BigInteger>> grouped =
         assets.grouped(Arrays::compareUnsigned);
     w.writeArrayHeader(2).writeUInt(coin);
-    w.writeMapHeader(grouped.size());
+    // MultiAsset is a newtype over Map PolicyID (Map AssetName Integer) (Mary/Value.hs:159-160):
+    // both levels follow encodeMap's > 23 => indefinite rule (HC84).
+    boolean outer = beginMap(w, grouped.size());
     for (Map.Entry<byte[], NavigableMap<byte[], BigInteger>> pe : grouped.entrySet()) {
       w.writeBytes(pe.getKey());
-      w.writeMapHeader(pe.getValue().size());
+      boolean inner = beginMap(w, pe.getValue().size());
       for (Map.Entry<byte[], BigInteger> ae : pe.getValue().entrySet()) {
         w.writeBytes(ae.getKey()).writeInteger(ae.getValue());
       }
+      endColl(w, inner);
     }
+    endColl(w, outer);
   }
 
   /** An ExUnits pair {@code [memory, steps]} (the {@code Rec ExUnits} 2-array encoding). */
@@ -2140,6 +2148,22 @@ public final class HardForkApplyTxErrCodec {
     return true;
   }
 
+  /**
+   * Open a map header per {@code encodeMap}'s rule (HC84): definite up to {@code LENGTH_THRESHOLD}
+   * entries, indefinite ({@code 0xbf}) above ({@code variableMapLenEncoding}, cardano-ledger {@code
+   * a8202cd7f3} {@code Binary/Encoding/Encoder.hs:397-439}). Every reject-reason map is a {@code
+   * Map} through a newtype ({@code Withdrawals}, {@code NonEmptyMap}, {@code UTxO}, {@code
+   * MultiAsset}); close it with {@link #endColl}.
+   */
+  private static boolean beginMap(CborWriter w, int size) {
+    if (size <= LENGTH_THRESHOLD) {
+      w.writeMapHeader(size);
+      return false;
+    }
+    w.beginIndefiniteMap();
+    return true;
+  }
+
   private static void endColl(CborWriter w, boolean indef) {
     if (indef) {
       w.writeBreak();
@@ -2730,11 +2754,12 @@ public final class HardForkApplyTxErrCodec {
       case ConwayApplyTxErr.ScriptsNotPaidUtxo snp -> {
         beginConwayUtxoFailure(w);
         w.writeArrayHeader(2).writeUInt(12);
-        w.writeMapHeader(snp.entries().size());
+        boolean indefMap = beginMap(w, snp.entries().size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.CollateralEntry e : snp.entries()) {
           w.writeArrayHeader(2).writeBytes(e.input().txId()).writeUInt(e.input().index());
           writeBabbageOutput(w, e.output());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.ExecutionUnitsTooLarge e -> {
         beginConwayUtxoFailure(w);
@@ -2918,10 +2943,11 @@ public final class HardForkApplyTxErrCodec {
             wm.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(entries.size());
+        boolean indefMap = beginMap(w, entries.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry e : entries) {
           w.writeBytes(e.rewardAccount()).writeUInt(e.declared());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.IncompleteWithdrawals iw -> {
         w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
@@ -2930,11 +2956,12 @@ public final class HardForkApplyTxErrCodec {
             iw.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(entries.size());
+        boolean indefMap = beginMap(w, entries.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : entries) {
           w.writeBytes(m.rewardAccount());
           w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.ExceededBalancesInWithdrawals ew -> {
         w.writeArrayHeader(2).writeUInt(2); // DijkstraEntitiesFailure
@@ -2943,11 +2970,12 @@ public final class HardForkApplyTxErrCodec {
             ew.withdrawals().stream()
                 .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
                 .toList();
-        w.writeMapHeader(exceeded.size());
+        boolean indefMap = beginMap(w, exceeded.size()); // encodeMap (HC84)
         for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : exceeded) {
           w.writeBytes(m.rewardAccount());
           w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
         }
+        endColl(w, indefMap);
       }
       case ConwayApplyTxErr.BadTranslation bt ->
           encodeLedgerFailure(w, wrapDijkstraContextError(bt));

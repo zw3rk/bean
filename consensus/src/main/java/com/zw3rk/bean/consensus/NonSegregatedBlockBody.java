@@ -302,18 +302,29 @@ public record NonSegregatedBlockBody(
    * indices: empty ⇒ {@link Optional#empty()} (the {@code / nil} arm — the normal all-valid forge),
    * else the CDDL {@code nonempty_set<transaction_index>} in its preferred tagged form {@code
    * #6.258([+ uint .size 2])} (the cardano-ledger set encoding). Indices must be ascending {@code
-   * word16}s (the caller supplies them in block order).
+   * word16}s (the caller supplies them in block order). The array is definite up to 23 indices and
+   * indefinite above: the w35 body wrote a {@code NonEmptySet Int} with {@code encodeSet}
+   * (cardano-ledger {@code d97c6dcaf0^} {@code Dijkstra/BlockBody/Internal.hs:191-199}) (HC84).
    */
   public static Optional<byte[]> invalidTransactionsSet(List<Integer> invalidIndices) {
     if (invalidIndices.isEmpty()) {
       return Optional.empty();
     }
-    CborWriter w = new CborWriter().writeTag(258).writeArrayHeader(invalidIndices.size());
+    boolean indefinite = invalidIndices.size() > 23;
+    CborWriter w = new CborWriter().writeTag(258);
+    if (indefinite) {
+      w.beginIndefiniteArray();
+    } else {
+      w.writeArrayHeader(invalidIndices.size());
+    }
     for (int index : invalidIndices) {
       if (index < 0 || index > 0xFFFF) {
         throw new IllegalArgumentException("transaction_index must be a word16: " + index);
       }
       w.writeUInt(index);
+    }
+    if (indefinite) {
+      w.writeBreak();
     }
     return Optional.of(w.toByteArray());
   }
