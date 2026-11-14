@@ -276,7 +276,7 @@ public final class TxSubmission2 {
                   }
                   int[] eraOut = new int[1];
                   byte[] txId = readTxId(rr, eraOut);
-                  return new TxSubmission2Message.TxIdAndSize(txId, rr.readUInt(), eraOut[0]);
+                  return new TxSubmission2Message.TxIdAndSize(txId, readWord32(rr), eraOut[0]);
                 }));
       }
       case 2 -> {
@@ -371,6 +371,23 @@ public final class TxSubmission2 {
           "TxSubmission2 Word16 field out of range: " + Long.toUnsignedString(v));
     }
     return (int) v;
+  }
+
+  /**
+   * HC81: an advertised {@code SizeInBytes} is a {@code Word32} on the wire ({@code
+   * CBOR.decodeWord32}, ouroboros-network 1.2.0.0 {@code
+   * protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:413}; {@code newtype SizeInBytes
+   * = SizeInBytes Word32}, {@code api/lib/Ouroboros/Network/SizeInBytes.hs:17}). A wider value is a
+   * decode failure upstream; read unbounded, two ~2^62 sizes wrapped the V2 in-flight byte sum and
+   * disabled the per-peer byte budget.
+   */
+  private static long readWord32(CborReader r) {
+    long v = r.readUInt();
+    if (Long.compareUnsigned(v, 0xFFFF_FFFFL) > 0) {
+      throw new ProtocolException(
+          "TxSubmission2 SizeInBytes (Word32) out of range: " + Long.toUnsignedString(v));
+    }
+    return v;
   }
 
   /**

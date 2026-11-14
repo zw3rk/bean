@@ -76,6 +76,24 @@ final class TxSubmission2InboundV2Test {
         .toByteArray();
   }
 
+  /**
+   * HC81: a tx large enough that its advertised size minus 33 is still a size. With {@link #tx} the
+   * advertised size is ~13 bytes, so the "−32 / −33" vectors were negative and went out as uint64s
+   * near 2^64 — not a {@code Word32} upstream can decode, and now refused at decode here too.
+   */
+  private static byte[] paddedTx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeMapHeader(1) // auxiliary data: metadata {0: a 60-character text}
+        .writeUInt(0)
+        .writeText("x".repeat(60))
+        .toByteArray();
+  }
+
   private static byte[] txId(byte[] tx) {
     CborReader reader = new CborReader(MemorySegment.ofArray(tx));
     reader.readArrayHeader();
@@ -378,7 +396,7 @@ final class TxSubmission2InboundV2Test {
       Pool pool = new Pool();
       Session s = start(v2(fast(), l -> false), pool, "p" + delta);
       expectTxIds(s.provider());
-      byte[] a = tx(1);
+      byte[] a = paddedTx(1);
       offer(s.provider(), ad(a, delta));
       expectTxs(s.provider());
       bodies(s.provider(), a);
@@ -396,7 +414,7 @@ final class TxSubmission2InboundV2Test {
       Pool pool = new Pool();
       Session s = start(v2(fast(), l -> false), pool, "p" + delta);
       expectTxIds(s.provider());
-      byte[] a = tx(1);
+      byte[] a = paddedTx(1);
       offer(s.provider(), ad(a, delta));
       expectTxs(s.provider());
       bodies(s.provider(), a);
