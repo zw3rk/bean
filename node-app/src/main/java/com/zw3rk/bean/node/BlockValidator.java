@@ -4212,29 +4212,29 @@ public final class BlockValidator {
     return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
   }
 
-  public long scriptIntegrityJudged() {
+  public synchronized long scriptIntegrityJudged() {
     return scriptIntegrityJudged;
   }
 
-  public long scriptIntegrityDivergenceCount() {
+  public synchronized long scriptIntegrityDivergenceCount() {
     return scriptIntegrityDivergences;
   }
 
   /** The first {@link #DIVERGENCE_DETAIL_CAP} integrity mismatches. The count is not capped. */
-  public List<String> scriptIntegrityDivergenceDetails() {
+  public synchronized List<String> scriptIntegrityDivergenceDetails() {
     return List.copyOf(scriptIntegrityDetails);
   }
 
-  public long scriptPlanJudged() {
+  public synchronized long scriptPlanJudged() {
     return scriptPlanJudged;
   }
 
-  public long scriptPlanDivergenceCount() {
+  public synchronized long scriptPlanDivergenceCount() {
     return scriptPlanDivergences;
   }
 
   /** The first {@link #DIVERGENCE_DETAIL_CAP} script-plan failures. The count is not capped. */
-  public List<String> scriptPlanDivergenceDetails() {
+  public synchronized List<String> scriptPlanDivergenceDetails() {
     return List.copyOf(scriptPlanDetails);
   }
 
@@ -4281,13 +4281,13 @@ public final class BlockValidator {
     }
   }
 
-  void recordScriptIntegrity(long judged, long divergences, List<String> details) {
+  synchronized void recordScriptIntegrity(long judged, long divergences, List<String> details) {
     scriptIntegrityJudged += judged;
     scriptIntegrityDivergences += divergences;
     appendCapped(scriptIntegrityDetails, details);
   }
 
-  void recordScriptPlan(long judged, long divergences, List<String> details) {
+  synchronized void recordScriptPlan(long judged, long divergences, List<String> details) {
     scriptPlanJudged += judged;
     scriptPlanDivergences += divergences;
     appendCapped(scriptPlanDetails, details);
