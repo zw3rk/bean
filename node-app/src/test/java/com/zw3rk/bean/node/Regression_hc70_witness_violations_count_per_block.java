@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.node.Regression_ws75_recd_records_read_as_upstream.Framing;
@@ -61,21 +60,28 @@ final class Regression_hc70_witness_violations_count_per_block {
     return o.toByteArray();
   }
 
+  // Two distinct transactions (different bodies, so different ids).
   private static final Tx TX =
       Regression_ws75_recd_records_read_as_upstream.everywhere(Framing.HEADER_FIRST);
+  private static final Tx OTHER =
+      Regression_ws75_recd_records_read_as_upstream.everywhere(Framing.DEFINITE);
 
   @Test
   void twoBadBlocksInOneBatchCountTwoAndNameTheFirst() {
     MultiEraReplay replay = new MultiEraReplay(2_000_000L);
-    replay.applyBlocks(List.of(block(TX, false), block(TX, true), block(TX, true)));
+    // good (OTHER), bad (TX) first, bad (OTHER) second: the first offender is TX's id.
+    replay.applyBlocks(List.of(block(OTHER, false), block(TX, true), block(OTHER, true)));
     assertEquals(2, replay.witnessViolations(), "one per offending block, not one per batch");
-    assertNotNull(replay.firstWitnessViolation(), "the first offender is recorded");
+    assertEquals(
+        HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(TX.body())),
+        replay.firstWitnessViolation(),
+        "names the first offending transaction, not the last");
   }
 
   @Test
   void aCleanBatchCountsNothing() {
     MultiEraReplay replay = new MultiEraReplay(2_000_000L);
-    replay.applyBlocks(List.of(block(TX, false), block(TX, false)));
+    replay.applyBlocks(List.of(block(TX, false), block(OTHER, false)));
     assertEquals(0, replay.witnessViolations());
     assertNull(replay.firstWitnessViolation());
   }

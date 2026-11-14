@@ -352,7 +352,7 @@ public final class ChainStore implements SyncStore {
     }
     // Phase 3 — ledger validation (UTXOW + conservation + UTxO fold) over the whole batch. An
     // invalid witness HALTS before anything is persisted (the residue path's phase-1 posture): the
-    // replay's counter is batch-scoped, so a rise across this call is this batch's.
+    // replay's counter counts offending blocks, so a rise across this call is this batch's.
     long witnessesBefore = replay.witnessViolations();
     long danglingBefore = replay.danglingInputs();
     long valueBefore = replay.conservationViolations();

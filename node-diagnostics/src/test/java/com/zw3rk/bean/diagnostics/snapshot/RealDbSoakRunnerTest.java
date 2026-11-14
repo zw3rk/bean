@@ -77,7 +77,8 @@ final class RealDbSoakRunnerTest {
         () -> com.zw3rk.bean.storage.ImmutableDb.openReadOnly(dir, 1_000_000_000L),
         "an empty store is refused, not initialised");
     try (var listing = Files.list(dir)) {
-      assertEquals(0, listing.count(), "the refused read-only open of an empty store created nothing");
+      assertEquals(
+          0, listing.count(), "the refused read-only open of an empty store created nothing");
     }
   }
 

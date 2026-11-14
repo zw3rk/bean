@@ -51,7 +51,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongFunction;
-import java.util.function.Supplier;
 
 /**
  * Wires bean's block production into the full node (the G7 {@code --producer} path): forge on the

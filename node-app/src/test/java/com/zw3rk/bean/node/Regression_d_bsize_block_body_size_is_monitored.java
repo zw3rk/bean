@@ -167,7 +167,9 @@ final class Regression_d_bsize_block_body_size_is_monitored {
     assertEquals(1, validator.monitoredJudged(MonitoredRule.BLOCK_BODY_SIZE));
     assertEquals(1, validator.monitoredDivergenceCount(MonitoredRule.BLOCK_BODY_SIZE));
     assertTrue(
-        validator.monitoredDivergenceDetails(MonitoredRule.BLOCK_BODY_SIZE).get(0)
+        validator
+            .monitoredDivergenceDetails(MonitoredRule.BLOCK_BODY_SIZE)
+            .get(0)
             .contains("WrongBlockBodySizeBBODY"));
   }
 

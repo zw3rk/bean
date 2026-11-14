@@ -245,8 +245,8 @@ public final class MultiEraReplay {
 
   /**
    * After a batch failed {@link #verifyWitnessBatch}: count each block holding an invalid vkey
-   * witness and record the first offending transaction id. The batch check stays the fast path; this
-   * runs only on failure.
+   * witness and record the first offending transaction id. The batch check stays the fast path;
+   * this runs only on failure.
    */
   private void attributeWitnessViolations(List<Object> decoded) {
     for (Object block : decoded) {
@@ -254,7 +254,8 @@ public final class MultiEraReplay {
         continue;
       }
       for (int i = 0; i < s.txs().size(); i++) {
-        Witnessing.TxWitnesses tw = new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i));
+        Witnessing.TxWitnesses tw =
+            new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i));
         if (!verifyWitnessBatch(List.of(tw))) {
           witnessViolations++;
           if (firstWitnessViolation.get() == null) {
@@ -516,8 +517,8 @@ public final class MultiEraReplay {
       }
     }
     // Phase 2 — one big parallel UTXOW witness verification across the whole batch (a vkey witness
-    // signs the tx id = Blake2b256 of the body). Counted per batch: any invalid witness ⇒
-    // violation.
+    // signs the tx id = Blake2b256 of the body). A failed batch is re-judged block by block
+    // (attributeWitnessViolations): witnessViolations counts offending blocks.
     // A phase-2-invalid transaction is witness-checked too: its UTXOW runs before UTXOS decides the
     // script outcome (cardano-ledger Alonzo Rules/Utxow.hs `alonzoStyleWitness`: signatures are
     // verified for every transaction, `IsValid` only steers the UTXOS rule), so its vkey signatures
