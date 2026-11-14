@@ -744,7 +744,9 @@ public final class BlockValidator {
       FetchedBlockVerifier.verifyDeclaredBodySize(point, view);
     } catch (ProtocolException mismatch) {
       if (blockBodySizeEnforce) {
-        recordMonitored(MonitoredRule.BLOCK_BODY_SIZE, 1, 0, List.of());
+        // HC72: an enforcing refusal is still a divergence from the chain's verdict; record it as
+        // the monitor arm and BLOCK_EX_UNITS do, so the lifetime counters keep the evidence trail.
+        recordMonitored(MonitoredRule.BLOCK_BODY_SIZE, 1, 1, List.of(mismatch.getMessage()));
         throw mismatch;
       }
       violation = mismatch.getMessage();
