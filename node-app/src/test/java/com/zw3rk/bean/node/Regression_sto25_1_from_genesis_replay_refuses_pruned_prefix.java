@@ -290,7 +290,7 @@ final class Regression_sto25_1_from_genesis_replay_refuses_pruned_prefix {
               true);
       v.markProtocolParamsUncertain(7, "restored: a skip on an earlier run");
       StorageStage.forgetRederivedPparamsMarks(
-          v, null, null, null, db.tip().isEmpty() || db.holdsGenesis());
+          v, null, null, null, FromGenesisCertStateReplay.holdsFromGenesis(db));
       assertTrue(
           v.protocolParamsUncertainty(7).contains("restored"), "nothing re-derived: kept");
 
@@ -316,7 +316,7 @@ final class Regression_sto25_1_from_genesis_replay_refuses_pruned_prefix {
               true);
       v.markProtocolParamsUncertain(7, "restored: a skip on an earlier run");
       StorageStage.forgetRederivedPparamsMarks(
-          v, null, null, null, db.tip().isEmpty() || db.holdsGenesis());
+          v, null, null, null, FromGenesisCertStateReplay.holdsFromGenesis(db));
       LedgerStage.markIncompleteRefold(v, LedgerStage.refoldRan(true, 2, folded));
       assertEquals(null, v.protocolParamsUncertainty(7), "re-derived by the complete re-fold");
       assertEquals(null, v.protocolParamsUncertainty(0));

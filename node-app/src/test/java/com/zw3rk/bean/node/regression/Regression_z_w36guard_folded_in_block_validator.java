@@ -32,7 +32,6 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
-import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -135,18 +134,12 @@ final class Regression_z_w36guard_folded_in_block_validator {
     LeiosPrototype.resetForTesting();
     LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection.arm(W42);
-    // C5-PP: BLOCK_EX_UNITS follows -Dcardano.bean.ratify.enact, on by default now, and this
-    // fixture's maxBlockExUnits is (0, 0), a zero budget (PLT-1). This class pins the guard rules,
-    // not the block budget (Regression_z_blockexu_max_block_ex_units does), so the block rule stays
-    // count-only here, as it was by default before C5-PP.
-    System.setProperty(MonitoredRule.BLOCK_EX_UNITS.property(), "false");
   }
 
   @AfterEach
   void restore() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
-    System.clearProperty(MonitoredRule.BLOCK_EX_UNITS.property());
   }
 
   @Test
@@ -221,10 +214,18 @@ final class Regression_z_w36guard_folded_in_block_validator {
         List.of(),
         validator.divergences(SLOT, block),
         "PlutusV3 guarded tx1 under W42 folds UTxO, reward accounts, and certState for tx2");
-    assertEquals(
-        List.of(),
-        validator.phase2Divergences(block),
-        "W42 runs Phase-2 on judged tx1, and folds its output for tx2's Phase-2");
+    // OWNER 2026-11-14 "assert upstream": a PlutusV1-V3 script context is refused when the
+    // transaction's guards hold a script hash (cardano-ledger 9df9f98c
+    // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxInfo.hs:486-519,
+    // guardDijkstraFeaturesForPlutusV1toV3: GuardScriptHashesNotSupported, context error 22), so
+    // tx1 (marked is_valid) fails phase 2 and nothing else does. Before the fixture had a real
+    // block budget this read "phase-2 clean", vacuously: a zero budget skipped evaluation.
+    List<String> phase2 = validator.phase2Divergences(block);
+    assertEquals(1, phase2.size(), "only tx1 diverges in phase 2: " + phase2);
+    assertTrue(
+        phase2.get(0).startsWith(HexFormat.of().formatHex(tx1Id))
+            && phase2.get(0).contains("GuardScriptHashesNotSupported"),
+        "tx1 is refused in phase 2 with GuardScriptHashesNotSupported: " + phase2);
   }
 
   @Test
@@ -687,8 +688,11 @@ final class Regression_z_w36guard_folded_in_block_validator {
         exUnitPrice,
         exUnitPrice,
         0,
-        0,
-        0);
+        // OWNER 2026-11-14 ("assert upstream"): a real block budget (preview's Alonzo-era 50M mem /
+        // 40G steps). The zeros were an unset value, a zero budget (PLT-1) that made phase 2 skip
+        // evaluation, so this class's V3-guard "phase-2 clean" assertion passed vacuously.
+        50_000_000L,
+        40_000_000_000L);
   }
 
   private static Map<Transaction.Input, UtxoEntry> seededViewWithV3Guard() {

@@ -676,6 +676,19 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     assertNotNull(atOrBefore.protocolParamsUncertainty(snapshotEpoch), "not re-derived: kept");
   }
 
+  /**
+   * (−) review-4 G2: a partial σ (the σ-fold census is not clean, so the SPO and DRep stake the
+   * tally reads may be wrong) over a ParameterChange boundary is suspect: crossing block held,
+   * epoch marked once entered.
+   */
+  @Test
+  void aPartialSigmaOverAParameterChangeLeavesTheEpochUnknown(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor().setSigmaReadiness(() -> false);
+    assertSuspectBoundary(b, "σ stake state is partial");
+  }
+
   // ---- fixture -------------------------------------------------------------------------------
 
   private record Boot(

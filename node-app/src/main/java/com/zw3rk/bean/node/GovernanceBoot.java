@@ -345,6 +345,9 @@ final class GovernanceBoot {
           (why, epoch) -> abandonedJudge.markProtocolParamsUncertain(epoch, why));
       abandonedJudge.followDecisionSuspicion(
           ratifyMonitor::observedTipEpoch, ratifyMonitor::suspectTally);
+      // C5-PP review-4 G2: and a partial σ (the stake the tally reads) makes such a boundary
+      // suspect too.
+      ratifyMonitor.setSigmaReadiness(lst::sigmaDependentStateReady);
     }
     if (seed.committee() != null || blockValidatorForEnact != null) {
       final BlockValidator paramsJudge = blockValidatorForEnact;

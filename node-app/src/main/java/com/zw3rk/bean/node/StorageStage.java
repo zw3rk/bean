@@ -552,7 +552,7 @@ final class StorageStage {
               : null,
           snapshotStateBytes,
           bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network),
-          chainDb.tip().isEmpty() || chainDb.holdsGenesis());
+          FromGenesisCertStateReplay.holdsFromGenesis(chainDb)); // the replay's own question
     }
 
     // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,

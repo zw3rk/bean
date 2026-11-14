@@ -2564,8 +2564,8 @@ public final class RatifyMonitor implements BlockSink {
    * tally are: a DRep tally FALLBACK (no DRep expiry tracked, so expired DReps count and a Yes
    * needs its proof — recorded under-ratifying on mainnet epoch 645, and an under-ratified action
    * can free a sibling or stop delaying another), an empty SPO stake distribution (every SPO
-   * threshold then fails), and a committee none of whose members has a hot key (no committee vote
-   * can pass).
+   * threshold then fails), a committee none of whose members has a hot key (no committee vote
+   * can pass), and a partial σ (review-4 G2: the SPO and DRep stake are read from it).
    * The snapshot's own outcome is the ledger's and is never suspect. Reads the stored pulsers only;
    * computes no tally. Package-visible for the regression test.
    */
@@ -2593,6 +2593,10 @@ public final class RatifyMonitor implements BlockSink {
       return null;
     }
     List<String> why = new ArrayList<>();
+    if (!sigmaReady()) {
+      why.add("the σ stake state is partial (the σ-fold census is not clean), and the SPO and DRep"
+          + " stake are read from it");
+    }
     if (!tallied.gov().drepActivity().tracked()) {
       why.add("the DRep tally is a FALLBACK (no DRep expiry tracked)");
     }
@@ -2635,6 +2639,26 @@ public final class RatifyMonitor implements BlockSink {
           + " could not be checked ("
           + detectorFailed
           + ")";
+    }
+  }
+
+  /**
+   * C5-PP review-4 G2: whether σ, which the SPO and DRep stake of the tally are read from, is whole
+   * (LedgerStateTracker#sigmaDependentStateReady: a clean σ-fold census). Wired by GovernanceBoot;
+   * true when unwired.
+   */
+  private java.util.function.BooleanSupplier sigmaReadiness = () -> true;
+
+  /** C5-PP review-4 G2: install {@link #sigmaReadiness}; {@code null} restores "ready". */
+  synchronized void setSigmaReadiness(java.util.function.BooleanSupplier ready) {
+    this.sigmaReadiness = ready == null ? () -> true : ready;
+  }
+
+  private boolean sigmaReady() {
+    try {
+      return sigmaReadiness.getAsBoolean();
+    } catch (RuntimeException unreadable) {
+      return false;
     }
   }
 
