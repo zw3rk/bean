@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.ListIterator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -2694,47 +2695,74 @@ public final class ConwayTx {
    * only: two scripts that differ only in wire framing (a definite array header versus an
    * indefinite one, nested or not) encode identically, so from PV 12 they are one set element. The
    * stored witness keeps the verbatim bytes (and their hash); this never leaves the decoder.
+   * Package-visible for its byte-identity test.
    */
-  private static byte[] canonicalNativeScript(NativeScript script) {
+  static byte[] canonicalNativeScript(NativeScript script) {
     CborWriter w = new CborWriter();
     writeCanonicalNativeScript(w, script);
     return w.toByteArray();
   }
 
-  private static void writeCanonicalNativeScript(CborWriter w, NativeScript script) {
-    switch (script) {
-      case NativeScript.Signature s -> w.writeArrayHeader(2).writeUInt(0).writeBytes(s.keyHash());
-      case NativeScript.All a -> {
-        w.writeArrayHeader(2).writeUInt(1);
-        w.writeArrayHeader(a.scripts().size());
-        for (NativeScript sub : a.scripts()) {
-          writeCanonicalNativeScript(w, sub);
-        }
-      }
-      case NativeScript.Any a -> {
-        w.writeArrayHeader(2).writeUInt(2);
-        w.writeArrayHeader(a.scripts().size());
-        for (NativeScript sub : a.scripts()) {
-          writeCanonicalNativeScript(w, sub);
-        }
-      }
-      case NativeScript.MOf m -> {
-        w.writeArrayHeader(3).writeUInt(3).writeInt(m.required());
-        w.writeArrayHeader(m.scripts().size());
-        for (NativeScript sub : m.scripts()) {
-          writeCanonicalNativeScript(w, sub);
-        }
-      }
-      case NativeScript.InvalidBefore b -> w.writeArrayHeader(2).writeUInt(4).writeUInt(b.slot());
-      case NativeScript.InvalidHereafter h ->
-          w.writeArrayHeader(2).writeUInt(5).writeUInt(h.slot());
-      case NativeScript.RequireGuard g -> {
-        Credential c = g.credential();
-        w.writeArrayHeader(2)
-            .writeUInt(6)
-            .writeArrayHeader(2)
-            .writeUInt(c.isScript() ? 1 : 0)
-            .writeBytes(c.hash());
+  /**
+   * Write {@code root} canonically, ITERATIVELY (CBOR-DEPTH). The native-script grammar has no
+   * depth limit upstream (only {@code maxTxSize}), and a {@code script_all} level costs 3 bytes, so
+   * a peer transaction nests hundreds of thousands of levels. The recursive form of this walk spent
+   * one JVM frame per level and overflowed a 1 MiB thread stack at about 5 000 levels — a real
+   * preprod transaction (slot 133883340) nests 5 383 — and the {@link StackOverflowError} escaped
+   * every {@code catch (RuntimeException)} on the admission path.
+   *
+   * <p>Every header is definite, so nothing is written after a node's children: a pre-order walk
+   * that writes a node's header and then its children left to right writes exactly the bytes of the
+   * recursive form. The work-stack holds the scripts still to write, the next one on top, so its
+   * size is bounded by the number of nodes of the tree (the decoder already holds them all).
+   */
+  private static void writeCanonicalNativeScript(CborWriter w, NativeScript root) {
+    Deque<NativeScript> pending = new ArrayDeque<>();
+    pending.push(root);
+    while (!pending.isEmpty()) {
+      List<NativeScript> children =
+          switch (pending.pop()) {
+            case NativeScript.Signature s -> {
+              w.writeArrayHeader(2).writeUInt(0).writeBytes(s.keyHash());
+              yield List.of();
+            }
+            case NativeScript.All a -> {
+              w.writeArrayHeader(2).writeUInt(1);
+              w.writeArrayHeader(a.scripts().size());
+              yield a.scripts();
+            }
+            case NativeScript.Any a -> {
+              w.writeArrayHeader(2).writeUInt(2);
+              w.writeArrayHeader(a.scripts().size());
+              yield a.scripts();
+            }
+            case NativeScript.MOf m -> {
+              w.writeArrayHeader(3).writeUInt(3).writeInt(m.required());
+              w.writeArrayHeader(m.scripts().size());
+              yield m.scripts();
+            }
+            case NativeScript.InvalidBefore b -> {
+              w.writeArrayHeader(2).writeUInt(4).writeUInt(b.slot());
+              yield List.of();
+            }
+            case NativeScript.InvalidHereafter h -> {
+              w.writeArrayHeader(2).writeUInt(5).writeUInt(h.slot());
+              yield List.of();
+            }
+            case NativeScript.RequireGuard g -> {
+              Credential c = g.credential();
+              w.writeArrayHeader(2)
+                  .writeUInt(6)
+                  .writeArrayHeader(2)
+                  .writeUInt(c.isScript() ? 1 : 0)
+                  .writeBytes(c.hash());
+              yield List.of();
+            }
+          };
+      // Push the children last-first so the first child is written next.
+      for (ListIterator<NativeScript> it = children.listIterator(children.size());
+          it.hasPrevious(); ) {
+        pending.push(it.previous());
       }
     }
   }
