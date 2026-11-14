@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.node.n2n.ChainSyncPipeline;
 import com.zw3rk.bean.node.n2n.N2nFollowSession;
@@ -67,9 +68,12 @@ final class Regression_multipeer_legacy_agency_surface {
 
   @Test
   void awaitReplyKeepsAgencyAndTheNextStepReceivesWithoutSending() {
+    // HC57: the request's final reply is a RollBackward. It used to be a server MsgDone, which
+    // ChainSync does not allow (only the client sends Done) and the pipelined path now refuses.
+    Point at = Point.at(1L, new byte[32]);
     SplitSession session = new SplitSession();
     session.replies.add(new ChainSyncMessage.AwaitReply());
-    session.replies.add(new ChainSyncMessage.Done());
+    session.replies.add(new ChainSyncMessage.RollBackward(at, new Tip(at, 1L)));
     ChainSyncPipeline pipeline = new ChainSyncPipeline(2);
 
     assertInstanceOf(
@@ -79,7 +83,7 @@ final class Regression_multipeer_legacy_agency_surface {
     assertEquals(1, session.receives);
 
     assertInstanceOf(
-        ChainSyncMessage.Done.class,
+        ChainSyncMessage.RollBackward.class,
         MultiPeerFollower.pipelinedReceive(session, pipeline, Long.MIN_VALUE));
     assertEquals(2, session.sends, "AwaitReply keeps the request in flight; send no replacement");
     assertEquals(2, session.receives);

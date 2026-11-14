@@ -24,7 +24,8 @@ public final class PipelinedFollow {
   private PipelinedFollow() {}
 
   /**
-   * Top up the request window, receive one reply, and update final/AwaitReply accounting.
+   * Top up the request window, receive one reply, and update final/AwaitReply accounting ({@link
+   * ChainSyncPipeline#onReply}).
    *
    * @param received highest received header block number, or {@link Long#MIN_VALUE} before one is
    *     known
@@ -36,14 +37,10 @@ public final class PipelinedFollow {
       session.sendRequestNext();
     }
     ChainSyncMessage reply = session.receiveNext();
-    switch (reply) {
-      case ChainSyncMessage.AwaitReply ignored -> pipeline.onAwaitReply();
-      case ChainSyncMessage.RollForward rollForward -> {
-        pipeline.onFinalReply();
-        pipeline.observePeerTip(rollForward.tip().blockNo());
-      }
-      default -> pipeline.onFinalReply();
-    }
+    // HC57: an out-of-state reply (an intersect reply, a server MsgDone, a second AwaitReply for
+    // one request) is a ProtocolException, as on the synchronous requestNext path — it used to be
+    // counted as a final reply and silently absorbed.
+    pipeline.onReply(reply);
     return reply;
   }
 }
