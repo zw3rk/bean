@@ -4778,6 +4778,13 @@ public final class CekMachine {
       // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
       // spend
       // for a successful evaluation is unchanged.
+      //
+      // Known failure-class divergence (HC32, kept): this charge, and the special builtins'
+      // constant charge above, precede argument unlifting. Upstream unlifts first and charges
+      // mempty when unlifting fails (Builtin/Meaning.hs toMonoF, plutus d42f3e6897:234-248), so
+      // with a nearly spent budget and an ill-typed argument bean reports BudgetExhausted where
+      // upstream reports the unlifting error. Both are a phase-2 failure; a success is charged
+      // identically. See CostModel's class note (HC30) for the same class of difference.
       if (costModel != null) {
         costModel.addBuiltinCost(builtin, constArgs);
       }
