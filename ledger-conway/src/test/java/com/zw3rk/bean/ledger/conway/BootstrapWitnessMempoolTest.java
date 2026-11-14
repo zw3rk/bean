@@ -393,6 +393,71 @@ final class BootstrapWitnessMempoolTest {
     assertTrue(mempool.add(tx(spend, List.of(witness))), "a cross-network Byron input spends");
   }
 
+  @Test
+  void hc40RequiredSignerAnsweredByABootstrapWitnessIsWitnessed() {
+    // HC40 (-): keyHashWitnessesTxWits unions every bootstrap witness's key hash (cardano-ledger
+    // a8202cd7f3 Core.hs:542-548), so a required signer equal to a bootstrap witness's root is
+    // witnessed. With the gate off bean matched required signers against vkey hashes only.
+    byte[] probe = validSpend().transaction().txId(); // any id: only the root is read here
+    byte[] rootB = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe).addressRoot();
+    DecodedSpend spend = spendRequiring(rootB);
+    byte[] txId = spend.transaction().txId();
+    WitnessSet.BootstrapWitness.Valid a = witness(SEED_A, CHAIN_A, ATTRIBUTES, txId);
+    WitnessSet.BootstrapWitness.Valid b = witness(SEED_B, CHAIN_B, ATTRIBUTES, txId);
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(a.addressRoot(), ATTRIBUTES));
+    Mempool mempool = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertTrue(mempool.add(tx(spend, List.of(a, b))), "the bootstrap witness answers the signer");
+  }
+
+  @Test
+  void hc40RequiredSignerNeedsAVerifyingBootstrapWitness() {
+    // HC40 (+) controls: without the witness, or with one whose signature does not verify, the
+    // required signer is still missing.
+    byte[] probe = validSpend().transaction().txId();
+    byte[] rootB = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe).addressRoot();
+    DecodedSpend spend = spendRequiring(rootB);
+    byte[] txId = spend.transaction().txId();
+    WitnessSet.BootstrapWitness.Valid a = witness(SEED_A, CHAIN_A, ATTRIBUTES, txId);
+    WitnessSet.BootstrapWitness.Valid forged = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe);
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(a.addressRoot(), ATTRIBUTES));
+    Mempool absent = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertFalse(absent.add(tx(spend, List.of(a))), "no witness answers the required signer");
+    Mempool bad = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertFalse(bad.add(tx(spend, List.of(a, forged))), "a forged bootstrap witness answers none");
+  }
+
+  /** {@link #validSpend} plus required_signers (key 14) = {@code [signer]}. */
+  private static DecodedSpend spendRequiring(byte[] signer) {
+    byte[] outputAddress = filled(29, 0);
+    outputAddress[0] = 0x61; // enterprise key address, mainnet
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(INPUT.txId())
+            .writeUInt(INPUT.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(outputAddress)
+            .writeUInt(1)
+            .writeUInt(1_000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(14)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(signer)
+            .toByteArray();
+    return new DecodedSpend(ConwayTx.decodeBody(body), body);
+  }
+
   private static Mempool.Tx tx(
       DecodedSpend spend, List<WitnessSet.BootstrapWitness> bootstrapWitnesses) {
     return tx(spend, bootstrapWitnesses, List.of(), List.of());

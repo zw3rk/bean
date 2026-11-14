@@ -246,6 +246,16 @@ final class WitnessValidator {
       neededKeySigners.add(BytesKey.fromHex(bootstrapHex));
     }
     List<byte[]> missingHashes = Witnessing.missingKeyHashes(neededKeySigners, requiredKeys);
+    if (!missingHashes.isEmpty() && !bootstrapWitnessEnforce) {
+      // HC40: upstream's witness key hashes are the vkey witnesses' hashes UNION every bootstrap
+      // witness's bootstrapWitKeyHash (keyHashWitnessesTxWits, cardano-ledger a8202cd7f3
+      // libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:542-548), so a required key hash a
+      // bootstrap witness's root answers is witnessed. Under the gate those roots are already in
+      // bootstrapNeededSigners (every one verified); with it off, only a root whose signature
+      // verifies may answer — a forged bootstrap witness is InvalidWitnesses upstream, a refusal
+      // either way.
+      missingHashes = withoutVerifiedBootstrapRoots(tx, witnessSet, missingHashes);
+    }
     if (!missingHashes.isEmpty()) {
       // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
       // verification-key hashes that did not sign (#102).
@@ -254,6 +264,37 @@ final class WitnessValidator {
           "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx),
           new ConwayApplyTxErr.MissingSignatories(missingHashes));
     }
+  }
+
+  /**
+   * HC40: {@code missing} less every hash some bootstrap witness's address root equals, when that
+   * witness is well-shaped and its signature over this transaction verifies. Only reached when a
+   * required key hash is already missing, so the common path pays nothing.
+   */
+  private static List<byte[]> withoutVerifiedBootstrapRoots(
+      Transaction tx, WitnessSet witnessSet, List<byte[]> missing) {
+    if (witnessSet.bootstrapWitnesses().isEmpty()) {
+      return missing;
+    }
+    Map<BytesKey, WitnessSet.BootstrapWitness.Valid> byRoot = new HashMap<>();
+    for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
+      if (witness instanceof WitnessSet.BootstrapWitness.Valid valid) {
+        byRoot.put(BytesKey.of(valid.addressRoot()), valid); // equal roots: the later one
+      }
+    }
+    List<byte[]> still = new ArrayList<>(missing.size());
+    for (byte[] hash : missing) {
+      WitnessSet.BootstrapWitness.Valid witness = byRoot.get(BytesKey.of(hash));
+      boolean answered =
+          witness != null
+              && witness.vkey().length == 32
+              && witness.signature().length == 64
+              && Witnessing.bootstrapSignatureValid(witness, tx.txId());
+      if (!answered) {
+        still.add(hash);
+      }
+    }
+    return still;
   }
 
   /**
