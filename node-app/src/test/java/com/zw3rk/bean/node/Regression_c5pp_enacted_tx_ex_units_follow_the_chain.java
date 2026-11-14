@@ -550,16 +550,16 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     assertNotNull(restarted.protocolParamsUncertainty(E + 2), "this db's mark is restored");
 
     // A TRUST replay from a settled point in epoch E re-derives E + 1 onwards.
-    StorageStage.forgetRederivedPparamsMarks(restarted, slot(E) + 5, null, EPOCHS);
+    StorageStage.forgetRederivedPparamsMarks(restarted, slot(E) + 5, null, EPOCHS, true);
     assertNull(restarted.protocolParamsUncertainty(E + 2), "re-derived by the replay");
     // A TRUST replay from a settled point after the mark keeps it.
     BlockValidator later = fresh();
     later.persistProtocolParamsUncertainty(store, thisDb);
     later.markProtocolParamsUncertain(E + 2, "a skip in this db");
-    StorageStage.forgetRederivedPparamsMarks(later, slot(E + 3) + 5, null, EPOCHS);
+    StorageStage.forgetRederivedPparamsMarks(later, slot(E + 3) + 5, null, EPOCHS, true);
     assertNotNull(later.protocolParamsUncertainty(E + 2), "below the replay: kept");
-    // A re-fold from genesis re-derives everything.
-    StorageStage.forgetRederivedPparamsMarks(later, null, null, EPOCHS);
+    // A re-fold from genesis re-derives everything (a store that holds block 0).
+    StorageStage.forgetRederivedPparamsMarks(later, null, null, EPOCHS, true);
     assertNull(later.protocolParamsUncertainty(E + 2));
   }
 
@@ -582,6 +582,98 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
             true);
     v.setEpochOfSlot(EPOCHS::epochOf);
     return v;
+  }
+
+  // ---- round 4 (review of bd1b7ee8b): F2 and the listed test gaps ---------------------------
+
+  /**
+   * (−) F2: a suspect-input detector that throws must not turn the tallied boundary into a skip
+   * (which would discard the enactment): the raise is still enacted everywhere, and the epoch is
+   * marked unknown because its inputs could not be checked.
+   */
+  @Test
+  void aThrowingDetectorDoesNotCancelTheEnactmentAndMarksTheEpoch(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, true);
+    b.monitor()
+        .setSuspectDetectorForTesting(
+            epoch -> {
+              throw new IllegalStateException("detector down");
+            });
+    b.monitor().applyBlock(point(E + 1), new byte[0]);
+
+    assertEquals(NEW_TX_MEM, b.mempool().publishedProtocolParams().maxTxExUnitsMem(), "mempool");
+    assertEquals(
+        NEW_TX_MEM,
+        SnapshotLoader.protocolParamsFromArray(b.served().protocolParametersCbor())
+            .maxTxExUnitsMem(),
+        "served: the enactment was not discarded");
+    String why = b.blocks().protocolParamsUncertainty(E + 1);
+    assertNotNull(why);
+    assertTrue(why.contains("could not be checked"), why);
+  }
+
+  /** (−) A boundary that tables only a hard fork is at stake too: FALLBACK there is suspect. */
+  @Test
+  void aHardForkOnlyBoundaryWithAFallbackTallyIsSuspect(@TempDir Path dir) throws IOException {
+    GovAction hardFork =
+        new GovAction.HardForkInitiation(
+            Optional.empty(), new com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion(11, 0));
+    Boot b = boot(dir, true, sound(), DRepActivity.UNTRACKED, true, hardFork);
+    String why = b.monitor().suspectTally(E + 1);
+    assertNotNull(why);
+    assertTrue(why.contains("FALLBACK"), why);
+  }
+
+  /** (+) A boundary tabling no parameter change or hard fork is never suspect, even FALLBACK. */
+  @Test
+  void aBoundaryWithNothingAtStakeIsNotSuspect(@TempDir Path dir) throws IOException {
+    Boot b =
+        boot(
+            dir,
+            true,
+            inputs(List.of(), List.of()),
+            DRepActivity.UNTRACKED,
+            false,
+            new GovAction.InfoAction());
+    assertNull(b.monitor().suspectTally(E + 1));
+  }
+
+  /** (+) A committee where some members hold hot keys is not suspect (a legitimate state). */
+  @Test
+  void aCommitteeWithSomeHotKeysIsNotSuspect(@TempDir Path dir) throws IOException {
+    java.util.function.LongFunction<Inputs> someHotKeys =
+        inputs(
+            sound().apply(0).spoStakes(),
+            List.of(
+                new GovernanceEnactment.CommitteeMember(Optional.empty(), true),
+                new GovernanceEnactment.CommitteeMember(
+                    Optional.of(Credential.keyHash(filled(28, 0x61))), true)));
+    Boot b = boot(dir, true, someHotKeys, DRepActivity.EMPTY);
+    assertNull(b.monitor().suspectTally(E + 1));
+  }
+
+  /**
+   * N4 gap: on a fresh fold from a snapshot the boot forgets the marks after the snapshot's epoch
+   * (the fold re-derives those boundaries) and keeps the earlier ones.
+   */
+  @Test
+  void aFreshFoldFromTheSnapshotForgetsOnlyTheMarksAfterItsEpoch(@TempDir Path dir)
+      throws IOException {
+    Path state = dir.resolve("state");
+    SnapshotBootFixture.writeState(state);
+    byte[] snapshot = Files.readAllBytes(state);
+    long snapshotEpoch = SnapshotLoader.loadEpoch(snapshot);
+
+    BlockValidator after = fresh();
+    after.markProtocolParamsUncertain(snapshotEpoch + 2, "a skip after the snapshot");
+    StorageStage.forgetRederivedPparamsMarks(after, null, snapshot, EPOCHS, false);
+    assertNull(after.protocolParamsUncertainty(snapshotEpoch + 2), "re-derived by the fold");
+
+    BlockValidator atOrBefore = fresh();
+    atOrBefore.markProtocolParamsUncertain(snapshotEpoch, "no monitor on an earlier boot");
+    StorageStage.forgetRederivedPparamsMarks(atOrBefore, null, snapshot, EPOCHS, false);
+    assertNotNull(atOrBefore.protocolParamsUncertainty(snapshotEpoch), "not re-derived: kept");
   }
 
   // ---- fixture -------------------------------------------------------------------------------
@@ -621,6 +713,17 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
       DRepActivity drepActivity,
       boolean spoStake)
       throws IOException {
+    return boot(dir, seedSnapshotOutcome, inputs, drepActivity, spoStake, exUnitsRaise());
+  }
+
+  private static Boot boot(
+      Path dir,
+      boolean seedSnapshotOutcome,
+      java.util.function.LongFunction<Inputs> inputs,
+      DRepActivity drepActivity,
+      boolean spoStake,
+      GovAction tabled)
+      throws IOException {
     Path state = dir.resolve("state");
     SnapshotBootFixture.writeState(state);
     SnapshotNodeQueryState served = new SnapshotNodeQueryState(Files.readAllBytes(state), null);
@@ -633,7 +736,7 @@ final class Regression_c5pp_enacted_tx_ex_units_follow_the_chain {
     mempool.setProtocolMajor(MAJOR);
     GovernanceTracker governance =
         new GovernanceTracker(
-            GovState.seeded(Map.of(proposalId(), procedure(exUnitsRaise())), Map.of())
+            GovState.seeded(Map.of(proposalId(), procedure(tabled)), Map.of())
                 .withDRepActivity(drepActivity),
             VoteDelegationState.EMPTY);
     GovernanceBoot.RatifySeed seed =

@@ -112,14 +112,21 @@ final class StorageStage {
   /**
    * C5-PP N4: forget the restored PPARAMS-UNKNOWN marks this boot re-derives. A TRUST resume
    * replays from {@code trustSettledSlot}, so marks after its epoch go; otherwise the boot folds
-   * from the snapshot (marks after its epoch go) or from genesis (all go). The replay sets again
-   * whatever is still unknown. Package-visible for the regression test.
+   * from the snapshot (marks after its epoch go) or from genesis (all go, but only when {@code
+   * storeFoldsFromGenesis}: the WS56 re-fold refuses a front-pruned store and folds nothing,
+   * STO25-1, so then nothing is re-derived and every mark stays; LedgerStage#markIncompleteRefold
+   * marks such a boot from epoch 0 as well, review-3 F1). The replay sets again whatever is still
+   * unknown.
+   * Package-visible for the regression test.
+   *
+   * @param storeFoldsFromGenesis the chain store is empty or holds block 0 (a from-genesis boot)
    */
   static void forgetRederivedPparamsMarks(
       BlockValidator validator,
       Long trustSettledSlot,
       byte[] snapshotStateBytes,
-      com.zw3rk.bean.consensus.runtime.EpochSchedule epochs) {
+      com.zw3rk.bean.consensus.runtime.EpochSchedule epochs,
+      boolean storeFoldsFromGenesis) {
     long from;
     String how;
     if (trustSettledSlot != null) {
@@ -131,9 +138,11 @@ final class StorageStage {
     } else if (snapshotStateBytes != null) {
       from = com.zw3rk.bean.ledger.conway.SnapshotLoader.loadEpoch(snapshotStateBytes);
       how = "the fresh fold from the snapshot";
-    } else {
+    } else if (storeFoldsFromGenesis) {
       from = -1L;
       how = "the re-fold from genesis";
+    } else {
+      return; // a front-pruned store: the re-fold re-derives nothing (F1)
     }
     if (validator.forgetProtocolParamsUncertaintyAfter(from)) {
       LOG.log(
@@ -542,7 +551,8 @@ final class StorageStage {
               ? ledgerResume.map(v -> v.checkpoint().settledPoint().slotNo()).orElse(null)
               : null,
           snapshotStateBytes,
-          bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network));
+          bootEpochSchedule(snapshotStateBytes != null, shelleyGenesis, network),
+          chainDb.tip().isEmpty() || chainDb.holdsGenesis());
     }
 
     // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,

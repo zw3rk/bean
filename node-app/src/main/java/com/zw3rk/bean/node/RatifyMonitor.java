@@ -2429,7 +2429,7 @@ public final class RatifyMonitor implements BlockSink {
       outcome = candidateForEpoch(epoch);
       // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
       nameDRepTally(epoch);
-      suspect = suspectTally(epoch); // C5-PP N1: on the same pulser, before the prune
+      suspect = suspectTallyOrUncheckable(epoch); // C5-PP N1: same pulser, before the prune
 
       // thread the monitor's own enacted chain forward (and the constitution with it)
       PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
@@ -2570,6 +2570,10 @@ public final class RatifyMonitor implements BlockSink {
    * computes no tally. Package-visible for the regression test.
    */
   synchronized String suspectTally(long epoch) {
+    java.util.function.LongFunction<String> override = suspectDetectorForTesting;
+    if (override != null) {
+      return override.apply(epoch);
+    }
     if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
       return null;
     }
@@ -2610,6 +2614,35 @@ public final class RatifyMonitor implements BlockSink {
             + epoch
             + " (which tables a parameter change or hard fork) on inputs that can mislead it: "
             + String.join(", ", why);
+  }
+
+  /**
+   * C5-PP review-3 F2: {@link #suspectTally} for the boundary path, never throwing: a diagnostic
+   * must not turn a tallied boundary into a skip (which would discard its enactment). A detector
+   * that throws leaves the decision unchecked, so the epoch is marked unknown instead.
+   */
+  private String suspectTallyOrUncheckable(long epoch) {
+    try {
+      return suspectTally(epoch);
+    } catch (VirtualMachineError fatal) {
+      throw fatal;
+    } catch (RuntimeException detectorFailed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: suspect-input check for epoch " + epoch + " failed: " + detectorFailed);
+      return "the RATIFY monitor's inputs for the boundary into epoch "
+          + epoch
+          + " could not be checked ("
+          + detectorFailed
+          + ")";
+    }
+  }
+
+  /** C5-PP review-3 F2: a test hook replacing {@link #suspectTally}; null restores it. */
+  private java.util.function.LongFunction<String> suspectDetectorForTesting;
+
+  synchronized void setSuspectDetectorForTesting(java.util.function.LongFunction<String> d) {
+    this.suspectDetectorForTesting = d;
   }
 
   /**

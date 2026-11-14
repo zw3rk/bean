@@ -927,6 +927,7 @@ final class LedgerStage {
       // folded, so the schedules hold genesis values only.
       refoldComplete =
           refoldRan(fromGenesisRatifyMonitor != null, refoldedBlocks, replayFolded.get());
+      markIncompleteRefold(blockValidator, refoldComplete);
     } else if (bootStorage.fromGenesisMempoolBase() != null) {
       // A mempool armed from genesis with no ledger tracker to fold enactments: say it is frozen.
       FromGenesisParamFollower.arm(
@@ -995,6 +996,23 @@ final class LedgerStage {
     }
     validator.followDecidedParameters(
         monitor::observedTipEpoch, epoch -> follower.decidedArrayFor(epoch, monitor));
+  }
+
+  /**
+   * C5-PP review-3 F1: a from-genesis re-fold that did not fold the stored chain from block 0 (a
+   * front-pruned store under --history-retention, STO25-1, folds nothing; or no monitor armed)
+   * follows no enacted parameter change since genesis, so the validator's parameters are unknown
+   * from epoch 0. A no-op for a complete re-fold or without a validator. Package-visible for the
+   * regression test.
+   */
+  static void markIncompleteRefold(BlockValidator validator, boolean refoldComplete) {
+    if (validator == null || refoldComplete) {
+      return;
+    }
+    validator.markProtocolParamsUncertain(
+        0L,
+        "the from-genesis re-fold did not fold the stored chain from block 0 (a front-pruned"
+            + " store?), so the parameter changes enacted since genesis are not known");
   }
 
   /**
