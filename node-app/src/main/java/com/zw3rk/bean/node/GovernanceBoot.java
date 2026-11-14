@@ -477,12 +477,20 @@ final class GovernanceBoot {
     // HardForkInitiation's version against one source: the served protocol version, which every
     // enact sink above keeps current with and without -Dcardano.bean.ratify.enact and which the
     // block path's major is read from, and this monitor's enacted hard-fork root.
-    if (sqs != null) {
+    //
+    // G1 follow-up F1: a from-genesis boot serves no snapshot state. Its enacted parameters are the
+    // seed's own chain (conway-genesis + the shelley-genesis version, lifted to 9.0 at the Conway
+    // translation and advanced by this monitor's candidate at every boundary,
+    // adoptCandidatePParams),
+    // so that chain is the version source. Unwired, its mempool refused every HardForkInitiation as
+    // unjudged for its whole run.
+    java.util.function.Supplier<byte[]> enactedPParams =
+        sqs != null ? sqs::protocolParametersCbor : seed.currentPParams();
+    if (enactedPParams != null) {
       wireHardForkBase(
-          blockValidatorForEnact,
-          mempoolForEnact,
-          sqs::protocolParametersCbor,
-          ratifyMonitor::enactedChain);
+          blockValidatorForEnact, mempoolForEnact, enactedPParams, ratifyMonitor::enactedChain);
+    }
+    if (sqs != null) {
       // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails, of the same chain.
       wireEnactedGovView(
           blockValidatorForEnact,
@@ -506,10 +514,27 @@ final class GovernanceBoot {
    * just enacted. In that window the chain's own version, published with its root, is the pair
    * (G1): the enact sinks are about to serve exactly it, and the mempool's rebuild inside the sink
    * (after its major moved) judges a held proposal chained on the action just enacted rather than
-   * refuse it as unjudged. The source answers {@code null}, "unknown", when the chain does not
-   * know its version there, when either supplier has nothing, or when the array is unreadable; the
-   * block path then judges a proposal only against a tabled parent, and the mempool and the forge
-   * re-check refuse what they cannot judge (G1).
+   * refuse it as unjudged.
+   *
+   * <p>That fallback is bounded to the window (F2): it is taken only when the chain's version is
+   * one legal step ahead of the served one ({@code pvCanFollow(served, chain)}, the shape of a
+   * boundary that enacted one hard fork, the only shape the window has: a hard fork is a delaying
+   * action, so one boundary enacts at most one). Any other disagreement — a served version ahead of
+   * the chain, or more than one step behind it, which needs a writer other than the enact sinks
+   * (the one-shot enactor, a TRUST-resume freeze, a rollback ordering fault) — keeps the
+   * served-version cross-check and answers unknown. Inside the bound the cross-check is dropped:
+   * the pair answered is still one instant's (one volatile {@link RatifyMonitor.EnactedChain}), and
+   * the served version is the one that pair's own enactment is about to serve.
+   *
+   * <p>The source answers {@code null}, "unknown", outside that bound, when the chain does not know
+   * its version, when either supplier has nothing, or when the array is unreadable; the block path
+   * then judges a proposal only against a tabled parent, and the mempool and the forge re-check
+   * refuse what they cannot judge (G1). Known bounded gaps, each a refusal or an eviction, never an
+   * admission: a rollback undo whose pre-boundary parameters were not captured publishes a chain of
+   * unknown version (unknown until that boundary is re-crossed or the next one is enacted), and at
+   * the Conway to Dijkstra crossing a rebuild driven by the tip's era (major 12) that runs before
+   * this monitor's sink pairs a major-11 base with major 12 (held proposals evicted once, at that
+   * block; new ones refused until the sink runs in the same block's application).
    *
    * <p>It is read under the mempool's monitor, so neither supplier may take a lock whose holder
    * calls into the mempool (see {@link RatifyMonitor#enactedChain()}). Either consumer may be
@@ -537,9 +562,11 @@ final class GovernanceBoot {
               return new LedgerValidator.HardForkBase(version, chain.relation().hardFork());
             }
             // G1: between the chain's advance and the sink serving its version, the chain's own
-            // (version, root) pair; never the new root beside the old served version.
+            // (version, root) pair; never the new root beside the old served version. F2: only
+            // while the chain is one legal step ahead of what is served (see above).
             return chain
                 .version()
+                .filter(own -> oneHardForkAhead(version, own))
                 .map(own -> new LedgerValidator.HardForkBase(own, chain.relation().hardFork()))
                 .orElse(null);
           } catch (RuntimeException unreadable) {
@@ -552,6 +579,20 @@ final class GovernanceBoot {
     if (mempool != null) {
       mempool.setHardForkBaseSource(base);
     }
+  }
+
+  /**
+   * F2: whether {@code ahead} is the version one hard fork after {@code served} — upstream's {@code
+   * pvCanFollow} (cardano-ledger {@code a8202cd7f3}, {@code Shelley/PParams.hs:301-309}): the next
+   * major with minor 0, or the same major with the next minor.
+   */
+  static boolean oneHardForkAhead(
+      Governance.ProtocolVersion served, Governance.ProtocolVersion ahead) {
+    if (ahead.major() == served.major() + 1 && ahead.exactMinor().signum() == 0) {
+      return true;
+    }
+    return ahead.major() == served.major()
+        && ahead.exactMinor().equals(served.exactMinor().add(java.math.BigInteger.ONE));
   }
 
   /**

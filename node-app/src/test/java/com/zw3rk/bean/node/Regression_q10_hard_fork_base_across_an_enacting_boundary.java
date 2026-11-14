@@ -221,7 +221,8 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
    * <p>G1 (owner flip, 2026-11-14): the base in this window is the chain's own pair. The mempool
    * admits the proposal when its major already is that pair's (the next-minor fork); for the
    * next-major fork its major moves only later in the sink, so the base is of another instant and
-   * the submission is refused as unjudged rather than admitted (−). It is never admitted on a guess.
+   * the submission is refused as unjudged rather than admitted (−). It is never admitted on a
+   * guess.
    */
   @Test
   void whileTheBoundaryIsBeingEnactedNothingIsJudgedOnARootAheadOfItsVersion(@TempDir Path dir)
@@ -326,34 +327,93 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
   }
 
   /**
-   * (+) Without served parameters (a from-genesis boot) nothing is wired and nothing is refused.
+   * G1 follow-up F1: a from-genesis boot serves no snapshot state, so the base was never wired and
+   * its mempool refused every HardForkInitiation, valid ones included, for its whole run. The base
+   * is now the seed's own chain-derived parameters (conway-genesis, advanced by the monitor): (+)
+   * the mempool admits the successor of the enacted version, (−) it and the block path refuse a
+   * repeat of it, as with a snapshot.
    */
   @Test
-  void withoutServedParametersNothingIsWired() {
-    BlockValidator blocks =
-        new BlockValidator(
-            new HashMap<>(Map.of(input(1), UtxoEntry.ofCoin(1_000))), new ProtocolParams(0, 0), -1);
+  void fromGenesisTheBaseIsTheSeedsChainDerivedVersion() {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    for (int tag = 1; tag <= 3; tag++) {
+      tip.put(input(tag), UtxoEntry.ofCoin(1_000));
+    }
+    BlockValidator blocks = new BlockValidator(new HashMap<>(tip), new ProtocolParams(0, 0), -1);
     blocks.setGovStateSource(() -> GovState.EMPTY);
     blocks.setEnactedProtocolMajor(() -> 10);
+    Mempool mempool = new Mempool(new HashMap<>(tip), new ProtocolParams(0, 0), -1, 1 << 20);
     GovernanceTracker governance = new GovernanceTracker();
+    StatefulValidationWiring.wireGovernanceValidation(mempool, blocks, governance, null);
+    mempool.setProtocolMajor(10);
+    java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams =
+        new java.util.concurrent.atomic.AtomicReference<>(pparams(OLD));
     GovernanceBoot.RatifySeed seed =
         new GovernanceBoot.RatifySeed(
             EPOCHS,
             BOOTSTRAP,
             GovRelation.ROOT,
-            () -> pparams(OLD),
+            genesisPParams::get,
             bestEffortInputs(),
-            pp -> {},
+            genesisPParams::set,
             "conway-genesis",
             (g, o) -> {});
 
     RatifyMonitor monitor =
         GovernanceBoot.buildRatifyMonitor(
-            seed, governance, new LedgerStateTracker(), null, blocks, null);
+            seed, governance, new LedgerStateTracker(), null, blocks, mempool);
 
     assertTrue(monitor.enactedChain().asBuilt());
-    assertEquals(
-        List.of(), blocks.divergences(slot(E) + 1, block(hardFork(1, Optional.empty(), OLD))));
+    assertTrue(
+        mempool.add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))),
+        "a from-genesis mempool admits the successor of the enacted version");
+    assertFalse(mempool.add(wrap(hardFork(2, Optional.empty(), OLD))), "and refuses a repeat");
+    assertRefused(
+        blocks.divergences(slot(E) + 1, block(hardFork(3, Optional.empty(), OLD))), "10.0");
+  }
+
+  /**
+   * F2: the chain's own pair stands in for the served version only while the chain is one legal
+   * step ahead (the window inside an enacting boundary). A chain two steps ahead, or behind, of
+   * what is served is a disagreement of another writer: unknown, so (−) the mempool refuses rather
+   * than judge on the monitor alone; (+) one step ahead it judges (admits the successor of the
+   * chain's version).
+   */
+  @Test
+  void theChainsOwnPairIsUsedOnlyOneHardForkAheadOfTheServedVersion() {
+    assertTrue(GovernanceBoot.oneHardForkAhead(OLD, new ProtocolVersion(11, 0)));
+    assertTrue(GovernanceBoot.oneHardForkAhead(OLD, new ProtocolVersion(10, 1)));
+    assertFalse(GovernanceBoot.oneHardForkAhead(OLD, new ProtocolVersion(12, 0)));
+    assertFalse(GovernanceBoot.oneHardForkAhead(OLD, new ProtocolVersion(10, 2)));
+    assertFalse(GovernanceBoot.oneHardForkAhead(OLD, OLD));
+    assertFalse(GovernanceBoot.oneHardForkAhead(new ProtocolVersion(11, 0), OLD));
+
+    GovActionId root = new GovActionId(id(0xC7), 0);
+    for (ProtocolVersion chainVersion :
+        List.of(new ProtocolVersion(11, 0), new ProtocolVersion(12, 0))) {
+      Map<Transaction.Input, UtxoEntry> tip =
+          new HashMap<>(Map.of(input(4), UtxoEntry.ofCoin(1_000)));
+      Mempool mempool = new Mempool(tip, new ProtocolParams(0, 0), -1, 1 << 20);
+      mempool.setGovStateSource(() -> GovState.EMPTY);
+      mempool.requireGovState();
+      mempool.setProtocolMajor(Math.toIntExact(chainVersion.major()));
+      GovernanceBoot.wireHardForkBase(
+          null,
+          mempool,
+          () -> pparams(OLD),
+          () ->
+              new RatifyMonitor.EnactedChain(
+                  new GovRelation(
+                      Optional.empty(), Optional.empty(), Optional.of(root), Optional.empty()),
+                  Optional.of(chainVersion),
+                  false));
+      ProtocolVersion successor = new ProtocolVersion(chainVersion.major(), 1);
+      boolean oneAhead = chainVersion.major() == 11;
+      assertEquals(
+          oneAhead,
+          mempool.add(wrap(hardFork(4, Optional.of(root), successor))),
+          "chain at " + chainVersion + " beside served " + OLD);
+    }
   }
 
   // ── fixture ─────────────────────────────────────────────────────────────────────────────────
