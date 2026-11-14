@@ -135,12 +135,15 @@ final class Regression_net10_1_local_state_query_immutable_tip {
         channel.send(LocalStateQuery.reAcquireImmutableTip());
         assertInstanceOf(
             LocalStateQueryMessage.Acquired.class, channel.receive(LocalStateQuery::decode));
+        channel.send(LocalStateQuery.release()); // StAcquired -> StIdle
       } else {
         LocalStateQueryMessage.Failure failure =
             assertInstanceOf(LocalStateQueryMessage.Failure.class, reply);
         assertEquals(0, failure.code());
       }
-      channel.send(LocalStateQuery.release());
+      // A refused acquire leaves the protocol in StIdle, where MsgRelease is a protocol violation
+      // the server answers by closing the mux (racing the next write: "Pipe closed"). Both
+      // branches therefore reach StIdle and only then send MsgDone.
       channel.send(LocalStateQuery.done());
       server.interrupt();
     } finally {
