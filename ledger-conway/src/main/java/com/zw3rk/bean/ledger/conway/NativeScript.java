@@ -51,6 +51,10 @@ public sealed interface NativeScript {
   record Signature(byte[] keyHash) implements NativeScript {}
 
   record All(List<NativeScript> scripts) implements NativeScript {
+    public All {
+      NativeScriptTrees.requireChildren(scripts);
+    }
+
     // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
     @Override
     public boolean equals(Object o) {
@@ -69,6 +73,10 @@ public sealed interface NativeScript {
   }
 
   record Any(List<NativeScript> scripts) implements NativeScript {
+    public Any {
+      NativeScriptTrees.requireChildren(scripts);
+    }
+
     // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
     @Override
     public boolean equals(Object o) {
@@ -96,6 +104,10 @@ public sealed interface NativeScript {
    * satisfiedCount}); neither is rejected at decode.
    */
   record MOf(long required, List<NativeScript> scripts) implements NativeScript {
+    public MOf {
+      NativeScriptTrees.requireChildren(scripts);
+    }
+
     // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
     @Override
     public boolean equals(Object o) {

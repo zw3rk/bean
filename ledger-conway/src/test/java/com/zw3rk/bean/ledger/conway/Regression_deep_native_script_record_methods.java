@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
@@ -135,6 +136,22 @@ final class Regression_deep_native_script_record_methods {
     assertNotEquals(new NativeScript.All(List.of(sig)), new NativeScript.Any(List.of(sig)));
     assertNotEquals(new NativeScript.All(List.of(sig)), new NativeScript.All(List.of(sig, sig)));
     assertEquals(new NativeScript.All(List.of()), new NativeScript.All(List.of()));
+  }
+
+  /** (-) Review F2: a composite refuses a null list or a null sub-script at construction. */
+  @Test
+  void compositesRefuseNullListsAndNullChildren() {
+    NativeScript sig = new NativeScript.Signature(new byte[28]);
+    List<NativeScript> withNull = java.util.Arrays.asList(sig, null);
+    assertThrows(NullPointerException.class, () -> new NativeScript.All(null));
+    assertThrows(NullPointerException.class, () -> new NativeScript.Any(null));
+    assertThrows(NullPointerException.class, () -> new NativeScript.MOf(1, null));
+    assertThrows(NullPointerException.class, () -> new NativeScript.All(withNull));
+    assertThrows(NullPointerException.class, () -> new NativeScript.Any(withNull));
+    assertThrows(NullPointerException.class, () -> new NativeScript.MOf(1, withNull));
+    // Non-null lists of any implementation are kept as given.
+    List<NativeScript> linked = new java.util.LinkedList<>(List.of(sig, sig));
+    assertEquals(linked, new NativeScript.All(linked).scripts());
   }
 
   /** A chain of {@code levels} composites around one shared signature. */

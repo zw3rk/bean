@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Iterative {@code equals}, {@code hashCode} and {@code toString} for the composite {@link
@@ -38,6 +39,18 @@ import java.util.List;
 final class NativeScriptTrees {
 
   private NativeScriptTrees() {}
+
+  /**
+   * The compact-constructor check of a composite: its list and every sub-script are non-null. The
+   * decoder never builds either ({@code List.copyOf}); this keeps a hand-built tree to the shapes
+   * the walks below are exact on (a null list would read as a leaf and re-enter {@code equals}).
+   */
+  static void requireChildren(List<NativeScript> scripts) {
+    Objects.requireNonNull(scripts, "native script sub-script list");
+    for (NativeScript script : scripts) {
+      Objects.requireNonNull(script, "native script sub-script");
+    }
+  }
 
   /** The sub-scripts of a composite, or {@code null} for a leaf. */
   private static List<NativeScript> children(NativeScript script) {
