@@ -1,3 +1,0 @@
-# Acknowledged divergences of dijkstra/mint.
-# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-mint/manual-invalid/empty	REJECT	ACCEPT	-	UNTRIAGED

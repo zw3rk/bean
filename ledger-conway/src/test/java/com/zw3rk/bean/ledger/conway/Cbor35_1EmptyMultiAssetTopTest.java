@@ -163,8 +163,11 @@ final class Cbor35_1EmptyMultiAssetTopTest {
   }
 
   @Test
-  void emptyMintMapStaysLegalAtDijkstraVersion() {
-    // Key 9 with an empty mint map is the common "no mint" case, not an output value.
+  void emptyMintMapIsRefusedAtDijkstraVersion() {
+    // DUPASSET-4: "no mint" is key 9 ABSENT. A supplied empty mint map fails the body decode at
+    // every Leios pin (Dijkstra/TxBody.hs:384-390 failOnMempty "Mint" at d93c6546/505fa722/
+    // 9df9f98c; and decodeDijkstra's non-empty outer map, Mary/Value.hs:324), as Conway's
+    // fieldGuarded "Mint" does (Conway/TxBody.hs:214-218). This test pinned the opposite.
     byte[] body =
         new CborWriter()
             .writeMapHeader(4)
@@ -182,10 +185,16 @@ final class Cbor35_1EmptyMultiAssetTopTest {
             .writeUInt(9)
             .writeMapHeader(0)
             .toByteArray();
-    Transaction tx =
-        ConwayTx.decodeBody(
-            body, false, ConwayTx.BodyLevel.TOP_LEVEL, TxEnvelope.DIJKSTRA_DECODER_VERSION);
-    assertTrue(tx.mint().isEmpty(), "empty mint map decodes (no mint)");
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                ConwayTx.decodeBody(
+                    body,
+                    false,
+                    ConwayTx.BodyLevel.TOP_LEVEL,
+                    TxEnvelope.DIJKSTRA_DECODER_VERSION));
+    assertTrue(refused.getMessage().contains("'Mint' must be non-empty"), refused.getMessage());
   }
 
   private static byte[] adaOnlyOutput() {

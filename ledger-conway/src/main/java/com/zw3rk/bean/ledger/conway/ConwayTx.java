@@ -689,12 +689,14 @@ public final class ConwayTx {
    * procedures) in {@code fieldGuarded (emptyFailure name "non-empty")}, and the failure aborts the
    * whole {@code SparseKeyed} decode ({@code eras/conway/impl/src/Cardano/Ledger/Conway/
    * TxBody.hs:197-253}, {@code libs/cardano-ledger-binary/.../Decoding/Coders.hs:138-152} at both
-   * {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0}). Dijkstra guards the same six
-   * keys this helper covers with {@code failOnNull} ({@code Dijkstra/TxBody.hs:372-428} at {@code
-   * d93c6546}, {@code 505fa722} and {@code 9df9f98c}; {@code :364-420} at {@code a8202cd7f3}). The
-   * guard runs only for a key on the wire, so an absent field stays legal. Key 14 has its own check
-   * in {@link #decodeKeyHashes} (Dijkstra drops it there) and key 9 is the mint domain. Babbage and
-   * earlier bodies have no such guard ({@code guarded} is false for them).
+   * {@code a8202cd7f3} and {@code cardano-ledger-conway-1.22.1.0}). Dijkstra guards the same seven
+   * keys this helper covers with {@code failOnNull} / {@code failOnMempty} (mint) ({@code
+   * Dijkstra/TxBody.hs:372-428} at {@code d93c6546}, {@code 505fa722} and {@code 9df9f98c}; {@code
+   * :364-420} at {@code a8202cd7f3}). The guard runs only for a key on the wire, so an absent field
+   * stays legal. Key 14 has its own check in {@link #decodeKeyHashes} (Dijkstra drops it there).
+   * Mint (key 9) is {@code (== mempty)}: an empty map, since a Conway mint never holds an empty
+   * asset map or a zero (DUPASSET-4). Babbage and earlier bodies have no such guard ({@code
+   * guarded} is false for them; Mary to Babbage prune a mint to empty instead).
    */
   private static void requireSuppliedNonEmpty(boolean guarded, boolean empty, String field) {
     if (guarded && empty) {
@@ -894,8 +896,10 @@ public final class ConwayTx {
               state.validityStart = r.readUInt();
               state.validityStartPresent = true;
             }
-            case 9 -> // mint/burn (mint domain: empty-map rule does not apply)
-                state.mint = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
+            case 9 -> { // mint/burn (the mint amount domain; see requireSuppliedNonEmpty)
+              state.mint = ConwayOutputCodec.decodeMultiAsset(r, true, preConway, true);
+              requireSuppliedNonEmpty(guardEmpty, state.mint.isEmpty(), "Mint");
+            }
             // ScriptIntegrityHash = SafeHash, 32 bytes (Alonzo/TxBody.hs:125, Conway/TxBody.hs:136,
             // a8202cd7f3); UTXOW checks it against the computed one (L-SDH).
             case 11 -> ConwayCbor.readHash(r, 32, "script_data_hash");
