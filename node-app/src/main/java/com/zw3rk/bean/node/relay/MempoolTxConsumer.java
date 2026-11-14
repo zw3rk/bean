@@ -243,6 +243,11 @@ public final class MempoolTxConsumer implements TxConsumer {
    * release-ouroboros-consensus-4.2.0.0} {@code Util/STM.hs:236-262}, used by {@code
    * Mempool/Update.hs:205}). So the node halts (NodeFatal) and the restart rebuilds the mempool, as
    * upstream's is not persisted either. An exception keeps its handling (a rejected transaction).
+   *
+   * <p>DEEP-STACK: a {@link StackOverflowError} while the candidate is DECODED never reaches this
+   * catch. The decode is pure and runs before admission writes anything, so {@code Mempool.admit}
+   * refuses that one transaction as malformed (a peer takes the TxSubmission2 reject penalty)
+   * instead of the node halting for a peer's bytes.
    */
   public static Mempool.Result admitNodeWide(Mempool mempool, byte[] tx, boolean localOrigin) {
     try {
