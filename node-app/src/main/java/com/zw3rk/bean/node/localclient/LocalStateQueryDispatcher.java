@@ -319,10 +319,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * NET3-2: freeze this dispatcher's acquired view for one {@code Acquired} session. The returned
-   * dispatcher answers every query of the session from the tip (and tip era) captured <em>now</em>
-   * — so repeated {@code GetChainPoint}/{@code GetChainBlockNo}/{@code GetEpochNo} (and the
-   * era-gated envelopes) stay mutually consistent while the node adopts blocks or rolls back —
-   * while every other query reads the live state as before. A new per-session instance, so the
+   * dispatcher answers every query of the session from the tip, tip era and (HC5) protocol
+   * parameters captured <em>now</em> — so repeated {@code GetChainPoint}/{@code GetChainBlockNo}/
+   * {@code GetEpochNo}/{@code GetCurrentPParams} (and the era-gated envelopes) stay mutually
+   * consistent while the node adopts blocks, rolls back or enacts — while every other query reads
+   * the live state as before. A new per-session instance, so the
    * shared dispatcher behind concurrent N2C connections keeps no session state. The server
    * refreshes it on {@code ReAcquire} and drops it on {@code Release}/{@code Done}.
    */
@@ -331,7 +332,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     Era pinnedEra = currentEra.get();
     return new LocalStateQueryDispatcher(
         networkMagic,
-        new PinnedTipState(state, state.tip()),
+        new PinnedTipState(state, state.tip(), state.protocolParametersCbor()),
         () -> pinnedEra,
         systemStartMs,
         epochScheduleOverride,
@@ -345,17 +346,22 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * NET3-2: a {@link NodeQueryState} with the acquired tip frozen — every other query delegates to
    * the live state. Pinning the whole ledger (UTxO overlays, live {@code LedgerState}) is
    * infeasible — those are mutated in place by the follow loop — so only the tip-derived answers
-   * (point, block number, epoch number, current era) are session-stable; content queries (UTxO,
-   * stake, pools) still read the live state, exactly as a node that re-resolves them per query
-   * would.
+   * (point, block number, epoch number, current era) and, HC5, the protocol parameters are
+   * session-stable; content queries (UTxO, stake, pools, proposals) still read the live state.
+   * Upstream answers every query of a session from a read-only forker at the acquired point
+   * (ouroboros-consensus {@code 0ce94ef21} {@code MiniProtocol/LocalStateQuery/Server.hs:47-81});
+   * that residual is HC5's open part. The parameters can be pinned because an enactment replaces
+   * the served bytes rather than mutating them ({@link SnapshotNodeQueryState#enact}).
    */
   private static final class PinnedTipState implements NodeQueryState {
     private final NodeQueryState live;
     private final Optional<Tip> pinnedTip;
+    private final byte[] pinnedProtocolParameters;
 
-    PinnedTipState(NodeQueryState live, Optional<Tip> pinnedTip) {
+    PinnedTipState(NodeQueryState live, Optional<Tip> pinnedTip, byte[] protocolParameters) {
       this.live = live;
       this.pinnedTip = pinnedTip;
+      this.pinnedProtocolParameters = protocolParameters;
     }
 
     @Override
@@ -370,7 +376,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
     @Override
     public byte[] protocolParametersCbor() {
-      return live.protocolParametersCbor();
+      return pinnedProtocolParameters;
     }
 
     @Override
