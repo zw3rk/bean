@@ -288,6 +288,9 @@ final class LedgerHandleTxApplierTest {
           "tx2 output live");
       assertTrue(after.get(body1Id, 0).isEmpty(), "tx1's output spent by tx2");
       assertTrue(after.get(seedInput, 0).isEmpty(), "seed input spent by tx1");
+      // DC27: applyEb only reads the reuse set; the caller marks it once the fork is committed.
+      assertEquals(0, reuse.size(), "the apply itself marks nothing");
+      reuse.markAllSeen(SLOT, eb);
       assertEquals(2, reuse.size(), "both txs recorded as seen (§9 work-reuse set)");
       assertEquals(2, after.depth(), "one layer per applied tx");
       // The fork point (base) is untouched — the seed input is still live there.
@@ -327,7 +330,7 @@ final class LedgerHandleTxApplierTest {
       // Only tx2's bytes are supplied — tx1 is reused (skipped), so its bytes are never fetched.
       Map<String, byte[]> bytesByHash = Map.of(java.util.HexFormat.of().formatHex(tx2Hash), tx2);
       LeiosSeenTxSet reuse = new LeiosSeenTxSet();
-      reuse.markSeen(tx1Hash); // validated in an earlier EB
+      reuse.markSeen(SLOT - 1, tx1Hash); // applied by an earlier committed EB
 
       LedgerHandle after =
           LeiosEbApplicator.applyEb(base, eb, bytesByHash, reuse, new LedgerHandleTxApplier(SLOT));
@@ -349,7 +352,7 @@ final class LedgerHandleTxApplierTest {
       LedgerHandle base = LedgerHandle.base(s);
       EndorserBlock eb = new EndorserBlock(java.util.List.of(new EndorserBlock.TxRef(txHash, 1)));
       LeiosSeenTxSet reuse = new LeiosSeenTxSet();
-      reuse.markSeen(txHash);
+      reuse.markSeen(SLOT - 1, txHash);
       LedgerHandle after =
           LeiosEbApplicator.applyEb(base, eb, Map.of(), reuse, new LedgerHandleTxApplier(SLOT));
       assertSame(base, after, "reuse-only EB leaves the handle unchanged");

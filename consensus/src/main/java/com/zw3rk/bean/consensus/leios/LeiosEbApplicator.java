@@ -19,7 +19,10 @@ package com.zw3rk.bean.consensus.leios;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosRbFields;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Applies a certified Endorser Block's transactions to the ledger state, and chooses the base state
@@ -30,8 +33,9 @@ import java.util.Map;
  * transition logic here is freeze-independent; only the concrete {@code S}/applier (the byte-exact
  * ledger) is gated.
  *
- * <p><b>Work reuse:</b> transactions already seen + validated in an earlier EB ({@link
- * LeiosSeenTxSet}, the reuse set S) are not re-applied — the protocol's central cost-saver.
+ * <p><b>Work reuse:</b> transactions a committed EB on this chain already applied ({@link
+ * LeiosSeenTxSet}, the reuse set S) are not re-applied — the protocol's central cost-saver. The set
+ * is chain-tied (DC27): the caller marks it after a commit and rolls it back with its chain.
  */
 public final class LeiosEbApplicator {
 
@@ -68,9 +72,18 @@ public final class LeiosEbApplicator {
 
   /**
    * Apply a certified EB's referenced transactions, in EB order, over {@code base}, skipping any
-   * already in the reuse set (and recording the newly-applied ones). {@code txBytesByHash} must
-   * supply the wire bytes for every reference not already seen; a missing one is a programming
-   * error (the fetch step must complete before application).
+   * the reuse set records as already applied on this chain (and any repeated within {@code eb}).
+   * {@code txBytesByHash} must supply the wire bytes for every reference not already seen; a
+   * missing one is a programming error (the fetch step must complete before application).
+   *
+   * <p><b>DC27 — this only reads {@code reuse}.</b> The apply used to mark each hash as it applied
+   * it, before the caller had committed the returned state; a discarded apply (never committed, or
+   * abandoned by a rollback) then made a later apply on the original base skip a transaction that
+   * base never received, and drop it. The caller now marks once the state sticks — {@link
+   * LeiosSeenTxSet#markAllSeen(long, EndorserBlock)} at the committing block's slot — and rolls the
+   * set back with its chain ({@link LeiosSeenTxSet#rollbackTo(long)}), the lifecycle the live
+   * fold's {@code LeiosEbReuseSet} follows ({@code markFolded} after the commit, {@code rollbackTo}
+   * on a rollback).
    *
    * @return the ledger state after applying the EB's transactions
    */
@@ -81,9 +94,13 @@ public final class LeiosEbApplicator {
       LeiosSeenTxSet reuse,
       TxApplier<S> applier) {
     S state = base;
+    Set<ByteBuffer> withinThisEb = new HashSet<>();
     for (EndorserBlock.TxRef ref : eb.references()) {
       if (reuse.seen(ref.txHash())) {
-        continue; // already validated in an earlier EB — reuse the work, don't re-apply
+        continue; // applied by a committed EB on this chain — reuse the work, don't re-apply
+      }
+      if (!withinThisEb.add(ByteBuffer.wrap(ref.txHash()))) {
+        continue; // a repeated reference within this EB: applied once, at its first occurrence
       }
       String key = java.util.HexFormat.of().formatHex(ref.txHash());
       byte[] tx = txBytesByHash.get(key);
@@ -92,7 +109,6 @@ public final class LeiosEbApplicator {
             "EB references a transaction whose bytes were not fetched: " + key);
       }
       state = applier.apply(state, tx);
-      reuse.markSeen(ref.txHash());
     }
     return state;
   }

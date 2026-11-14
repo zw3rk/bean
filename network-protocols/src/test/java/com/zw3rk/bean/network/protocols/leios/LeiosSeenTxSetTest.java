@@ -39,11 +39,11 @@ final class LeiosSeenTxSetTest {
   @Test
   void evictsDropOldestPastTheCap() {
     LeiosSeenTxSet s = new LeiosSeenTxSet(3);
-    assertTrue(s.markSeen(h(1)));
-    assertTrue(s.markSeen(h(2)));
-    assertTrue(s.markSeen(h(3)));
+    assertTrue(s.markSeen(1, h(1)));
+    assertTrue(s.markSeen(1, h(2)));
+    assertTrue(s.markSeen(1, h(3)));
     assertEquals(3, s.size());
-    assertTrue(s.markSeen(h(4)), "a new hash past the cap is still added");
+    assertTrue(s.markSeen(1, h(4)), "a new hash past the cap is still added");
     assertEquals(3, s.size(), "the set never grows past its cap");
     assertFalse(s.seen(h(1)), "the oldest entry is evicted first");
     assertTrue(s.seen(h(2)));
@@ -54,9 +54,9 @@ final class LeiosSeenTxSetTest {
   @Test
   void reMarkingDoesNotGrowOrEvict() {
     LeiosSeenTxSet s = new LeiosSeenTxSet(2);
-    assertTrue(s.markSeen(h(1)));
-    assertTrue(s.markSeen(h(2)));
-    assertFalse(s.markSeen(h(1)), "already present");
+    assertTrue(s.markSeen(1, h(1)));
+    assertTrue(s.markSeen(1, h(2)));
+    assertFalse(s.markSeen(1, h(1)), "already present");
     assertEquals(2, s.size(), "a re-mark evicts nothing");
     assertTrue(s.seen(h(1)));
     assertTrue(s.seen(h(2)));
@@ -65,10 +65,10 @@ final class LeiosSeenTxSetTest {
   @Test
   void evictedEntriesSimplyMiss() {
     LeiosSeenTxSet s = new LeiosSeenTxSet(1);
-    s.markSeen(h(1));
-    s.markSeen(h(2));
+    s.markSeen(1, h(1));
+    s.markSeen(1, h(2));
     assertFalse(s.seen(h(1)), "evicted: reported unseen, so it is re-validated on reappearance");
-    assertTrue(s.markSeen(h(1)), "re-adding an evicted entry reports newly added");
+    assertTrue(s.markSeen(1, h(1)), "re-adding an evicted entry reports newly added");
   }
 
   @Test
@@ -80,7 +80,7 @@ final class LeiosSeenTxSetTest {
   @Test
   void binaryByteBufferProbesDedupWithoutHex() {
     LeiosSeenTxSet s = new LeiosSeenTxSet(8);
-    assertTrue(s.markSeen(ByteBuffer.wrap(h(1))));
+    assertTrue(s.markSeen(1, ByteBuffer.wrap(h(1))));
     // A probe over the same bytes — even with a nonzero position — hits without any hex String.
     ByteBuffer probe = ByteBuffer.allocate(40);
     probe.put((byte) 0x7F);
@@ -90,7 +90,7 @@ final class LeiosSeenTxSetTest {
     assertTrue(s.seen(probe), "a ByteBuffer probe over the same bytes hits");
     assertEquals(32, probe.remaining(), "the probe position is unchanged");
     assertFalse(s.seen(ByteBuffer.wrap(h(2))), "an unseen hash misses");
-    assertTrue(s.markSeen(ByteBuffer.wrap(h(2))));
+    assertTrue(s.markSeen(1, ByteBuffer.wrap(h(2))));
     assertTrue(s.seen(h(2)), "ByteBuffer-marked entries are visible to byte[] probes");
     assertTrue(s.seen(ByteBuffer.wrap(h(2))), "and to ByteBuffer probes");
   }
@@ -99,6 +99,7 @@ final class LeiosSeenTxSetTest {
   void markAllSeenRespectsTheCap() {
     LeiosSeenTxSet s = new LeiosSeenTxSet(2);
     s.markAllSeen(
+        1,
         new EndorserBlock(
             List.of(
                 new EndorserBlock.TxRef(h(1), 10),
@@ -107,5 +108,29 @@ final class LeiosSeenTxSetTest {
     assertEquals(2, s.size(), "bulk marking evicts past the cap too");
     assertTrue(s.seen(h(2)));
     assertTrue(s.seen(h(3)));
+  }
+
+  // DC27: the marks are tied to the chain they were committed on.
+
+  @Test
+  void rollbackDropsOnlyMarksAboveTheRollbackSlot() {
+    LeiosSeenTxSet s = new LeiosSeenTxSet();
+    s.markSeen(10, h(1));
+    s.markSeen(20, h(2));
+    s.markSeen(30, h(3));
+    s.rollbackTo(20);
+    assertTrue(s.seen(h(1)), "committed below the rollback slot: still on the chain");
+    assertTrue(s.seen(h(2)), "committed AT the rollback slot: still on the chain");
+    assertFalse(s.seen(h(3)), "committed above the rollback slot: abandoned, applied again");
+    assertEquals(2, s.size());
+  }
+
+  @Test
+  void aReMarkKeepsTheEarliestCommitSoALaterRollbackDoesNotDropIt() {
+    LeiosSeenTxSet s = new LeiosSeenTxSet();
+    assertTrue(s.markSeen(10, h(1)));
+    assertFalse(s.markSeen(30, h(1)), "a re-reference committed later is not a new mark");
+    s.rollbackTo(20);
+    assertTrue(s.seen(h(1)), "the commit at 10 that first applied it is still on the chain");
   }
 }

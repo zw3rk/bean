@@ -67,7 +67,10 @@ final class LeiosEbApplicatorTest {
     List<String> result =
         LeiosEbApplicator.applyEb(List.of(), eb, bytesByHash(1, 2), reuse, APPLIER);
     assertEquals(List.of("tx1", "tx2"), result);
-    assertEquals(2, reuse.size()); // both now recorded as seen
+    // DC27: the apply only reads the reuse set; the caller marks it once the state is committed.
+    assertEquals(0, reuse.size());
+    reuse.markAllSeen(1, eb);
+    assertEquals(2, reuse.size());
   }
 
   @Test
@@ -76,7 +79,7 @@ final class LeiosEbApplicatorTest {
         new EndorserBlock(
             List.of(new EndorserBlock.TxRef(h(1), 1), new EndorserBlock.TxRef(h(2), 1)));
     LeiosSeenTxSet reuse = new LeiosSeenTxSet();
-    reuse.markSeen(h(1)); // tx1 was validated in an earlier EB
+    reuse.markSeen(1, h(1)); // tx1 was applied by an earlier committed EB
     List<String> result =
         LeiosEbApplicator.applyEb(List.of(), eb, bytesByHash(2), reuse, APPLIER);
     assertEquals(List.of("tx2"), result); // tx1 reused, not re-applied
