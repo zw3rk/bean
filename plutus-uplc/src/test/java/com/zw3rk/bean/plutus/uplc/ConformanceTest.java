@@ -394,7 +394,7 @@ class ConformanceTest {
               + ", "
               + formatConstElement(snd)
               + "))";
-      case UplcAst.Const.DataValue(var cbor) -> formatDataValueCbor(cbor);
+      case UplcAst.Const.DataValue dv -> formatDataValueCbor(dv.cbor());
       case UplcAst.Const.Bls12_381_G1_Element(var bs) ->
           "(con bls12_381_G1_element 0x" + HEX.formatHex(bs) + ")";
       case UplcAst.Const.Bls12_381_G2_Element(var bs) ->
@@ -510,7 +510,8 @@ class ConformanceTest {
     return switch (c) {
       case UplcAst.Const.IntegerValue(var n) -> "I " + n;
       case UplcAst.Const.ByteStringValue(var bs) -> "B #" + HEX.formatHex(bs);
-      case UplcAst.Const.DataValue(var cbor) -> {
+      case UplcAst.Const.DataValue dv -> {
+        byte[] cbor = dv.cbor();
         String wrapped = formatDataValueBare(cbor);
         yield wrapped.startsWith("(") && wrapped.endsWith(")")
             ? wrapped.substring(1, wrapped.length() - 1)

@@ -386,7 +386,7 @@ public final class UplcFlatEncoder {
         /* no value bits */
       }
       case UplcAst.Const.BoolValue(boolean b) -> w.writeBit(b ? 1 : 0);
-      case UplcAst.Const.DataValue(var cbor) -> w.writeChunkedBytes(cbor);
+      case UplcAst.Const.DataValue dv -> w.writeChunkedBytes(dv.cbor());
       case UplcAst.Const.Bls12_381_G1_Element(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.Bls12_381_G2_Element(var e) -> w.writeChunkedBytes(e);
       case UplcAst.Const.Bls12_381_MlResult(var e) -> w.writeChunkedBytes(e);

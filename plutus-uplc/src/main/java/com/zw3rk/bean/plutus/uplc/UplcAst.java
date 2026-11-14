@@ -327,7 +327,18 @@ public final class UplcAst {
       }
     }
 
-    record DataValue(byte[] cbor) implements Const {
+    /**
+     * A Plutus {@code Data} value.
+     *
+     * <p>The byte seam: a {@code Data} value that crosses the ledger boundary (datums, redeemers,
+     * the script context, a {@code con data} constant) enters as its CBOR bytes through {@link
+     * #DataValue(byte[])}, and {@link #cbor()} hands bytes back out. Inside an evaluation a value
+     * is read through the {@code Data} builtins, which work on the bytes directly.
+     *
+     * <p>Not a record: identity equality is kept (a record compared its array by reference), and
+     * the representation behind {@link #cbor()} is free to change.
+     */
+    final class DataValue implements Const {
       /**
        * Fast identity-checked adoption slot for {@link #fromOwnedBytes(byte[])}. Claimed by exact
        * reference identity ({@code ==}) in the canonical constructor without {@code ThreadLocal}
@@ -336,12 +347,16 @@ public final class UplcAst {
        */
       private static byte[] adoptedFast;
 
-      public DataValue {
+      private final byte[] bytes;
+
+      /** A {@code Data} value from its CBOR encoding (defensively copied). */
+      public DataValue(byte[] cbor) {
         Objects.requireNonNull(cbor, "cbor");
         if (adoptedFast == cbor) {
           adoptedFast = null;
+          this.bytes = cbor;
         } else {
-          cbor = cbor.clone();
+          this.bytes = cbor.clone();
         }
       }
 
@@ -354,6 +369,29 @@ public final class UplcAst {
         Objects.requireNonNull(owned, "owned");
         adoptedFast = owned;
         return new DataValue(owned);
+      }
+
+      /**
+       * The value's CBOR encoding — the byte seam. The returned array is the value's own: callers
+       * must not modify it.
+       */
+      public byte[] cbor() {
+        return bytes;
+      }
+
+      @Override
+      public boolean equals(Object o) {
+        return this == o || (o instanceof DataValue d && d.bytes == bytes);
+      }
+
+      @Override
+      public int hashCode() {
+        return System.identityHashCode(bytes);
+      }
+
+      @Override
+      public String toString() {
+        return "DataValue[cbor=" + bytes + "]";
       }
     }
 

@@ -4298,7 +4298,7 @@ public final class CekMachine {
         case UplcAst.Const.BoolValue(var b) -> "Bool " + b;
         case UplcAst.Const.IntegerValue(var n) -> "Int " + n;
         case UplcAst.Const.ByteStringValue(var bs) -> "Bytes[" + bs.length + "] " + hexPrefix(bs);
-        case UplcAst.Const.DataValue(var d) -> "Data[" + d.length + "] " + hexPrefix(d);
+        case UplcAst.Const.DataValue dv -> "Data[" + dv.cbor().length + "] " + hexPrefix(dv.cbor());
         case UplcAst.Const.StringValue(var s) -> "String \"" + s + "\"";
         default -> c.getClass().getSimpleName();
       };

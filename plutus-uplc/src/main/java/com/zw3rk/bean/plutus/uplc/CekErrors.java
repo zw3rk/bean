@@ -260,7 +260,8 @@ public final class CekErrors {
    */
   public static ConstCase reflectConstForCase(UplcAst.Const c, boolean dataAvailable) {
     return switch (c) {
-      case UplcAst.Const.DataValue(var cbor) when dataAvailable -> {
+      case UplcAst.Const.DataValue dv when dataAvailable -> {
+        byte[] cbor = dv.cbor();
         if (Builtins.classifyData(cbor) != 1) {
           yield null;
         }
