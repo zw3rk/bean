@@ -2218,12 +2218,14 @@ public final class LedgerValidator implements AdmissionRules {
         // before :394, a8202cd7f3), and admission judges the plan before well-formedness, so a
         // datum-less V2 spend of a malformed script reports UnspendableUTxONoDatumHash on both
         // paths. Only an enforcing plan preempts; a count-mode plan refuses nothing. The order is
-        // admission's (witnesses, plan, TX-10), and every check here is read-only.
-        witnesses.requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+        // admission's and upstream's (native scripts, TX-10, plan, signatures — L5, Babbage
+        // Utxow.hs:364-387), and every check here is read-only.
+        witnesses.requireNativeScripts(tx, blockTx.witnessSet(), tx.inputs());
+        witnesses.requireScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs());
         if (scriptPlanEnforce) {
           followScriptPlan(tx, blockTx.witnessSet());
         }
-        witnesses.requireScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs());
+        witnesses.requireVkeyWitnesses(tx, blockTx.witnessSet());
         lastEnforcedCause = MonitoredRule.SCRIPT_WELL_FORMED.name();
         throw wellformed;
       }
@@ -2322,9 +2324,11 @@ public final class LedgerValidator implements AdmissionRules {
     // requireInputs / requireNetwork / requireBodyNetworkId / requireMinUtxo now run
     // unconditionally before the is_valid split (AR4-03); the valid branch continues with the
     // spend-set-dependent rules only.
-    witnesses.requireWitnesses(tx, blockTx.witnessSet(), tx.inputs());
-    witnesses.requireScriptWitnesses(
-        tx, blockTx.witnessSet(), tx.inputs()); // TX-10 (missing then extraneous)
+    // L5: UTXOW in upstream's order (Babbage Utxow.hs:364-387): failing native scripts, TX-10
+    // (extraneous then missing), then the signatures.
+    witnesses.requireNativeScripts(tx, blockTx.witnessSet(), tx.inputs());
+    witnesses.requireScriptWitnesses(tx, blockTx.witnessSet(), tx.inputs()); // TX-10
+    witnesses.requireVkeyWitnesses(tx, blockTx.witnessSet());
     // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
     // balances. Ahead of conservation here for the same reason — and because conservation adds the
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
@@ -5270,9 +5274,12 @@ public final class LedgerValidator implements AdmissionRules {
     requireVoteActionsAndBootstrap(tx); // GOV: action exists, bootstrap-phase voters
     requireVotesNotExpired(tx, armedGate, OptionalLong.empty()); // GOV: not an expired action
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
-    // UTXOW
+    // UTXOW, in upstream's order (L5, Babbage Utxow.hs:364-387): failing native scripts, TX-10
+    // (extraneous then missing), the plan's datum/redeemer tests, then the signatures.
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
-    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    witnesses.requireNativeScripts(tx, witnessSet, tx.inputs());
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
+    witnesses.requireScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(
         tx,
@@ -5284,9 +5291,9 @@ public final class LedgerValidator implements AdmissionRules {
         guards,
         orderedGuards,
         plutusV4WitnessScripts);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
+    witnesses.requireVkeyWitnesses(tx, witnessSet);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
-    witnesses.requireScriptWitnesses(
-        tx, witnessSet, tx.inputs()); // TX-10 (missing then extraneous)
     // R5-S1-003: the drain/deposit/registration/VRF/cost/network/metadata/key rules above ran
     // before the witnesses and are pure reads of the transaction and the pinned views, so the
     // post-witness re-check is removed — the first verdict stands.
@@ -5373,7 +5380,13 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
-    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    // L5: UTXOW in upstream's order — failing native scripts, TX-10, the plan, the signatures.
+    witnesses.requireNativeScripts(tx, witnessSet, tx.inputs());
+    if (!witnesses.judgesHierarchyLevel()) {
+      // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
+      // (setHierarchyScripts).
+      witnesses.requireScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10
+    }
     ScriptPurposePlan.enforce(
         tx,
         witnessSet,
@@ -5385,11 +5398,7 @@ public final class LedgerValidator implements AdmissionRules {
         orderedGuards,
         plutusV4WitnessScripts,
         hierarchyScripts);
-    if (!witnesses.judgesHierarchyLevel()) {
-      // A19: a hierarchy level leaves both to requireHierarchyScriptWitnesses
-      // (setHierarchyScripts).
-      witnesses.requireScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (missing then extra)
-    }
+    witnesses.requireVkeyWitnesses(tx, witnessSet);
     // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
     // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
     // After the missing / extraneous script test (Utxow.hs:277), so a tx that is both reports
@@ -5418,7 +5427,21 @@ public final class LedgerValidator implements AdmissionRules {
   public void requirePrePhase2Checks(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     requireNetwork(tx);
-    witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    // L5: the UTXOW tests in upstream's order (Babbage Utxow.hs:364-387), the plan included, so
+    // the refusal this pre-check reports first is the one applyTransaction would.
+    witnesses.requireNativeScripts(tx, witnessSet, tx.inputs());
+    witnesses.requireScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10
+    ScriptPurposePlan.enforce(
+        tx,
+        witnessSet,
+        utxo,
+        scriptPlanEnforce,
+        protocolMajor,
+        Set.of(),
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts);
+    witnesses.requireVkeyWitnesses(tx, witnessSet);
   }
 
   public int utxoSize() {
@@ -7885,8 +7908,9 @@ public final class LedgerValidator implements AdmissionRules {
     Transaction tx = blockTx.tx();
     WitnessSet ws = blockTx.witnessSet();
     try {
-      witnesses.requireWitnesses(tx, ws, tx.inputs());
-      witnesses.requireScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (missing then extraneous)
+      witnesses.requireNativeScripts(tx, ws, tx.inputs()); // L5: upstream's UTXOW order
+      witnesses.requireScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous then missing)
+      witnesses.requireVkeyWitnesses(tx, ws);
       if (requirePricedValueConservation(tx)) {
         noteJudged(MonitoredRule.INVALID_TX_RULES);
       }

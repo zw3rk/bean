@@ -151,4 +151,68 @@ final class Regression_hc41_utxow_failure_precedence {
     assertInstanceOf(
         ConwayApplyTxErr.InvalidWitnesses.class, refused.structuredError().orElseThrow());
   }
+
+  // ---- L5: the order across the UTXOW call sites and the plan's payloads ----------------------
+
+  @Test
+  void anExtraneousScriptPrecedesABadSignatureAtTheSeam() {
+    // L5 (-): requireInputsAndWitnesses ran the signatures before TX-10, so a tx with a forged
+    // vkey AND an unneeded witness script reported InvalidWitnesses; upstream reports
+    // ExtraneousScriptWitnessesUTXOW first (babbageMissingScripts before validateVerifiedWits).
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(
+        IN_LOW, new UtxoEntry(2_000_000L, Credential.keyHash(bytes(28, 0x33)), MultiAsset.EMPTY));
+    Transaction tx = spending(List.of(IN_LOW));
+    WitnessSet.NativeScriptWitness unneeded =
+        new WitnessSet.NativeScriptWitness(S_HIGH, new NativeScript.All(List.of()));
+    WitnessSet ws = new WitnessSet(List.of(forgedVkey()), List.of(unneeded));
+    LedgerValidator validator = new LedgerValidator(utxo);
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> validator.requireInputsAndWitnesses(tx, ws));
+    assertInstanceOf(
+        ConwayApplyTxErr.ExtraneousScripts.class, refused.structuredError().orElseThrow());
+  }
+
+  @Test
+  void thePlanReportsWholeSetsInUpstreamOrder() {
+    // L5 (-): the plan threw the first missing script / failing native script it met, one hash.
+    Transaction tx = spending(List.of(IN_HIGH, IN_LOW));
+    ValidationException missing =
+        assertThrows(
+            ValidationException.class,
+            () -> ScriptPurposePlan.enforce(tx, new WitnessSet(List.of()), scriptLocked(), true));
+    ConwayApplyTxErr.MissingScripts m =
+        assertInstanceOf(
+            ConwayApplyTxErr.MissingScripts.class, missing.structuredError().orElseThrow());
+    assertEquals(2, m.scriptHashes().size());
+    ValidationException failing =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptPurposePlan.enforce(
+                    tx,
+                    new WitnessSet(List.of(), List.of(failing(S_HIGH), failing(S_LOW))),
+                    scriptLocked(),
+                    true));
+    ConwayApplyTxErr.FailingNativeScripts f =
+        assertInstanceOf(
+            ConwayApplyTxErr.FailingNativeScripts.class, failing.structuredError().orElseThrow());
+    assertEquals(2, f.scriptHashes().size());
+    assertArrayEquals(S_LOW, f.scriptHashes().get(0));
+  }
+
+  @Test
+  void thePlanReportsAFailingScriptBeforeAMissingOne() {
+    // L5 (-): need order put IN_HIGH's missing script ahead of IN_LOW's failing one; upstream's
+    // validateFailedBabbageScripts runs before babbageMissingScripts.
+    Transaction tx = spending(List.of(IN_HIGH, IN_LOW));
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                ScriptPurposePlan.enforce(
+                    tx, new WitnessSet(List.of(), List.of(failing(S_LOW))), scriptLocked(), true));
+    assertInstanceOf(
+        ConwayApplyTxErr.FailingNativeScripts.class, refused.structuredError().orElseThrow());
+  }
 }

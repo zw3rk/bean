@@ -136,7 +136,10 @@ final class ScriptPurposePlanDisjointnessTest {
   void ledgerValidatorPassesTheEnactedMajor() {
     Transaction.Input shared = input(5);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(shared, new UtxoEntry(10, Credential.scriptHash(filled(28, 6)), MultiAsset.EMPTY));
+    // L5: key-locked, so the UTXOW script tests (failing native, TX-10), which upstream runs ahead
+    // of the plan's rules, have nothing to say and the plan's PV-gated disjointness rule is what
+    // speaks first. A script-locked input with no witness now reports its missing script first.
+    utxo.put(shared, new UtxoEntry(10, Credential.keyHash(filled(28, 6)), MultiAsset.EMPTY));
     Transaction tx = transaction(List.of(shared), List.of(shared), Transaction.Collateral.NONE);
 
     LedgerValidator pv10 = new LedgerValidator(new HashMap<>(utxo));
@@ -154,7 +157,8 @@ final class ScriptPurposePlanDisjointnessTest {
         assertThrows(
             ValidationException.class, () -> pv11.requireInputsAndWitnesses(tx, NO_WITNESSES));
     assertTrue(
-        at11.getMessage().contains("missing script"),
-        "at PV11 the overlap is legal, so the next plan rule speaks: " + at11.getMessage());
+        !at11.getMessage().contains("input sets overlap")
+            && at11.getMessage().contains("missing required vkey witness"),
+        "at PV11 the overlap is legal, so the next UTXOW rule speaks: " + at11.getMessage());
   }
 }

@@ -152,10 +152,39 @@ final class WitnessValidator {
    */
   void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    HexFormat hex = HEX;
     // The vkey hashes, read once and only when something needs them: a native script evaluated
     // ahead of the signature pass must not add a second walk over the witnesses (WITDOS).
     PresentKeyHashes signers = new PresentKeyHashes(witnessSet);
+    requireNativeScripts(tx, witnessSet, spentInputs, signers);
+    requireVkeyWitnesses(tx, witnessSet, signers);
+  }
+
+  /**
+   * L5: UTXOW's first test alone ({@code validateFailedBabbageScripts}, every failing needed native
+   * script as one set). A caller that also runs {@link #requireScriptWitnesses} and the
+   * script-purpose plan runs this, then those, then {@link #requireVkeyWitnesses}: upstream's order
+   * (cardano-ledger {@code a8202cd7f3} {@code Babbage/Rules/Utxow.hs:364-387}).
+   */
+  void requireNativeScripts(
+      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
+    requireNativeScripts(tx, witnessSet, spentInputs, new PresentKeyHashes(witnessSet));
+  }
+
+  /**
+   * L5: UTXOW's signature tests alone — {@code validateVerifiedWits} (vkey and bootstrap), then
+   * {@code validateNeededWitnesses} — which upstream runs after the script, datum and redeemer
+   * tests. See {@link #requireNativeScripts}.
+   */
+  void requireVkeyWitnesses(Transaction tx, WitnessSet witnessSet) {
+    requireVkeyWitnesses(tx, witnessSet, new PresentKeyHashes(witnessSet));
+  }
+
+  private void requireNativeScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      List<Transaction.Input> spentInputs,
+      PresentKeyHashes signers) {
+    HexFormat hex = HEX;
     NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
     // HC41: ScriptWitnessNotValidatingUTXOW is UTXOW's FIRST test (validateFailedBabbageScripts,
     // cardano-ledger a8202cd7f3 Babbage/Rules/Utxow.hs:364), ahead of validateVerifiedWits and
@@ -234,6 +263,10 @@ final class WitnessValidator {
           new ConwayApplyTxErr.FailingNativeScripts(
               failingNative.stream().map(hex::parseHex).toList()));
     }
+  }
+
+  private void requireVkeyWitnesses(
+      Transaction tx, WitnessSet witnessSet, PresentKeyHashes signers) {
     // The Ed25519 vkey-witness check is the costly part of UTXOW. Skip it here only when the
     // orchestrator already verified the whole block's witnesses in one parallel batch (T2); that
     // batch covers a superset of these (every block tx), so a true result means these are valid

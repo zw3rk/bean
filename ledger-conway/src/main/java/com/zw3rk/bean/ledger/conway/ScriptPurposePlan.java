@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * The one authoritative Conway script-purpose plan.
@@ -394,9 +395,9 @@ public final class ScriptPurposePlan {
    *
    * <p>On a hierarchy level the missing- and extraneous-script tests are one equality over every
    * level ({@code Utxow.hs:252-277}), judged by {@code requireHierarchyScriptWitnesses} — so the
-   * per-level {@code rejectExtraneousWitness} loops are skipped, and a needed native script the
-   * level itself does not witness falls back to the hierarchy-wide map (evaluated on this level,
-   * against its own signers and validity interval, per {@code Utxow.hs:260}).
+   * per-level extraneous-witness test is skipped, and a needed native script the level itself does
+   * not witness falls back to the hierarchy-wide map (evaluated on this level, against its own
+   * signers and validity interval, per {@code Utxow.hs:260}).
    */
   public static Plan build(
       Transaction tx,
@@ -423,15 +424,54 @@ public final class ScriptPurposePlan {
       neededHashes.add(HEX.formatHex(need.hash()));
     }
 
+    Set<BytesKey> signers = Witnessing.presentKeyHashes(witnesses);
+    // L5 (HC41): UTXOW's script tests in upstream's order, each reporting its whole set, ahead of
+    // every datum/redeemer test below — validateFailedBabbageScripts, then babbageMissingScripts'
+    // extraneous and missing halves (cardano-ledger a8202cd7f3 Babbage/Rules/Utxow.hs:364-369,
+    // :215-219), then missingRequiredDatums and hasExactSetOfRedeemers (:372-376).
+    Set<String> failingNative = new TreeSet<>();
+    Set<String> missingScripts = new TreeSet<>();
+    for (Need need : needs) {
+      String hash = HEX.formatHex(need.hash());
+      Provider provider = providerFor(hash, need, supplied, hierarchyNativeScripts);
+      if (provider == null) {
+        missingScripts.add(hash);
+      } else if (!provider.isPlutus()
+          && !provider
+              .nativeScript()
+              .satisfiedBytes(
+                  signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
+        failingNative.add(hash);
+      }
+    }
+    if (!failingNative.isEmpty()) {
+      throw new ValidationException(
+          "native script not satisfied " + failingNative + " in tx " + id(tx),
+          new ConwayApplyTxErr.FailingNativeScripts(
+              failingNative.stream().map(HEX::parseHex).toList()));
+    }
     // DJK23-1: on a hierarchy level the extraneous-script test is the hierarchy-wide equality in
     // requireHierarchyScriptWitnesses, so the per-level loops are skipped (a script another level
     // provides is not extraneous here, and a script this level needs may live on another level).
     if (hierarchyNativeScripts == null) {
+      Set<String> extraneous = new TreeSet<>();
       for (Provider provider : supplied.values()) {
-        if (provider.source() == ProviderSource.WITNESS) {
-          rejectExtraneousWitness(provider.hash(), neededHashes, referenceHashes);
+        if (provider.source() == ProviderSource.WITNESS
+            && isExtraneousWitness(provider.hash(), neededHashes, referenceHashes)) {
+          extraneous.add(HEX.formatHex(provider.hash()));
         }
       }
+      if (!extraneous.isEmpty()) {
+        throw new ValidationException(
+            "extraneous script witness(es) " + extraneous,
+            new ConwayApplyTxErr.ExtraneousScripts(
+                extraneous.stream().map(HEX::parseHex).toList()));
+      }
+    }
+    if (!missingScripts.isEmpty()) {
+      throw new ValidationException(
+          "missing script(s) " + missingScripts + " in tx " + id(tx),
+          new ConwayApplyTxErr.MissingScripts(missingScripts.stream().map(HEX::parseHex).toList()));
     }
 
     Map<Pointer, WitnessSet.Redeemer> redeemers = new LinkedHashMap<>();
@@ -452,25 +492,11 @@ public final class ScriptPurposePlan {
     allowedDatumHashes.addAll(extraSupplementalDatumHashes);
     List<Purpose> purposes = new ArrayList<>(needs.size());
     Set<Pointer> consumedRedeemers = new HashSet<>();
-    Set<BytesKey> signers = Witnessing.presentKeyHashes(witnesses);
 
     for (Need need : needs) {
       String hash = HEX.formatHex(need.hash());
-      Provider provider = supplied.get(hash);
-      // DJK23-1: a needed native script another hierarchy level provides resolves from the
-      // hierarchy-wide map (evaluated below on this level, against its own signers and validity
-      // interval).
-      if (provider == null && hierarchyNativeScripts != null) {
-        NativeScript hierarchyScript = hierarchyNativeScripts.get(hash);
-        if (hierarchyScript != null) {
-          provider = new Provider(ProviderSource.WITNESS, null, hierarchyScript, need.hash());
-        }
-      }
-      if (provider == null) {
-        throw new ValidationException(
-            "missing script " + hash + " for " + need.pointer() + " in tx " + id(tx),
-            new ConwayApplyTxErr.MissingScripts(List.of(need.hash())));
-      }
+      // Resolved by the pre-pass above, which refused a missing or failing script already.
+      Provider provider = providerFor(hash, need, supplied, hierarchyNativeScripts);
       WitnessSet.Redeemer redeemer = null;
       byte[] spendingDatum = null;
       if (provider.isPlutus()) {
@@ -512,13 +538,6 @@ public final class ScriptPurposePlan {
             spendingDatum = datumsByHash.get(required);
           }
         }
-      } else if (!provider
-          .nativeScript()
-          .satisfiedBytes(
-              signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
-        throw new ValidationException(
-            "native script not satisfied for " + need.pointer() + " in tx " + id(tx),
-            new ConwayApplyTxErr.FailingNativeScripts(List.of(need.hash())));
       }
       purposes.add(
           new Purpose(
@@ -776,16 +795,32 @@ public final class ScriptPurposePlan {
     return hashes;
   }
 
-  private static void rejectExtraneousWitness(
+  private static boolean isExtraneousWitness(
       byte[] hash, Set<String> needed, Set<String> referenceHashes) {
     String encoded = HEX.formatHex(hash);
     // Babbage UTXOW requires received witnesses == needed hashes - reference hashes. A matching
     // reference makes a duplicate witness extraneous; it is not an alternative second provider.
-    if (!needed.contains(encoded) || referenceHashes.contains(encoded)) {
-      throw new ValidationException(
-          "extraneous script witness " + encoded,
-          new ConwayApplyTxErr.ExtraneousScripts(List.of(hash)));
+    return !needed.contains(encoded) || referenceHashes.contains(encoded);
+  }
+
+  /**
+   * The provider of a needed script: supplied (witness or reference), else — DJK23-1 — a native
+   * script another hierarchy level provides (evaluated on this level, against its own signers and
+   * validity interval). Null when none provides it.
+   */
+  private static Provider providerFor(
+      String hash,
+      Need need,
+      Map<String, Provider> supplied,
+      Map<String, NativeScript> hierarchyNativeScripts) {
+    Provider provider = supplied.get(hash);
+    if (provider == null && hierarchyNativeScripts != null) {
+      NativeScript hierarchyScript = hierarchyNativeScripts.get(hash);
+      if (hierarchyScript != null) {
+        provider = new Provider(ProviderSource.WITNESS, null, hierarchyScript, need.hash());
+      }
     }
+    return provider;
   }
 
   private static List<Need> scriptNeeds(
