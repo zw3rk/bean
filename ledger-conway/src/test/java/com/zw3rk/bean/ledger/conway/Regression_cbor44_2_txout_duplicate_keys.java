@@ -56,9 +56,56 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   private static final String NATIVE_REF = "d818" + bytes("8200" + "8200" + H28);
 
   private static Transaction.Output decode(String outputHex) {
+    return decode(outputHex, false);
+  }
+
+  /**
+   * {@code allowEmptyMultiAssetTop} is the codec's decoder-version switch: {@code false} from
+   * decoder version 12, {@code true} for Conway (9..11).
+   */
+  private static Transaction.Output decode(String outputHex, boolean conway) {
     byte[] raw = HEX.parseHex(outputHex);
     return ConwayOutputCodec.decodeSizedOutput(
-        new CborReader(MemorySegment.ofArray(raw)), false, false);
+        new CborReader(MemorySegment.ofArray(raw)), false, conway);
+  }
+
+  /**
+   * (-) HC2: the same repeated keys are refused at Conway with strict-wire off. The decoder version
+   * picks upstream's engine, not the strictness: the Coders {@code SparseKeyed} engine below 12
+   * refuses a repeated key unconditionally ({@code Coders.hs:565-571} at {@code a8202cd7f3} and
+   * {@code cardano-ledger-conway-1.22.1.0}).
+   */
+  @Test
+  void duplicateKeysRefusedAtConway() {
+    assertTrue(!StrictWireValidation.enforcementConfigured(), "strict-wire is off");
+    for (String output : BAD) {
+      IllegalStateException refused =
+          assertThrows(IllegalStateException.class, () -> decode(output, true), output);
+      assertTrue(
+          refused.getMessage().contains("duplicate transaction_output key"), refused.getMessage());
+    }
+    // ...and a whole Conway transaction carrying one is refused on the wire at every Conway major.
+    byte[] body = HEX.parseHex("a300800181" + BAD[0] + "0200");
+    byte[] tx = HEX.parseHex("84" + HEX.formatHex(body) + "a0f5f6");
+    for (int major : new int[] {9, 10, 11}) {
+      assertThrows(
+          RuntimeException.class, () -> ConwayTx.decodeTransaction(tx, major), "major " + major);
+    }
+  }
+
+  private static final String[] BAD = {
+    "a30041000041000101", // {0, 0, 1}
+    "a300410001010102", // {0, 1, 1}
+    "a40041000101" + "02" + DATUM_HASH + "02" + DATUM_HASH, // {0, 1, 2, 2}
+    "a40041000101" + "03" + NATIVE_REF + "0300", // {0, 1, 3, 3}
+  };
+
+  /** (+) At rest (a stored output bean already holds) a repeated key is still read. */
+  @Test
+  void storedOutputsAreReadAsHeld() {
+    // {0: <enterprise address>, 1: 1, 1: 2}.
+    String stored = "a300" + bytes("61" + "2a".repeat(28)) + "01010102";
+    assertDoesNotThrow(() -> ConwayOutputCodec.decodeTxOutEntry(HEX.parseHex(stored)));
   }
 
   /** (-) Each repeated key 0..3 is refused. */
@@ -78,11 +125,14 @@ final class Regression_cbor44_2_txout_duplicate_keys {
     }
   }
 
-  /** (+) A duplicate-free output with every field still decodes. */
+  /** (+) A duplicate-free output with every field still decodes, at both decoder versions. */
   @Test
   void distinctKeysAccepted() {
-    assertDoesNotThrow(() -> decode("a20041000101"));
-    assertDoesNotThrow(() -> decode("a40041000101" + "02" + DATUM_HASH + "03" + NATIVE_REF));
+    for (boolean conway : new boolean[] {false, true}) {
+      assertDoesNotThrow(() -> decode("a20041000101", conway));
+      assertDoesNotThrow(
+          () -> decode("a40041000101" + "02" + DATUM_HASH + "03" + NATIVE_REF, conway));
+    }
   }
 
   /** (+) The legacy array form is positional and unaffected. */

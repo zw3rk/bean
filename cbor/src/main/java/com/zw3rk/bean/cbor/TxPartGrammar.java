@@ -679,13 +679,11 @@ public final class TxPartGrammar {
         }
         case 5 -> {
           long n = r.readMapHeader();
-          // Babbage/TxOut.hs:618-630 (decodeSparseKeyed at decoderVersion >= 12) rejects a repeated
-          // field key (Decoder.hs:1267-1276); below 12 Conway's duplicate-key check is gated on
-          // ADR-09 strict-wire enforcement (StrictTxOutWireCheck / StrictWireValidation).
-          boolean enforceDistinctKeys =
-              !any()
-                  && (version >= RECORD_FIELDS_INSIDE_VERSION
-                      || Boolean.getBoolean("cardano.bean.strict-wire.enforce"));
+          // HC2: a repeated field key fails at every decoder version (Babbage/TxOut.hs:614-618):
+          // below 12 the Coders SparseKeyed engine refuses it unconditionally (applyField,
+          // Coders.hs:565-571 at a8202cd7f3 and cardano-ledger-conway-1.22.1.0), from 12
+          // decodeSparseKeyed (Decoder.hs:1267-1276). normalize (any version) never refuses.
+          boolean enforceDistinctKeys = !any();
           int seenKeys = 0;
           for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
             long key = key();

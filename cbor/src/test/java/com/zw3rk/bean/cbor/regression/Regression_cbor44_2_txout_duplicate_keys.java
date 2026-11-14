@@ -67,39 +67,44 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   private static final String NATIVE_REF = "d818" + bytes("8200" + "8200" + H28);
 
   /**
-   * (-) A repeated key 0 is refused at decoder version 12 (and at version 9 when strict-wire is
-   * enabled).
+   * (-) A repeated key 0 is refused at decoder versions 9 and 12, with strict-wire off (HC2): the
+   * version picks upstream's engine, and both engines refuse a repeated key ({@code
+   * Coders.hs:565-571} below 12, {@code Decoder.hs:1267-1276} from 12).
    */
   @Test
   void duplicateAddressKeyRefused() {
     // {0: h'00', 0: h'00', 1: 1}.
     byte[] bad = tx("a30041000041000101");
-    CborException refusedDijkstra =
-        assertThrows(
-            CborException.class,
-            () -> TxEnvelope.read(bad, TxEnvelope.DIJKSTRA_DECODER_VERSION),
-            "version 12");
-    assertTrue(
-        refusedDijkstra.getMessage().contains("duplicate transaction_output key 0"),
-        refusedDijkstra.getMessage());
+    assertTrue(!Boolean.getBoolean("cardano.bean.strict-wire.enforce"), "strict-wire is off");
+    for (int version :
+        new int[] {TxEnvelope.CONWAY_DECODER_VERSION, TxEnvelope.DIJKSTRA_DECODER_VERSION}) {
+      CborException refused =
+          assertThrows(
+              CborException.class, () -> TxEnvelope.read(bad, version), "version " + version);
+      assertTrue(
+          refused.getMessage().contains("duplicate transaction_output key 0"),
+          refused.getMessage());
+    }
+  }
 
-    String prev = System.getProperty("cardano.bean.strict-wire.enforce");
-    try {
-      System.setProperty("cardano.bean.strict-wire.enforce", "true");
-      CborException refusedConwayStrict =
+  /** (-) HC2: every repeated key 0..3 is refused at the Conway decoder version (9). */
+  @Test
+  void everyDuplicateKeyRefusedAtConway() {
+    String[] bad = {
+      "a30041000041000101", // {0, 0, 1}
+      "a300410001010102", // {0, 1, 1}
+      "a202000200", // {2, 2}
+      "a4004100010103" + NATIVE_REF + "0300", // {0, 1, 3, 3}
+    };
+    for (String output : bad) {
+      byte[] tx = tx(output);
+      CborException refused =
           assertThrows(
               CborException.class,
-              () -> TxEnvelope.read(bad, TxEnvelope.CONWAY_DECODER_VERSION),
-              "version 9 with strict-wire");
+              () -> TxEnvelope.read(tx, TxEnvelope.CONWAY_DECODER_VERSION),
+              output);
       assertTrue(
-          refusedConwayStrict.getMessage().contains("duplicate transaction_output key 0"),
-          refusedConwayStrict.getMessage());
-    } finally {
-      if (prev == null) {
-        System.clearProperty("cardano.bean.strict-wire.enforce");
-      } else {
-        System.setProperty("cardano.bean.strict-wire.enforce", prev);
-      }
+          refused.getMessage().contains("duplicate transaction_output key"), refused.getMessage());
     }
   }
 

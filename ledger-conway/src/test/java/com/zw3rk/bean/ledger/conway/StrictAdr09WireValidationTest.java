@@ -38,16 +38,33 @@ final class StrictAdr09WireValidationTest {
   @Test
   void gateRemainsDefaultOffForAnOutputTheStrictNodeGrammarRejects() {
     assertTrue(!StrictWireValidation.enforcementConfigured());
-    byte[] duplicateAddress =
-        output(
-            field(0, bytes(shelleyAddress())),
-            field(0, bytes(shelleyAddress())),
-            field(1, uint(1)));
+    // HC2: this vector was a repeated address key, which the primary output decoder now refuses at
+    // every decoder version, as both upstream engines do (Coders.hs:565-571, Decoder.hs:1267-1276);
+    // see duplicateTxOutKeysAreRefusedWithTheGateOff. A bad bootstrap CRC is still judged only by
+    // the strict gate, so it shows the gate's default.
+    byte[] badCrc = output(field(0, bytes(badBootstrapAddress())), field(1, uint(1)));
     Mempool mempool = Mempool.witnessesValid(1 << 20);
 
-    assertInstanceOf(
-        Mempool.Accepted.class, mempool.admit(standalone(body(duplicateAddress, null), null)));
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(badCrc, null), null)));
     assertEquals(1, mempool.size());
+  }
+
+  /** HC2: a repeated TxOut field key is refused by the decoder itself, with the gate off. */
+  @Test
+  void duplicateTxOutKeysAreRefusedWithTheGateOff() {
+    assertTrue(!StrictWireValidation.enforcementConfigured());
+    byte[] address = shelleyAddress();
+    for (byte[] output :
+        List.of(
+            output(field(0, bytes(address)), field(0, bytes(address)), field(1, uint(1))),
+            output(field(0, bytes(address)), field(1, uint(1)), field(1, uint(2))))) {
+      Mempool mempool = Mempool.witnessesValid(1 << 20);
+      Mempool.Rejected rejected =
+          assertInstanceOf(
+              Mempool.Rejected.class, mempool.admit(standalone(body(output, null), null)));
+      assertTrue(rejected.reason().contains("duplicate transaction_output key"), rejected.reason());
+      assertEquals(0, mempool.size());
+    }
   }
 
   @Test

@@ -382,14 +382,16 @@ final class ConwayOutputCodec {
     // TypeMapLen64, 0xBB) is not listed and falls to the array arm, which refuses the major
     // mismatch. A major-type check alone would take the map arm for 0xBB.
     if (r.peekMajorType() == 5 && r.peekHeadByte() != 0xBB) { // post-alonzo map form
-      boolean enforceDistinctKeys =
-          !allowEmptyMultiAssetTop || StrictWireValidation.enforcementConfigured();
+      // HC2: a repeated field key fails the decode at EVERY decoder version. The version picks
+      // upstream's engine only: below 12 the Coders SparseKeyed engine, whose applyField fails
+      // `Set.member tag seen` with duplicateKey unconditionally (Coders.hs:565-571, :634-640 at
+      // a8202cd7f3 and cardano-ledger-conway-1.22.1.0, which has no other engine), from 12
+      // decodeSparseKeyed ("Duplicate field key", Decoder.hs:1267-1276); Babbage/TxOut.hs:614-618.
+      // Stored outputs (atRest) were judged when admitted, and bean never throws on data it holds.
+      boolean enforceDistinctKeys = !atRest || StrictWireValidation.enforcementConfigured();
       forEachMapEntry(
           r,
           key -> {
-            // decodeSparseKeyed (Babbage/TxOut.hs:618-630, Decoder.hs:1267-1276) rejects a repeated
-            // field key at decoderVersion >= 12 (!allowEmptyMultiAssetTop), or on Conway when
-            // ADR-09 StrictWireValidation is enabled.
             if (enforceDistinctKeys && key >= 0 && key <= 3) {
               if ((state.seenKeys & (1 << key)) != 0) {
                 throw new IllegalStateException(
