@@ -471,6 +471,19 @@ final class BuiltinCbor {
     return 9;
   }
 
+  /**
+   * The encoding of a {@code Data} node (HC9): exactly the bytes the container builtin produced
+   * when it encoded eagerly, over the children's own encodings.
+   */
+  static byte[] encodeNode(UplcAst.Const.DataValue node) {
+    return switch (node.kind()) {
+      case UplcAst.Const.DataValue.CONSTR -> encodeCborConstr(node.tag(), node.children());
+      case UplcAst.Const.DataValue.MAP -> encodeCborMap(node.children());
+      case UplcAst.Const.DataValue.LIST -> encodeCborList(node.children());
+      default -> throw new IllegalStateException("not a Data node");
+    };
+  }
+
   static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
     // The Constr index is an arbitrary-precision Integer; dispatch on the BigInteger directly so a
     // large index (e.g. 2^64-1) reaches the general (tag-102) branch instead of overflowing a

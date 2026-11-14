@@ -207,7 +207,7 @@ final class ExMemory {
       case UplcAst.Const.StringValue(var s) -> stringWords(s, variant);
       case UplcAst.Const.UnitValue() -> 1;
       case UplcAst.Const.BoolValue(var ignored) -> 1;
-      case UplcAst.Const.DataValue dv -> dataSize(dv.cbor());
+      case UplcAst.Const.DataValue dv -> DataNodes.size(dv);
       case UplcAst.Const.Bls12_381_G1_Element(var ignored) -> 18;
       case UplcAst.Const.Bls12_381_G2_Element(var ignored) -> 36;
       case UplcAst.Const.Bls12_381_MlResult(var ignored) -> 72;

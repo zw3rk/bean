@@ -170,8 +170,14 @@ public final class CekValueComparator {
     return switch (a) {
       case UplcAst.Const.ByteStringValue x ->
           Arrays.equals(x.bytes(), ((UplcAst.Const.ByteStringValue) b).bytes());
-      case UplcAst.Const.DataValue x ->
-          Arrays.equals(x.cbor(), ((UplcAst.Const.DataValue) b).cbor());
+      // Bytes against bytes stay byte-exact (a tier must reproduce the very encoding); a node is
+      // compared structurally, never encoded (HC9).
+      case UplcAst.Const.DataValue x -> {
+        var y = (UplcAst.Const.DataValue) b;
+        yield x.isNode() || y.isNode()
+            ? DataNodes.equal(x, y)
+            : Arrays.equals(x.cbor(), y.cbor());
+      }
       case UplcAst.Const.Bls12_381_G1_Element x ->
           Arrays.equals(x.compressed(), ((UplcAst.Const.Bls12_381_G1_Element) b).compressed());
       case UplcAst.Const.Bls12_381_G2_Element x ->

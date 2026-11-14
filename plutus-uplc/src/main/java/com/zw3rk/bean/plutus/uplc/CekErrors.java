@@ -261,11 +261,10 @@ public final class CekErrors {
   public static ConstCase reflectConstForCase(UplcAst.Const c, boolean dataAvailable) {
     return switch (c) {
       case UplcAst.Const.DataValue dv when dataAvailable -> {
-        byte[] cbor = dv.cbor();
-        if (Builtins.classifyData(cbor) != 1) {
+        if (DataNodes.classify(dv) != 1) {
           yield null;
         }
-        UplcAst.Const.ProtoPair constr = Builtins.decodeCborConstr(cbor);
+        UplcAst.Const.ProtoPair constr = DataNodes.unConstr(dv);
         BigInteger tag = ((UplcAst.Const.IntegerValue) constr.fst()).value();
         List<UplcAst.Const> args = ((UplcAst.Const.ProtoList) constr.snd()).elements();
         yield new ConstCase(

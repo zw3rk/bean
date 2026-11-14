@@ -294,7 +294,8 @@ public final class CekMachine {
 
       static boolean isCacheableConst(UplcAst.Const value) {
         if (value instanceof UplcAst.Const.DataValue dv) {
-          return dv.cbor().length <= 4096;
+          // A node keeps a whole shared sub-tree reachable: never cached (HC26/HC9).
+          return !dv.isNode() && dv.cbor().length <= 4096;
         }
         if (value instanceof UplcAst.Const.ProtoList || value instanceof UplcAst.Const.ProtoPair) {
           return retainedWithin(value, CACHED_RETAINED_BUDGET) >= 0;
@@ -339,7 +340,7 @@ public final class CekMachine {
           return -1;
         }
         return switch (c) {
-          case UplcAst.Const.DataValue dv -> left - dv.cbor().length;
+          case UplcAst.Const.DataValue dv -> dv.isNode() ? -1 : left - dv.cbor().length;
           case UplcAst.Const.ByteStringValue bs -> left - bs.bytes().length;
           case UplcAst.Const.StringValue sv -> left - 2 * sv.value().length();
           case UplcAst.Const.IntegerValue iv ->
@@ -4298,7 +4299,10 @@ public final class CekMachine {
         case UplcAst.Const.BoolValue(var b) -> "Bool " + b;
         case UplcAst.Const.IntegerValue(var n) -> "Int " + n;
         case UplcAst.Const.ByteStringValue(var bs) -> "Bytes[" + bs.length + "] " + hexPrefix(bs);
-        case UplcAst.Const.DataValue dv -> "Data[" + dv.cbor().length + "] " + hexPrefix(dv.cbor());
+        case UplcAst.Const.DataValue dv ->
+            dv.isNode()
+                ? "Data[node " + dv.kind() + "]"
+                : "Data[" + dv.cbor().length + "] " + hexPrefix(dv.cbor());
         case UplcAst.Const.StringValue(var s) -> "String \"" + s + "\"";
         default -> c.getClass().getSimpleName();
       };
@@ -4755,7 +4759,7 @@ public final class CekMachine {
             // lode/research/plutus/choosedata-bignum-misclassify.md. classifyData itself now throws
             // (rather than defaulting) on a CBOR shape that isn't one of the five real Data
             // constructors — see BuiltinCbor.classifyData.
-            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+            return satArg(prefix, last, DataNodes.classify(dv));
           }
           default -> {
             // not special — fall through to the generic const-argument path below
@@ -4950,7 +4954,7 @@ public final class CekMachine {
             // Builtins.classifyData (see lode/research/plutus/choosedata-bignum-misclassify.md).
             if (!(data instanceof UplcAst.Const.DataValue dv))
               throw new CekException("chooseData first arg must be Data");
-            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+            return satArg(prefix, last, DataNodes.classify(dv));
           }
           default -> {
             // not special — fall through to the generic const-argument path below
@@ -5358,7 +5362,7 @@ public final class CekMachine {
           switch (builtin) {
             case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
             case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
-            case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+            case CHOOSE_DATA -> DataNodes.classify((UplcAst.Const.DataValue) c);
             default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
           };
       winTerm = (UplcAst.Term) fb[top - winIdx];
@@ -5487,7 +5491,7 @@ public final class CekMachine {
             switch (builtin) {
               case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
               case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
-              case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+              case CHOOSE_DATA -> DataNodes.classify((UplcAst.Const.DataValue) c);
               default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
             };
         winTerm = (UplcAst.Term) fb[top - winIdx];

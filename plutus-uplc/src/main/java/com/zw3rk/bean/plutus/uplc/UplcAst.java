@@ -328,17 +328,42 @@ public final class UplcAst {
     }
 
     /**
-     * A Plutus {@code Data} value.
+     * A Plutus {@code Data} value, in one of two representations.
      *
-     * <p>The byte seam: a {@code Data} value that crosses the ledger boundary (datums, redeemers,
-     * the script context, a {@code con data} constant) enters as its CBOR bytes through {@link
-     * #DataValue(byte[])}, and {@link #cbor()} hands bytes back out. Inside an evaluation a value
-     * is read through the {@code Data} builtins, which work on the bytes directly.
+     * <ul>
+     *   <li><b>Bytes</b> — its CBOR encoding. Every value that crosses the ledger boundary (datums,
+     *       redeemers, the script context, a {@code con data} constant) enters this way through
+     *       {@link #DataValue(byte[])}; the leaf builtins {@code iData}/{@code bData} and the
+     *       destructors' children produce it too.
+     *   <li><b>Node</b> (HC9) — a {@code Constr}, {@code Map} or {@code List} built by {@code
+     *       constrData}/{@code mapData}/{@code listData}, holding the very argument list it was
+     *       built from. Like upstream's {@code Data} tree it shares its sub-terms, so building one
+     *       is O(1) whatever the children's size; it is read structurally by {@link DataNodes}.
+     * </ul>
      *
-     * <p>Not a record: identity equality is kept (a record compared its array by reference), and
-     * the representation behind {@link #cbor()} is free to change.
+     * <p>{@link #cbor()} is the byte seam out: for a node it encodes the value (memoized) exactly
+     * as the builder used to when it encoded eagerly. Evaluation never calls it on a node except
+     * where bytes are the result and the builtin has been charged by the value's size first ({@code
+     * serialiseData}, {@code unValueData}) or the node is small ({@link
+     * DataNodes#COMPARE_BY_ENCODING_MAX_SIZE}); a diagnostic that calls it on a large shared node
+     * pays for the whole expansion.
+     *
+     * <p>Not a record: equality is identity (a record compared its array by reference), which is
+     * all any caller relied on; {@code Data} equality is {@link DataNodes#equal}.
      */
     final class DataValue implements Const {
+      /** {@link #kind()}: the value is its CBOR bytes. */
+      static final byte BYTES = 0;
+
+      /** {@link #kind()}: a {@code Constr} node. */
+      static final byte CONSTR = 1;
+
+      /** {@link #kind()}: a {@code Map} node. */
+      static final byte MAP = 2;
+
+      /** {@link #kind()}: a {@code List} node. */
+      static final byte LIST = 3;
+
       /**
        * Fast identity-checked adoption slot for {@link #fromOwnedBytes(byte[])}. Claimed by exact
        * reference identity ({@code ==}) in the canonical constructor without {@code ThreadLocal}
@@ -347,7 +372,25 @@ public final class UplcAst {
        */
       private static byte[] adoptedFast;
 
+      private final byte kind;
+
+      /** The encoding of a {@link #BYTES} value; {@code null} for a node. */
       private final byte[] bytes;
+
+      /** A {@code Constr} node's index; {@code null} otherwise. */
+      private final java.math.BigInteger tag;
+
+      /**
+       * A node's children: the fields ({@code [Data]}), the pairs ({@code [(Data, Data)]}) or the
+       * elements ({@code [Data]}) it was built from.
+       */
+      private final ProtoList children;
+
+      // Memos of a node, published racily but safely (volatile; idempotent values).
+      private volatile byte[] encoded;
+      private volatile long size = -1;
+      private volatile long nodeCount = -1;
+      private volatile ProtoPair constrPair;
 
       /** A {@code Data} value from its CBOR encoding (defensively copied). */
       public DataValue(byte[] cbor) {
@@ -358,6 +401,16 @@ public final class UplcAst {
         } else {
           this.bytes = cbor.clone();
         }
+        this.kind = BYTES;
+        this.tag = null;
+        this.children = null;
+      }
+
+      private DataValue(byte kind, java.math.BigInteger tag, ProtoList children) {
+        this.kind = kind;
+        this.bytes = null;
+        this.tag = tag;
+        this.children = children;
       }
 
       /**
@@ -371,27 +424,103 @@ public final class UplcAst {
         return new DataValue(owned);
       }
 
+      /** A {@code Constr} node over validated {@code [Data]} fields. */
+      static DataValue constrNode(java.math.BigInteger tag, ProtoList fields) {
+        return new DataValue(CONSTR, Objects.requireNonNull(tag, "tag"), fields);
+      }
+
+      /** A {@code Map} node over validated {@code [(Data, Data)]} pairs. */
+      static DataValue mapNode(ProtoList pairs) {
+        return new DataValue(MAP, null, pairs);
+      }
+
+      /** A {@code List} node over validated {@code [Data]} elements. */
+      static DataValue listNode(ProtoList elements) {
+        return new DataValue(LIST, null, elements);
+      }
+
       /**
-       * The value's CBOR encoding — the byte seam. The returned array is the value's own: callers
-       * must not modify it.
+       * The value's CBOR encoding — the byte seam. For a node it is encoded on first use and
+       * memoized. The returned array is the value's own: callers must not modify it.
        */
       public byte[] cbor() {
-        return bytes;
+        if (bytes != null) {
+          return bytes;
+        }
+        byte[] e = encoded;
+        if (e == null) {
+          e = BuiltinCbor.encodeNode(this);
+          encoded = e;
+        }
+        return e;
+      }
+
+      /** {@link #BYTES}, {@link #CONSTR}, {@link #MAP} or {@link #LIST}. */
+      byte kind() {
+        return kind;
+      }
+
+      /** Whether this is a node (built by a container builtin) rather than bytes. */
+      boolean isNode() {
+        return bytes == null;
+      }
+
+      /** A {@code Constr} node's index. */
+      java.math.BigInteger tag() {
+        return tag;
+      }
+
+      /** A node's children (see the field). */
+      ProtoList children() {
+        return children;
+      }
+
+      /** A {@code Constr} node's {@code unConstrData} result, built once. */
+      ProtoPair constrPair() {
+        ProtoPair p = constrPair;
+        if (p == null) {
+          p = new ProtoPair(IntegerValue.of(tag), children);
+          constrPair = p;
+        }
+        return p;
+      }
+
+      /** A node's memoized encoding, or {@code null} while it has not been encoded (tests). */
+      byte[] encodedOrNull() {
+        return encoded;
+      }
+
+      long sizeMemo() {
+        return size;
+      }
+
+      void setSizeMemo(long s) {
+        size = s;
+      }
+
+      long nodeCountMemo() {
+        return nodeCount;
+      }
+
+      void setNodeCountMemo(long n) {
+        nodeCount = n;
       }
 
       @Override
       public boolean equals(Object o) {
-        return this == o || (o instanceof DataValue d && d.bytes == bytes);
+        return this == o || (bytes != null && o instanceof DataValue d && d.bytes == bytes);
       }
 
       @Override
       public int hashCode() {
-        return System.identityHashCode(bytes);
+        return bytes != null ? System.identityHashCode(bytes) : System.identityHashCode(this);
       }
 
       @Override
       public String toString() {
-        return "DataValue[cbor=" + bytes + "]";
+        return bytes != null
+            ? "DataValue[cbor=" + bytes + "]"
+            : "DataValue[node " + kind + ", " + children.elements().size() + " children]";
       }
     }
 
