@@ -798,15 +798,23 @@ final class Regression_z_blockexu_max_block_ex_units {
             + rankingCappedJudgement.phase1());
   }
 
+  /**
+   * W4-C303-9/10: this used to pin the retired W36 folded-only arm — a transaction the folds claim
+   * but the projection does not judge was phase-1-checked count-only, its pool registration kept
+   * out of the leg's pool union, and the boundary leg accepted. Upstream judges every transaction it
+   * applies, so the claimed transaction is now judged like any other: its registration is in the
+   * union, the unticked boundary that changes that pool leaves the leg unjudgeable (refused under
+   * ENFORCE, never silently accepted), and the same-epoch leg loads that pool's state and refuses
+   * the registration for its missing pool-operator witness.
+   */
   @Test
-  void w42FoldedOnlyPoolRegistrationAtUntickedBoundaryDoesNotMarkLegUnjudgeable() {
+  void w42ClaimedPoolRegistrationIsJudgedLikeAnyOtherAtTheBoundaryAndInTheEpoch() {
     TxLevelProjection.resetForTesting();
     LeiosPrototype.resetForTesting();
     LeiosPrototype.arm(LeiosPrototype.W42);
     TxLevelProjection w42Levels = DijkstraTxLevels.of(LeiosPrototype.W42);
-    // isFoldedOnly test double: fold the single-level witness-novelty guarded tx (claims) but
-    // do not judge it — judgesRawParts is foldsAsLevels (false here), exactly the guarded
-    // transaction the test folds as collateral only.
+    // The retired W36 split as a test double: the folds claim the single-level witness-novelty
+    // guarded tx, but judgesRawParts is foldsAsLevels (false here).
     TxLevelProjection foldedOnly =
         new TxLevelProjection() {
           @Override
@@ -939,24 +947,33 @@ final class Regression_z_blockexu_max_block_ex_units {
           }
         });
 
-    // 1. Unticked boundary path (boundaryViews at slot 100L, epoch 1L > stateEpoch 0L):
+    // 1. Unticked boundary path (boundaryViews at slot 100L, epoch 1L > stateEpoch 0L): the
+    //    registration is judged, and the transition changes that pool, so the leg is not judged.
     List<String> divergences = validator.divergences(100L, block);
-    assertEquals(
-        List.of(),
-        divergences,
-        "W36 folded-only tx with PoolRegister must not populate poolIds and mark unticked boundary"
-            + " leg unjudgeable, got: "
+    assertEquals(1, divergences.size(), divergences.toString());
+    assertTrue(
+        divergences.get(0).contains("NOT JUDGED") && divergences.get(0).contains("registers a pool"),
+        "the claimed PoolRegister is judged, so the unticked boundary leg is unjudgeable: "
             + divergences);
 
-    // 2. Same-epoch openLeg path (slot 10L, epoch 0L == stateEpoch 0L, W4-C302-5):
+    // 2. Same-epoch openLeg path (slot 10L, epoch 0L == stateEpoch 0L, W4-C302-5): the leg loads
+    //    the registered pool's certificate state, as for any judged registration.
     queriedOpenLegPools.clear();
     List<String> sameEpochDivergences = validator.divergences(10L, block);
-    assertEquals(List.of(), sameEpochDivergences);
+    // Judged, the registration needs its pool operator's key witness (upstream UTXOW witnesses the
+    // pool id of a PoolRegister), which the fixture does not carry: refused, not silently accepted.
+    assertEquals(1, sameEpochDivergences.size(), sameEpochDivergences.toString());
+    assertTrue(
+        sameEpochDivergences
+            .get(0)
+            .contains("missing required vkey witness(es) " + poolIdHex),
+        sameEpochDivergences.toString());
     assertEquals(
-        List.of(Set.of()),
+        List.of(Set.of(poolIdHex)),
         queriedOpenLegPools,
-        "openLeg validationCertStateSource.snapshot must exclude W36 folded-only PoolRegister"
-            + " poolIds");
+        "openLeg validationCertStateSource.snapshot names the claimed PoolRegister's pool; got"
+            + " divergences "
+            + sameEpochDivergences);
   }
 
   @Test

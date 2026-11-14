@@ -57,10 +57,9 @@ import org.junit.jupiter.api.Test;
  * 1 on the block path and folded by the σ, UTxO and collateral-fee folds, like any other
  * transaction of the era. The Conway decoder keeps it as raw parts, and before this every one of
  * those paths skipped it: phase 1 judged nothing, the folds applied nothing, and the σ-fold census
- * counted a drop that kept forging vetoed. Under the w36 line phase 1 is count-only by default on
- * the untyped guard ({@link BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}). The σ and UTxO
- * folds apply the body: magic-164 adopted one such transaction, and dropping it quarantines
- * forging. Guarding-redeemer phase-2 evaluation requires W41.
+ * counted a drop that kept forging vetoed. The retired w36 line ran phase 1 count-only on the
+ * untyped guard; that arm is gone (W4-C303-9/10): what the folds apply is judged. The σ and UTxO
+ * folds apply the body. Guarding-redeemer phase-2 evaluation requires W41.
  *
  * <p><b>The rule.</b> BBODY runs LEDGERS over every transaction of the block (cardano-ledger pin
  * {@code a8202cd7f3}, {@code
@@ -180,7 +179,6 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
    */
   @Test
   void underW42PhaseOneJudgesIt() {
-    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body = guardedBody(address(), false);
     byte[] witness = guardingWitness(body, false);
     assertTrue(W41.claimsRawParts(body, witness), "the fold claims the adopted body");
@@ -191,10 +189,6 @@ final class Regression_j4_w41_single_level_guard_is_judged_and_folded {
             W41,
             block(List.of(DijkstraSubTxWire.tx3(body, witness)), List.of()));
     assertEquals(1, divergences.size(), "the unbacked guard diverges: " + divergences);
-    assertEquals(
-        0L,
-        BlockHierarchyJudge.w36GuardPhase1MonitoredCount(),
-        "no folded-only monitor fires on W42");
   }
 
   // ---- the σ fold -----------------------------------------------------------------------------

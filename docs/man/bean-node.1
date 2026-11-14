@@ -638,9 +638,6 @@ INSTANCE (mutable), (ii). W42\-5\-R1/R2 D2: the W42 total (top plus every sub\-t
 \fBcardano.bean.blockExUnits.blockEnforce\fR
 INSTANCE (mutable), (ii). Z\-BLOCKEXU / IF\-BLOCKEXU\-4: Alonzo/Conway/Dijkstra BBODY TooManyExUnits over the block's top\-level transactions. Enforced when =true or when enforce && cardano.bean.ratify.enact=true; =false is the kill\-switch back to count\-only — enforcement rollout posture
 .TP
-\fBcardano.bean.w36Guard.blockEnforce\fR
-LIVE, (ii). W36GUARD\-1 / W4\-C303\-10: phase\-1 validation on folded\-only W36 tag\-6 guarded transactions on the block path. Off by default (counted and logged via w36GuardPhase1MonitoredCount); =true refuses the block — enforcement rollout posture
-.TP
 \fBcardano.bean.pastHorizon.blockEnforce\fR
 LIVE, (ii). X67 / W4\-S304\-1: Plutus validity\-interval TimeTranslationPastHorizon on the block path when no explicit ForecastHorizon is attached. Off by default (counted in O(1) via pastHorizonMonitoredCount); =true enforces the per\-block horizon — enforcement rollout posture
 .SS NETWORK\-PROTOCOLS
@@ -861,9 +858,6 @@ LIVE, (ii). must equal the network's enacted protocol major (see its own javadoc
 .TP
 \fBcardano.bean.forge.scheduleBuildThreads\fR
 LIVE, (i). thread\-pool sizing, a machine property not a chain property
-.TP
-\fBcardano.bean.w36guard.phase1Enforce\fR
-LIVE, (ii). W36GUARD\-1 / W4\-C303\-10: companion switch for enforcing phase\-1 checks on folded\-only W36 tag\-6 guarded transactions on the block path (default off = count\-only)
 .TP
 \fBcardano.bean.n2c.maxWholeUtxoBytes\fR
 LIVE, (i). Z\-UTXOWHOLE: hard byte ceiling (default 64 MiB) on N2C GetUTxOWhole / GetUTxOByAddress responses before throwing WholeUtxoCapExceededException
