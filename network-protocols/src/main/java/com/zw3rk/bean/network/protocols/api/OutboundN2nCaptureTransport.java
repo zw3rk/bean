@@ -26,6 +26,8 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -301,7 +303,11 @@ public final class OutboundN2nCaptureTransport
     return Optional.ofNullable(events.poll(timeout.toNanos(), TimeUnit.NANOSECONDS));
   }
 
-  /** Fetch one raw block from an active peer without exposing its BlockFetch client/channel. */
+  /**
+   * Fetch one raw block from an active peer without exposing its BlockFetch client/channel. A real
+   * peer's answer is verified against {@code point} before it is returned (HC56, see {@link
+   * #verifiedSinglePointFetch}); a block that does not bind to it throws {@link ProtocolException}.
+   */
   public Optional<byte[]> fetchBlock(
       PeerDeliveryObserver.Peer peer, N2nResponderSession.Point point) {
     TrackedLink link;
@@ -312,6 +318,37 @@ public final class OutboundN2nCaptureTransport
       return Optional.empty();
     }
     return link.fetchBlock(Objects.requireNonNull(point, "point")).map(byte[]::clone);
+  }
+
+  /**
+   * HC56: the answer to a single-point BlockFetch, bound to the point that was asked for, as every
+   * other ingestion path binds a fetched block ({@link FetchedBlockVerifier}): the block's header
+   * must hash to {@code point}'s hash at its slot, and its body must hash to the header's body
+   * hash. With no ChainSync header in hand the fetched block's own header is the expectation, and
+   * the point's hash pins that header. Empty when the peer had no block; more than one block for
+   * one point, an undecodable block, a block of an era bean does not parse, or any mismatch throws.
+   * The bytes are returned exactly as fetched.
+   */
+  static Optional<byte[]> verifiedSinglePointFetch(
+      N2nResponderSession.Point point, List<byte[]> blocks) {
+    if (blocks.isEmpty()) {
+      return Optional.empty();
+    }
+    com.zw3rk.bean.network.protocols.Point internal = ApiPoints.toInternal(point);
+    if (blocks.size() != 1) {
+      throw new ProtocolException(
+          "block-fetch returned " + blocks.size() + " blocks for the single point " + internal);
+    }
+    byte[] raw = blocks.getFirst();
+    BlockView view;
+    try {
+      view = BlockView.decode(raw);
+    } catch (RuntimeException undecodable) {
+      throw new ProtocolException(
+          "block-fetch returned an undecodable block at " + internal, undecodable);
+    }
+    FetchedBlockVerifier.verify(raw, view.header(), internal);
+    return Optional.of(raw);
   }
 
   /** Close and join every link, reject/close late dials, then publish exactly one CLOSED event. */
@@ -1072,7 +1109,7 @@ public final class OutboundN2nCaptureTransport
         List<byte[]> blocks =
             new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
                 .fetchRange(ApiPoints.toInternal(point), ApiPoints.toInternal(point));
-        return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst());
+        return verifiedSinglePointFetch(point, blocks);
       }
     }
 
