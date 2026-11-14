@@ -349,6 +349,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] utxoByAddressCbor(
+        byte[] addressSetCbor, java.util.function.BooleanSupplier clientOpen) {
+      return live.utxoByAddressCbor(addressSetCbor, clientOpen);
+    }
+
+    @Override
     public byte[] utxoByTxInCbor(byte[] txInSetCbor) {
       return live.utxoByTxInCbor(txInSetCbor);
     }
@@ -625,7 +631,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           case 11 -> genesisConfig();
           // GetUTxOByAddress / GetUTxOByTxIn: the node's UTxO at the queried addresses/inputs (a
           // synced node), else an empty map — what an unfunded / no-ledger node holds.
-          case 6 -> utxoOrEmpty(state.utxoByAddressCbor(arg));
+          // The connection probe lets a full by-address scan be skipped for a client that has
+          // gone (LSQ collapse 2026-11-14: scans kept running for clients long disconnected).
+          case 6 -> utxoOrEmpty(state.utxoByAddressCbor(arg, CONNECTION_OPEN.get()));
           case 15 -> utxoOrEmpty(state.utxoByTxInCbor(arg));
           // GetFilteredDelegationsAndRewardAccounts — `transaction build` / `query stake-address-
           // info` issues this for a tx with stake certs/withdrawals, to learn whether the stake
