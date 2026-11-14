@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -335,8 +336,96 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
    */
   @Test
   void fromGenesisTheBaseIsTheSeedsChainDerivedVersion() {
+    FromGenesis g = fromGenesis(false);
+
+    assertTrue(g.monitor().enactedChain().asBuilt());
+    assertTrue(
+        g.mempool().add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))),
+        "a from-genesis mempool admits the successor of the enacted version");
+    assertFalse(g.mempool().add(wrap(hardFork(2, Optional.empty(), OLD))), "and refuses a repeat");
+    assertRefused(
+        g.blocks().divergences(slot(E) + 1, block(hardFork(3, Optional.empty(), OLD))), "10.0");
+  }
+
+  /**
+   * H1 (G1 follow-up): the from-genesis arm wires the enacted roots beside the base, so (−) a
+   * proposal whose parent is neither the root nor tabled is refused (InvalidPrevGovActionId
+   * upstream, Gov.hs:564-566 at a8202cd7f3). With the base alone it was admitted and forged.
+   */
+  @Test
+  void fromGenesisTheRootsAreWiredAndADanglingParentIsRefused() {
+    FromGenesis g = fromGenesis(false);
+
+    assertNotNull(
+        g.mempool().forgeValidationState().enactedGovView(), "the enacted roots are wired");
+    GovActionId dangling = new GovActionId(id(0xD1), 0);
+    assertFalse(
+        g.mempool().add(wrap(hardFork(4, Optional.of(dangling), new ProtocolVersion(11, 0)))),
+        "a dangling parent to 11.0");
+    assertFalse(
+        g.mempool().add(wrap(hardFork(5, Optional.of(dangling), new ProtocolVersion(10, 1)))),
+        "a dangling parent to 10.1");
+  }
+
+  /**
+   * M1 (G1 follow-up): on a from-genesis boot the version holder, the chain and the mempool's major
+   * are all the monitor's, so a boundary it skipped (no pulser frozen for the epoch before) leaves
+   * a chain that may be behind the network's. (−) Until it is repaired the base is unknown and the
+   * mempool refuses even the would-be successor, at every later boundary too (a missing pulser
+   * stays missing). (+) A rollback below the skipped boundary repairs it, and the re-crossing,
+   * tallied this time, keeps it repaired.
+   */
+  @Test
+  void fromGenesisABoundaryTheMonitorSkippedMakesTheBaseUnknownUntilOneIsTallied() {
+    FromGenesis g = fromGenesis(false);
+    g.monitor().applyBlock(point(E), new byte[0]);
+    assertFalse(g.monitor().enactedChainStale(), "the first boundary is tallied");
+
+    g.monitor().applyBlock(point(E + 2), new byte[0]); // E + 1 never seen: no pulser for it
+    assertTrue(g.monitor().enactedChainStale(), "a skipped boundary");
+    assertFalse(
+        g.mempool().add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))),
+        "refused while the chain may be behind");
+
+    g.monitor().applyBlock(point(E + 3), new byte[0]);
+    assertTrue(g.monitor().enactedChainStale(), "still behind: E + 2 stored no pulser either");
+
+    g.monitor().rollbackTo(new LedgerPoint(slot(E) + 1, new byte[32]));
+    assertFalse(
+        g.monitor().enactedChainStale(), "a rollback below the skip: the re-crossing decides");
+    g.monitor().applyBlock(point(E + 1), new byte[0]);
+    assertFalse(g.monitor().enactedChainStale(), "tallied this time");
+    assertTrue(
+        g.mempool().add(wrap(hardFork(2, Optional.empty(), new ProtocolVersion(11, 0)))),
+        "admitted again");
+  }
+
+  /**
+   * L1 (G1 follow-up): a from-genesis version below 9 is lifted to 9.0 at the Conway translation,
+   * which upstream keeps only when the translation was triggered by a protocol-parameter update
+   * (Conway/PParams.hs:1118 at a8202cd7f3 keeps the Babbage version). Until the monitor enacts a
+   * hard fork the version is assumed, not known: (−) the base is unknown and the mempool refuses.
+   */
+  @Test
+  void fromGenesisAnAssumedConwayVersionIsNotABase() {
+    assertTrue(GovernanceBoot.protocolMajorBelowConway(pparams(new ProtocolVersion(2, 0))));
+    assertTrue(GovernanceBoot.protocolMajorBelowConway(pparams(new ProtocolVersion(8, 0))));
+    assertFalse(GovernanceBoot.protocolMajorBelowConway(pparams(new ProtocolVersion(9, 0))));
+    assertFalse(GovernanceBoot.protocolMajorBelowConway(pparams(OLD)));
+
+    FromGenesis g = fromGenesis(true);
+
+    assertFalse(
+        g.mempool().add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))),
+        "an assumed version judges nothing");
+  }
+
+  private record FromGenesis(Mempool mempool, BlockValidator blocks, RatifyMonitor monitor) {}
+
+  /** A from-genesis boot (no snapshot state) at 10.0, its seed's version assumed or not. */
+  private static FromGenesis fromGenesis(boolean conwayVersionAssumed) {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
-    for (int tag = 1; tag <= 3; tag++) {
+    for (int tag = 1; tag <= 5; tag++) {
       tip.put(input(tag), UtxoEntry.ofCoin(1_000));
     }
     BlockValidator blocks = new BlockValidator(new HashMap<>(tip), new ProtocolParams(0, 0), -1);
@@ -357,19 +446,15 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
             bestEffortInputs(),
             genesisPParams::set,
             "conway-genesis",
-            (g, o) -> {});
-
+            (g, o) -> {},
+            null,
+            0L,
+            null,
+            conwayVersionAssumed);
     RatifyMonitor monitor =
         GovernanceBoot.buildRatifyMonitor(
             seed, governance, new LedgerStateTracker(), null, blocks, mempool);
-
-    assertTrue(monitor.enactedChain().asBuilt());
-    assertTrue(
-        mempool.add(wrap(hardFork(1, Optional.empty(), new ProtocolVersion(11, 0)))),
-        "a from-genesis mempool admits the successor of the enacted version");
-    assertFalse(mempool.add(wrap(hardFork(2, Optional.empty(), OLD))), "and refuses a repeat");
-    assertRefused(
-        blocks.divergences(slot(E) + 1, block(hardFork(3, Optional.empty(), OLD))), "10.0");
+    return new FromGenesis(mempool, blocks, monitor);
   }
 
   /**

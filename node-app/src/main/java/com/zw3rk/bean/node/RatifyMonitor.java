@@ -501,6 +501,25 @@ public final class RatifyMonitor implements BlockSink {
     this.boundarySink = sink;
   }
 
+  /**
+   * G1 follow-up M1: the first epoch whose boundary this monitor skipped (a missing prior pulser, a
+   * tally that threw) or whose enactment it abandoned, and no later tallied boundary (or sidecar),
+   * nor a rollback below it, has repaired; {@code Long.MAX_VALUE} when none. From there the network
+   * may have enacted what this chain does not show, and every consumer of its version is written by
+   * this monitor alone (on a from-genesis boot the version holder, the chain and the mempool's
+   * major), so their agreement proves nothing. The semantics of {@code LiveCommittee}'s stale mark.
+   * Volatile: read lock-free under the mempool's monitor ({@link #enactedChainStale}).
+   */
+  private volatile long chainStaleFromEpoch = Long.MAX_VALUE;
+
+  /**
+   * M1: whether the enacted chain may be behind the network's: a boundary since was skipped or its
+   * enactment abandoned, and none has repaired it. Lock-free.
+   */
+  boolean enactedChainStale() {
+    return chainStaleFromEpoch != Long.MAX_VALUE;
+  }
+
   /** How {@link #enterEpoch(long, Entry)} was reached. */
   private enum Entry {
     TALLIED,
@@ -515,6 +534,19 @@ public final class RatifyMonitor implements BlockSink {
    * stale mark before the epoch is published.
    */
   private void enterEpoch(long epoch, Entry how) {
+    switch (how) {
+      case SKIPPED -> chainStaleFromEpoch = Math.min(chainStaleFromEpoch, epoch);
+      case TALLIED -> {
+        if (epoch >= chainStaleFromEpoch) {
+          chainStaleFromEpoch = Long.MAX_VALUE;
+        }
+      }
+      case ROLLED_BACK -> {
+        if (epoch < chainStaleFromEpoch) {
+          chainStaleFromEpoch = Long.MAX_VALUE;
+        }
+      }
+    }
     lastMonitoredEpoch = epoch;
     BoundarySink sink = boundarySink;
     if (sink != null) {
@@ -2526,6 +2558,7 @@ public final class RatifyMonitor implements BlockSink {
       }
       pendingEnact = null;
       skippedEnactments++;
+      chainStaleFromEpoch = Math.min(chainStaleFromEpoch, p.epoch()); // M1: consumers disagree
       LOG.log(
           System.Logger.Level.ERROR,
           String.format(

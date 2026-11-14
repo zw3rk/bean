@@ -484,19 +484,29 @@ final class GovernanceBoot {
     // adoptCandidatePParams),
     // so that chain is the version source. Unwired, its mempool refused every HardForkInitiation as
     // unjudged for its whole run.
+    //
+    // M1: a chain behind a skipped or abandoned boundary is not a base (unknown until a tallied
+    // boundary repairs it). L1: nor is a from-genesis version assumed at the Conway translation,
+    // until the monitor has enacted a hard fork (a chain with a hard-fork root).
     java.util.function.Supplier<byte[]> enactedPParams =
         sqs != null ? sqs::protocolParametersCbor : seed.currentPParams();
+    final RatifyMonitor monitorForBase = ratifyMonitor;
+    final boolean versionAssumed = sqs == null && seed.conwayVersionAssumed();
     if (enactedPParams != null) {
       wireHardForkBase(
-          blockValidatorForEnact, mempoolForEnact, enactedPParams, ratifyMonitor::enactedChain);
-    }
-    if (sqs != null) {
-      // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails, of the same chain.
-      wireEnactedGovView(
           blockValidatorForEnact,
           mempoolForEnact,
-          sqs::protocolParametersCbor,
-          ratifyMonitor::enactedChain);
+          enactedPParams,
+          ratifyMonitor::enactedChain,
+          chain ->
+              monitorForBase.enactedChainStale()
+                  || (versionAssumed && chain.relation().hardFork().isEmpty()));
+      // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails, of the same chain.
+      // H1: on the from-genesis arm too. A base without the roots admitted a proposal whose parent
+      // is neither the root nor tabled (InvalidPrevGovActionId upstream). From conway-genesis the
+      // guardrails are not known, so only the roots are judged.
+      wireEnactedGovView(
+          blockValidatorForEnact, mempoolForEnact, enactedPParams, ratifyMonitor::enactedChain);
     }
     return ratifyMonitor;
   }
@@ -536,6 +546,24 @@ final class GovernanceBoot {
    * this monitor's sink pairs a major-11 base with major 12 (held proposals evicted once, at that
    * block; new ones refused until the sink runs in the same block's application).
    *
+   * <p>What the cross-checks cannot catch (G1 follow-up). On a from-genesis boot the version
+   * holder, the chain and the mempool's major are all written by this monitor's sink, so their
+   * agreement proves nothing about the network. Two cases are therefore made unknown by the
+   * caller's {@code untrusted} predicate: a chain behind a boundary the monitor skipped or whose
+   * enactment it abandoned (M1, {@link RatifyMonitor#enactedChainStale}, until a tallied boundary),
+   * and a from-genesis version only assumed at the Conway translation (L1, {@link
+   * RatifySeed#conwayVersionAssumed}, until the chain has a hard-fork root). Beyond those the base
+   * is only as good as the monitor's ratification, on either arm (with the flag off the served
+   * version follows the monitor too). The roots a proposal's parent is judged against come from
+   * {@link #wireEnactedGovView}, wired beside this on both arms; without them an admission
+   * validator refuses a proposal whose parent this rule cannot place (H1).
+   *
+   * <p>L2: on a from-genesis node the block path consuming this base is the MONITOR-mode validator,
+   * which never refuses chain data on it. {@code -Dcardano.bean.multipeer.ledgerGate=enforce}
+   * refuses a branch on any phase-1 divergence whatever that mode is, so with it a wrong
+   * monitor-derived base (M1, L1 above) can refuse a valid branch; making {@code enforce} the
+   * default (C5) depends on this base being right.
+   *
    * <p>It is read under the mempool's monitor, so neither supplier may take a lock whose holder
    * calls into the mempool (see {@link RatifyMonitor#enactedChain()}). Either consumer may be
    * {@code null}.
@@ -545,6 +573,20 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    wireHardForkBase(blockValidator, mempool, servedPParams, enactedChain, chain -> false);
+  }
+
+  /**
+   * As above; {@code untrusted} names a chain that is not a base whatever the served version says
+   * (M1: behind a skipped boundary; L1: an assumed Conway-translation version), so the source
+   * answers unknown for it.
+   */
+  static void wireHardForkBase(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted) {
     java.util.function.Supplier<LedgerValidator.HardForkBase> base =
         () -> {
           try {
@@ -554,7 +596,7 @@ final class GovernanceBoot {
             // root that is no longer the root, which upstream refuses as InvalidPrevGovActionId.
             RatifyMonitor.EnactedChain chain = enactedChain.get();
             byte[] served = servedPParams.get();
-            if (chain == null || served == null) {
+            if (chain == null || served == null || untrusted.test(chain)) {
               return null;
             }
             Governance.ProtocolVersion version = Enact.protocolVersionOf(served);
@@ -711,6 +753,13 @@ final class GovernanceBoot {
    *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
    *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
    *     constitution of)
+   * @param conwayVersionAssumed L1: the seed's protocol version at the Conway translation is
+   *     assumed, not known. A from-genesis fold learns no pre-Conway update, so a genesis that
+   *     states a major below 9 is lifted to 9.0 there ({@link #atConwayTranslationMajor}), which is
+   *     the version a PPUP-triggered translation has (mainnet, preview, preprod) but not what
+   *     upstream keeps on a configuration-triggered one ({@code cppProtocolVersion =
+   *     bppProtocolVersion}, cardano-ledger {@code a8202cd7f3} {@code Conway/PParams.hs:1118}). The
+   *     version becomes known with the first hard fork the monitor enacts.
    */
   record RatifySeed(
       EpochSchedule epochs,
@@ -725,7 +774,43 @@ final class GovernanceBoot {
           adoptOutcome,
       LiveCommittee committee,
       long committeeMinSize,
-      RatifyMonitor.Guardrails bootGuardrails) {
+      RatifyMonitor.Guardrails bootGuardrails,
+      boolean conwayVersionAssumed) {
+
+    /**
+     * Without the L1 mark: the seed's protocol version is the chain's own (a snapshot's served
+     * version, or a genesis that states a major of at least 9).
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          false);
+    }
 
     /** Without the constitution's guardrails: they are not known to the monitor. */
     RatifySeed(
@@ -1918,7 +2003,24 @@ final class GovernanceBoot {
         "conway-genesis",
         committee::adopt,
         committee,
-        conway.committeeMinSize());
+        conway.committeeMinSize(),
+        null,
+        // L1: read before the fold lifts the holder at the Conway translation.
+        protocolMajorBelowConway(genesisPParams.get()));
+  }
+
+  /**
+   * L1: whether {@code pp} states a protocol major below 9, the first Conway major: a fold from such
+   * a genesis assumes the Conway translation's version ({@link RatifySeed#conwayVersionAssumed}).
+   * Unreadable counts as assumed.
+   */
+  static boolean protocolMajorBelowConway(byte[] pp) {
+    try {
+      return pp == null
+          || Enact.protocolVersionOf(pp).major() < VoteDelegationState.CONWAY_GENESIS_MAJOR;
+    } catch (RuntimeException unreadable) {
+      return true;
+    }
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */
