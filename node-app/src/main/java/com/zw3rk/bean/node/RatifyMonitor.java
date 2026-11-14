@@ -1603,6 +1603,42 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * HC17: undo what {@link #captureGovernanceBeforeCrossingBlock} recorded for a block after {@code
+   * point} — the capture gate, the pre-block governance, the pre-block parameter array and the
+   * staged lifetime — so the same block, folded again, captures again. The capture runs inside the
+   * governance sink's fold ({@link PreFoldGovernanceSink}), whose undo window also holds the
+   * dormant epoch it counted; when a sink after it throws, the follow composite rewinds only the
+   * sinks that saw the block, which never include this monitor (the last one). The governance sink
+   * calls this from its own {@code rollbackTo}, or the retried block would find the gate closed and
+   * lose its dormant epoch for good. The same resets {@link #rollbackTo} makes, and only those:
+   * idempotent, and a no-op for a point in the captured epoch.
+   */
+  public synchronized void rewindPreBlockCapture(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    long epoch = epochs.epochOf(point.slot());
+    if (stagedLifetime != null && stagedLifetime.epoch() > epoch) {
+      currentGovActionLifetime = stagedLifetime.prior();
+      currentDRepActivity = stagedLifetime.priorDRepActivity();
+      stagedLifetime = null;
+    }
+    if (capturedThroughEpoch > epoch) {
+      capturedThroughEpoch = epoch;
+    }
+    if (pendingEpoch > epoch) {
+      pendingEpoch = Long.MIN_VALUE;
+      pendingGov = null;
+      pendingDelegation = null;
+      pendingBase = null;
+      pendingCommitteeHotKeys = null;
+    }
+    if (preBlockPParams != null && preBlockPParams.epoch() > epoch) {
+      preBlockPParams = null;
+    }
+  }
+
+  /**
    * Dijkstra SNAP runs after the deposit returns, and the enacted-id query runs before that tick.
    * Re-read stake into the freeze already stored for {@code epoch} without replacing its pre-block
    * governance. No-op when that freeze was not taken from a pre-block snapshot.
