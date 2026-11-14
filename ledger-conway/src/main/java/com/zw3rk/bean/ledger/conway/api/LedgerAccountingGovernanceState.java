@@ -784,12 +784,8 @@ final class LedgerAccountingGovernanceState {
     Map<Credential, Long> withdrawalsByCredential() {
       Map<Credential, Long> sums = new LinkedHashMap<>();
       for (Governance.GovAction.TreasuryWithdrawals w : withdrawals) {
-        for (int i = 0; i < w.rewardAccounts().size(); i++) {
-          sums.merge(
-              Addresses.rewardAccountCredential(w.rewardAccounts().get(i)),
-              w.coins().get(i),
-              Math::addExact); // fail closed: a wrapped sum would credit the wrong amount
-        }
+        // fail closed: a wrapped sum would credit the wrong amount
+        LedgerState.mergeEnactedWithdrawals(sums, w.rewardAccounts(), w.coins());
       }
       return sums;
     }
@@ -800,10 +796,10 @@ final class LedgerAccountingGovernanceState {
         return;
       }
       ledger.returnEnactedProposalDeposits(removed);
-      // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA.
-      for (Governance.GovAction.TreasuryWithdrawals w : withdrawals) {
-        ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
-      }
+      // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA. HC42: through the
+      // one EPOCH rule the Dijkstra order also takes (Conway/Rules/Epoch.hs:213-246), over the
+      // per-credential union of every action enacted at this boundary (ensWithdrawals).
+      ledger.applyEnactedWithdrawals(withdrawalsByCredential());
     }
   }
 

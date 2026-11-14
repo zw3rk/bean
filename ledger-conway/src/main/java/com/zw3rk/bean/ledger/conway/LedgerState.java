@@ -4237,11 +4237,12 @@ public final class LedgerState implements RewardAccountView {
    * and this applies them directly, the way {@link #returnEnactedProposalDeposits} already applies
    * an enacted deposit return.
    *
-   * <p>Routing an unregistered target through {@link #creditRewardOrTreasury} is what keeps ADA
-   * conserved in bean's own books: the coin is debited from the treasury with the total and then
-   * returns to it, so the net movement is zero rather than the amount vanishing. Debiting without
-   * crediting would have been the worse half-fix — a correct treasury with the withdrawn ADA gone
-   * from the ledger entirely.
+   * <p>HC42: the payout itself is {@link #applyEnactedWithdrawals}, the one EPOCH rule both orders
+   * share: a registered target is paid and the treasury is debited by exactly what was paid; an
+   * unregistered target's coin never leaves the treasury (ADA stays conserved in bean's own books);
+   * a treasury that has drifted below the payout floors and logs, or fails under {@link
+   * #setStrictTreasury strict}. A coin or per-account sum beyond {@code long} range fails closed
+   * ({@link #mergeEnactedWithdrawals}).
    *
    * <p>Reversible: the pots write and each reward credit record their inverse, so a reorg across
    * the boundary restores both.
@@ -4250,35 +4251,40 @@ public final class LedgerState implements RewardAccountView {
     if (rewardAccounts == null || coins == null || rewardAccounts.size() != coins.size()) {
       return; // structurally absent or malformed: nothing enacted, nothing to move
     }
-    // AR4-11a: sum in BigInteger. Two coins each ≥ 2^63 wrap a plain long to ≤ 0, and the old
-    // `total <= 0 -> return` then made a huge withdrawal silently do NOTHING (treasury not debited,
-    // accounts not credited). Real coins sum well inside a long (Σ ≤ maxLovelaceSupply ≪ 2^63), so
-    // an overflowing total is a malformed/adversarial enacted action — treat it as "nothing to
-    // move" overflow-safely, never as a silent zero-debit of a real withdrawal set.
-    java.math.BigInteger total = java.math.BigInteger.ZERO;
-    for (Long c : coins) {
-      total = total.add(java.math.BigInteger.valueOf(c == null ? 0 : c));
-    }
-    if (total.signum() <= 0 || total.bitLength() > 63) {
-      return;
-    }
-    long totalLong = total.longValueExact();
-    if (pots != null) {
-      if (pots.treasury() < totalLong) {
-        throw new IllegalStateException(
-            "enacted treasury withdrawal exceeds available treasury: "
-                + totalLong
-                + " > "
-                + pots.treasury());
-      }
-      setPots(new Pots(pots.treasury() - totalLong, pots.reserves(), pots.fees()));
-    }
+    // HC42: one rule with the Dijkstra-order path. Upstream has a single applyEnactedWithdrawals
+    // (Conway/Rules/Epoch.hs:213-246): it debits only what it pays to registered accounts, and it
+    // honours this ledger's strictTreasury posture like that path does. The old total-first debit
+    // threw on any drift (even for unclaimed targets) and silently skipped a total above 2^63.
+    java.util.Map<Credential, Long> byCredential = new java.util.LinkedHashMap<>();
+    mergeEnactedWithdrawals(byCredential, rewardAccounts, coins);
+    applyEnactedWithdrawals(byCredential);
+  }
+
+  /**
+   * Add one enacted {@code TreasuryWithdrawals}' targets into {@code into}, keyed by the account's
+   * credential with the network id stripped (upstream's {@code ensWithdrawals}, {@code
+   * Enact.hs:97-103}: {@code Map.unionWith (<>)} over the actions enacted at a boundary).
+   *
+   * <p>Fails closed, before the caller touches any ledger state, on a coin that reads negative (a
+   * Word64 at or above {@code 2^63}) or a per-credential sum that leaves {@code long} range: RATIFY
+   * bounds every enacted withdrawal by the treasury ({@code Ratify.hs:292-295}), so neither can
+   * come from a ratified action.
+   *
+   * @throws IllegalStateException on such a coin
+   * @throws ArithmeticException on such a sum
+   */
+  public static void mergeEnactedWithdrawals(
+      java.util.Map<Credential, Long> into, List<byte[]> rewardAccounts, List<Long> coins) {
     for (int i = 0; i < rewardAccounts.size(); i++) {
-      long coin = coins.get(i) == null ? 0 : coins.get(i);
-      if (coin <= 0) {
-        continue;
+      long coin = coins.get(i) == null ? 0L : coins.get(i);
+      if (coin < 0) {
+        throw new IllegalStateException(
+            "enacted treasury withdrawal of "
+                + Long.toUnsignedString(coin)
+                + " lovelace is beyond any treasury: RATIFY could not have enacted it");
       }
-      creditRewardOrTreasury(Addresses.rewardAccountCredential(rewardAccounts.get(i)), coin);
+      Credential c = Addresses.rewardAccountCredential(rewardAccounts.get(i));
+      into.merge(c, coin, Math::addExact); // a wrapped sum would credit the wrong amount
     }
   }
 
