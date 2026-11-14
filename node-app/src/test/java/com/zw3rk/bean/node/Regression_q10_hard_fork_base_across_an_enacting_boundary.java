@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -143,6 +144,11 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
 
   /** A node at version 10.0 in epoch {@link #E} with {@code PARENT} (to {@code next}) tabled. */
   private static Boot boot(Path dir, ProtocolVersion next) throws IOException {
+    return boot(dir, next, GovRelation.ROOT);
+  }
+
+  /** As above, booted from a snapshot whose enacted roots are {@code roots}. */
+  private static Boot boot(Path dir, ProtocolVersion next, GovRelation roots) throws IOException {
     Path state = dir.resolve("state-" + next.major() + "-" + next.minor());
     SnapshotBootFixture.writeState(state);
     SnapshotNodeQueryState served = new SnapshotNodeQueryState(Files.readAllBytes(state), null);
@@ -169,7 +175,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
         new GovernanceBoot.RatifySeed(
             EPOCHS,
             BOOTSTRAP,
-            GovRelation.ROOT,
+            roots,
             served::protocolParametersCbor,
             bestEffortInputs(),
             pp -> {
@@ -186,7 +192,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
     // As the snapshot arm does: the first boundary takes the snapshot's own outcome (nothing
     // enacted), and the pulser frozen on entering E decides the hard fork for E + 1.
     monitor.seedSnapshotOutcome(
-        E, new RatifyLoop.Outcome(pparams(OLD), GovRelation.ROOT, List.of(), List.of()));
+        E, new RatifyLoop.Outcome(pparams(OLD), roots, List.of(), List.of()));
     monitor.applyBlock(point(E), new byte[0]);
     return new Boot(served, blocks, mempool, governance, monitor, stateEpoch);
   }
@@ -297,25 +303,63 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
   }
 
   /**
-   * GOV_PREV_ACTION on the block path (owner flip 2026-11-14, Opus review F1 of fr/govaction-cbor):
-   * after the boundary enacted {@code PARENT}, a hard-fork proposal with no parent ({@code [1,
-   * null, [5, 7]]}) is neither the root nor tabled: both upstream revisions refuse it with
-   * InvalidPrevGovActionId (Gov.hs:564-566 at a8202cd7f3). (−) The block path now refuses it; it
-   * only counted it before. (+) A named parent that is not tabled rests on bean's tabled set being
-   * complete: counted, not refused. (+) The root's successor is valid.
+   * GOV_PREV_ACTION on the block path (owner flip 2026-11-14, Opus review F1 of fr/govaction-cbor),
+   * R1: a hard-fork root the snapshot gave is exact. A proposal with no parent beside it ({@code
+   * [1, null, [5, 7]]}) is refused by both upstream revisions with InvalidPrevGovActionId
+   * (Gov.hs:564-566 at a8202cd7f3); (−) the block path refuses it. (+) The root's successor is
+   * valid.
    */
   @Test
-  void afterTheBoundaryTheBlockPathRefusesAProposalWithNoParent(@TempDir Path dir)
+  void theBlockPathRefusesAProposalWithNoParentBesideAnExactRoot(@TempDir Path dir)
       throws IOException {
-    Boot b = boot(dir, new ProtocolVersion(11, 0));
-    b.crossTheBoundary();
-    long slot = slot(E + 1) + 1;
+    GovActionId snapshotRoot = new GovActionId(id(0xC1), 0);
+    Boot b =
+        boot(
+            dir,
+            new ProtocolVersion(11, 0),
+            new GovRelation(
+                Optional.empty(), Optional.empty(), Optional.of(snapshotRoot), Optional.empty()));
+    long slot = slot(E) + 1;
 
     List<String> none =
         b.blocks()
             .divergences(slot, block(hardFork(30, Optional.empty(), new ProtocolVersion(5, 7))));
     assertEquals(1, none.size(), none.toString());
     assertTrue(none.get(0).contains("InvalidPrevGovActionId"), none.get(0));
+    assertEquals(
+        List.of(),
+        b.blocks()
+            .divergences(
+                slot, block(hardFork(31, Optional.of(snapshotRoot), new ProtocolVersion(10, 1)))));
+  }
+
+  /**
+   * R1: after the boundary enacted {@code PARENT}, the hard-fork root is one only bean's own RATIFY
+   * tally vouches for. A wrong tally would make "no parent beside it" refuse canonical blocks, so
+   * (+) the block path counts that proposal instead of refusing it, while (−) the mempool still
+   * refuses it. (+) A named parent that is not tabled is counted too, and the root's successor is
+   * valid.
+   */
+  @Test
+  void afterTheBoundaryANoParentProposalBesideAnOwnTallyRootIsCounted(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, new ProtocolVersion(11, 0));
+    b.crossTheBoundary();
+    long slot = slot(E + 1) + 1;
+
+    assertEquals(
+        java.util.Set.of(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.HARD_FORK),
+        b.blocks().enactedGovViewNow().ownTallyRoots());
+    assertEquals(
+        List.of(),
+        b.blocks()
+            .divergences(slot, block(hardFork(30, Optional.empty(), new ProtocolVersion(5, 7)))),
+        "not refused on chain data");
+    long counted = b.blocks().monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION);
+    assertTrue(counted >= 1, "but counted");
+    assertFalse(
+        b.mempool().add(wrap(hardFork(39, Optional.empty(), new ProtocolVersion(11, 1)))),
+        "admission is strict");
 
     GovActionId dangling = new GovActionId(id(0xD9), 0);
     assertEquals(
@@ -325,14 +369,46 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
                 slot, block(hardFork(31, Optional.of(dangling), new ProtocolVersion(11, 1)))),
         "a named parent bean does not hold is not refused on chain data");
     assertTrue(
-        b.blocks().monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION) >= 1,
+        b.blocks().monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION) > counted,
         "but it is counted");
-
     assertEquals(
         List.of(),
         b.blocks()
             .divergences(
                 slot, block(hardFork(32, Optional.of(PARENT), new ProtocolVersion(11, 1)))));
+  }
+
+  /**
+   * R2 (M1 withholding, a non-hard-fork proposal): with an exact parameter-change root, a parameter
+   * change with no parent is refused on the block path (−). While the RATIFY chain is stale (a
+   * boundary skipped for want of a pulser) the roots view is withheld: (+) the same proposal, in a
+   * leg of the epoch the state is in, is left unjudged, and the view is null. With the withholding
+   * removed it would still be refused.
+   */
+  @Test
+  void whileTheChainIsStaleTheRootsAreWithheldForEveryPurpose(@TempDir Path dir)
+      throws IOException {
+    GovActionId pparamsRoot = new GovActionId(id(0xC2), 0);
+    Boot b =
+        boot(
+            dir,
+            new ProtocolVersion(11, 0),
+            new GovRelation(
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.of(pparamsRoot)));
+    Transaction noParent = parameterChange(40, Optional.empty());
+
+    assertEquals(
+        1, b.blocks().divergences(slot(E) + 1, block(noParent)).size(), "exact root: refused");
+
+    b.monitor().applyBlock(point(E + 2), new byte[0]); // E + 1 never seen: no pulser for it
+    b.stateEpoch().set(E + 2);
+    assertTrue(b.monitor().enactedChainStale());
+
+    assertNull(b.blocks().enactedGovViewNow(), "the roots are withheld");
+    assertEquals(
+        List.of(),
+        b.blocks().divergences(slot(E + 2) + 1, block(noParent)),
+        "unjudged on chain data while stale");
   }
 
   /**
@@ -607,6 +683,24 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
     assertTrue(monitor.healthLine(E + 1, "check").contains("enacted chain current"));
   }
 
+  /** R1: a root differs from the boot seed's (the exact source) exactly when the tally moved it. */
+  @Test
+  void aRootIsOwnTallyExactlyWhenItDiffersFromTheBootSeeds() {
+    GovActionId a = new GovActionId(id(0xC3), 0);
+    GovActionId b = new GovActionId(id(0xC4), 0);
+    GovRelation exact =
+        new GovRelation(Optional.of(a), Optional.empty(), Optional.empty(), Optional.empty());
+    assertEquals(java.util.Set.of(), GovernanceBoot.ownTallyRoots(exact, exact));
+    assertEquals(
+        java.util.Set.of(
+            com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.COMMITTEE,
+            com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.HARD_FORK),
+        GovernanceBoot.ownTallyRoots(
+            new GovRelation(Optional.of(b), Optional.empty(), Optional.of(b), Optional.empty()),
+            exact));
+    assertEquals(java.util.Set.of(), GovernanceBoot.ownTallyRoots(exact, null), "no seed: exact");
+  }
+
   private record FromGenesis(Mempool mempool, BlockValidator blocks, RatifyMonitor monitor) {}
 
   /** A from-genesis boot (no snapshot state) at 10.0, its seed's version assumed or not. */
@@ -767,6 +861,39 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
         List.of(),
         true,
         new Governance.TxGovernance(List.of(hardForkProposal(previousAction, version)), Map.of()));
+  }
+
+  /** The transaction {@code id(tag)}, spending {@code input(tag)}, with one parameter change. */
+  private static Transaction parameterChange(int tag, Optional<GovActionId> previousAction) {
+    return new Transaction(
+        id(tag),
+        List.of(input(tag)),
+        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        Transaction.Collateral.NONE,
+        List.of(),
+        Transaction.ValidityInterval.ALWAYS,
+        MultiAsset.EMPTY,
+        List.of(),
+        -1,
+        -1,
+        List.of(),
+        List.of(),
+        List.of(),
+        true,
+        new Governance.TxGovernance(
+            List.of(
+                new ProposalProcedure(
+                    0,
+                    filled(29, 0xE0),
+                    new Governance.GovAction.ParameterChange(
+                        previousAction,
+                        new byte[] {(byte) 0xa1, 0x02, 0x19, 0x03, (byte) 0xe8},
+                        Optional.empty()))),
+            Map.of()));
   }
 
   private static ConwayBlockBody block(Transaction tx) {

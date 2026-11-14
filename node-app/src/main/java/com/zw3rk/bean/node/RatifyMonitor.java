@@ -531,8 +531,9 @@ public final class RatifyMonitor implements BlockSink {
   /**
    * R2: the status line of this monitor's health, one per boundary it enters (and on an abandoned
    * enactment). While the chain is stale the node refuses, at admission and at the forge, every
-   * HardForkInitiation (the hard-fork base is unknown); the line says so, and how to recover, so an
-   * operator sees why governance transactions stop being carried.
+   * HardForkInitiation (the hard-fork base is unknown) and every chained proposal whose parent it
+   * does not hold tabled (the enacted roots are withheld); the line says so, and how to recover, so
+   * an operator sees why governance transactions stop being carried.
    */
   String healthLine(long epoch, String entry) {
     long from = enactedChainStaleFromEpoch();
@@ -548,8 +549,9 @@ public final class RatifyMonitor implements BlockSink {
         : String.format(
             java.util.Locale.ROOT,
             "⚖️  RATIFY-monitor health epoch %d (%s): enacted chain STALE since epoch %d — the"
-                + " hard-fork base is unknown, so the mempool and the forge refuse every"
-                + " HardForkInitiation until a tallied boundary, a rollback below it, a restart"
+                + " hard-fork base and the enacted roots are unknown, so the mempool and the forge"
+                + " refuse every HardForkInitiation and every chained proposal whose parent they"
+                + " do not hold tabled, until a tallied boundary, a rollback below it, a restart"
                 + " from a sidecar checkpoint or a refold; missing-pulser epochs %d, skipped"
                 + " enactments %d",
             epoch,
@@ -573,8 +575,9 @@ public final class RatifyMonitor implements BlockSink {
     long from = enactedChainStaleFromEpoch();
     return "# HELP bean_ratify_monitor_chain_stale 1 while the RATIFY monitor's enacted chain may"
         + " be behind the network's (a skipped or abandoned boundary not yet repaired): the"
-        + " hard-fork base is unknown and every HardForkInitiation is refused at admission and at"
-        + " the forge.\n"
+        + " hard-fork base and the enacted roots are unknown, and every HardForkInitiation and"
+        + " every chained proposal whose parent is not tabled is refused at admission and at the"
+        + " forge.\n"
         + "# TYPE bean_ratify_monitor_chain_stale gauge\n"
         + "bean_ratify_monitor_chain_stale "
         + (from < 0 ? 0 : 1)

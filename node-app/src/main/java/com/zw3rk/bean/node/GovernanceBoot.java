@@ -508,12 +508,15 @@ final class GovernanceBoot {
       // GOV_PREV_ACTION is enforced on the block path: roots of a chain that may be behind the
       // network's (M1) are not known, so a stale chain answers no view (admission then refuses,
       // the block path leaves the parent unjudged).
+      // R1: the boot seed's relation is the exact one (a snapshot's pRoots; genesis from genesis);
+      // a root the monitor enacted since is its own tally's.
       wireEnactedGovView(
           blockValidatorForEnact,
           mempoolForEnact,
           enactedPParams,
           ratifyMonitor::enactedChain,
-          chain -> monitorForBase.enactedChainStale());
+          chain -> monitorForBase.enactedChainStale(),
+          seed.initialRelation());
     }
     return ratifyMonitor;
   }
@@ -671,8 +674,23 @@ final class GovernanceBoot {
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
       java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted) {
+    wireEnactedGovView(blockValidator, mempool, servedPParams, enactedChain, untrusted, null);
+  }
+
+  /**
+   * As above; {@code exactRoots} is the relation an exact source gave (R1, see {@link
+   * #enactedGovViewSource(java.util.function.Supplier, java.util.function.Supplier,
+   * com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation)}).
+   */
+  static void wireEnactedGovView(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exactRoots) {
     java.util.function.Supplier<LedgerValidator.EnactedGovView> source =
-        enactedGovViewSource(servedPParams, enactedChain);
+        enactedGovViewSource(servedPParams, enactedChain, exactRoots);
     java.util.function.Supplier<LedgerValidator.EnactedGovView> view =
         () -> {
           RatifyMonitor.EnactedChain chain = enactedChain.get();
@@ -686,10 +704,48 @@ final class GovernanceBoot {
     }
   }
 
+  /** R1: the purposes whose root in {@code relation} differs from {@code exact}'s. */
+  static java.util.Set<com.zw3rk.bean.ledger.conway.RatifyRules.Purpose> ownTallyRoots(
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation relation,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exact) {
+    if (exact == null) {
+      return java.util.Set.of();
+    }
+    java.util.Set<com.zw3rk.bean.ledger.conway.RatifyRules.Purpose> own =
+        java.util.EnumSet.noneOf(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.class);
+    if (!relation.pparams().equals(exact.pparams())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.PPARAMS);
+    }
+    if (!relation.hardFork().equals(exact.hardFork())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.HARD_FORK);
+    }
+    if (!relation.committee().equals(exact.committee())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.COMMITTEE);
+    }
+    if (!relation.constitution().equals(exact.constitution())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.CONSTITUTION);
+    }
+    return own;
+  }
+
   /** The source {@link #wireEnactedGovView} hands both consumers. */
   static java.util.function.Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource(
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    return enactedGovViewSource(servedPParams, enactedChain, null);
+  }
+
+  /**
+   * As above, marking each root's provenance (GOV_PREV_ACTION R1): a root that differs from {@code
+   * exactRoots} (the boot seed's relation: a snapshot's {@code pRoots}, or genesis on a
+   * from-genesis boot) was enacted by this node's own RATIFY tally, and goes into {@link
+   * LedgerValidator.EnactedGovView#ownTallyRoots}. A rollback across that enactment makes it exact
+   * again. {@code null} marks every root exact.
+   */
+  static java.util.function.Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource(
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exactRoots) {
     return () -> {
       try {
         RatifyMonitor.EnactedChain chain = enactedChain.get();
@@ -700,7 +756,8 @@ final class GovernanceBoot {
         return chain.standsAt(Enact.protocolVersionOf(served))
             ? new LedgerValidator.EnactedGovView(
                 com.zw3rk.bean.ledger.conway.GovStateChecks.PrevRoots.of(chain.relation()),
-                chain.guardrails() == null ? null : chain.guardrails().script())
+                chain.guardrails() == null ? null : chain.guardrails().script(),
+                ownTallyRoots(chain.relation(), exactRoots))
             : null;
       } catch (RuntimeException unreadable) {
         return null; // unknown rather than a guess: those two rules judge less

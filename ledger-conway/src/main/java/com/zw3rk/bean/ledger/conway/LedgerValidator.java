@@ -636,14 +636,29 @@ public final class LedgerValidator implements AdmissionRules {
    * known</b> (the roots can be known without it, and the guardrails are then not judged). Both are
    * read from one state. An absent view is not "genesis" and not "no guardrails": prev-action
    * chaining then judges only what no root can change, and the guardrails are not judged.
+   *
+   * <p>{@code ownTallyRoots} (GOV_PREV_ACTION R1): the purposes whose root only bean's own RATIFY
+   * tally vouches for (it differs from the root an exact source — a snapshot's {@code pRoots} —
+   * gave). A wrong tally there would make "no parent beside an enacted root" refuse a block the
+   * network accepted, so the block path counts that verdict for those purposes instead of refusing
+   * it; admission is strict regardless. Empty: every root is exact.
    */
   public record EnactedGovView(
-      GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+      GovStateChecks.PrevRoots roots,
+      Optional<byte[]> guardrailScriptHash,
+      java.util.Set<RatifyRules.Purpose> ownTallyRoots) {
 
     public EnactedGovView {
       java.util.Objects.requireNonNull(roots, "roots");
       guardrailScriptHash =
           guardrailScriptHash == null ? null : guardrailScriptHash.map(byte[]::clone);
+      ownTallyRoots =
+          ownTallyRoots == null ? java.util.Set.of() : java.util.Set.copyOf(ownTallyRoots);
+    }
+
+    /** Every root exact (from a snapshot, or a test). */
+    public EnactedGovView(GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+      this(roots, guardrailScriptHash, java.util.Set.of());
     }
   }
 
@@ -4823,12 +4838,17 @@ public final class LedgerValidator implements AdmissionRules {
             GovTxRules.Verdict verdict =
                 GovTxRules.prevActionChains(
                     tx, index, govState, enactedGovView, govStateRequired || admission, prevCursor);
-            if (!admission && verdict.refusal() != null && parentNotTabled(tx, index, proposal)) {
+            if (!admission
+                && verdict.refusal() != null
+                && (parentNotTabled(tx, index, proposal)
+                    || noParentBesideAnOwnTallyRoot(proposal))) {
               // Block path (GOV_PREV_ACTION is enforced by default): "the parent is neither the
               // root nor tabled" rests on bean's tabled set being complete, which chain data must
               // not depend on (a restored or pruned record would refuse a block the network
-              // accepted). Counted and logged, never refused. A missing or wrong-lineage parent
-              // judged against the roots alone (no parent, or a tabled one) is refused.
+              // accepted). Counted and logged, never refused; so is "no parent beside a root" when
+              // only bean's own RATIFY tally vouches for that root (R1, EnactedGovView
+              // .ownTallyRoots). No parent beside an exact root, or a parent tabled under another
+              // lineage (refused with or without roots), is refused.
               recordMonitoredDivergence(MonitoredRule.GOV_PREV_ACTION, verdict.refusal());
               return;
             }
@@ -5080,6 +5100,21 @@ public final class LedgerValidator implements AdmissionRules {
             proposed.exactMinor(),
             followed.major(),
             followed.exactMinor()));
+  }
+
+  /**
+   * R1: {@code proposal} has no parent, and its purpose's root is one only bean's own RATIFY tally
+   * vouches for ({@link EnactedGovView#ownTallyRoots}): the "no parent beside an enacted root"
+   * refusal would rest on that tally.
+   */
+  private boolean noParentBesideAnOwnTallyRoot(Governance.ProposalProcedure proposal) {
+    EnactedGovView view = enactedGovView;
+    if (view == null || proposal.action().prevActionId().isPresent()) {
+      return false;
+    }
+    return RatifyRules.purposeOf(proposal.action())
+        .map(view.ownTallyRoots()::contains)
+        .orElse(false);
   }
 
   /**

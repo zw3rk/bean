@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
+import com.zw3rk.bean.ledger.conway.RatifyRules;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.util.List;
@@ -166,6 +167,41 @@ final class Regression_govprev_block_path_enforced_where_it_can_judge {
     assertDoesNotThrow(
         () -> v.applyBlockTransaction(inBlock(proposingWith(hardFork(Optional.empty())))));
     assertEquals(0, v.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
+  }
+
+  /**
+   * R1, provenance: a hard-fork root only bean's own RATIFY tally vouches for. (+) The block path
+   * counts "no parent beside it" instead of refusing it (a wrong tally must not stall the follower
+   * on canonical blocks); (−) a purpose whose root is exact is still refused; (−) admission is
+   * strict whatever the provenance.
+   */
+  @Test
+  void noParentBesideAnOwnTallyRootIsCountedOnTheBlockPathAndRefusedAtAdmission() {
+    LedgerValidator.EnactedGovView ownHardFork =
+        new LedgerValidator.EnactedGovView(
+            roots().roots(), null, java.util.Set.of(RatifyRules.Purpose.HARD_FORK));
+
+    LedgerValidator v = chain(ownHardFork);
+    assertDoesNotThrow(
+        () -> v.applyBlockTransaction(inBlock(proposingWith(hardFork(Optional.empty())))));
+    assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
+
+    assertThrows(
+        ValidationException.class,
+        () ->
+            chain(ownHardFork)
+                .applyBlockTransaction(
+                    inBlock(proposingWith(parameterChange(Optional.empty(), Optional.empty())))),
+        "the parameter-change root is exact");
+
+    LedgerValidator admission = NdcGovFixtures.admissionValidator(input(1));
+    admission.setGovState(tabled());
+    admission.setEnactedGovView(ownHardFork);
+    assertThrows(
+        ValidationException.class,
+        () ->
+            admission.applyTransaction(
+                proposingWith(hardFork(Optional.empty())), NdcGovFixtures.noWits()));
   }
 
   /** (+) The kill-switch: not enforced, the same block is counted and applied. */
