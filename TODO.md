@@ -346,12 +346,12 @@ not enough. Source paths are in `cardano-bean`.
 - [queue] A3 nit left (A3 itself closed in `2a7cdfa80`, `121e12b5b`: registration happens at the sink install sites,
   before the sink is installed; sigma registers reward keys only with reward params): the batch-7 review's
   seeded-reward-params nit on sigma's registration of reward keys 8-11/38 is still open.
-- [queue] E13 σ divergence under the flood (10-28): epoch-40 stake distribution, bean freeze-perpool vs the darwin-5
-  Haskell reference (GetStakeDistribution2 via haskell-ref/lsq_query.py, fixed for multi-segment replies): 131 of 150 pools
-  identical; all 19 of OUR pools (the flood wallets' stake) are higher in bean by ~600 ADA each (ours: ref
-  19,203,667,869,044 = 9.04%, bean 19,215,171,054,172); totalActive bean 212,344,380,890,906 vs ref 212,332,411,912,620.
-  Likely flood txs (mostly folded via certified EB closures) not fully reflected in bean's σ fold for the 18:00Z
-  snapshot. Leadership effect negligible (threshold ~0.06% high); find the missing spends. Re-measure on r28.
+- [x] E13 σ divergence under the flood (10-28) — FALSE POSITIVE, closed 2026-11-14: the epoch-40 comparison set
+  bean's frozen boundary snapshot (`[freeze-perpool] epoch 40`) against the reference's LIVE `GetStakeDistribution2`
+  taken 2.5 h later, while the flood drained our 19 pools' live stake through fees (the excess summed exactly to the
+  totalActive difference). Aligned frozen-vs-frozen check at epoch 108 under the RATE=600 flood (bean freeze-perpool
+  vs reference `GetStakeSnapshots` mark): 154/154 pools identical, total 229,229,484,715,150 on both. Method and
+  warning signs: `lode/postmortem/2026-11-14-e13-sigma-false-positive.md`.
 - [queue] T1 deploy gate: the hard-fork version bound now accepts what either revision accepts (major 13, the minor
   an exact Natural below decoder 12; major 14, negative minors and the decoder-12 Word32 minor stay refused;
   `54cf61649`, `fd48ab4c7`, `beaa4d95c`; approver APPROVE). It is a decoder change: run a clean history scan before
