@@ -153,7 +153,9 @@ final class WitnessValidator {
   void requireWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
     HexFormat hex = HEX;
-    Set<BytesKey> presentKeyHashes = Witnessing.presentKeyHashes(witnessSet);
+    // The vkey hashes, read once and only when something needs them: a native script evaluated
+    // ahead of the signature pass must not add a second walk over the witnesses (WITDOS).
+    PresentKeyHashes signers = new PresentKeyHashes(witnessSet);
     NeededNativeScripts nativeByHash = new NeededNativeScripts(tx, witnessSet);
     // HC41: ScriptWitnessNotValidatingUTXOW is UTXOW's FIRST test (validateFailedBabbageScripts,
     // cardano-ledger a8202cd7f3 Babbage/Rules/Utxow.hs:364), ahead of validateVerifiedWits and
@@ -171,7 +173,7 @@ final class WitnessValidator {
         NativeScript script = nativeByHash.get(hex.formatHex(cred.hash()));
         if (script != null
             && !script.satisfiedBytes(
-                presentKeyHashes,
+                signers.get(),
                 tx.validityInterval().start(),
                 tx.validityInterval().end(),
                 guards)) {
@@ -193,7 +195,7 @@ final class WitnessValidator {
             tx,
             mintPolicyHashes(tx),
             nativeByHash,
-            presentKeyHashes,
+            signers,
             "minting policy",
             failingNative,
             firstFailing);
@@ -205,7 +207,7 @@ final class WitnessValidator {
             tx,
             rewardScriptHashes(tx),
             nativeByHash,
-            presentKeyHashes,
+            signers,
             "reward account",
             failingNative,
             firstFailing);
@@ -216,7 +218,7 @@ final class WitnessValidator {
             tx,
             scriptCredentialNeeds(tx),
             nativeByHash,
-            presentKeyHashes,
+            signers,
             "script credential",
             failingNative,
             firstFailing);
@@ -274,7 +276,7 @@ final class WitnessValidator {
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
     requiredKeys.addAll(tx.requiredKeyWitnesses());
-    Set<BytesKey> neededKeySigners = new HashSet<>(presentKeyHashes);
+    Set<BytesKey> neededKeySigners = new HashSet<>(signers.get());
     for (String bootstrapHex : bootstrapNeededSigners) {
       neededKeySigners.add(BytesKey.fromHex(bootstrapHex));
     }
@@ -593,11 +595,28 @@ final class WitnessValidator {
    * script or is not provided, and is deferred, not rejected (the same policy as for script-locked
    * inputs).
    */
+  /** {@link Witnessing#presentKeyHashes}, computed on first use and then reused. */
+  private static final class PresentKeyHashes {
+    private final WitnessSet witnessSet;
+    private Set<BytesKey> hashes;
+
+    PresentKeyHashes(WitnessSet witnessSet) {
+      this.witnessSet = witnessSet;
+    }
+
+    Set<BytesKey> get() {
+      if (hashes == null) {
+        hashes = Witnessing.presentKeyHashes(witnessSet);
+      }
+      return hashes;
+    }
+  }
+
   private String collectFailingNativeScripts(
       Transaction tx,
       Set<String> neededHashes,
       NeededNativeScripts nativeByHash,
-      Set<BytesKey> signers,
+      PresentKeyHashes signers,
       String what,
       Set<String> failing,
       String firstFailing) {
@@ -606,7 +625,7 @@ final class WitnessValidator {
       NativeScript script = nativeByHash.get(hash);
       if (script != null
           && !script.satisfiedBytes(
-              signers, tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
+              signers.get(), tx.validityInterval().start(), tx.validityInterval().end(), guards)) {
         // ScriptWitnessNotValidatingUTXOW (UTXOW Sum 4): collected; requireWitnesses reports the
         // whole failing set (HC41).
         failing.add(hash);
