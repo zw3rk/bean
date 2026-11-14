@@ -1407,7 +1407,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * the whole bearer, including the producer's block-egress path"). Kept by the owner on 2026-10-01
    * (WS81 item 2).
    */
-  private static Thread startNonFatalResponder(Mux mux, String role, Runnable body) {
+  private static Thread startNonFatalResponder(
+      Mux mux, String role, MuxChannel channel, Runnable body) {
     return Thread.ofVirtual()
         // WS78: a RuntimeException ends only this mini-protocol (the documented exception above,
         // BEAN-ADR-20260817-01); an Error ends the connection, as upstream does for any
@@ -1420,6 +1421,10 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                 body.run();
               } finally {
                 RESPONDER_TASK.remove();
+                // HC58: the mini-protocol is over on this connection but the bearer stays up.
+                // Retire its channel so what the peer still sends is dropped (and counted against
+                // the cap) instead of parked until the cap tears the whole bearer down.
+                channel.retire();
               }
             });
   }
@@ -1736,6 +1741,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   : startNonFatalResponder(
                       liveMux,
                       "txsub2-server",
+                      liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                       new TxSubmission2Server(
                               liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                               b.txConsumer(),
@@ -1764,6 +1770,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   : startNonFatalResponder(
                       liveMux,
                       "peersharing-server",
+                      liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
                       new PeerSharingServer(
                               liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
                               sharing,
@@ -1813,12 +1820,18 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
               leiosFetchSrv == null
                   ? null
                   : startNonFatalResponder(
-                      liveMux, "leios-fetch-server", () -> leiosFetchSrv.serve(() -> true));
+                      liveMux,
+                      "leios-fetch-server",
+                      liveMux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                      () -> leiosFetchSrv.serve(() -> true));
           Thread leiosNotify =
               leiosNotifySrv == null
                   ? null
                   : startNonFatalResponder(
-                      liveMux, "leios-notify-server", () -> leiosNotifySrv.serve(() -> true));
+                      liveMux,
+                      "leios-notify-server",
+                      liveMux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                      () -> leiosNotifySrv.serve(() -> true));
           chainSync.join(); // all return once any responder closes the mux (MUX-W2)
           blockFetch.join();
           keepAlive.join();

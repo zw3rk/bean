@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -82,12 +83,14 @@ public final class N2nResponders {
           .uncaughtExceptionHandler(
               PeerThreadFailures.endsConnectionOnError("peersharing-server", mux))
           .start(
-              new PeerSharingServer(
-                      mux.responderChannel(MiniProtocolId.PEER_SHARING),
-                      advertisedPeers,
-                      mux.peerLabel(),
-                      ProtocolViolationLog.shared())
-                  ::run);
+              retiringOnExit(
+                  mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                  new PeerSharingServer(
+                          mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                          advertisedPeers,
+                          mux.peerLabel(),
+                          ProtocolViolationLog.shared())
+                      ::run));
     }
   }
 
@@ -166,28 +169,32 @@ public final class N2nResponders {
             .uncaughtExceptionHandler(
                 PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
             .start(
-                () ->
-                    new DemoLeiosFetchServer(
-                            mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                            layer,
-                            peer,
-                            violations,
-                            wire)
-                        .serve(running));
+                retiringOnExit(
+                    mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                    () ->
+                        new DemoLeiosFetchServer(
+                                mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                                layer,
+                                peer,
+                                violations,
+                                wire)
+                            .serve(running)));
     Thread notify =
         Thread.ofVirtual()
             .name("serve-leios-notify")
             .uncaughtExceptionHandler(
                 PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
             .start(
-                () ->
-                    new DemoLeiosNotifyServer(
-                            mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                            layer.notificationSource(wire, replayOwn),
-                            peer,
-                            violations,
-                            wire)
-                        .serve(running));
+                retiringOnExit(
+                    mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                    () ->
+                        new DemoLeiosNotifyServer(
+                                mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                                layer.notificationSource(wire, replayOwn),
+                                peer,
+                                violations,
+                                wire)
+                            .serve(running)));
     return () -> {
       fetch.interrupt();
       notify.interrupt();
@@ -212,11 +219,13 @@ public final class N2nResponders {
         .name("serve-keepalive")
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("keepalive-server", mux))
         .start(
-            new KeepAliveServer(
-                    mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
-                    mux.peerLabel(),
-                    ProtocolViolationLog.shared())
-                ::run);
+            retiringOnExit(
+                mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                new KeepAliveServer(
+                        mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                        mux.peerLabel(),
+                        ProtocolViolationLog.shared())
+                    ::run));
   }
 
   /** Attribute a custom responder's malformed input without leaking the violation sink. */
@@ -237,6 +246,21 @@ public final class N2nResponders {
         body.run();
       } finally {
         mux.close();
+      }
+    };
+  }
+
+  /**
+   * HC58: run a NON-essential responder body and retire its channel when it ends (return OR throw):
+   * the bearer stays up (BEAN-ADR-20260817-01), so without this the dead mini-protocol's channel
+   * kept buffering whatever the peer still sent until its cap tore the whole bearer down.
+   */
+  private static Runnable retiringOnExit(MuxChannel channel, Runnable body) {
+    return () -> {
+      try {
+        body.run();
+      } finally {
+        channel.retire();
       }
     };
   }
@@ -316,25 +340,31 @@ public final class N2nResponders {
         .name("serve-keepalive")
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("keepalive-server", mux))
         .start(
-            new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations)
-                ::run);
+            retiringOnExit(
+                mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                new KeepAliveServer(
+                        mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations)
+                    ::run));
     if (txConsumer != null) {
       Thread.ofVirtual()
           .name("serve-txsub")
           .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("txsub2-server", mux))
           .start(
-              new TxSubmission2Server(
-                      mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                      txConsumer,
-                      peer,
-                      violations,
-                      // BEAN-AR-20260818-17: onDead is the owner's decision point and this site
-                      // left it unwired, so a conviction dropped an ingest source with nothing but
-                      // a stderr line to show for it. Recorded rather than restarted: re-running a
-                      // responder that was just judged dead is how a conviction loop starts, and
-                      // the peer owns re-establishing its provider role.
-                      TxIngestActivity.shared()::recordConviction)
-                  ::run);
+              retiringOnExit(
+                  mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                  new TxSubmission2Server(
+                          mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                          txConsumer,
+                          peer,
+                          violations,
+                          // BEAN-AR-20260818-17: onDead is the owner's decision point and this
+                          // site left it unwired, so a conviction dropped an ingest source with
+                          // nothing but a stderr line to show for it. Recorded rather than
+                          // restarted: re-running a responder that was just judged dead is how a
+                          // conviction loop starts, and the peer owns re-establishing its provider
+                          // role.
+                          TxIngestActivity.shared()::recordConviction)
+                      ::run));
     }
     // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers. The
     // Leios layer is best-effort and shares this bearer with block diffusion, so — like every
@@ -348,27 +378,31 @@ public final class N2nResponders {
           .uncaughtExceptionHandler(
               PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
           .start(
-              () ->
-                  new DemoLeiosFetchServer(
-                          mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                          leiosStore,
-                          peer,
-                          violations,
-                          wire)
-                      .serve(() -> true));
+              retiringOnExit(
+                  mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                  () ->
+                      new DemoLeiosFetchServer(
+                              mux.responderChannel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                              leiosStore,
+                              peer,
+                              violations,
+                              wire)
+                          .serve(() -> true)));
       Thread.ofVirtual()
           .name("serve-leios-notify")
           .uncaughtExceptionHandler(
               PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
           .start(
-              () ->
-                  new DemoLeiosNotifyServer(
-                          mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                          leiosStore.notificationSource(wire),
-                          peer,
-                          violations,
-                          wire)
-                      .serve(() -> true));
+              retiringOnExit(
+                  mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                  () ->
+                      new DemoLeiosNotifyServer(
+                              mux.responderChannel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                              leiosStore.notificationSource(wire),
+                              peer,
+                              violations,
+                              wire)
+                          .serve(() -> true)));
     }
   }
 }
