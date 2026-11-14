@@ -88,6 +88,17 @@ public interface RewardAccountView {
     /** The account's balance; {@code 0} when absent. Meaningful only once {@link #isRegistered}. */
     long balanceOf(Credential credential);
 
+    /**
+     * Whether {@link #balanceOf} is the account's true balance. False only for an account a view
+     * knows the membership of but not the amount — an epoch-crossing leg judged before the reward
+     * payout is known (node-app {@code BlockValidator.boundaryViews}). A rule that reads the amount
+     * then abstains instead of judging a stand-in (L2, HC8 residual). The drain rule never asks:
+     * the view stands in the leg's declared total for such an account.
+     */
+    default boolean balanceKnown(Credential credential) {
+      return true;
+    }
+
     /** The transition version of the underlying snapshot — see {@link Accounts#version()}. */
     long version();
   }
@@ -107,12 +118,29 @@ public interface RewardAccountView {
    * any credential the pass forgot to include in its union — a wrong rejection dressed up as a rule
    * verdict. {@link #covers} makes that a detectable programming error instead.
    */
-  record Accounts(Set<Credential> queried, Map<Credential, Long> registeredBalances, long version)
+  record Accounts(
+      Set<Credential> queried,
+      Map<Credential, Long> registeredBalances,
+      long version,
+      Set<Credential> balanceUnknown)
       implements AccountFacts {
 
     public Accounts {
       queried = Set.copyOf(queried);
       registeredBalances = Map.copyOf(registeredBalances);
+      balanceUnknown = balanceUnknown == null ? Set.of() : Set.copyOf(balanceUnknown);
+    }
+
+    /** A snapshot whose every balance is known — every source but an epoch-crossing stand-in. */
+    public Accounts(
+        Set<Credential> queried, Map<Credential, Long> registeredBalances, long version) {
+      this(queried, registeredBalances, version, Set.of());
+    }
+
+    /** Whether this snapshot's balance for {@code credential} is the true one (L2). */
+    @Override
+    public boolean balanceKnown(Credential credential) {
+      return !balanceUnknown.contains(credential);
     }
 
     /** Whether this snapshot resolved {@code credential} at all — see the {@code queried} note. */
@@ -256,6 +284,15 @@ public interface RewardAccountView {
     public long balanceOf(Credential credential) {
       Long overridden = balances.get(credential);
       return overridden != null ? overridden : base.balanceOf(credential);
+    }
+
+    /**
+     * Known when the base knows it, or when the pass registered the account (it then starts empty).
+     * A withdrawal or deposit applied over an unknown balance leaves it unknown.
+     */
+    @Override
+    public boolean balanceKnown(Credential credential) {
+      return registered.contains(credential) || base.balanceKnown(credential);
     }
 
     /**

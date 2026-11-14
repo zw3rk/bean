@@ -2093,6 +2093,12 @@ public final class DijkstraLedgerValidator {
                 + " tx "
                 + idHex(parentConway.txId()));
       }
+      if (!facts.balanceKnown(c)) {
+        // L2: membership is known, the amount is not (an epoch-crossing leg judged before the
+        // reward payout is in the view). Abstain rather than judge a stand-in either way; the
+        // view counted the account as not judged.
+        continue;
+      }
       long balance = facts.balanceOf(c);
       if (!e.interval().contains(balance)) {
         throw new ValidationException(

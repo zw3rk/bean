@@ -161,4 +161,28 @@ final class Regression_hc8_interval_accounts_in_pass_union {
         new RewardAccountView.Overlay(view(5L).lookup(Set.of(credential(PAYEE))));
     assertThrows(IllegalStateException.class, () -> validatePinned(intervalTx(0L), incomplete));
   }
+
+  @Test
+  void anUnknownBalanceAbstainsButMembershipStillBinds() {
+    // L2 (-): on an epoch-crossing leg judged before the reward payout, the view knows the
+    // account's membership but not its amount; the bound abstains (it was judged on the
+    // pre-payout balance, either way). (+) membership still binds: an unregistered account is
+    // still refused.
+    RewardAccountView.Accounts known = view(5L).lookup(Set.of(credential(BOUND)));
+    RewardAccountView.Accounts unknown =
+        new RewardAccountView.Accounts(
+            known.queried(),
+            known.registeredBalances(),
+            known.version(),
+            Set.of(credential(BOUND)));
+    validatePinned(intervalTx(6L), new RewardAccountView.Overlay(unknown));
+    RewardAccountView.Accounts unregistered =
+        new RewardAccountView.Accounts(
+            known.queried(), java.util.Map.of(), known.version(), Set.of(credential(BOUND)));
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> validatePinned(intervalTx(0L), new RewardAccountView.Overlay(unregistered)));
+    assertTrue(refused.getMessage().contains("unregistered"), refused.getMessage());
+  }
 }
