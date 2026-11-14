@@ -17,12 +17,12 @@
 package com.zw3rk.bean.network.protocols.api;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.Arrays;
 import java.util.List;
@@ -101,65 +101,55 @@ final class Regression_hc56_capture_fetch_binds_the_block_to_its_point {
   private static final byte[] BLOCK = conwayBlock(HEADER, EMPTY_BODY);
   private static final byte[] HASH = BlockView.decode(BLOCK).headerHash();
 
-  @Test
-  void theBlockThePointNamesIsReturnedAsFetched() {
-    byte[] wrapped = new CborWriter().writeCborInCbor(BLOCK).toByteArray();
-    assertArrayEquals(
-        wrapped,
-        OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, HASH), List.of(wrapped))
-            .orElseThrow());
-    assertTrue(
-        OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, HASH), List.of())
-            .isEmpty(),
-        "no block from the peer is still empty");
+  private static OutboundN2nCaptureTransport.FetchedBlock judge(
+      long slot, byte[] hash, byte[] raw) {
+    return OutboundN2nCaptureTransport.judge(N2nResponderSession.Point.at(slot, hash), raw);
   }
 
   @Test
-  void aBlockForAnotherPointIsRefused() {
+  void theBlockThePointNamesIsVerifiedAndReturnedAsFetched() {
+    byte[] wrapped = new CborWriter().writeCborInCbor(BLOCK).toByteArray();
+    OutboundN2nCaptureTransport.FetchedBlock fetched = judge(1700, HASH, wrapped);
+    assertTrue(fetched.verified(), fetched.reason());
+    assertEquals("", fetched.reason());
+    assertArrayEquals(wrapped, fetched.bytes(), "the bytes as fetched, wrapper and all");
+  }
+
+  /** Capture all, verify and FLAG, never reject: the bytes always come back, with the verdict. */
+  @Test
+  void aBlockForAnotherPointIsFlaggedNotThrown() {
     byte[] otherHash = HASH.clone();
     otherHash[0] ^= 1;
-    assertThrows(
-        ProtocolException.class,
-        () ->
-            OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, otherHash), List.of(BLOCK)),
-        "the header does not hash to the point asked for");
-    assertThrows(
-        ProtocolException.class,
-        () ->
-            OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1701, HASH), List.of(BLOCK)),
-        "the header's slot is not the point's");
+    OutboundN2nCaptureTransport.FetchedBlock wrongHash = judge(1700, otherHash, BLOCK);
+    assertFalse(wrongHash.verified(), "the header does not hash to the point asked for");
+    assertTrue(wrongHash.reason().contains("hash"), wrongHash.reason());
+    assertArrayEquals(BLOCK, wrongHash.bytes(), "and the bytes are still captured");
+    OutboundN2nCaptureTransport.FetchedBlock wrongSlot = judge(1701, HASH, BLOCK);
+    assertFalse(wrongSlot.verified(), "the header's slot is not the point's");
+    assertArrayEquals(BLOCK, wrongSlot.bytes());
   }
 
   @Test
-  void aBodyTheHeaderDoesNotCommitToIsRefused() {
+  void aBodyTheHeaderDoesNotCommitToIsFlagged() {
     List<byte[]> tampered =
         List.of(
             new byte[] {(byte) 0x81, (byte) 0xA0},
             new byte[] {(byte) 0x80},
             new byte[] {(byte) 0xA0},
             new byte[] {(byte) 0x80});
-    assertThrows(
-        ProtocolException.class,
-        () ->
-            OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, HASH), List.of(conwayBlock(HEADER, tampered))));
+    byte[] raw = conwayBlock(HEADER, tampered);
+    OutboundN2nCaptureTransport.FetchedBlock fetched = judge(1700, HASH, raw);
+    assertFalse(fetched.verified());
+    assertTrue(fetched.reason().contains("body hash"), fetched.reason());
+    assertArrayEquals(raw, fetched.bytes());
   }
 
   @Test
-  void garbageAndExtraBlocksAreRefused() {
-    assertThrows(
-        ProtocolException.class,
-        () ->
-            OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, HASH), List.of(new byte[] {7, 8, 9})));
-    assertThrows(
-        ProtocolException.class,
-        () ->
-            OutboundN2nCaptureTransport.verifiedSinglePointFetch(
-                N2nResponderSession.Point.at(1700, HASH), List.of(BLOCK, BLOCK)));
+  void anUndecodableBlockIsFlaggedNotThrown() {
+    byte[] garbage = {7, 8, 9};
+    OutboundN2nCaptureTransport.FetchedBlock fetched = judge(1700, HASH, garbage);
+    assertFalse(fetched.verified());
+    assertTrue(fetched.reason().contains("undecodable"), fetched.reason());
+    assertArrayEquals(garbage, fetched.bytes());
   }
 }

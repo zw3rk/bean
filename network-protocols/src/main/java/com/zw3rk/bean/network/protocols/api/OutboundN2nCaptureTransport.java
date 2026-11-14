@@ -304,11 +304,13 @@ public final class OutboundN2nCaptureTransport
   }
 
   /**
-   * Fetch one raw block from an active peer without exposing its BlockFetch client/channel. A real
-   * peer's answer is verified against {@code point} before it is returned (HC56, see {@link
-   * #verifiedSinglePointFetch}); a block that does not bind to it throws {@link ProtocolException}.
+   * Fetch one raw block from an active peer without exposing its BlockFetch client/channel. The
+   * peer's answer is always returned, with the verdict of {@link #judge} on it (HC56): capture
+   * everything, verify and flag, never reject — the forensic posture of the capture API. A block
+   * that does not bind to {@code point}, or that bean cannot decode, comes back flagged, not thrown
+   * away.
    */
-  public Optional<byte[]> fetchBlock(
+  public Optional<FetchedBlock> fetchBlock(
       PeerDeliveryObserver.Peer peer, N2nResponderSession.Point point) {
     TrackedLink link;
     synchronized (lifecycle) {
@@ -317,38 +319,52 @@ public final class OutboundN2nCaptureTransport
     if (link == null) {
       return Optional.empty();
     }
-    return link.fetchBlock(Objects.requireNonNull(point, "point")).map(byte[]::clone);
+    Objects.requireNonNull(point, "point");
+    return link.fetchBlock(point).map(raw -> judge(point, raw));
   }
 
   /**
-   * HC56: the answer to a single-point BlockFetch, bound to the point that was asked for, as every
-   * other ingestion path binds a fetched block ({@link FetchedBlockVerifier}): the block's header
-   * must hash to {@code point}'s hash at its slot, and its body must hash to the header's body
-   * hash. With no ChainSync header in hand the fetched block's own header is the expectation, and
-   * the point's hash pins that header. Empty when the peer had no block; more than one block for
-   * one point, an undecodable block, a block of an era bean does not parse, or any mismatch throws.
-   * The bytes are returned exactly as fetched.
+   * One block a peer returned for a named point, exactly as fetched, with bean's verdict on it.
+   *
+   * @param bytes the block as the peer sent it (a copy on the way in and out)
+   * @param verified whether it binds to the point that named it (see {@link #judge})
+   * @param reason why it does not, or empty when {@code verified}
    */
-  static Optional<byte[]> verifiedSinglePointFetch(
-      N2nResponderSession.Point point, List<byte[]> blocks) {
-    if (blocks.isEmpty()) {
-      return Optional.empty();
+  public record FetchedBlock(byte[] bytes, boolean verified, String reason) {
+    public FetchedBlock {
+      bytes = Objects.requireNonNull(bytes, "bytes").clone();
+      reason = Objects.requireNonNull(reason, "reason");
     }
+
+    @Override
+    public byte[] bytes() {
+      return bytes.clone();
+    }
+  }
+
+  /**
+   * HC56: judge a block fetched for {@code point} as every other ingestion path binds one ({@link
+   * FetchedBlockVerifier}): its header must hash to {@code point}'s hash at its slot, and its body
+   * must hash to that header's body hash. With no ChainSync header in hand the block's own header
+   * is the expectation, and the point's hash pins it. Never throws on the block: an undecodable
+   * block, an era bean does not parse, or any mismatch is a flagged result with its reason (owner
+   * directive for the capture API: verify and flag, never reject).
+   */
+  static FetchedBlock judge(N2nResponderSession.Point point, byte[] raw) {
     com.zw3rk.bean.network.protocols.Point internal = ApiPoints.toInternal(point);
-    if (blocks.size() != 1) {
-      throw new ProtocolException(
-          "block-fetch returned " + blocks.size() + " blocks for the single point " + internal);
-    }
-    byte[] raw = blocks.getFirst();
-    BlockView view;
     try {
-      view = BlockView.decode(raw);
-    } catch (RuntimeException undecodable) {
-      throw new ProtocolException(
-          "block-fetch returned an undecodable block at " + internal, undecodable);
+      BlockView view;
+      try {
+        view = BlockView.decode(raw);
+      } catch (RuntimeException undecodable) {
+        return new FetchedBlock(
+            raw, false, "undecodable block at " + internal + ": " + undecodable.getMessage());
+      }
+      FetchedBlockVerifier.verify(raw, view.header(), internal);
+      return new FetchedBlock(raw, true, "");
+    } catch (RuntimeException mismatch) {
+      return new FetchedBlock(raw, false, String.valueOf(mismatch.getMessage()));
     }
-    FetchedBlockVerifier.verify(raw, view.header(), internal);
-    return Optional.of(raw);
   }
 
   /** Close and join every link, reject/close late dials, then publish exactly one CLOSED event. */
@@ -1109,7 +1125,8 @@ public final class OutboundN2nCaptureTransport
         List<byte[]> blocks =
             new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
                 .fetchRange(ApiPoints.toInternal(point), ApiPoints.toInternal(point));
-        return verifiedSinglePointFetch(point, blocks);
+        // The first block is the answer; the transport judges and flags it (HC56).
+        return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst());
       }
     }
 
