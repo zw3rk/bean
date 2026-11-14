@@ -667,9 +667,22 @@ public final class GovState {
       this.size = s;
     }
 
+    /**
+     * The newest layer that holds {@code voter} answers. A loop down the chain, not a call into
+     * {@code base} (CBOR-DEPTH): the chain grows by one layer per block that votes on the action,
+     * and only a restart or a rollback flattens it, so a voter who votes in every block of an
+     * action's lifetime (six epochs on mainnet) would grow the recursion past any thread stack.
+     */
     @Override
     public Vote get(Voter voter) {
-      return latest.containsKey(voter) ? latest.get(voter) : base.get(voter);
+      VoteTable table = this;
+      while (table instanceof OverlayVoteTable o) {
+        if (o.latest.containsKey(voter)) {
+          return o.latest.get(voter);
+        }
+        table = o.base;
+      }
+      return table.get(voter);
     }
 
     @Override
