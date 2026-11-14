@@ -22,7 +22,7 @@ import java.math.BigInteger;
  * An exact rational over {@link BigInteger}, reduced and with a positive denominator. The reward
  * calculation must be bit-exact, so all intermediate arithmetic stays rational and is rounded
  * (floored) only at the points the ledger specifies — never via floating point. Mirrors Amaru's
- * {@code Ratio<BigUint>} usage (a non-negative ratio's {@code floor} is plain integer division).
+ * {@code Ratio<BigUint>} usage; {@link #floor} is toward negative infinity for a negative ratio.
  */
 public record Ratio(BigInteger numerator, BigInteger denominator) {
 
@@ -118,9 +118,12 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
   }
 
   /**
-   * Floor to a {@link BigInteger} lovelace — the wide floor that never overflows. Defined for
-   * non-negative ratios (all reward terms are); BigInteger division truncates toward zero, which
-   * equals floor for non-negative values.
+   * Floor to a {@link BigInteger} lovelace — the wide floor that never overflows. Toward negative
+   * infinity, as Haskell's {@code floor} in upstream's {@code rationalToCoinViaFloor}
+   * (cardano-ledger {@code a8202cd7f3}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:141-142}): BigInteger division truncates
+   * toward zero, so a negative ratio with a remainder steps down one (HC44 — {@code
+   * Rewards.incentives} over negative reserves).
    *
    * <p>Reward-calc intermediates (e.g. {@code maxPool}) are kept in this wide form so a large
    * intermediate product cannot overflow a {@code long} before it is combined and floored down to
@@ -128,12 +131,15 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
    * reward / pot delta is narrowed via {@link #floorToLong}.
    */
   public BigInteger floor() {
-    return numerator.divide(denominator);
+    BigInteger[] quotientAndRemainder = numerator.divideAndRemainder(denominator);
+    // The denominator is positive, so a negative remainder means a negative non-integral ratio.
+    return quotientAndRemainder[1].signum() < 0
+        ? quotientAndRemainder[0].subtract(BigInteger.ONE)
+        : quotientAndRemainder[0];
   }
 
   /**
-   * Floor to a {@code long} lovelace. Defined for non-negative ratios (all reward terms are).
-   * BigInteger division truncates toward zero, which equals floor for non-negative values.
+   * {@link #floor()} narrowed to a {@code long} lovelace.
    *
    * <p>Throws {@link ArithmeticException} if the floored value exceeds {@code long} range — the
    * final in-range narrowing point; genuine lovelace amounts fit (max supply {@code 45e15 < 2^63}).
