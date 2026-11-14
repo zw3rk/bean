@@ -43,8 +43,12 @@ import java.util.OptionalLong;
  * @param govActionLifetime update key 29
  * @param keyDeposit update key 5, the raw 64 bits of the coin
  * @param poolDeposit update key 6, the raw 64 bits of the coin
- * @param maxPledgeLeverage update key 38, the Dijkstra CIP-50 cap ({@code null} ratio when the
- *     update carries a CBOR null, i.e. explicitly unset)
+ * @param maxPledgeLeverage update key 38, the Dijkstra CIP-50 cap, when the update sets a ratio
+ * @param maxPledgeLeverageCleared whether the update sets key 38 to {@code null}: {@code SJust
+ *     (MaxPledgeLeverage SNothing)} upstream ({@code Core/PParams.hs:295-298, :376-377} at {@code
+ *     a8202cd7f3}, the same at {@code 505fa722} and {@code 9df9f98c}), which {@code
+ *     dijkstraApplyPPUpdates} enacts ({@code Dijkstra/PParams.hs:298}) and so removes the cap. An
+ *     absent key keeps it (HC3)
  */
 public record EnactedParamUpdate(
     OptionalLong nOpt,
@@ -54,7 +58,29 @@ public record EnactedParamUpdate(
     OptionalLong govActionLifetime,
     OptionalLong keyDeposit,
     OptionalLong poolDeposit,
-    Optional<Ratio> maxPledgeLeverage) {
+    Optional<Ratio> maxPledgeLeverage,
+    boolean maxPledgeLeverageCleared) {
+
+  /** Key 38 is either a ratio or a null; one key, one value. */
+  public EnactedParamUpdate {
+    if (maxPledgeLeverageCleared && maxPledgeLeverage.isPresent()) {
+      throw new IllegalArgumentException("key 38 both cleared and set");
+    }
+  }
+
+  /** Without the explicit clear of key 38: an update that sets it to a ratio or not at all. */
+  public EnactedParamUpdate(
+      OptionalLong nOpt,
+      Optional<Ratio> a0,
+      Optional<Ratio> rho,
+      Optional<Ratio> tau,
+      OptionalLong govActionLifetime,
+      OptionalLong keyDeposit,
+      OptionalLong poolDeposit,
+      Optional<Ratio> maxPledgeLeverage) {
+    this(
+        nOpt, a0, rho, tau, govActionLifetime, keyDeposit, poolDeposit, maxPledgeLeverage, false);
+  }
 
   /** CDDL key 5: {@code coin ; key deposit}. */
   static final int KEY_DEPOSIT_KEY = 5;
@@ -155,10 +181,14 @@ public record EnactedParamUpdate(
         || a0.isPresent()
         || rho.isPresent()
         || tau.isPresent()
-        || maxPledgeLeverage.isPresent();
+        || maxPledgeLeverage.isPresent()
+        || maxPledgeLeverageCleared;
   }
 
-  /** {@code base} with every reward-formula parameter this update sets replaced. */
+  /**
+   * {@code base} with every reward-formula parameter this update sets replaced; a cleared key 38
+   * leaves no cap ({@code null}).
+   */
   public RewardParams overlay(RewardParams base) {
     return new RewardParams(
         rho.orElse(base.rho()),
@@ -166,7 +196,7 @@ public record EnactedParamUpdate(
         a0.orElse(base.a0()),
         nOpt.orElse(base.nOpt()),
         base.d(),
-        maxPledgeLeverage.orElse(base.maxPledgeLeverage()));
+        maxPledgeLeverageCleared ? null : maxPledgeLeverage.orElse(base.maxPledgeLeverage()));
   }
 
   /**
@@ -199,7 +229,8 @@ public record EnactedParamUpdate(
         fields.lifetime,
         fields.keyDeposit,
         fields.poolDeposit,
-        fields.maxPledgeLeverage);
+        fields.maxPledgeLeverage,
+        fields.maxPledgeLeverageCleared);
   }
 
   /** Keeps the σ keys the typed reader reports. */
@@ -212,6 +243,7 @@ public record EnactedParamUpdate(
     OptionalLong keyDeposit = OptionalLong.empty();
     OptionalLong poolDeposit = OptionalLong.empty();
     Optional<Ratio> maxPledgeLeverage = Optional.empty();
+    boolean maxPledgeLeverageCleared;
 
     @Override
     public void word(long key, long value) {
@@ -239,9 +271,15 @@ public record EnactedParamUpdate(
           tau = Optional.of(value);
         }
       } else if (key == MAX_PLEDGE_LEVERAGE_KEY) {
-        // Key 38 arrives here only as a real ratio: the grammar consumes a CBOR null itself
-        // (StrictMaybe SNothing) and reports nothing, which decodes as unset, like an absent key.
         maxPledgeLeverage = Optional.of(new Ratio(numerator, denominator));
+      }
+    }
+
+    /** HC3: a null key 38 is present and clears the cap; it is not an absent key. */
+    @Override
+    public void unset(long key) {
+      if (key == MAX_PLEDGE_LEVERAGE_KEY) {
+        maxPledgeLeverageCleared = true;
       }
     }
   }
