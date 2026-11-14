@@ -505,8 +505,15 @@ final class GovernanceBoot {
       // H1: on the from-genesis arm too. A base without the roots admitted a proposal whose parent
       // is neither the root nor tabled (InvalidPrevGovActionId upstream). From conway-genesis the
       // guardrails are not known, so only the roots are judged.
+      // GOV_PREV_ACTION is enforced on the block path: roots of a chain that may be behind the
+      // network's (M1) are not known, so a stale chain answers no view (admission then refuses,
+      // the block path leaves the parent unjudged).
       wireEnactedGovView(
-          blockValidatorForEnact, mempoolForEnact, enactedPParams, ratifyMonitor::enactedChain);
+          blockValidatorForEnact,
+          mempoolForEnact,
+          enactedPParams,
+          ratifyMonitor::enactedChain,
+          chain -> monitorForBase.enactedChainStale());
     }
     return ratifyMonitor;
   }
@@ -654,8 +661,23 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
-    java.util.function.Supplier<LedgerValidator.EnactedGovView> view =
+    wireEnactedGovView(blockValidator, mempool, servedPParams, enactedChain, chain -> false);
+  }
+
+  /** As above; {@code untrusted} names a chain whose roots are not known (M1: a stale chain). */
+  static void wireEnactedGovView(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted) {
+    java.util.function.Supplier<LedgerValidator.EnactedGovView> source =
         enactedGovViewSource(servedPParams, enactedChain);
+    java.util.function.Supplier<LedgerValidator.EnactedGovView> view =
+        () -> {
+          RatifyMonitor.EnactedChain chain = enactedChain.get();
+          return chain != null && untrusted.test(chain) ? null : source.get();
+        };
     if (blockValidator != null) {
       blockValidator.setEnactedGovViewSource(view);
     }

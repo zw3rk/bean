@@ -448,20 +448,30 @@ public final class LedgerValidator implements AdmissionRules {
         lastEnforcedCause = rule.name(); // WS64 forensics — see the field javadoc
         throw violation;
       }
-      monitoredDivergences.merge(rule, 1L, Long::sum);
-      monitoredDetails
-          .computeIfAbsent(rule, ignored -> new ArrayList<>())
-          .add(slotAttributed(rule, violation.getMessage()));
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "[ledger] ⚠ "
-              + rule
-              + " divergence: "
-              + violation.getMessage()
-              + " (monitor-only; -D"
-              + rule.property()
-              + "=true enforces)");
+      recordMonitoredDivergence(rule, violation);
     }
+  }
+
+  /**
+   * Count and log a block-path divergence of {@code rule} without refusing the block: what {@link
+   * #blockMonitored} does for a rule that is not enforced, and what a verdict that rests on an
+   * incomplete record gets even when the rule is (see the GOV_PREV_ACTION call in {@link
+   * #requireGovernanceProposals}).
+   */
+  private void recordMonitoredDivergence(MonitoredRule rule, ValidationException violation) {
+    monitoredDivergences.merge(rule, 1L, Long::sum);
+    monitoredDetails
+        .computeIfAbsent(rule, ignored -> new ArrayList<>())
+        .add(slotAttributed(rule, violation.getMessage()));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ "
+            + rule
+            + " divergence: "
+            + violation.getMessage()
+            + (blockEnforced.contains(rule)
+                ? " (counted, not refused: the verdict rests on bean's tabled set)"
+                : " (monitor-only; -D" + rule.property() + "=true enforces)"));
   }
 
   /**
@@ -1360,12 +1370,11 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>The same holds for the parent rule ({@code InvalidPrevGovActionId}, every purpose): an armed
    * validator treats its governance state as the tabled set, and refuses a proposal whose parent it
    * cannot place without the governance state or the enacted roots ({@link EnactedGovView}). Known
-   * residuals, where a verdict can differ from upstream's only if bean's own record is behind: the
-   * enacted roots are not withheld while the RATIFY monitor's chain is stale (a skipped boundary;
-   * the hard-fork base is, so hard-fork proposals are refused, but other purposes are judged
-   * against the stale roots), and a from-genesis node resumed from a checkpoint whose parameters
-   * were already lifted to 9.0 at the Conway translation does not know that version was assumed
-   * (configuration-triggered devnets only).
+   * residual, where a verdict can differ from upstream's only if bean's own record is behind: a
+   * from-genesis node resumed from a checkpoint whose parameters were already lifted to 9.0 at the
+   * Conway translation does not know that version was assumed (configuration-triggered devnets
+   * only). The enacted roots are withheld while the RATIFY monitor's chain is stale (a skipped
+   * boundary), so then every purposed proposal is refused here.
    */
   public void enforceRegistrationRules() {
     this.registrationRules = true;
@@ -4814,6 +4823,15 @@ public final class LedgerValidator implements AdmissionRules {
             GovTxRules.Verdict verdict =
                 GovTxRules.prevActionChains(
                     tx, index, govState, enactedGovView, govStateRequired || admission, prevCursor);
+            if (!admission && verdict.refusal() != null && parentNotTabled(tx, index, proposal)) {
+              // Block path (GOV_PREV_ACTION is enforced by default): "the parent is neither the
+              // root nor tabled" rests on bean's tabled set being complete, which chain data must
+              // not depend on (a restored or pruned record would refuse a block the network
+              // accepted). Counted and logged, never refused. A missing or wrong-lineage parent
+              // judged against the roots alone (no parent, or a tabled one) is refused.
+              recordMonitoredDivergence(MonitoredRule.GOV_PREV_ACTION, verdict.refusal());
+              return;
+            }
             if (admission
                 && !verdict.judged()
                 && RatifyRules.purposeOf(proposal.action()).isPresent()
@@ -5062,6 +5080,23 @@ public final class LedgerValidator implements AdmissionRules {
             proposed.exactMinor(),
             followed.major(),
             followed.exactMinor()));
+  }
+
+  /**
+   * The parent of {@code proposals[index]} is named, and is neither tabled in the governance state
+   * nor proposed earlier in the same transaction: a "dangling" parent, whose refusal rests on the
+   * tabled set's completeness.
+   */
+  private boolean parentNotTabled(
+      Transaction tx, int index, Governance.ProposalProcedure proposal) {
+    Optional<Governance.GovActionId> prev = proposal.action().prevActionId();
+    if (prev.isEmpty()) {
+      return false;
+    }
+    Governance.GovActionId id = prev.get();
+    boolean ownEarlier =
+        Arrays.equals(id.txId(), tx.txId()) && id.index() >= 0 && id.index() < index;
+    return !ownEarlier && (govState == null || govState.proposal(id).isEmpty());
   }
 
   /**

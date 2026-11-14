@@ -207,6 +207,9 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator counting = blockValidator(input(1));
     counting.setGovState(tabled());
     counting.setEnactedGovView(roots());
+    // Enforced by default since 2026-11-14 (GOV_PREV_ACTION flip): the count-only arm is the
+    // kill-switch.
+    counting.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, false);
     counting.beginBlock();
     assertDoesNotThrow(() -> counting.applyBlockTransaction(inBlock(tx), 10));
     assertEquals(1, counting.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
@@ -456,7 +459,10 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
 
   // ---- the block path ----------------------------------------------------------------------
 
-  /** The block path counts the refusal as GOV_PREV_ACTION and applies the transaction. */
+  /**
+   * With the kill-switch the block path counts the refusal as GOV_PREV_ACTION and applies the
+   * transaction; by default (the 2026-11-14 flip) it refuses it.
+   */
   @Test
   void theBlockPathCountsTheProposalAndEnforcesItOnlyWhenTheRuleIsOn() {
     Transaction tx =
@@ -470,6 +476,9 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator counting = blockValidator(input(1));
     counting.setGovState(tabled());
     counting.setEnactedGovView(roots());
+    // Enforced by default since 2026-11-14 (GOV_PREV_ACTION flip): the count-only arm is the
+    // kill-switch.
+    counting.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, false);
     counting.beginBlock();
     assertDoesNotThrow(() -> counting.applyBlockTransaction(inBlock(tx), 10));
     assertEquals(1, counting.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
@@ -478,8 +487,7 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator enforcing = blockValidator(input(1));
     enforcing.setGovState(tabled());
     enforcing.setEnactedGovView(roots());
-    enforcing.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, true);
-    enforcing.beginBlock();
+    enforcing.beginBlock(); // the default enforces
     ValidationException refused =
         assertThrows(
             ValidationException.class, () -> enforcing.applyBlockTransaction(inBlock(tx), 10));

@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -293,6 +294,80 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
           b.blocks().divergences(slot, block(hardFork(10, Optional.of(PARENT), next))),
           next.major() + "." + next.minor());
     }
+  }
+
+  /**
+   * GOV_PREV_ACTION on the block path (owner flip 2026-11-14, Opus review F1 of fr/govaction-cbor):
+   * after the boundary enacted {@code PARENT}, a hard-fork proposal with no parent ({@code [1,
+   * null, [5, 7]]}) is neither the root nor tabled: both upstream revisions refuse it with
+   * InvalidPrevGovActionId (Gov.hs:564-566 at a8202cd7f3). (−) The block path now refuses it; it
+   * only counted it before. (+) A named parent that is not tabled rests on bean's tabled set being
+   * complete: counted, not refused. (+) The root's successor is valid.
+   */
+  @Test
+  void afterTheBoundaryTheBlockPathRefusesAProposalWithNoParent(@TempDir Path dir)
+      throws IOException {
+    Boot b = boot(dir, new ProtocolVersion(11, 0));
+    b.crossTheBoundary();
+    long slot = slot(E + 1) + 1;
+
+    List<String> none =
+        b.blocks()
+            .divergences(slot, block(hardFork(30, Optional.empty(), new ProtocolVersion(5, 7))));
+    assertEquals(1, none.size(), none.toString());
+    assertTrue(none.get(0).contains("InvalidPrevGovActionId"), none.get(0));
+
+    GovActionId dangling = new GovActionId(id(0xD9), 0);
+    assertEquals(
+        List.of(),
+        b.blocks()
+            .divergences(
+                slot, block(hardFork(31, Optional.of(dangling), new ProtocolVersion(11, 1)))),
+        "a named parent bean does not hold is not refused on chain data");
+    assertTrue(
+        b.blocks().monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION) >= 1,
+        "but it is counted");
+
+    assertEquals(
+        List.of(),
+        b.blocks()
+            .divergences(
+                slot, block(hardFork(32, Optional.of(PARENT), new ProtocolVersion(11, 1)))));
+  }
+
+  /**
+   * The widened hard-fork versions (minor above Word32, major 13) end to end through the mempool
+   * with the production base and roots wired (review note: no such test existed). (−) Every one is
+   * refused at admission: a minor that does not follow the enacted 11.0, a major beyond the next,
+   * and a proposal with no parent beside the enacted root; (+) the successor is admitted.
+   */
+  @Test
+  void widenedHardForkVersionsAreRefusedAtAdmission(@TempDir Path dir) throws IOException {
+    Boot b = boot(dir, new ProtocolVersion(11, 0));
+    b.crossTheBoundary();
+    java.math.BigInteger aboveWord32 = java.math.BigInteger.ONE.shiftLeft(40);
+    java.math.BigInteger bignum = java.math.BigInteger.ONE.shiftLeft(200);
+
+    assertFalse(
+        b.mempool()
+            .add(wrap(hardFork(33, Optional.of(PARENT), new ProtocolVersion(11, aboveWord32)))),
+        "11.2^40 does not follow 11.0");
+    assertFalse(
+        b.mempool().add(wrap(hardFork(34, Optional.of(PARENT), new ProtocolVersion(11, bignum)))),
+        "11.2^200 does not follow 11.0");
+    assertFalse(
+        b.mempool().add(wrap(hardFork(35, Optional.of(PARENT), new ProtocolVersion(13, 0)))),
+        "13.0 is beyond the next major");
+    assertFalse(
+        b.mempool()
+            .add(wrap(hardFork(36, Optional.of(PARENT), new ProtocolVersion(13, aboveWord32)))),
+        "13.2^40");
+    assertFalse(
+        b.mempool().add(wrap(hardFork(37, Optional.empty(), new ProtocolVersion(5, bignum)))),
+        "no parent beside the enacted root");
+    assertTrue(
+        b.mempool().add(wrap(hardFork(38, Optional.of(PARENT), new ProtocolVersion(11, 1)))),
+        "the successor");
   }
 
   /**
