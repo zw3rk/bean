@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>Run {@link #run} on its own (virtual) thread; it returns when the peer says it is done or the
  * channel closes.
  */
-public final class BlockFetchServer {
+public final class BlockFetchServer implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(BlockFetchServer.class.getName());
 
@@ -226,13 +226,24 @@ public final class BlockFetchServer {
     this.rateLimiter = rateLimiter;
   }
 
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgClientDone}. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /** Serve range requests until the peer is done or the channel closes. */
+  @Override
   public void run() {
+    endedCleanly = false;
     try {
       while (true) {
         BlockFetchRequest request = channel.receive(BlockFetch::decodeRequest);
         switch (request) {
           case BlockFetchRequest.ClientDone ignored -> {
+            endedCleanly = true; // upstream restarts the responder on a clean termination
             return;
           }
           case BlockFetchRequest.RequestRange range -> serveRange(range);

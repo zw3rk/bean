@@ -85,12 +85,16 @@ public final class N2nResponders {
           .start(
               retiringOnExit(
                   mux.responderChannel(MiniProtocolId.PEER_SHARING),
-                  new PeerSharingServer(
-                          mux.responderChannel(MiniProtocolId.PEER_SHARING),
-                          advertisedPeers,
-                          mux.peerLabel(),
-                          ProtocolViolationLog.shared())
-                      ::run));
+                  restarting(
+                      mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                      mux.peerLabel(),
+                      "peer-sharing",
+                      () ->
+                          new PeerSharingServer(
+                              mux.responderChannel(MiniProtocolId.PEER_SHARING),
+                              advertisedPeers,
+                              mux.peerLabel(),
+                              ProtocolViolationLog.shared()))));
     }
   }
 
@@ -221,11 +225,15 @@ public final class N2nResponders {
         .start(
             retiringOnExit(
                 mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
-                new KeepAliveServer(
-                        mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
-                        mux.peerLabel(),
-                        ProtocolViolationLog.shared())
-                    ::run));
+                restarting(
+                    mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                    mux.peerLabel(),
+                    "keep-alive",
+                    () ->
+                        new KeepAliveServer(
+                            mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                            mux.peerLabel(),
+                            ProtocolViolationLog.shared()))));
   }
 
   /** Attribute a custom responder's malformed input without leaking the violation sink. */
@@ -255,6 +263,15 @@ public final class N2nResponders {
    * the bearer stays up (BEAN-ADR-20260817-01), so without this the dead mini-protocol's channel
    * kept buffering whatever the peer still sent until its cap tore the whole bearer down.
    */
+  /** HC58 follow-up: restart the responder after a clean end (see RelayServer#restarting). */
+  private static Runnable restarting(
+      MuxChannel channel,
+      String peer,
+      String protocol,
+      java.util.function.Supplier<? extends Responders.Restartable> factory) {
+    return () -> Responders.runRestartingOnCleanExit(channel, peer, protocol, factory);
+  }
+
   private static Runnable retiringOnExit(MuxChannel channel, Runnable body) {
     return () -> {
       try {
@@ -315,26 +332,40 @@ public final class N2nResponders {
     // the dialled duplex link stays up, silently and un-reconnecting. This mirrors the inbound
     // path's MUX-W2 (RelayServer.startResponder's finally{mux.close()}); mux.close() is idempotent
     // and unblocks every sibling responder parked in receive(), so the dial loop reconnects clean.
-    ChainSyncServer chainSync =
-        new ChainSyncServer(
-            mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader, peer, violations);
+    // HC58 follow-up: a CLEAN end (the peer's MsgDone, e.g. it demoted us hot→warm) restarts the
+    // responder instead, as upstream's inbound governor does; every other exit still collapses.
+    MuxChannel chainSyncChannel = mux.responderChannel(MiniProtocolId.CHAIN_SYNC);
     // WS78: essential — any Throwable the responder does not handle ends the connection (the
     // collapse below) and is counted; the non-essential responders end it only on an Error.
     Thread.ofVirtual()
         .name("serve-chainsync")
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("chainsync-server", mux))
-        .start(collapsingOnExit(mux, chainSync::run));
-    BlockFetchServer blockFetch =
-        new BlockFetchServer(
-            mux.responderChannel(MiniProtocolId.BLOCK_FETCH),
-            reader,
-            peer,
-            violations,
-            BlockFetchSendObservers.forPeer(peer));
+        .start(
+            collapsingOnExit(
+                mux,
+                restarting(
+                    chainSyncChannel,
+                    peer,
+                    "chain-sync",
+                    () -> new ChainSyncServer(chainSyncChannel, reader, peer, violations))));
+    MuxChannel blockFetchChannel = mux.responderChannel(MiniProtocolId.BLOCK_FETCH);
     Thread.ofVirtual()
         .name("serve-blockfetch")
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("blockfetch-server", mux))
-        .start(collapsingOnExit(mux, blockFetch::run));
+        .start(
+            collapsingOnExit(
+                mux,
+                restarting(
+                    blockFetchChannel,
+                    peer,
+                    "block-fetch",
+                    () ->
+                        new BlockFetchServer(
+                            blockFetchChannel,
+                            reader,
+                            peer,
+                            violations,
+                            BlockFetchSendObservers.forPeer(peer)))));
     // Always answer the peer's KeepAlive probes so it does not drop us as dead.
     Thread.ofVirtual()
         .name("serve-keepalive")
@@ -342,9 +373,13 @@ public final class N2nResponders {
         .start(
             retiringOnExit(
                 mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
-                new KeepAliveServer(
-                        mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations)
-                    ::run));
+                restarting(
+                    mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                    mux.peerLabel(),
+                    "keep-alive",
+                    () ->
+                        new KeepAliveServer(
+                            mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations))));
     if (txConsumer != null) {
       Thread.ofVirtual()
           .name("serve-txsub")
@@ -352,19 +387,25 @@ public final class N2nResponders {
           .start(
               retiringOnExit(
                   mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                  new TxSubmission2Server(
-                          mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                          txConsumer,
-                          peer,
-                          violations,
-                          // BEAN-AR-20260818-17: onDead is the owner's decision point and this
-                          // site left it unwired, so a conviction dropped an ingest source with
-                          // nothing but a stderr line to show for it. Recorded rather than
-                          // restarted: re-running a responder that was just judged dead is how a
-                          // conviction loop starts, and the peer owns re-establishing its provider
-                          // role.
-                          TxIngestActivity.shared()::recordConviction)
-                      ::run));
+                  restarting(
+                      mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                      mux.peerLabel(),
+                      "tx-submission2",
+                      () ->
+                          new TxSubmission2Server(
+                              mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                              txConsumer,
+                              peer,
+                              violations,
+                              // BEAN-AR-20260818-17: onDead is the owner's decision point and this
+                              // site left it unwired, so a conviction dropped an ingest source with
+                              // nothing but a stderr line to show for it. Recorded rather than
+                              // restarted: re-running a responder that was just judged dead is how
+                              // a
+                              // conviction loop starts, and the peer owns re-establishing its
+                              // provider
+                              // role.
+                              TxIngestActivity.shared()::recordConviction))));
     }
     // Leios relay (participation Level 1): serve the followed Leios layer to downstream peers. The
     // Leios layer is best-effort and shares this bearer with block diffusion, so — like every

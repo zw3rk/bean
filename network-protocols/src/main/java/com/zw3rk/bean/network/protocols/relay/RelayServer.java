@@ -1362,6 +1362,21 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * the first protocol to end (peer disconnect, a violation that ends its loop, or the egress write
    * watchdog) collapses the whole connection — no half-alive connection, no unbounded join().
    */
+  /**
+   * HC58 follow-up: a responder body that restarts the responder after the peer ends its
+   * mini-protocol cleanly, as upstream's inbound governor does ({@link
+   * Responders#runRestartingOnCleanExit}). Every other exit returns, so the surrounding exit policy
+   * — {@link #startResponder}'s MUX-W2 collapse, {@link #startNonFatalResponder}'s retired channel
+   * — still applies to violations, timeouts, our own faults and disconnects.
+   */
+  private static Runnable restarting(
+      MuxChannel channel,
+      String peer,
+      String protocol,
+      java.util.function.Supplier<? extends Responders.Restartable> factory) {
+    return () -> Responders.runRestartingOnCleanExit(channel, peer, protocol, factory);
+  }
+
   private static Thread startResponder(Mux mux, String role, Runnable body) {
     return Thread.ofVirtual()
         // WS78: the finally below already collapses the bearer; the handler also counts and logs a
@@ -1699,35 +1714,53 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           // this
           // peer through the same sink (the owner directive: adversary actions attributable).
           final ProtocolViolationLog vlog = b.violations();
+          // HC58 follow-up: the restartable responders' factories capture these (peer and b are
+          // reassigned during the handshake, so they are not effectively final).
+          final String servedPeer = peer;
+          final NetworkBinding servedBinding = b;
           Thread chainSync =
               startResponder(
                   liveMux,
                   "chainsync-server",
-                  new ChainSyncServer(
-                          liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC),
-                          peerReader,
-                          peer,
-                          vlog)
-                      ::run);
+                  restarting(
+                      liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC),
+                      servedPeer,
+                      "chain-sync",
+                      () ->
+                          new ChainSyncServer(
+                              liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC),
+                              peerReader,
+                              servedPeer,
+                              vlog)));
           Thread blockFetch =
               startResponder(
                   liveMux,
                   "blockfetch-server",
-                  new BlockFetchServer(
-                          liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
-                          peerReader,
-                          peer,
-                          vlog,
-                          BlockFetchSendObservers.forPeer(peer))
-                      ::run);
+                  restarting(
+                      liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                      servedPeer,
+                      "block-fetch",
+                      () ->
+                          new BlockFetchServer(
+                              liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
+                              peerReader,
+                              servedPeer,
+                              vlog,
+                              BlockFetchSendObservers.forPeer(servedPeer))));
           // Always answer KeepAlive so peers' liveness probes are echoed and they do not drop us.
           Thread keepAlive =
               startResponder(
                   liveMux,
                   "keepalive-server",
-                  new KeepAliveServer(
-                          liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
-                      ::run);
+                  restarting(
+                      liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                      servedPeer,
+                      "keep-alive",
+                      () ->
+                          new KeepAliveServer(
+                              liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE),
+                              servedPeer,
+                              vlog)));
           // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
           // peer's mempool transactions into it. The peer's provider (initiator) drives the supply.
           // NON-FATAL (startNonFatalResponder): tx-submission2 is additive — a bad tx from a peer
@@ -1742,28 +1775,34 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                       liveMux,
                       "txsub2-server",
                       liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                      new TxSubmission2Server(
-                              liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
-                              b.txConsumer(),
-                              peer,
-                              vlog,
-                              b.ingest(),
-                              TxSubmission2Server.IdlePolicy.defaults(),
-                              // BEAN-AR-20260818-17: the class documents onDead as the owner's
-                              // decision point, and this site left it unwired — so a conviction
-                              // removed an ingest source with no trace but a stderr line. This is
-                              // an
-                              // INBOUND link: the peer owns the redial, so we deliberately do not
-                              // restart anything (restarting a session judged dead is how a
-                              // conviction loop starts). We record it, so the loss is attributable
-                              // instead of looking like ordinary churn.
-                              b.ingest()::recordConviction)
-                          ::run);
+                      restarting(
+                          liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                          servedPeer,
+                          "tx-submission2",
+                          () ->
+                              new TxSubmission2Server(
+                                  liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
+                                  servedBinding.txConsumer(),
+                                  servedPeer,
+                                  vlog,
+                                  servedBinding.ingest(),
+                                  TxSubmission2Server.IdlePolicy.defaults(),
+                                  // BEAN-AR-20260818-17: the class documents onDead as the owner's
+                                  // decision point, and this site left it unwired — so a conviction
+                                  // removed an ingest source with no trace but a stderr line. This
+                                  // is an INBOUND link: the peer owns the redial, so we
+                                  // deliberately do not restart a session judged dead (that is how
+                                  // a conviction loop starts). We record it, so the loss is
+                                  // attributable instead of looking like ordinary churn. Only a
+                                  // CLEAN end — the peer's MsgDone — restarts the responder (HC58
+                                  // follow-up).
+                                  servedBinding.ingest()::recordConviction)));
           // #131: honour the PeerSharingEnabled advertisement — serve the responder so a peer can
           // query our public peers (and we stay a valid peer-sharing source, not a dead protocol).
-          // NON-FATAL (ZD7): like tx-submission2, peer sharing is additive. A legal MsgDone, or one
-          // violation from an inbound peer, must end only this mini-protocol, never the
-          // ChainSync/BlockFetch/KeepAlive diffusion multiplexed on the same bearer.
+          // NON-FATAL (ZD7): like tx-submission2, peer sharing is additive. One violation from an
+          // inbound peer must end only this mini-protocol, never the ChainSync/BlockFetch/KeepAlive
+          // diffusion multiplexed on the same bearer; a legal MsgDone restarts the responder (HC58
+          // follow-up, upstream's inbound governor).
           Thread peerSharing =
               sharing == null
                   ? null
@@ -1771,12 +1810,16 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                       liveMux,
                       "peersharing-server",
                       liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
-                      new PeerSharingServer(
-                              liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
-                              sharing,
-                              peer,
-                              vlog)
-                          ::run);
+                      restarting(
+                          liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
+                          servedPeer,
+                          "peer-sharing",
+                          () ->
+                              new PeerSharingServer(
+                                  liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
+                                  sharing,
+                                  servedPeer,
+                                  vlog)));
           // Leios relay (participation Level 1): when a store is configured, also serve the EB
           // layer —
           // LeiosNotify (offers/votes) + LeiosFetch (EB bodies + txs) — so this peer can pull what

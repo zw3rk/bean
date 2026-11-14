@@ -17,12 +17,54 @@
 package com.zw3rk.bean.network.protocols;
 
 import com.zw3rk.bean.cbor.CborException;
+import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import java.util.function.Supplier;
 
 /** Shared helpers for the N2N responder ({@code *Server}) loops. */
 public final class Responders {
 
   private Responders() {}
+
+  private static final System.Logger LOG = System.getLogger(Responders.class.getName());
+
+  /**
+   * A responder loop that can tell a CLEAN termination — the peer ended the mini-protocol with its
+   * own {@code MsgDone} (or the protocol's equivalent) while the bearer stays up — from every other
+   * exit (a violation, a timeout, our own fault, a disconnect).
+   */
+  public interface Restartable {
+    /** Serve until the mini-protocol ends; never throws for a peer fault (see {@code *Server}). */
+    void run();
+
+    /** Whether the last {@link #run} ended because the peer terminated the protocol cleanly. */
+    boolean endedCleanly();
+  }
+
+  /**
+   * Upstream's restart-on-clean-termination for a responder: run a fresh responder from {@code
+   * factory}; when it ends CLEANLY and {@code channel} is still open, start a new one on the same
+   * channel, which waits for the peer's next message (upstream's inbound governor re-runs the
+   * responder on demand: {@code MiniProtocolTerminated … Right _ -> runResponder tMux mpd},
+   * ouroboros-network 1.2.0.0 {@code framework/lib/Ouroboros/Network/InboundGovernor.hs:409-440}).
+   * That is what a peer that demotes us hot→warm and later re-promotes us relies on: it ends
+   * ChainSync/BlockFetch/TxSubmission2 with {@code MsgDone} and restarts them on the same
+   * connection. Any other exit returns, leaving the caller's exit policy (MUX-W2 collapse for an
+   * essential responder, a retired channel for a non-fatal one) unchanged.
+   */
+  public static void runRestartingOnCleanExit(
+      MuxChannel channel, String peer, String protocol, Supplier<? extends Restartable> factory) {
+    while (true) {
+      Restartable responder = factory.get();
+      responder.run();
+      if (!responder.endedCleanly() || !channel.isOpen()) {
+        return;
+      }
+      LOG.log(
+          System.Logger.Level.DEBUG,
+          protocol + ": " + peer + " ended the mini-protocol cleanly; responder restarted");
+    }
+  }
 
   /**
    * Log that an N2N responder loop is ending because an <em>untrusted</em> peer sent something

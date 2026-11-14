@@ -29,7 +29,7 @@ import java.util.function.LongSupplier;
  * go unanswered and disconnect. Run {@link #run} on its own (virtual) thread; it returns when the
  * peer says it is done or the channel closes.
  */
-public final class KeepAliveServer {
+public final class KeepAliveServer implements Responders.Restartable {
 
   /**
    * Client-agency idle timeout (upstream {@code timeLimitsKeepAlive SingClient = Just 97}): a peer
@@ -131,8 +131,18 @@ public final class KeepAliveServer {
     this.nanoClock = nanoClock;
   }
 
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgDone}. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /** Answer probes until the peer is done or the channel closes. */
+  @Override
   public void run() {
+    endedCleanly = false;
     try {
       serve();
     } catch (MuxException disconnected) {
@@ -179,6 +189,7 @@ public final class KeepAliveServer {
           }
         }
         case KeepAlive.Request.Done ignored -> {
+          endedCleanly = true;
           return;
         }
       }

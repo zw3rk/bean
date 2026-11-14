@@ -194,8 +194,16 @@ public final class ChainSyncResponder {
     this.idleTimeoutMillis = idleTimeoutMillis;
   }
 
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgDone}. */
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /** Serve requests until the peer is done or the channel closes. */
   public void run() {
+    endedCleanly = false;
     try {
       while (true) {
         ChainSyncRequest request =
@@ -204,6 +212,7 @@ public final class ChainSyncResponder {
                 : channel.receive(ChainSync::decodeRequest);
         switch (request) {
           case ChainSyncRequest.ClientDone ignored -> {
+            endedCleanly = true; // the peer's MsgDone: upstream restarts the responder
             return;
           }
           case ChainSyncRequest.FindIntersect find -> handleIntersect(find);

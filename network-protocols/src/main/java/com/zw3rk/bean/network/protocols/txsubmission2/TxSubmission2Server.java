@@ -55,7 +55,7 @@ import java.util.Set;
  * visible. This is the fix for the 2026-08-05 mainnet incident, in which the unbounded receives
  * here left the producer's mempool blank for 50.5 h.
  */
-public final class TxSubmission2Server {
+public final class TxSubmission2Server implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(TxSubmission2Server.class.getName());
 
@@ -369,10 +369,23 @@ public final class TxSubmission2Server {
     this.inbound = java.util.Objects.requireNonNull(inbound, "inbound");
   }
 
+  private volatile boolean endedCleanly;
+
+  /**
+   * Whether the last {@link #run} ended on the peer's {@code MsgDone} with the bearer still up —
+   * the provider left (e.g. it demoted us hot→warm) and may re-initiate with a new {@code MsgInit}.
+   */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /**
    * Pull the peer's transactions until it is done, the channel closes, or the session goes dead.
    */
+  @Override
   public void run() {
+    endedCleanly = false;
     // The session keeps the full peer identity (with the ephemeral port) for the operator log and
     // for violation attribution, but is EXPORTED under stableLabel: a metric label that is unique
     // per accepted connection mints a new time series on every redial, so cardinality grows without
@@ -381,6 +394,8 @@ public final class TxSubmission2Server {
     try (TxIngestActivity.Session session =
         activity.open(peer, TxIngestActivity.stableLabel(peer))) {
       pull(session);
+      // pull returns normally only on the provider's MsgDone or a closed channel.
+      endedCleanly = channel.isOpen();
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed — expected, quiet
     } catch (IngestWedged wedged) {

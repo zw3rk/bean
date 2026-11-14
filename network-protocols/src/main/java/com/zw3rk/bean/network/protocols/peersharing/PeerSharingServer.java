@@ -35,7 +35,7 @@ import java.util.function.IntFunction;
  * computePeerSharingPeers}): a salted-hash order re-salted every 823 s, at most {@code min(amount,
  * 10)} peers. It never returns {@code null} and never exceeds the requested amount.
  */
-public final class PeerSharingServer {
+public final class PeerSharingServer implements Responders.Restartable {
 
   private final MuxChannel channel;
   private final IntFunction<List<PeerAddress>> peerSource;
@@ -74,14 +74,25 @@ public final class PeerSharingServer {
     this.selection = selection;
   }
 
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgDone}. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /** Answer share-requests until the peer is done or the channel closes. */
+  @Override
   public void run() {
+    endedCleanly = false;
     try {
       while (true) {
         PeerSharing.Request request = channel.receive(PeerSharing::decodeRequest);
         switch (request) {
           case PeerSharing.Request.ShareRequest share -> channel.send(replyFor(share.amount()));
           case PeerSharing.Request.Done ignored -> {
+            endedCleanly = true;
             return;
           }
         }
