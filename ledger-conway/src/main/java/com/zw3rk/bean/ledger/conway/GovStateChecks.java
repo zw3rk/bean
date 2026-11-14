@@ -90,42 +90,6 @@ public final class GovStateChecks {
     return out;
   }
 
-  /**
-   * {@code VotingOnExpiredGovAction}: a gov action expires {@code govActionLifetime} epochs after
-   * the epoch it was proposed in; a vote in an epoch later than {@code proposedEpoch + lifetime} is
-   * on an expired action (cardano-ledger {@code VotingOnExpiredGovAction}, {@code
-   * gasExpiresAfter}). A {@code null}/empty {@code proposedEpoch} map disables the check (fail-open
-   * until proposal epochs are tracked live).
-   */
-  public static List<Divergence> votesOnExpiredActions(
-      TxGovernance gov,
-      Map<GovActionId, Long> proposedEpoch,
-      long govActionLifetime,
-      long currentEpoch) {
-    List<Divergence> out = new ArrayList<>();
-    if (gov == null || proposedEpoch == null || proposedEpoch.isEmpty()) {
-      return out;
-    }
-    for (Map.Entry<Voter, Map<GovActionId, Vote>> e : gov.votes().entrySet()) {
-      for (GovActionId id : e.getValue().keySet()) {
-        Long proposed = proposedEpoch.get(id);
-        if (proposed != null && currentEpoch > proposed + govActionLifetime) {
-          out.add(
-              new Divergence(
-                  "VotingOnExpiredGovAction",
-                  "vote on action "
-                      + idStr(id)
-                      + " expired at epoch "
-                      + (proposed + govActionLifetime)
-                      + " (now "
-                      + currentEpoch
-                      + ")"));
-        }
-      }
-    }
-    return out;
-  }
-
   /** One vote cast on an expired action: the voter and the action id it voted on. */
   public record ExpiredVote(Voter voter, GovActionId action) {}
 
