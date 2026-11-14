@@ -4237,6 +4237,11 @@ public final class CekMachine {
           // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
           // failed".
           throw e;
+        } catch (PrefixTemplate.LogCapExceeded e) {
+          // A recording abort, not a script verdict (HC35): rethrowBuiltin passes it through so the
+          // recording caller falls back; masking it as a builtin failure here would break that
+          // contract on this stepper.
+          throw e;
         } catch (CekException e) {
           // Already mapped by evalSaturated's builtin-failure mapping: carry the message as-is
           // instead of wrapping it a second time.
