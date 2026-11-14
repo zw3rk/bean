@@ -3262,9 +3262,8 @@ public final class LedgerValidator implements AdmissionRules {
     // Fast path: with no reference scripts the tier term is exactly zero (floor(0 * price)), so
     // the minimum is A*size+B+scriptFee — all accumulated in long with exact (throwing)
     // arithmetic. Anything unrepresentable, or a fee below the long minimum, falls through to the
-    // exact BigInteger path, which alone can throw. The cost-per-byte null check keeps the fast
-    // path consistent with the exact path, whose tier term would throw on a null price instead of
-    // pricing at zero.
+    // exact BigInteger path, which alone can throw. A null cost-per-byte takes the exact path,
+    // which prices it at zero (HC28).
     if (refScriptsBytes == 0 && size >= 0 && pparams.minFeeRefScriptCostPerByte() != null) {
       long feeA = pparams.minFeeA();
       long feeB = pparams.minFeeB();
