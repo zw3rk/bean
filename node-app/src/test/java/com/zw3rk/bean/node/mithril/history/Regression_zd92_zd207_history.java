@@ -45,6 +45,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -306,6 +308,7 @@ final class Regression_zd92_zd207_history {
 
   @Test
   void zd94_aStalledBodyFailsAsANetworkClassTimeout() throws Exception {
+    CountDownLatch stallReleased = new CountDownLatch(1);
     byte[] fixture = fixtureBytes();
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
@@ -318,7 +321,9 @@ final class Regression_zd92_zd207_history {
           os.write(prefix);
           os.flush();
           try {
-            Thread.sleep(60_000); // the stall
+            // The stall. Released by the test's finally: HttpServer.stop joins the dispatcher
+            // thread that runs this handler, so a fixed sleep held every stall test for 60 s.
+            stallReleased.await(60, TimeUnit.SECONDS);
           } catch (InterruptedException ignored) {
             // server stopping
           }
@@ -337,6 +342,7 @@ final class Regression_zd92_zd207_history {
       assertTrue(e instanceof HttpTimeoutException, e.toString());
       assertTrue(RetryingChunkSource.isNetworkClass(e), "the retry layer retries a stall");
     } finally {
+      stallReleased.countDown();
       server.stop(0);
     }
   }
@@ -474,6 +480,7 @@ final class Regression_zd92_zd207_history {
 
   @Test
   void zd94_aStalledDigestsBodyFailsAsATimeout() throws Exception {
+    CountDownLatch stallReleased = new CountDownLatch(1);
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/stall",
@@ -483,7 +490,9 @@ final class Regression_zd92_zd207_history {
           os.write(new byte[10]);
           os.flush();
           try {
-            Thread.sleep(60_000); // the stall
+            // The stall. Released by the test's finally: HttpServer.stop joins the dispatcher
+            // thread that runs this handler, so a fixed sleep held every stall test for 60 s.
+            stallReleased.await(60, TimeUnit.SECONDS);
           } catch (InterruptedException ignored) {
             // server stopping
           }
@@ -500,6 +509,7 @@ final class Regression_zd92_zd207_history {
                       () -> MithrilHistoryBackfillMain.fetchDigests(url, Duration.ofMillis(400))));
       assertTrue(e instanceof HttpTimeoutException, e.toString());
     } finally {
+      stallReleased.countDown();
       server.stop(0);
     }
   }
