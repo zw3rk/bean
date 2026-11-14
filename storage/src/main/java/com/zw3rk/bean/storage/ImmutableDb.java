@@ -556,7 +556,7 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public Optional<StoredBlock> next(byte[] afterHash) {
     if (afterHash == null) {
-      return tip == null ? Optional.empty() : read(byNumber.get(firstNumber));
+      return tip == null ? Optional.empty() : readFirst(this::read);
     }
     Entry from = byHash.get(new HashKey(afterHash));
     return from == null ? Optional.empty() : read(byNumber.get(from.blockNo() + 1));
@@ -569,10 +569,27 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public Optional<StoredHeader> nextHeader(byte[] afterHash) {
     if (afterHash == null) {
-      return tip == null ? Optional.empty() : readHeader(byNumber.get(firstNumber));
+      return tip == null ? Optional.empty() : readFirst(this::readHeader);
     }
     Entry from = byHash.get(new HashKey(afterHash));
     return from == null ? Optional.empty() : readHeader(byNumber.get(from.blockNo() + 1));
+  }
+
+  /**
+   * HC16: read the first retained block, consistently with a concurrent {@link #pruneBelow}. The
+   * prune advances {@link #firstNumber} past a segment BEFORE it removes that segment's entries or
+   * retires it, so a read that finds the old first block gone always sees the new first number on
+   * its re-read, and retries there. A read that finds it gone with the number unchanged is a real
+   * answer. The loop ends: the first number only moves forward, once per pruned segment.
+   */
+  private <T> Optional<T> readFirst(java.util.function.Function<Entry, Optional<T>> reader) {
+    while (true) {
+      long n = firstNumber;
+      Optional<T> found = reader.apply(byNumber.get(n));
+      if (found.isPresent() || firstNumber == n) {
+        return found;
+      }
+    }
   }
 
   /** The latest of {@code candidates} that is on our chain — the best intersection point. */
@@ -692,8 +709,16 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** The slot of the first (oldest retained) block, or empty when the store is empty. */
   public OptionalLong firstSlot() {
-    Entry first = byNumber.get(firstNumber);
-    return first == null ? OptionalLong.empty() : OptionalLong.of(first.slotNo());
+    while (true) { // HC16: retry on a first number a concurrent prune moved (see readFirst)
+      long n = firstNumber;
+      Entry first = byNumber.get(n);
+      if (first != null) {
+        return OptionalLong.of(first.slotNo());
+      }
+      if (firstNumber == n) {
+        return OptionalLong.empty();
+      }
+    }
   }
 
   /**
@@ -740,6 +765,11 @@ public final class ImmutableDb implements AutoCloseable {
         if (seg == active || seg.isEmpty() || seg.lastSlot() >= horizonSlot) {
           continue; // never the tail; keep empty, straddling, or above-horizon segments whole
         }
+        // HC16: publish the new first block BEFORE the unhook removes this segment's entries, so a
+        // lock-free origin read (next/nextHeader/firstSlot/holdsGenesis) never finds the first
+        // number pointing at a removed block. A younger non-empty segment always exists: the
+        // segment holding the tip is protected above.
+        advanceFirstNumberPast(seg);
         removed += unhookSegment(seg);
         unlinkLingering(); // oldest first, so a failure here stops the loop before a younger one
       }
@@ -1155,6 +1185,16 @@ public final class ImmutableDb implements AutoCloseable {
       Thread.onSpinWait(); // brief: reads are fast and no new ones can start once retired
     }
     return false; // a read is wedged; leave the mapping rather than spin forever under the monitor
+  }
+
+  /** HC16: set {@code firstNumber} to the first block of the oldest non-empty segment after seg. */
+  private void advanceFirstNumberPast(Segment seg) {
+    for (Segment younger : segments.tailMap(seg.id(), false).values()) { // ascending id
+      if (!younger.isEmpty()) {
+        firstNumber = younger.firstBlock();
+        return;
+      }
+    }
   }
 
   /**
