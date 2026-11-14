@@ -132,7 +132,15 @@ final class RatifyUnreadableParameterChangeTest {
 
   private static Outcome ratify(List<Proposal> ordered) {
     return RatifyLoop.ratify(
-        ordered, pparams(), AFTER_PARENT, 100, HEALTHY, x -> dvtHalf(), x -> pvtHalf());
+        ordered,
+        pparams(),
+        AFTER_PARENT,
+        100,
+        HEALTHY,
+        x -> dvtHalf(),
+        x -> pvtHalf(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   /**

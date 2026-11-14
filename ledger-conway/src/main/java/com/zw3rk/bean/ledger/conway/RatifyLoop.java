@@ -119,7 +119,14 @@ public final class RatifyLoop {
       List<GovActionId> expiredIds) {}
 
   /**
-   * Ratify the ordered proposals.
+   * Ratify the ordered proposals, honouring the Conway bootstrap phase and the treasury bound
+   * (RUL-72).
+   *
+   * <p>HC46: this is the only entry point. The 7- and 8-argument overloads that defaulted the
+   * bootstrap predicate to {@code false} and the treasury to {@code Long.MAX_VALUE} are gone:
+   * upstream bounds every {@code TreasuryWithdrawals} by the enact-state treasury (cardano-ledger
+   * {@code a8202cd7f3}, {@code Conway/Rules/Ratify.hs:292-294, 340}), so an unbounded default is
+   * never a faithful call.
    *
    * @param ordered the tabled proposals in ratification order
    * @param pparams the served PParams positional array at the epoch boundary
@@ -132,52 +139,12 @@ public final class RatifyLoop {
    * @param committee the committee status for the epoch
    * @param dvtOf decode the DRep voting thresholds from a (possibly mid-epoch-updated) pparams
    * @param pvtOf decode the pool voting thresholds from a (possibly mid-epoch-updated) pparams
-   */
-  public static Outcome ratify(
-      List<Proposal> ordered,
-      byte[] pparams,
-      GovRelation enacted,
-      long currentEpoch,
-      CommitteeStatus committee,
-      Function<byte[], DRepVotingThresholds> dvtOf,
-      Function<byte[], PoolVotingThresholds> pvtOf) {
-    return ratify(ordered, pparams, enacted, currentEpoch, committee, dvtOf, pvtOf, pp -> false);
-  }
-
-  /**
-   * Ratify the ordered proposals, honouring the Conway bootstrap phase.
-   *
    * @param bootstrapOf whether the (possibly mid-epoch-updated) pparams is still in the bootstrap
    *     phase — during it the DRep gate is waived and the committee min-size gate is bypassed (see
    *     {@link RatifyThresholds}). Re-evaluated from the evolving pparams like {@code dvtOf}/{@code
    *     pvtOf}, so an enacted {@code HardForkInitiation} that ends the bootstrap takes effect
    *     immediately (it is a delaying action, so it also defers the rest of this epoch's
    *     proposals).
-   */
-  public static Outcome ratify(
-      List<Proposal> ordered,
-      byte[] pparams,
-      GovRelation enacted,
-      long currentEpoch,
-      CommitteeStatus committee,
-      Function<byte[], DRepVotingThresholds> dvtOf,
-      Function<byte[], PoolVotingThresholds> pvtOf,
-      Predicate<byte[]> bootstrapOf) {
-    return ratify(
-        ordered,
-        pparams,
-        enacted,
-        currentEpoch,
-        committee,
-        dvtOf,
-        pvtOf,
-        bootstrapOf,
-        Long.MAX_VALUE);
-  }
-
-  /**
-   * Ratify the ordered proposals, honouring the Conway bootstrap phase and treasury bound (RUL-72).
-   *
    * @param initialTreasury the available treasury balance entering this epoch's ratification fold
    */
   public static Outcome ratify(

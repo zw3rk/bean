@@ -129,7 +129,9 @@ final class Regression_q15_committee_max_term_is_an_epoch_interval {
         CURRENT_EPOCH,
         HEALTHY,
         x -> dvt(),
-        x -> pvt());
+        x -> pvt(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   // ---- the defect ------------------------------------------------------------------------------

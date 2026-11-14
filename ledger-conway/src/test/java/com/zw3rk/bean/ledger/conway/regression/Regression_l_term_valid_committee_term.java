@@ -114,7 +114,15 @@ final class Regression_l_term_valid_committee_term {
 
   private static Outcome ratify(List<Proposal> ordered) {
     return RatifyLoop.ratify(
-        ordered, pparams(), GovRelation.ROOT, CURRENT_EPOCH, HEALTHY, x -> dvt(), x -> pvt());
+        ordered,
+        pparams(),
+        GovRelation.ROOT,
+        CURRENT_EPOCH,
+        HEALTHY,
+        x -> dvt(),
+        x -> pvt(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   @Test

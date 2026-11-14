@@ -138,7 +138,15 @@ final class Regression_n7_committee_term_compares_as_word64 {
 
   private static Outcome ratify(List<Proposal> ordered) {
     return RatifyLoop.ratify(
-        ordered, pparams(), GovRelation.ROOT, CURRENT_EPOCH, HEALTHY, x -> dvt(), x -> pvt());
+        ordered,
+        pparams(),
+        GovRelation.ROOT,
+        CURRENT_EPOCH,
+        HEALTHY,
+        x -> dvt(),
+        x -> pvt(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   @Test

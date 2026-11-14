@@ -127,7 +127,9 @@ final class RatifyLoopTest {
             100,
             HEALTHY,
             x -> dvtHalf(),
-            x -> pvtHalf());
+            x -> pvtHalf(),
+            unusedPParams -> false,
+            Long.MAX_VALUE);
     assertEquals(List.of(id(0x01)), o.enactedIds());
     assertTrue(o.expiredIds().isEmpty());
     assertEquals(600, uintAt(o.pparams(), 13)); // enacted into the served pparams
@@ -150,7 +152,9 @@ final class RatifyLoopTest {
             100,
             HEALTHY,
             x -> dvtHalf(),
-            x -> pvtHalf());
+            x -> pvtHalf(),
+            unusedPParams -> false,
+            Long.MAX_VALUE);
     assertEquals(List.of(id(0x01)), o.enactedIds()); // only the hard fork
     assertEquals(11, protocolMajor(o.pparams())); // protocolVersion bumped at idx 12 (major)
     assertEquals(13, uintAt(o.pparams(), 13)); // the ParameterChange did NOT apply (key 16 idx 13)
@@ -171,7 +175,9 @@ final class RatifyLoopTest {
             100,
             HEALTHY,
             x -> dvtHalf(),
-            x -> pvtHalf());
+            x -> pvtHalf(),
+            unusedPParams -> false,
+            Long.MAX_VALUE);
     assertTrue(o.enactedIds().isEmpty());
     assertEquals(List.of(id(0x01)), o.expiredIds()); // expiresAfter 99 < epoch 100 → expired
     // id(0x02) (expiresAfter 150) is neither enacted nor expired — it carries forward.
@@ -191,7 +197,9 @@ final class RatifyLoopTest {
             100,
             HEALTHY,
             x -> dvtHalf(),
-            x -> pvtHalf());
+            x -> pvtHalf(),
+            unusedPParams -> false,
+            Long.MAX_VALUE);
     assertTrue(o.enactedIds().isEmpty()); // prev mismatch → not enacted
     assertEquals(13, uintAt(o.pparams(), 13)); // unchanged
   }
@@ -228,7 +236,9 @@ final class RatifyLoopTest {
             100,
             HEALTHY,
             pp -> uintAt(pp, 0) >= 500 ? high : low, // threshold rises once the first enacts
-            x -> pvtHalf());
+            x -> pvtHalf(),
+            unusedPParams -> false,
+            Long.MAX_VALUE);
 
     assertEquals(List.of(id(0x01)), o.enactedIds()); // only the first; it raised the threshold
     assertEquals(900, uintAt(o.pparams(), 0));
