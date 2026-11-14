@@ -26,9 +26,12 @@ import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
@@ -700,12 +703,18 @@ public final class TxSubmission2Server {
     return ids;
   }
 
-  /** The announced entries the consumer does not already hold — the ones worth fetching. */
+  /**
+   * The announced entries the consumer does not already hold — the ones worth fetching. HC20: each
+   * txid once — a provider may legally announce one txid twice in a window (a re-advertise), and
+   * requesting it twice in one {@code MsgRequestTxs} only asks for a duplicate body. V2 keeps the
+   * same seen-set ({@code TxSubmission2InboundV2}).
+   */
   private List<TxSubmission2Message.TxIdAndSize> unknownIds(
       List<TxSubmission2Message.TxIdAndSize> announced) {
     List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
+    Set<ByteBuffer> seen = new HashSet<>();
     for (TxSubmission2Message.TxIdAndSize e : announced) {
-      if (!owner(() -> consumer.hasTx(e.txId()))) {
+      if (seen.add(ByteBuffer.wrap(e.txId())) && !owner(() -> consumer.hasTx(e.txId()))) {
         toRequest.add(e);
       }
     }
@@ -895,10 +904,13 @@ public final class TxSubmission2Server {
     }
     long size = TxSubmission2.txWireSize(tx.length);
     long advertised = requested.size();
-    // Strict equality against the TWO known-correct accountings only (owner call, 2026-07-19):
-    // bean's ledger model, or the stock node's era-arm-inclusive form. Any other delta is a
-    // violation exactly as before.
-    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD) {
+    // Strict equality against the known-correct accountings only (owner call, 2026-07-19: no
+    // tolerance band): bean's ledger model, or the stock node's era-arm-inclusive form, or (HC20)
+    // the bare standalone-tx CBOR length amaru advertises (to_cbor(tx).len(),
+    // amaru-mempool/src/strategies/in_memory_mempool.rs:77, and bean's own pre-#127 form). Every
+    // honest provider family advertises one of the three; any other delta is a violation exactly
+    // as before. (Upstream V1 checks no size at all; V2 and amaru allow +/-32.)
+    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD && advertised != tx.length) {
       throw new ProtocolException(
           "provider returned tx size " + size + ", advertised " + advertised);
     }
