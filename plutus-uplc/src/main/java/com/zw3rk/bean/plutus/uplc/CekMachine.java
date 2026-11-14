@@ -4700,8 +4700,10 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the
-          // second is returned as-is (may be non-constant)
+          // the second is returned as-is (may be non-constant). The message is not emitted (HC31):
+          // bean has no Verbose mode. Upstream emits it only into a Verbose-mode log
+          // (PlutusLedgerApi/Common/Eval.hs, plutus d42f3e6897:155-159), which the ledger reads
+          // only to explain a failure; Quiet mode, the one that decides validity, drops it.
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
@@ -4910,7 +4912,10 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the second is returned as-is (may be non-constant)
+          // the second is returned as-is (may be non-constant). The message is not emitted (HC31):
+          // bean has no Verbose mode. Upstream emits it only into a Verbose-mode log
+          // (PlutusLedgerApi/Common/Eval.hs, plutus d42f3e6897:155-159), which the ledger reads
+          // only to explain a failure; Quiet mode, the one that decides validity, drops it.
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
