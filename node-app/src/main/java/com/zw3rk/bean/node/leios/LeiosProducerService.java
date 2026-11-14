@@ -271,7 +271,7 @@ public final class LeiosProducerService {
    * verification cleanly (bean's {@code validG2} rejects it and {@code verifyDemoVote} returns
    * false without throwing) and can never collide with a real registered key.
    */
-  private static final byte[] KEYLESS_SEAT_KEY = new byte[BlsVote.PUBLIC_KEY_SIZE];
+  private static final byte[] KEYLESS_SEAT_KEY = LeiosVoteTally.keylessSeatKey(); // HC65: one def
 
   /**
    * This bean's operator BLS signing scalars by pool-id hex, retained so {@link #refreshCommittee}

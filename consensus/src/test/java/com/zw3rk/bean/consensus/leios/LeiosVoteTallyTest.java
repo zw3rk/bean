@@ -182,6 +182,39 @@ final class LeiosVoteTallyTest {
   }
 
   @Test
+  void hc65AKeylessBitIsRefusedBeforeWeightAndKeyedSeatsStillCertify() {
+    // HC65: committee 100/200/300 (τ 3/4 = 450). Seat 1 (200) keyless: {1,2} = 500 would pass the
+    // weight predicate on keyless stake. Upstream refuses the keyless bit before any weight.
+    byte[] rb = rbHash(6);
+    LeiosCommittee c = committee();
+    List<byte[]> keys = keys(c);
+    LeiosVoteTally full = new LeiosVoteTally(c, keys, rb, 3, 4);
+    full.offer(vote(c, 1, rb));
+    full.offer(vote(c, 2, rb));
+    LeiosCert cert = full.certificate().orElseThrow();
+    assertTrue(LeiosVoteTally.verify(c, keys, rb, cert, 3, 4), "control: all seats keyed");
+    List<byte[]> keyless = new ArrayList<>(keys);
+    keyless.set(1, LeiosVoteTally.keylessSeatKey());
+    assertFalse(LeiosVoteTally.verify(c, keyless, rb, cert, 3, 4), "keyless bit 1: refused");
+    assertFalse(
+        LeiosVoteTally.verify(c, keyless, rb, cert, List.of(1, 2), 3, 4),
+        "and over a pre-expanded signer list");
+    // A keyless seat with no bit set does not taint a certificate the keyed seats carry.
+    List<byte[]> keyless0 = new ArrayList<>(keys);
+    keyless0.set(0, LeiosVoteTally.keylessSeatKey());
+    assertTrue(LeiosVoteTally.verify(c, keyless0, rb, cert, 3, 4));
+  }
+
+  @Test
+  void hc65KeylessSeatKeyIsTheAllZeroPlaceholderOnly() {
+    assertTrue(LeiosVoteTally.isKeylessSeatKey(LeiosVoteTally.keylessSeatKey()));
+    assertFalse(LeiosVoteTally.isKeylessSeatKey(new byte[95]), "wrong length");
+    assertFalse(LeiosVoteTally.isKeylessSeatKey(null));
+    byte[] real = keys(committee()).get(0);
+    assertFalse(LeiosVoteTally.isKeylessSeatKey(real), "a real G2 key");
+  }
+
+  @Test
   void rejectsBadVotes() {
     byte[] rb = rbHash(6);
     LeiosCommittee c = committee();

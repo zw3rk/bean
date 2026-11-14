@@ -955,11 +955,41 @@ public final class LeiosVoteTally {
   }
 
   /**
+   * The verification key a <b>keyless</b> seat carries in a committee key list: 96 zero bytes, not
+   * a valid compressed G2 point, so it can never match a registered key. A seat whose registration
+   * is absent or whose proof of possession failed keeps its index with this placeholder (see {@code
+   * LeiosProducerService.buildW32CommitteeState}). A fresh copy.
+   */
+  public static byte[] keylessSeatKey() {
+    return new byte[BlsVote.PUBLIC_KEY_SIZE];
+  }
+
+  /** Whether {@code key} is the {@link #keylessSeatKey} placeholder. */
+  public static boolean isKeylessSeatKey(byte[] key) {
+    if (key == null || key.length != BlsVote.PUBLIC_KEY_SIZE) {
+      return false;
+    }
+    for (byte b : key) {
+      if (b != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Verify a respin certificate against a committee (the upstream {@code verifyLeiosCert}): the
-   * bitfield must be exactly {@code ⌈N/8⌉} bytes; the set-bit seats' cumulative stake must reach
-   * {@code τ·total}; and the aggregate signature must verify — ONE pairing — under the set-bit
-   * seats' aggregated G2 keys over the 34-byte preimage of {@code rbHash}. Returns {@code false}
-   * (never throws) on any malformed input.
+   * bitfield must be exactly {@code ⌈N/8⌉} bytes; no set bit may name a keyless seat ({@link
+   * #isKeylessSeatKey}); the set-bit seats' cumulative stake must reach {@code τ·total}; and the
+   * aggregate signature must verify — ONE pairing — under the set-bit seats' aggregated G2 keys
+   * over the 34-byte preimage of {@code rbHash}. Returns {@code false} (never throws) on any
+   * malformed input.
+   *
+   * <p>HC65: keyless bits are refused before any weight is counted, as upstream's {@code
+   * SignerWithoutKey} (cardano-base fbfb3f05 cardano-crypto-leios Cardano/Crypto/Leios.hs:309-314),
+   * so a keyless seat's stake can never pad the total towards τ. The verdict was already {@code
+   * false} for such a certificate — the placeholder fails point validation in the aggregate — but
+   * only after the weight predicate had counted it.
    */
   public static boolean verify(
       LeiosCommittee committee,
@@ -989,12 +1019,16 @@ public final class LeiosVoteTally {
         return false; // MalformedSigners
       }
       List<Integer> ids = signerIds != null ? signerIds : cert.voterIds(committee.size());
-      if (ids.isEmpty() || !committee.reachesQuorum(ids, tauNum, tauDen)) {
-        return false; // InsufficientWeight
-      }
       List<byte[]> signerKeys = new ArrayList<>(ids.size());
       for (int id : ids) {
-        signerKeys.add(committeeKeys.get(id));
+        byte[] key = committeeKeys.get(id);
+        if (isKeylessSeatKey(key)) {
+          return false; // SignerWithoutKey — before any weight is counted (HC65)
+        }
+        signerKeys.add(key);
+      }
+      if (ids.isEmpty() || !committee.reachesQuorum(ids, tauNum, tauDen)) {
+        return false; // InsufficientWeight
       }
       return BlsVote.verifyDemoVote(
           BlsVote.aggregatePublicKeys(signerKeys), preimage(rbHash), cert.aggregatedSignature());
