@@ -624,7 +624,8 @@ public final class LedgerApplyTxErrorDecoder {
 
   /**
    * rc-2026w41's POOL tag 7: a pool registration whose BLS proof of possession does not verify. It
-   * has no Conway encoding, so {@link #decodeFirst} does not produce it today.
+   * has no Conway encoding; {@link #decodeFirst} produces it from an era-7 (Dijkstra) envelope
+   * whose POOL failure is {@code [7, pool, [blsPubKey, possessionProof]]} (HC88).
    */
   public record BlsKeyInvalidProofOfPossession(
       byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements Failure {
