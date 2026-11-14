@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.utxo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -33,6 +34,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -64,7 +67,7 @@ final class Regression_lsq_byaddress_collapse_harness {
   }
 
   @Test
-  @DisplayName("harness: every wallet's concurrent by-address query is answered correctly")
+  @DisplayName("harness: 142 concurrent by-address queries cost two scans, gone clients none")
   void concurrentDistinctAddressQueries(@TempDir Path dir) throws Exception {
     int n = entries();
     int wallets = wallets();
@@ -76,33 +79,99 @@ final class Regression_lsq_byaddress_collapse_harness {
               null, 0, base, overlay, new LedgerPoint(50, new byte[32]), 2160, null);
       long singleScanMs = warmSingleScanMillis(utxo);
 
-      ByAddressScanMetrics.Stats before = utxo.byAddressStats();
-      CountDownLatch go = new CountDownLatch(1);
-      List<Future<Integer>> answers = new ArrayList<>();
-      long wallStart;
-      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-        for (int w = 0; w < wallets; w++) {
-          byte[] q = addrQuery(walletAddr(w));
-          answers.add(
-              pool.submit(
-                  () -> {
-                    go.await();
-                    return mapSize(utxo.byAddress(q));
-                  }));
-        }
-        wallStart = System.nanoTime();
-        go.countDown();
-        for (Future<Integer> f : answers) {
-          assertEquals(PER_WALLET, f.get(), "each wallet sees exactly its own outputs");
+      utxo.coalesceByAddressForTest(true);
+      Round coalesced = round(utxo, wallets, 0);
+      report("coalesced", n, wallets, singleScanMs, coalesced);
+      assertTrue(coalesced.scans() <= 2, "N concurrent queries share at most two scans");
+
+      // A third of the clients hang up while queued (the 300 s give-up): dropped, never scanned.
+      Round gone = round(utxo, wallets, 3);
+      report("coalesced+gone-clients", n, wallets, singleScanMs, gone);
+      assertTrue(gone.scans() <= 2);
+      // Every gone client's query is dropped — bar one the PERF-10 memo may answer without a scan
+      // (the previous round's last answer).
+      int goneClients = (wallets + 2) / 3;
+      assertTrue(gone.abandoned() <= goneClients);
+      assertTrue(
+          gone.abandoned() + gone.cacheHits() >= goneClients, "gone clients dropped: " + gone);
+
+      // The pre-fix cost: one scan per query (the kill switch keeps that path). Run last, on the
+      // warmest JIT, so the comparison flatters the old path rather than the new one.
+      utxo.coalesceByAddressForTest(false);
+      Round perQuery = round(utxo, wallets, 0);
+      report("per-query", n, wallets, singleScanMs, perQuery);
+      assertTrue(perQuery.scans() >= wallets - 1, "one scan per query (one may hit the memo)");
+    }
+  }
+
+  record Round(
+      long scans, long wallMs, long abandoned, long cacheHits, long meanScanMs, int maxWaiting) {}
+
+  /**
+   * One round: every wallet asks for its own address at once. With {@code goneEvery > 0} every
+   * {@code goneEvery}-th client reports its connection closed from the moment the round starts.
+   */
+  static Round round(SnapshotUtxoLsm utxo, int wallets, int goneEvery) throws Exception {
+    ByAddressScanMetrics.Stats before = utxo.byAddressStats();
+    CountDownLatch go = new CountDownLatch(1);
+    AtomicBoolean started = new AtomicBoolean();
+    List<Future<Integer>> answers = new ArrayList<>();
+    long wallStart;
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      for (int w = 0; w < wallets; w++) {
+        byte[] q = addrQuery(walletAddr(w));
+        boolean goes = goneEvery > 0 && w % goneEvery == 0;
+        BooleanSupplier open = () -> !(goes && started.get());
+        answers.add(
+            pool.submit(
+                () -> {
+                  go.await();
+                  try {
+                    return mapSize(utxo.byAddress(q, open));
+                  } catch (ByAddressBatcher.QueryAbandonedException abandoned) {
+                    return -1;
+                  }
+                }));
+      }
+      wallStart = System.nanoTime();
+      started.set(true);
+      go.countDown();
+      for (int w = 0; w < wallets; w++) {
+        boolean goes = goneEvery > 0 && w % goneEvery == 0;
+        int got = answers.get(w).get();
+        if (!goes) {
+          assertEquals(PER_WALLET, got, "each wallet sees exactly its own outputs");
         }
       }
-      long wallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - wallStart);
-      ByAddressScanMetrics.Stats after = utxo.byAddressStats();
-      System.out.printf(
-          "LSQ-HARNESS mode=per-query entries=%d wallets=%d scans=%d wall=%dms single-scan=%dms"
-              + " max-waiting=%d%n",
-          n, wallets, after.scans() - before.scans(), wallMs, singleScanMs, after.maxWaiting());
     }
+    long wallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - wallStart);
+    ByAddressScanMetrics.Stats after = utxo.byAddressStats();
+    return new Round(
+        after.scans() - before.scans(),
+        wallMs,
+        after.abandoned() - before.abandoned(),
+        after.cacheHits() - before.cacheHits(),
+        after.scans() == before.scans()
+            ? 0
+            : TimeUnit.NANOSECONDS.toMillis(
+                (after.scanNanos() - before.scanNanos()) / (after.scans() - before.scans())),
+        after.maxWaiting());
+  }
+
+  static void report(String mode, int n, int wallets, long singleScanMs, Round r) {
+    System.out.printf(
+        "LSQ-HARNESS mode=%s entries=%d wallets=%d scans=%d wall=%dms single-scan=%dms"
+            + " mean-scan=%dms abandoned=%d memo-hits=%d max-waiting=%d%n",
+        mode,
+        n,
+        wallets,
+        r.scans(),
+        r.wallMs(),
+        singleScanMs,
+        r.meanScanMs(),
+        r.abandoned(),
+        r.cacheHits(),
+        r.maxWaiting());
   }
 
   /**

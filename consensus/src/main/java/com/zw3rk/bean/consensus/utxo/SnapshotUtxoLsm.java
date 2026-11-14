@@ -560,13 +560,29 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
-    return byAddress(addressSetCbor, defaultMaxUtxoQueryBytes());
+    return byAddress(addressSetCbor, defaultMaxUtxoQueryBytes(), null);
+  }
+
+  /**
+   * As {@link #byAddress(byte[])}, dropping the query without a scan once {@code clientOpen}
+   * reports the asking N2C connection closed ({@link ByAddressBatcher}).
+   *
+   * @throws ByAddressBatcher.QueryAbandonedException if the client went away first
+   */
+  @Override
+  public byte[] byAddress(byte[] addressSetCbor, java.util.function.BooleanSupplier clientOpen) {
+    return byAddress(addressSetCbor, defaultMaxUtxoQueryBytes(), clientOpen);
   }
 
   byte[] byAddress(byte[] addressSetCbor, int maxBytes) {
-    // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
-    // entry this round stores is stamped with a generation no later query can ask for and is simply
-    // never served — the cache can go stale-and-dead, never stale-and-served.
+    return byAddress(addressSetCbor, maxBytes, null);
+  }
+
+  byte[] byAddress(
+      byte[] addressSetCbor, int maxBytes, java.util.function.BooleanSupplier clientOpen) {
+    // PERF-10: a repeat of the last answered query, with no mutation since, needs no scan. The
+    // memo is stamped with the generation its scan read BEFORE scanning (scanByAddressBatch), so a
+    // mutation that landed mid-scan leaves it stale-and-dead, never stale-and-served.
     long generation = storeGeneration;
     ByAddressAnswer cached = byAddressCache;
     byAddressMetrics.requested();
@@ -584,154 +600,292 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (wanted.isEmpty()) {
       return encodeUtxoMap(Map.of());
     }
+    ByAddressBatcher.Request req =
+        new ByAddressBatcher.Request(addressSetCbor, wanted, maxBytes, clientOpen);
+    // Coalesced: queries waiting while a scan runs share the next one (LSQ collapse 2026-11-14).
+    return byAddressBatcher.submit(req, this::scanByAddressBatch).clone();
+  }
+
+  /** Coalesces concurrent by-address queries into shared scans. */
+  private final ByAddressBatcher byAddressBatcher = new ByAddressBatcher(byAddressMetrics);
+
+  /** Tests and the harness: switch by-address batching on or off. */
+  void coalesceByAddressForTest(boolean on) {
+    byAddressBatcher.coalesce(on);
+  }
+
+  /**
+   * Test hook: runs on the scanning thread at the start of every by-address scan pass, holding the
+   * scan gate (so a test can stall a scan while others queue, or mutate the store mid-scan). Null in
+   * production.
+   */
+  volatile Runnable byAddressScanHookForTest;
+
+  /**
+   * Tests: answer {@code queries} (each with its own {@code maxBytes}) in ONE batched scan,
+   * bypassing the queue and the memo. Each element of the result is the request's answer bytes or
+   * the {@link RuntimeException} it failed with.
+   */
+  List<Object> byAddressBatchForTest(List<byte[]> queries, List<Integer> maxBytes) {
+    List<ByAddressBatcher.Request> batch = new ArrayList<>();
+    for (int i = 0; i < queries.size(); i++) {
+      batch.add(
+          new ByAddressBatcher.Request(
+              queries.get(i), decodeAddressSet(queries.get(i)), maxBytes.get(i), null));
+    }
+    scanByAddressBatch(batch);
+    List<Object> out = new ArrayList<>();
+    for (ByAddressBatcher.Request r : batch) {
+      out.add(r.failure != null ? r.failure : r.answer.clone());
+    }
+    return out;
+  }
+
+  /** Thrown inside a base scan once every request of the batch is over its byte budget. */
+  private static final class AllOverBudget extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    static final AllOverBudget INSTANCE = new AllOverBudget();
+
+    private AllOverBudget() {
+      super(null, null, false, false);
+    }
+  }
+
+  /**
+   * One request's share of a batched scan: its outputs in scan order, its running byte charge, and
+   * whether that charge ever exceeded its {@code maxBytes} — the exact accounting a lone scan does,
+   * kept per request, so a batched answer (or its limit failure) is the lone answer.
+   */
+  private static final class ByAddressShare {
+    final Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+    final int maxBytes;
+    long bytes;
+    boolean over;
+
+    ByAddressShare(int maxBytes) {
+      this.maxBytes = maxBytes;
+    }
+  }
+
+  /** Mutable count of batch requests not yet over budget, shared by the scan's visitors. */
+  private static final class Remaining {
+    int notOver;
+
+    Remaining(int n) {
+      notOver = n;
+    }
+
+    void over(ByAddressShare s) {
+      s.over = true;
+      notOver--;
+    }
+  }
+
+  /**
+   * One full scan answering every request of {@code batch} ({@link ByAddressBatcher.BatchScan}):
+   * filter on the union of their address sets, partition each matching output to the requests that
+   * want its address. Per request, the result, the byte accounting and the limit failure are those
+   * of the lone scan this replaces (base snapshot outputs minus settled-overlay and volatile
+   * spends, the overlay's settled creates minus volatile spends, the volatile creates; T118
+   * restore-fence retry; PERF-10 memo of one answer when no mutation landed mid-scan).
+   */
+  private void scanByAddressBatch(List<ByAddressBatcher.Request> batch) {
+    // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
+    // entry this round stores is stamped with a generation no later query can ask for and is simply
+    // never served — the cache can go stale-and-dead, never stale-and-served.
+    long generation = storeGeneration;
+    List<AddressSet> sets = new ArrayList<>(batch.size());
+    for (ByAddressBatcher.Request r : batch) {
+      sets.add(r.wanted);
+    }
+    AddressOwners owners = AddressOwners.of(sets);
     // T118: retry across a racing below-frontier restore — a scan that overlapped one may have
     // mixed restored settled values with orphaned ones, so a torn scan is re-run, never served.
     while (true) {
       long fence = awaitRestoreQuiescent();
-      byAddressMetrics.enterWait();
+      utxoScanSingleFlight.acquireUninterruptibly();
       try {
-        utxoScanSingleFlight.acquireUninterruptibly();
-      } finally {
-        byAddressMetrics.exitWait();
-      }
-      long scanStart = System.nanoTime();
-      try {
-        try {
-          Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
-          Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
-          long[] accumulatedBytes = {0L};
-          // Base snapshot outputs paying these addresses, excluding any spent — by a settled
-          // overlay
-          // tombstone or a volatile-layer tombstone.
-          if (tables != null) {
-            scanTable(
-                (input, value) -> {
-                  // Filter on the address first: the tombstone lookups and the UtxoKey allocation
-                  // below are skipped for every entry that pays no wanted address.
-                  if (!wanted.contains(MemPackTxOut.addressOf(value, networkId))) {
-                    return;
-                  }
-                  if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
-                    return;
-                  }
-                  if (net.get(new UtxoKey(input.txId(), input.index()))
-                      instanceof UtxoLookup.Tombstone) {
-                    return;
-                  }
-                  byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
-                  accumulatedBytes[0] += 36L + outBytes.length;
-                  if (accumulatedBytes[0] > maxBytes) {
-                    throw new UtxoQueryLimitExceededException(
-                        "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-                  }
-                  result.put(input, outBytes);
-                });
-          } else if (base != null) {
-            // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap
-            // base,
-            // not a `tables` map. Scan it under the same tombstone-exclusion + address-match filter
-            // as
-            // the
-            // tables path above — the base stores raw Conway TxOut bytes (no MemPack re-encoding).
-            base.forEach(
-                (txId, ix, value) -> {
-                  // Filter on the address first: the tombstone lookups and the UtxoKey/Input
-                  // allocations below are skipped for every entry that pays no wanted address.
-                  byte[] address = addressOfConway(value);
-                  if (address == null || !wanted.contains(address)) {
-                    return;
-                  }
-                  if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
-                    return;
-                  }
-                  if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
-                    return;
-                  }
-                  accumulatedBytes[0] += 36L + value.length;
-                  if (accumulatedBytes[0] > maxBytes) {
-                    throw new UtxoQueryLimitExceededException(
-                        "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-                  }
-                  result.put(new Transaction.Input(txId, ix), value);
-                });
-          }
-          // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer
-          // spend. Never throw IllegalStateException inside overlay.scanLive (which retries up to
-          // 17
-          // times on IllegalStateException — W3-S300-2.1); count bytes inside the callback and
-          // throw
-          // immediately after scanLive returns.
-          overlay.scanLive(
-              (key, txOut) -> {
-                if (accumulatedBytes[0] > maxBytes) {
-                  return;
-                }
-                // Filter on the address first: the volatile-net lookup and the key copy below are
-                // skipped for every live entry that pays no wanted address.
-                byte[] address = addressOfConway(txOut);
-                if (address == null || !wanted.contains(address)) {
-                  return;
-                }
-                if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
-                    instanceof UtxoLookup.Tombstone) {
-                  return;
-                }
-                accumulatedBytes[0] += 36L + txOut.length;
-                if (accumulatedBytes[0] <= maxBytes) {
-                  result.put(inputOfKey(key), txOut);
-                }
-              });
-          if (accumulatedBytes[0] > maxBytes) {
-            throw new UtxoQueryLimitExceededException(
-                "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-          }
-          // Volatile (un-settled) creates paying these addresses. A fold landing between the
-          // head snapshot above and the overlay scan duplicates those entries across both layers —
-          // charge only the delta when the key is already present, so the overlap is not
-          // double-counted against the byte cap.
-          net.forEach(
-              (k, v) -> {
-                if (v instanceof UtxoLookup.Present p) {
-                  byte[] address = addressOfConway(p.value());
-                  if (address != null && wanted.contains(address)) {
-                    Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
-                    byte[] prev = result.put(input, p.value());
-                    long entryBytes =
-                        36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
-                    if (accumulatedBytes[0] + entryBytes > maxBytes) {
-                      throw new UtxoQueryLimitExceededException(
-                          "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-                    }
-                    accumulatedBytes[0] += entryBytes;
-                  }
-                }
-              });
-          byte[] encoded = encodeUtxoMap(result);
-          if (encoded.length > maxBytes) {
-            throw new UtxoQueryLimitExceededException(
-                "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
-          }
-          if (restoreEpoch != fence) {
-            continue; // a below-frontier restore landed mid-scan — re-run, never serve or cache
-          }
-          // Cache only when no mutation landed mid-scan: a bumped storeGeneration means the entry
-          // would be stamped with a generation no later query can ask for (stale-and-dead at best),
-          // so skip the store rather than poison the single-flight cache slot.
-          if (storeGeneration == generation) {
-            byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
-          }
-          return encoded.clone(); // the cached array is shared; hand the caller its own
-        } catch (UtxoQueryLimitExceededException overBudget) {
-          if (restoreEpoch != fence) {
-            continue; // the overrun may itself be torn — re-scan rather than fail
-          }
-          throw overBudget;
+        Runnable hook = byAddressScanHookForTest;
+        if (hook != null) {
+          hook.run();
         }
+        ByAddressShare[] shares = new ByAddressShare[batch.size()];
+        for (int i = 0; i < shares.length; i++) {
+          shares[i] = new ByAddressShare(batch.get(i).maxBytes);
+        }
+        try {
+          scanByAddressInto(owners, shares, new Remaining(shares.length));
+        } catch (AllOverBudget everyRequestOver) {
+          // every share is marked over; the rest of the scan cannot change an answer
+        }
+        if (restoreEpoch != fence) {
+          continue; // a below-frontier restore landed mid-scan — re-run, never serve or cache
+        }
+        ByAddressBatcher.Request memo = null;
+        for (int i = 0; i < shares.length; i++) {
+          ByAddressBatcher.Request r = batch.get(i);
+          if (shares[i].over) {
+            r.failure = overLimit(r.maxBytes);
+            continue;
+          }
+          try {
+            byte[] encoded = encodeUtxoMap(shares[i].result);
+            if (encoded.length > r.maxBytes) {
+              r.failure = overLimit(r.maxBytes);
+            } else {
+              r.answer = encoded;
+              memo = r;
+            }
+          } catch (RuntimeException undecodable) {
+            r.failure = undecodable; // an output that cannot be served fails its query loudly
+          }
+        }
+        // Cache only when no mutation landed mid-scan: a bumped storeGeneration means the entry
+        // would be stamped with a generation no later query can ask for (stale-and-dead at best),
+        // so skip the store rather than poison the single-entry cache slot. One entry, as before:
+        // the batch's last answer.
+        if (memo != null && storeGeneration == generation) {
+          // memo.answer is never handed out itself (byAddress returns a copy), so it is shared.
+          byAddressCache =
+              new ByAddressAnswer(generation, memo.addressSetCbor.clone(), memo.answer);
+        }
+        return;
       } finally {
         utxoScanSingleFlight.release();
-        byAddressMetrics.scanned(1, 0, System.nanoTime() - scanStart);
       }
     }
+  }
+
+  private static UtxoQueryLimitExceededException overLimit(int maxBytes) {
+    return new UtxoQueryLimitExceededException(
+        "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
+  }
+
+  /** Charge {@code entryBytes} to {@code s}; false (and marked over) if that exceeds its budget. */
+  private static boolean charge(ByAddressShare s, long entryBytes, Remaining remaining) {
+    s.bytes += entryBytes;
+    if (s.bytes > s.maxBytes) {
+      remaining.over(s);
+      return false;
+    }
+    return true;
+  }
+
+  /** The scan body of {@link #scanByAddressBatch}, filling each request's share. */
+  private void scanByAddressInto(
+      AddressOwners owners, ByAddressShare[] shares, Remaining remaining) {
+    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+    // Base snapshot outputs paying a wanted address, excluding any spent — by a settled overlay
+    // tombstone or a volatile-layer tombstone.
+    if (tables != null) {
+      scanTable(
+          (input, value) -> {
+            // Filter on the address first: the tombstone lookups and the UtxoKey allocation below
+            // are skipped for every entry that pays no wanted address.
+            int[] who = owners.ownersOf(MemPackTxOut.addressOf(value, networkId));
+            if (who == null) {
+              return;
+            }
+            if (overlay.lookup(input.txId(), input.index()) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (net.get(new UtxoKey(input.txId(), input.index())) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            byte[] outBytes = MemPackTxOut.toConwayTxOut(value, networkId);
+            for (int o : who) {
+              ByAddressShare s = shares[o];
+              if (!s.over && charge(s, 36L + outBytes.length, remaining)) {
+                s.result.put(input, outBytes);
+              }
+            }
+            if (remaining.notOver == 0) {
+              throw AllOverBudget.INSTANCE;
+            }
+          });
+    } else if (base != null) {
+      // Snapshot-less "genesis" net (e.g. magic-164): the genesis funds live in the off-heap base,
+      // not a `tables` map. Same tombstone exclusion and address filter as the tables path; the
+      // base stores raw Conway TxOut bytes (no MemPack re-encoding).
+      base.forEach(
+          (txId, ix, value) -> {
+            int[] who = owners.ownersOf(addressOfConway(value));
+            if (who == null) {
+              return;
+            }
+            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            if (net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+              return;
+            }
+            Transaction.Input input = new Transaction.Input(txId, ix);
+            for (int o : who) {
+              ByAddressShare s = shares[o];
+              if (!s.over && charge(s, 36L + value.length, remaining)) {
+                s.result.put(input, value);
+              }
+            }
+            if (remaining.notOver == 0) {
+              throw AllOverBudget.INSTANCE;
+            }
+          });
+    }
+    // Settled post-snapshot creates (the overlay's live runs), excluding any volatile-layer spend.
+    // Never throw IllegalStateException inside overlay.scanLive (W3-S300-2.1): the visitor only
+    // marks shares over; the limit failures are raised after the scan.
+    overlay.scanLive(
+        (key, txOut) -> {
+          if (remaining.notOver == 0) {
+            return;
+          }
+          // Filter on the address first: the volatile-net lookup and the key copy below are skipped
+          // for every live entry that pays no wanted address.
+          int[] who = owners.ownersOf(addressOfConway(txOut));
+          if (who == null) {
+            return;
+          }
+          if (net.get(new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32)))
+              instanceof UtxoLookup.Tombstone) {
+            return;
+          }
+          Transaction.Input input = null;
+          for (int o : who) {
+            ByAddressShare s = shares[o];
+            if (!s.over && charge(s, 36L + txOut.length, remaining)) {
+              if (input == null) {
+                input = inputOfKey(key);
+              }
+              s.result.put(input, txOut);
+            }
+          }
+        });
+    // Volatile (un-settled) creates paying a wanted address. A fold landing between the head
+    // snapshot above and the overlay scan duplicates those entries across both layers — charge only
+    // the delta when the key is already present, so the overlap is not double-counted.
+    net.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
+            int[] who = owners.ownersOf(addressOfConway(p.value()));
+            if (who == null) {
+              return;
+            }
+            Transaction.Input input = new Transaction.Input(k.txId(), k.ix());
+            for (int o : who) {
+              ByAddressShare s = shares[o];
+              if (s.over) {
+                continue;
+              }
+              byte[] prev = s.result.put(input, p.value());
+              long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
+              if (s.bytes + entryBytes > s.maxBytes) {
+                remaining.over(s);
+              } else {
+                s.bytes += entryBytes;
+              }
+            }
+          }
+        });
   }
 
   /**
@@ -2351,7 +2505,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * holds one address, an open-addressed {@code byte[][]} table above that. Duplicates in the
    * decoded set collapse, so membership matches the set it replaces.
    */
-  private static final class AddressSet {
+  static final class AddressSet {
     private final byte[] single;
     private final byte[][] table;
     private final int mask;
@@ -2421,6 +2575,25 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
     boolean isEmpty() {
       return size == 0;
+    }
+
+    int size() {
+      return size;
+    }
+
+    /** Each distinct address once (the set's own copies; callers must not modify them). */
+    void forEach(java.util.function.Consumer<byte[]> action) {
+      if (single != null) {
+        action.accept(single);
+        return;
+      }
+      if (table != null) {
+        for (byte[] a : table) {
+          if (a != null) {
+            action.accept(a);
+          }
+        }
+      }
     }
 
     boolean contains(byte[] addr) {

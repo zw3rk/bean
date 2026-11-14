@@ -34,6 +34,16 @@ public interface SnapshotUtxoView {
   byte[] byAddress(byte[] addressSetCbor);
 
   /**
+   * As {@link #byAddress(byte[])} for a client that may go away while the query waits: an
+   * implementation may drop the query without doing its work once {@code clientOpen} reports false
+   * (and fail it). {@code clientOpen} must be cheap and non-blocking; {@code null} means "always
+   * open". The default ignores it.
+   */
+  default byte[] byAddress(byte[] addressSetCbor, java.util.function.BooleanSupplier clientOpen) {
+    return byAddress(addressSetCbor);
+  }
+
+  /**
    * {@code GetUTxOWhole}: the entire live UTxO, or {@code null} for an empty map (WS82). A default
    * so every existing implementer keeps compiling unchanged; {@link SnapshotUtxoLsm} is the only
    * source that can answer this without loading the whole UTxO into memory (it streams the off-heap
