@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
@@ -1178,8 +1179,10 @@ public final class OutboundN2nCaptureTransport
       KeepAliveClient client =
           new KeepAliveClient(
               mux.channel(MiniProtocolId.KEEP_ALIVE), keepAlivePolicy.responseDeadline());
+      int cookie = KEEPALIVE_COOKIE;
       while (alive.get()) {
-        client.probe(KEEPALIVE_COOKIE);
+        cookie = KeepAlive.nextCookie(cookie); // HC14: a fresh cookie per probe
+        client.probe(cookie);
         try {
           Thread.sleep(keepAlivePolicy.interval());
         } catch (InterruptedException interrupted) {

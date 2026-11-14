@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -725,6 +726,9 @@ public final class RelayUpstreamClient {
   static void startBackhaulProber(Mux mux, BooleanSupplier running, Consumer<String> onDrop) {
     KeepAliveClient prober =
         new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+    // HC14: a fresh cookie per probe (KeepAlive.nextCookie), so a stale or pre-sent echo cannot
+    // satisfy a later probe and the measured RTT is this probe's own.
+    int[] cookie = {KEEP_ALIVE_COOKIE};
     Thread.ofVirtual()
         .name("producer-upstream-keepalive")
         // WS78: the finally closes the mux on any exit; an Error is also counted and logged.
@@ -738,8 +742,9 @@ public final class RelayUpstreamClient {
                     running,
                     () -> {
                       try {
+                        cookie[0] = KeepAlive.nextCookie(cookie[0]);
                         prober.probeRttTolerant(
-                            KEEP_ALIVE_COOKIE, mux::lastIngressNanos, BACKHAUL_TOLERANCE);
+                            cookie[0], mux::lastIngressNanos, BACKHAUL_TOLERANCE);
                       } catch (RuntimeException failed) {
                         if (!mux.isClosed()) { // else the closer already logged its own reason
                           String why = "keep-alive prober closed the link: " + failed.getMessage();

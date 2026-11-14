@@ -46,6 +46,7 @@ import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
@@ -2420,7 +2421,7 @@ public final class NodeFollower {
         KEEP_ALIVE_INTERVAL_MILLIS,
         running,
         () -> {
-          cookie[0] = (cookie[0] + 1) & 0xFFFF;
+          cookie[0] = KeepAlive.nextCookie(cookie[0]); // HC14: random, never the last
           // Probe + measure the RTT into the shared tracker, then log it. This upstream is OUTBOUND
           // (we dialed it), though the dial may traverse the operator's reverse SSH forward (#49).
           KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, peerId, cookie[0]);
