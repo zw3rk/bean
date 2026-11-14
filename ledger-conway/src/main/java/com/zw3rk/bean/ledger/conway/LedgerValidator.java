@@ -4910,7 +4910,9 @@ public final class LedgerValidator implements AdmissionRules {
    *   <li>otherwise the version of the {@code HardForkInitiation} the previous action names, when
    *       one is tabled;
    *   <li>otherwise none: the proposal is not judged by this rule ({@code InvalidPrevGovActionId}
-   *       is another test).
+   *       is another test). H1: that test needs the governance state and the enacted roots ({@link
+   *       EnactedGovView}); an admission validator that lacks either refuses the proposal here
+   *       instead of admitting it unjudged.
    * </ul>
    *
    * <p><b>Which state "tabled" reads.</b> The two revisions differ: the pin looks the previous
@@ -4991,6 +4993,22 @@ public final class LedgerValidator implements AdmissionRules {
       followed = base.enacted();
     } else {
       followed = tabledParent;
+      if (followed == null && registrationRules && !prevActionJudged(tx, proposal, previous)) {
+        // H1: the parent is neither the enacted root nor a tabled action, so this rule names no
+        // version and upstream refuses the proposal as InvalidPrevGovActionId (Gov.hs:564-566 at
+        // a8202cd7f3) — a test that cannot run here without the enacted roots or the governance
+        // state (GovTxRules.prevActionChains answers UNJUDGED). An admission validator refuses it
+        // rather than admit and forge it.
+        throw new ValidationException(
+            "enacted governance roots unknown: InvalidPrevGovActionId cannot be checked for the"
+                + " hard-fork initiation proposing "
+                + Long.toUnsignedString(proposed.major())
+                + "."
+                + proposed.exactMinor()
+                + " in tx "
+                + id(tx)
+                + " (G1/H1, fail-closed admission)");
+      }
     }
     if (followed == null || pvCanFollow(followed, proposed)) {
       return;
@@ -5014,6 +5032,28 @@ public final class LedgerValidator implements AdmissionRules {
             proposed.exactMinor(),
             followed.major(),
             followed.exactMinor()));
+  }
+
+  /**
+   * H1: whether {@code GovTxRules.prevActionChains} can judge the parent of {@code proposal}
+   * (upstream {@code InvalidPrevGovActionId}) on this validator: it needs the governance state,
+   * and, for a parent that is not one of this transaction's earlier proposals, the enacted roots.
+   */
+  private boolean prevActionJudged(
+      Transaction tx,
+      Governance.ProposalProcedure proposal,
+      Optional<Governance.GovActionId> previous) {
+    if (govState == null) {
+      return false;
+    }
+    if (enactedGovView != null) {
+      return true;
+    }
+    int index = tx.governanceProposals().indexOf(proposal);
+    return previous.isPresent()
+        && Arrays.equals(previous.get().txId(), tx.txId())
+        && previous.get().index() >= 0
+        && previous.get().index() < index;
   }
 
   /**

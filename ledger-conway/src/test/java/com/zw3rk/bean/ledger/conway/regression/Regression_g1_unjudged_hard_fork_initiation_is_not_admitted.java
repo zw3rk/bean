@@ -78,6 +78,7 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
   private static final GovActionId ROOT = new GovActionId(id(0xA0), 0);
   private static final Optional<GovActionId> AT_ROOT = Optional.of(ROOT);
   private static final GovActionId PARENT = new GovActionId(id(0xB0), 0);
+  private static final GovActionId DANGLING = new GovActionId(id(0xD0), 0);
 
   // ── (−) the mempool refuses what it cannot judge ────────────────────────────────────────────
 
@@ -193,6 +194,77 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
         ConwayApplyTxErr.ProposalCantFollow.class, refused.structuredError().orElseThrow());
   }
 
+  // ── (−) H1: a known base without the enacted roots ──────────────────────────────────────────
+
+  /**
+   * (−) H1: with a known base but no enacted roots, a parent that is neither the root nor tabled
+   * names no version for this rule, and the parent rule cannot run (no roots): upstream refuses it
+   * as InvalidPrevGovActionId (Gov.hs:564-566 at a8202cd7f3). A dangling parent, and no parent once
+   * a root is enacted, are refused at admission; the root's successor is admitted (+).
+   */
+  @Test
+  void aKnownBaseWithoutRootsRefusesAParentItCannotPlace() {
+    Mempool mempool =
+        mempool(() -> GovState.EMPTY, () -> new HardForkBase(V10_0, AT_ROOT), 12, 13, 14, 15);
+
+    assertFalse(mempool.add(wrap(hardFork(12, Optional.of(DANGLING), 10, 1))), "dangling to 10.1");
+    assertFalse(mempool.add(wrap(hardFork(13, Optional.of(DANGLING), 11, 0))), "dangling to 11.0");
+    assertFalse(
+        mempool.add(wrap(hardFork(14, Optional.empty(), 10, 1))), "no parent beside a root");
+    assertTrue(mempool.add(wrap(hardFork(15, AT_ROOT, 10, 1))), "the root's successor");
+  }
+
+  /** (−) The same proposals with the roots known are refused by the parent rule itself. */
+  @Test
+  void theRootsRefuseAParentThatIsNeitherTheRootNorTabled() {
+    Mempool mempool =
+        mempool(() -> GovState.EMPTY, () -> new HardForkBase(V10_0, AT_ROOT), 16, 17, 18);
+    mempool.setEnactedGovViewSource(
+        () ->
+            new LedgerValidator.EnactedGovView(
+                new com.zw3rk.bean.ledger.conway.GovStateChecks.PrevRoots(
+                    Optional.empty(), AT_ROOT, Optional.empty(), Optional.empty()),
+                null));
+
+    assertFalse(mempool.add(wrap(hardFork(16, Optional.of(DANGLING), 10, 1))));
+    assertFalse(mempool.add(wrap(hardFork(17, Optional.empty(), 10, 1))));
+    assertTrue(mempool.add(wrap(hardFork(18, AT_ROOT, 10, 1))));
+  }
+
+  /**
+   * (−) H1, forge re-check: a proposal admitted as the root's successor, then the root moves (an
+   * enacted hard fork the view does not show): its parent is neither the new root nor tabled, so
+   * the forge's last gate refuses to sign it without the roots.
+   */
+  @Test
+  void theForgeReCheckDropsAParentItCannotPlace() {
+    AtomicReference<HardForkBase> base = new AtomicReference<>(new HardForkBase(V10_0, AT_ROOT));
+    Mempool mempool = mempool(() -> GovState.EMPTY, base::get, 19);
+    assertTrue(mempool.add(wrap(hardFork(19, AT_ROOT, 10, 1))));
+    List<Mempool.Tx> held = mempool.snapshot();
+
+    base.set(new HardForkBase(V10_0, Optional.of(DANGLING)));
+
+    assertEquals(
+        List.of(), ids(Mempool.retainForgeable(held, held, null, mempool.forgeValidationState())));
+  }
+
+  /**
+   * (+) A parent proposed earlier in the same transaction is placed by the parent rule without the
+   * roots: the chain root → own proposal is admitted.
+   */
+  @Test
+  void aParentProposedEarlierInTheSameTransactionIsAdmitted() {
+    Mempool mempool = mempool(() -> GovState.EMPTY, () -> new HardForkBase(V10_0, AT_ROOT), 20);
+    Transaction chained =
+        proposals(
+            20,
+            hardForkProposal(AT_ROOT, 10, 1),
+            hardForkProposal(Optional.of(new GovActionId(id(20), 0)), 10, 2));
+
+    assertTrue(mempool.add(wrap(chained)));
+  }
+
   // ── (+) the valid neighbours ────────────────────────────────────────────────────────────────
 
   /** (+) With a known base the successor is admitted and survives the forge re-check. */
@@ -286,6 +358,11 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
   /** The transaction {@code id(tag)}, spending {@code input(tag)}, with one hard-fork proposal. */
   private static Transaction hardFork(
       int tag, Optional<GovActionId> previous, long major, long minor) {
+    return proposals(tag, hardForkProposal(previous, major, minor));
+  }
+
+  /** The transaction {@code id(tag)}, spending {@code input(tag)}, with {@code proposals}. */
+  private static Transaction proposals(int tag, ProposalProcedure... proposals) {
     return new Transaction(
         id(tag),
         List.of(input(tag)),
@@ -305,7 +382,7 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
         List.of(),
         List.of(),
         true,
-        new Governance.TxGovernance(List.of(hardForkProposal(previous, major, minor)), Map.of()));
+        new Governance.TxGovernance(List.of(proposals), Map.of()));
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
