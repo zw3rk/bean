@@ -538,17 +538,67 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * Dispatch a HardFork block query: {@code [2, hfq]} QueryHardFork / {@code [0, ns]} IfCurrent.
+   * Dispatch a HardFork block query: {@code [0, ns]} QueryIfCurrent / {@code [1, q, era]}
+   * QueryAnytime / {@code [2, hfq]} QueryHardFork (ouroboros-consensus {@code 0ce94ef21} {@code
+   * SerialiseNodeToClient.hs:458-479}).
    */
   private byte[] blockQuery(CborReader r) {
     long outerLen = r.readArrayHeader();
-    requireLen(outerLen, 2, "HardFork block query");
     int arm = readBoundedTag(r);
     return switch (arm) {
-      case 2 -> queryHardFork(r);
-      case 0 -> queryIfCurrent(r);
-      default -> throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
+      case 0 -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        yield queryIfCurrent(r);
+      }
+      case 1 -> {
+        requireLen(outerLen, 3, "QueryAnytime");
+        yield queryAnytime(r);
+      }
+      case 2 -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        yield queryHardFork(r);
+      }
+      default -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
+      }
     };
+  }
+
+  /**
+   * HC79: {@code QueryAnytime}: {@code [0]} GetEraStart, then the era index ({@code Ledger/Query.hs
+   * :538-550}, {@code SingleEraBlock.hs:173-179}). The result is a bare {@code Maybe Bound}
+   * ({@code :552-553}): the start of a past or the current era; {@code Nothing} for a later era.
+   * Upstream answers the next era with its start once the ledger knows the transition ({@code
+   * :484-495}); bean does not track a scheduled transition and answers {@code Nothing} for it, which
+   * is the upstream answer until a hard fork is confirmed. The starts come from {@link EraStarts};
+   * an era whose start is not known for this network ends the exchange, as before.
+   */
+  private byte[] queryAnytime(CborReader r) {
+    long qLen = r.readArrayHeader();
+    requireLen(qLen, 1, "QueryAnytime");
+    int q = readBoundedTag(r);
+    if (q != 0) {
+      throw new IllegalArgumentException("QueryAnytime: invalid tag " + q);
+    }
+    long rawEra = r.readUInt();
+    if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+      throw new IllegalArgumentException(
+          "EraIndex: invalid index " + Long.toUnsignedString(rawEra));
+    }
+    int era = (int) rawEra;
+    if (era > currentEra.get().telescopeIndex()) {
+      return new byte[] {(byte) 0x80}; // Nothing
+    }
+    long[] start = EraStarts.start(networkMagic, era);
+    if (start == null) {
+      throw new UnsupportedOperationException(
+          "GetEraStart: the start of era " + era + " on network magic " + networkMagic
+              + " is not known to this node");
+    }
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeArrayHeader(3); // Just Bound
+    writeBoundTimeSeconds(w, start[0]);
+    return w.writeUInt(start[1]).writeUInt(start[2]).toByteArray();
   }
 
   /**
