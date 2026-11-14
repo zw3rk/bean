@@ -46,8 +46,8 @@ import java.util.function.Supplier;
  * another era gets no answer of that era ({@code MismatchEraInfo}) — ouroboros-consensus {@code
  * release-ouroboros-consensus-3.0.1.0} {@code
  * Ouroboros/Consensus/HardFork/Combinator/Ledger.hs:336-354, 246-258}, {@code Protocol.hs:288-311},
- * {@code Mempool.hs:61-66, 450-457}, {@code Ledger/Query.hs:365-387}. bean ends the exchange
- * instead of answering a mismatch, as it already does for every era it does not serve. Without
+ * {@code Mempool.hs:61-66, 450-457}, {@code Ledger/Query.hs:365-387}. bean answers that query
+ * with the same in-band mismatch reply (HC4); the other intakes end the exchange. Without
  * {@code ExperimentalHardForksEnabled} the stock node's ledger never leaves Conway: its highest
  * major is 11 (cardano-node 11.0.1 {@code
  * cardano-node/src/Cardano/Node/Protocol/Cardano.hs:183-185}) and Dijkstra starts at 12 in both

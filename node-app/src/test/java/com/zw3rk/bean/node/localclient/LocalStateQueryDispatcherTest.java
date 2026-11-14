@@ -335,11 +335,13 @@ final class LocalStateQueryDispatcherTest {
 
   @Test
   void outOfRangeEraIsRefused() {
-    // An era index outside {Conway 6, Dijkstra 7} (here Babbage 5) is rejected — a clear failure
-    // (the server turns this thrown exception into MsgFailure), never a wrong answer for a
-    // not-yet-served era. era 5 → GetStakePools [1,16].
-    assertThrows(
-        UnsupportedOperationException.class, () -> preview.answer(hex("82 00 82 00 82 05 81 10")));
+    // An era index outside {Conway 6, Dijkstra 7} (here Babbage 5) on a Conway ledger is never
+    // answered from Conway state. HC4: it is refused in band with the upstream era-mismatch reply
+    // [[5, "Babbage"], [6, "Conway"]] (encodeEitherMismatch), not by ending the connection.
+    // era 5 → GetStakePools [1,16].
+    assertArrayEquals(
+        hex("82 82 05 67 42616262616765 82 06 66 436f6e776179"),
+        preview.answer(hex("82 00 82 00 82 05 81 10")));
   }
 
   // ----- I2: Delegations+Rewards (tag 10, real) + StakeDelegDeposits (tag 22) -----

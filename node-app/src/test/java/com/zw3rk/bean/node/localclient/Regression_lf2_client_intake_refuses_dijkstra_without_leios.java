@@ -110,14 +110,17 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
     assertEquals(GenTx.DIJKSTRA_ERA_INDEX, GenTx.eraIndexOf(TX3));
   }
 
-  /** (−) A Dijkstra-era state query is refused by name and counted. */
+  /**
+   * (−) A Dijkstra-era state query is refused by name and counted. HC4: the refusal is the upstream
+   * era-mismatch reply [[7, "Dijkstra"], [6, "Conway"]], in band, not a closed connection.
+   */
   @Test
   void withoutLeiosADijkstraEraQueryIsRefusedByName() {
     Era.enableDijkstra(false);
     long before = DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY);
-    DijkstraIntake.Refused refused =
-        assertThrows(DijkstraIntake.Refused.class, () -> dispatcher().answer(PPARAMS_ERA7));
-    assertEquals(DijkstraIntake.Intake.LOCAL_STATE_QUERY, refused.intake());
+    assertArrayEquals(
+        HexFormat.of().parseHex("828207" + "6844696a6b73747261" + "820666436f6e776179"),
+        dispatcher().answer(PPARAMS_ERA7));
     assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
   }
 

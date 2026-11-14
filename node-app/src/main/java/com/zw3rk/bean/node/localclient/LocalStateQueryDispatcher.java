@@ -70,6 +70,36 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static final int DIJKSTRA_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
 
+  /**
+   * HC4: the last index of the Cardano era list (Byron 0 … Dijkstra 7). An index past it does not
+   * decode upstream ({@code decodeNS}), so the exchange ends.
+   */
+  private static final int LAST_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
+  /**
+   * HC4: when true, a Conway query on a Dijkstra ledger (and a Dijkstra query on any other ledger)
+   * gets the upstream era-mismatch reply. When false (the default) both of those eras are served
+   * whatever the ledger's era, as since #99: bean-wallet hard-codes the Conway envelope and is the
+   * documented magic-164 tool. Every other era is answered as upstream does in both modes.
+   * Property {@code cardano.bean.n2c.strictEraMatch}, read at class load.
+   */
+  private static volatile boolean strictEraMatch =
+      Boolean.getBoolean("cardano.bean.n2c.strictEraMatch");
+
+  /** HC4: Conway/Dijkstra queries answered on a ledger of another era (strict mode would not). */
+  private static final java.util.concurrent.atomic.AtomicLong CROSS_ERA_ANSWERS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** For tests: switch the strict era match on or off. */
+  static void strictEraMatch(boolean strict) {
+    strictEraMatch = strict;
+  }
+
+  /** How many Conway/Dijkstra queries were answered on a ledger of another era. */
+  static long crossEraAnswers() {
+    return CROSS_ERA_ANSWERS.get();
+  }
+
   private final long networkMagic;
   private final NodeQueryState state;
 
@@ -533,38 +563,31 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig / {@code [3, 40, maybeSet, bool]}
    * GetStakePoolState and {@code [1, 41]} GetLeiosCommittee, the last two only while the armed
    * generation is at least W42. Results carry the current-era success envelope {@code [1, result]}
-   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
-   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
-   * failure — the server ends the connection, per {@code LocalStateQueryServer}'s class javadoc —
-   * not a wrong answer).
+   * (encodeEitherMismatch Right with the HardFork enabled).
+   *
+   * <p>HC4: a query of the ledger's own era is served. A query of another era gets the era-mismatch
+   * result in band, as upstream's {@code interpretQueryIfCurrent} answers {@code Left
+   * MismatchEraInfo} (ouroboros-consensus {@code 0ce94ef21} {@code
+   * HardFork/Combinator/Ledger/Query.hs:365-387}, encoded by {@code encodeEitherMismatch}, {@code
+   * Serialisation/Common.hs:530-559}). Unless {@link #strictEraMatch} is set, Conway (6) and
+   * Dijkstra (7) queries are still served on a ledger of the other era (#99; Dijkstra reuses the
+   * Conway query surface). Only an era index past Dijkstra, or an inner query the era's decoder
+   * rejects, ends the exchange, as a decode failure does upstream.
    */
   private byte[] queryIfCurrent(CborReader r) {
     long nsLen = r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
     requireLen(nsLen, 2, "QueryIfCurrent");
-    long eraIndex = r.readUInt();
-    // LF2 (gate G2): a process that does not run the Dijkstra era (--leios off) refuses an era-7
-    // query by name; the server ends the connection, as for every era it does not serve.
-    if (eraIndex == DIJKSTRA_ERA_INDEX) {
-      DijkstraIntake.admit(
-          DijkstraIntake.Intake.LOCAL_STATE_QUERY,
-          Era.DIJKSTRA,
-          () -> "QueryIfCurrent era " + DIJKSTRA_ERA_INDEX);
+    long rawEra = r.readUInt();
+    if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+      throw new IllegalArgumentException(
+          "QueryIfCurrent era index " + Long.toUnsignedString(rawEra) + " is past Dijkstra (7)");
     }
-    // The inner Shelley query (pparams/utxo/deleg/staking) is era-independent, so we serve both
-    // Conway (6) and Dijkstra (7) — Dijkstra reuses the Conway query surface, the only wire
-    // difference being the era index in the envelope (#99). A from-genesis / snapshot follower's
-    // currentEra defaults to Conway, yet a Dijkstra-aware cardano-cli wraps the same query in the
-    // era-7 envelope; we accept it regardless of the tracked tip era. We also keep accepting the
-    // live tip era explicitly, so a future era the tip reports is served as it lands. Any other era
-    // is rejected — a clear failure (the server ends the connection), not a wrong answer.
-    if (eraIndex != CONWAY_ERA_INDEX
-        && eraIndex != DIJKSTRA_ERA_INDEX
-        && eraIndex != currentEra.get().telescopeIndex()) {
-      throw new UnsupportedOperationException(
-          "only Conway / Dijkstra / current-era ("
-              + currentEra.get().displayName()
-              + ") queries are served; era "
-              + eraIndex);
+    int eraIndex = (int) rawEra;
+    Era queried = Era.forTelescopeIndex(eraIndex).orElseThrow();
+    Era ledger = currentEra.get();
+    if (!servesEra(queried, ledger)) {
+      requireDecodableEraQuery(r, queried);
+      return eraMismatch(queried, ledger);
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     int tag = readBoundedTag(r);
@@ -677,6 +700,123 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);
     return response;
+  }
+
+  /** Logged once: the first Conway/Dijkstra query answered on a ledger of another era. */
+  private static final java.util.concurrent.atomic.AtomicBoolean CROSS_ERA_LOGGED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * HC4: whether a {@code QueryIfCurrent} of {@code queried} is answered from this node's state on
+   * a ledger in {@code ledger}; otherwise it gets the era-mismatch reply. LF2 (gate G2): a process
+   * that does not run the Dijkstra era (--leios off) refuses an era-7 query by name (counted) — as
+   * the mismatch reply, which is how upstream refuses a query of an era its ledger is not in.
+   */
+  private static boolean servesEra(Era queried, Era ledger) {
+    if (queried == Era.DIJKSTRA) {
+      try {
+        DijkstraIntake.admit(
+            DijkstraIntake.Intake.LOCAL_STATE_QUERY,
+            Era.DIJKSTRA,
+            () -> "QueryIfCurrent era " + DIJKSTRA_ERA_INDEX);
+      } catch (DijkstraIntake.Refused refused) {
+        return false;
+      }
+    }
+    if (queried == ledger) {
+      return true;
+    }
+    if (strictEraMatch || (queried != Era.CONWAY && queried != Era.DIJKSTRA)) {
+      return false;
+    }
+    CROSS_ERA_ANSWERS.incrementAndGet();
+    if (CROSS_ERA_LOGGED.compareAndSet(false, true)) {
+      System.getLogger(LocalStateQueryDispatcher.class.getName())
+          .log(
+              System.Logger.Level.INFO,
+              "n2c lsq: answering a "
+                  + queried.displayName()
+                  + " query on a "
+                  + ledger.displayName()
+                  + " ledger (a stock node answers an era mismatch; logged once; set"
+                  + " -Dcardano.bean.n2c.strictEraMatch=true to answer as it does)");
+    }
+    return true;
+  }
+
+  /**
+   * HC4: the era-mismatch result, {@code encodeEitherMismatch}'s {@code Left}: a length-2 array of
+   * two {@code encodeNS} pairs {@code [index, eraName]}, the query's era first and the ledger's
+   * second (ouroboros-consensus {@code 0ce94ef21} {@code Serialisation/Common.hs:547-559}, {@code
+   * AcrossEras.hs:128-136}; the names are {@code singleEraName}, the ledger's {@code eraName}).
+   */
+  private static byte[] eraMismatch(Era queried, Era ledger) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(2)
+        .writeUInt(queried.telescopeIndex())
+        .writeText(queried.displayName())
+        .writeArrayHeader(2)
+        .writeUInt(ledger.telescopeIndex())
+        .writeText(ledger.displayName())
+        .toByteArray();
+  }
+
+  /**
+   * HC4: consume the inner query of a {@code QueryIfCurrent} that gets the mismatch reply, failing
+   * as upstream's decoder does on one it rejects: Byron's is the bare word {@code 0} ({@code
+   * GetUpdateInterfaceState}, {@code Byron/Ledger/Ledger.hs:559-564}); every Shelley-based era uses
+   * {@code decodeShelleyQuery} ({@code Shelley/Ledger/Query.hs:916-990}). The arguments are skipped
+   * as CBOR items, not decoded.
+   */
+  private void requireDecodableEraQuery(CborReader r, Era era) {
+    if (era == Era.BYRON) {
+      if (r.readUInt() != 0) {
+        throw new IllegalArgumentException("Byron query: invalid tag");
+      }
+      return;
+    }
+    requireDecodableShelleyQuery(r, era.telescopeIndex() >= CONWAY_ERA_INDEX);
+  }
+
+  /** {@code decodeShelleyQuery}'s {@code (len, tag)} table; {@code conway} = {@code requireCG}. */
+  private void requireDecodableShelleyQuery(CborReader r, boolean conway) {
+    long len = r.readArrayHeader();
+    int tag = readBoundedTag(r);
+    boolean known =
+        switch ((int) Math.min(len, 9)) {
+          case 1 ->
+              switch (tag) {
+                case 0, 1, 3, 4, 5, 7, 8, 11, 12, 13, 14, 16, 18, 24, 29, 34, 37, 38 -> true;
+                case 23, 32, 33 -> conway;
+                case 41 -> conway && generation.get().atLeast(LeiosPrototype.W42);
+                default -> false;
+              };
+          case 2 ->
+              switch (tag) {
+                case 2, 6, 9, 10, 15, 17, 19, 20, 21, 22, 34, 36 -> true;
+                case 25, 26, 28, 30, 31, 35, 39 -> conway;
+                default -> false;
+              };
+          case 3 -> tag == 40 && conway && generation.get().atLeast(LeiosPrototype.W42);
+          case 4 -> tag == 27 && conway;
+          default -> false;
+        };
+    if (!known) {
+      throw new IllegalArgumentException(
+          "decodeShelleyQuery: invalid (len, tag) = (" + len + ", " + tag + ")");
+    }
+    if (len == 2 && tag == 9) {
+      requireDecodableShelleyQuery(r, conway); // GetCBOR wraps a whole query
+    } else if (len == 2 && tag == 34) {
+      if (Long.compareUnsigned(r.readUInt(), 1) > 0) {
+        throw new IllegalArgumentException("GetLedgerPeerSnapshot: invalid peer kind");
+      }
+    } else {
+      for (long i = 1; i < len; i++) {
+        r.skipValue();
+      }
+    }
   }
 
   /** Longest a parked query waits for the boot to bind the ledger; then it answers as before. */
