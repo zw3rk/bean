@@ -9222,9 +9222,12 @@ public final class Mempool {
     return all;
   }
 
-  private static boolean isAccountRelevant(Tx tx) {
+  static boolean isAccountRelevant(Tx tx) {
     for (TxLevelProjection.TxLevel level : tx.levels()) {
-      if (isAccountRelevant(level.conway())) {
+      // L3: an account_balance_intervals level reads reward-account state a block can change
+      // (a withdrawal, a deposit, a payout), so it cannot ride the no-op fast path either; the
+      // key scan covers a level whose projection did not carry the read set.
+      if (isAccountRelevant(level.conway()) || carriesAccountBalanceIntervals(level.rawBody())) {
         return true;
       }
     }
@@ -9244,6 +9247,7 @@ public final class Mempool {
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
         || !t.directDeposits().isEmpty()
+        || !t.accountReads().isEmpty() // L3: keys 26/27 read an account's balance
         || t.currentTreasuryValuePresent()
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()
