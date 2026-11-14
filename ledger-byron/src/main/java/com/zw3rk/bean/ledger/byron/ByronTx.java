@@ -306,11 +306,43 @@ public record ByronTx(
     if (outputs.isEmpty()) {
       throw new CborException("Byron Tx outputs must not be empty");
     }
-    tr.skipValue(); // attributes
+    requireTxAttributes(tr);
     if (tr.hasRemaining()) {
       throw new CborException("Trailing bytes in Byron Tx");
     }
 
     return new ByronTx(txId, inputs, outputs, witnesses);
+  }
+
+  /**
+   * HC49: a transaction's {@code attributes} are {@code Attributes ()}, read by {@code
+   * decCBORAttributes} as {@code Map Word8 LBS.ByteString} (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:110-113}, {@code
+   * Chain/Common/Attributes.hs:129-130, :213-219}; identical at {@code
+   * cardano-ledger-conway-1.22.1.0}). A Byron block decodes at {@code byronProtVer = 1}, below 2,
+   * so the map is {@code decodeMapSkel} ({@code libs/cardano-ledger-binary/.../Decoder.hs:726-756,
+   * :800-813}): a definite length, keys strictly increasing, each key a {@code decodeWord8} (any
+   * width up to 255), each value a definite byte string ({@code decodeBytes}). Unknown keys are
+   * kept unparsed upstream, so they are accepted here. Any other shape fails the block upstream.
+   */
+  private static void requireTxAttributes(CborReader r) {
+    long pairs = r.readMapHeader();
+    if (pairs < 0) {
+      throw new CborException("Byron Tx attributes must be a definite-length map");
+    }
+    long previous = -1;
+    for (long i = 0; i < pairs; i++) {
+      long key = r.readUInt();
+      if (key < 0 || key > 255) {
+        throw new CborException(
+            "Byron Tx attribute key must be a Word8, was " + Long.toUnsignedString(key));
+      }
+      if (key <= previous) {
+        throw new CborException(
+            "Byron Tx attribute keys must be strictly increasing: " + key + " after " + previous);
+      }
+      previous = key;
+      r.readByteStringDefinite();
+    }
   }
 }
