@@ -402,10 +402,14 @@ public final class MultiEraReplay {
     // once
     // inside decodeBodies for its txid hash; that per-body copy is the remaining floor — #22 L3.)
     List<Transaction> txs = ConwayTx.decodeBodies(bodies, preConway, decoderVersion);
-    // Below PV 9 an empty redeemer list is legal. Conway requires a present container to be
-    // non-empty. The list form stays legal on this decoder (it is also used below PV 12).
+    // The witness-set rules follow the block's decoder version: below PV 9 an empty redeemer list
+    // is legal; Conway (9) requires a present container to be non-empty; from 12 (a Dijkstra
+    // block) the redeemers must be the map form and plutus_data must not repeat a datum
+    // (noDuplicatesDatsDecoder, eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:337-356 at
+    // a8202cd7f3, the same at d93c6546). HC25: pinning 9 here skipped the 12 rules for every
+    // Dijkstra block on this gate.
     List<WitnessSet> sets =
-        ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : 9, decoderVersion);
+        ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : decoderVersion, decoderVersion);
     Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
     return new Segwit(txs, sets, inv);
   }
