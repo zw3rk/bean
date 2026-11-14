@@ -533,6 +533,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** Single-flight gate so concurrent whole/address UTxO scans cannot multiply heap allocation. */
   private final Semaphore utxoScanSingleFlight = new Semaphore(1);
 
+  /** By-address scan counters and log lines (the 2026-11-14 LSQ collapse instrumentation). */
+  private final ByAddressScanMetrics byAddressMetrics = new ByAddressScanMetrics();
+
+  /** The by-address scan counters, for tests and the offline collapse harness. */
+  ByAddressScanMetrics.Stats byAddressStats() {
+    return byAddressMetrics.snapshot();
+  }
+
   static int defaultMaxUtxoQueryBytes() {
     Long configured = Long.getLong("cardano.bean.n2c.maxWholeUtxoBytes");
     if (configured != null) {
@@ -561,9 +569,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // never served — the cache can go stale-and-dead, never stale-and-served.
     long generation = storeGeneration;
     ByAddressAnswer cached = byAddressCache;
+    byAddressMetrics.requested();
     if (cached != null
         && cached.generation() == generation
         && Arrays.equals(cached.addressSetCbor(), addressSetCbor)) {
+      byAddressMetrics.cacheHit();
       if (cached.encoded().length > maxBytes) {
         throw new UtxoQueryLimitExceededException(
             "GetUTxOByAddress CBOR response exceeds " + maxBytes + "-byte limit");
@@ -578,7 +588,13 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // mixed restored settled values with orphaned ones, so a torn scan is re-run, never served.
     while (true) {
       long fence = awaitRestoreQuiescent();
-      utxoScanSingleFlight.acquireUninterruptibly();
+      byAddressMetrics.enterWait();
+      try {
+        utxoScanSingleFlight.acquireUninterruptibly();
+      } finally {
+        byAddressMetrics.exitWait();
+      }
+      long scanStart = System.nanoTime();
       try {
         try {
           Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
@@ -713,6 +729,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         }
       } finally {
         utxoScanSingleFlight.release();
+        byAddressMetrics.scanned(1, 0, System.nanoTime() - scanStart);
       }
     }
   }
