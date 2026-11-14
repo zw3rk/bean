@@ -185,12 +185,16 @@ public final class ScriptDataBuilderBridge {
    * coefficient list the on-chain {@code cost_models} carry) instead of the static variant-E
    * default — so the RCA can confirm whether bean's production soak path (which DOES wire the
    * per-epoch deployed model) reproduces the node's exact budget. {@code flatV3} is the V3
-   * coefficient vector; PV11 selects the V3 template (always variant E shape for V3).
+   * coefficient vector; {@code protocolMajor} selects the V3 template and semantics variant as the
+   * phase-2 path does (variant C before van Rossem, E from it on).
    */
-  public static String evalV3OneArgDeployed(byte[] scriptFlat, byte[] ctx, long[] flatV3) {
+  public static String evalV3OneArgDeployed(
+      byte[] scriptFlat, byte[] ctx, long[] flatV3, int protocolMajor) {
     UplcAst.Program program = UplcFlatDecoder.decode(scriptFlat);
     UplcAst.Term applied = new UplcAst.Term.Apply(program.term(), dataConst(ctx));
-    var template = com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate.VARIANT_E;
+    var template =
+        com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(
+            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V3, protocolMajor);
     var parts =
         com.zw3rk.bean.plutus.uplc.CostModel.fromFlatList(
             com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V3,

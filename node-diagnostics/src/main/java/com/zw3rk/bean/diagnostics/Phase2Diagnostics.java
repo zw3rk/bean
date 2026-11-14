@@ -573,14 +573,20 @@ public final class Phase2Diagnostics {
         copy(scriptFlat, "scriptFlat"), copy(scriptContext, "scriptContext"));
   }
 
-  /** Evaluate a one-argument V3 script under an explicitly selected deployed cost vector. */
-  public static String evaluateV3(byte[] scriptFlat, byte[] scriptContext, CostVector costVector) {
+  /**
+   * Evaluate a one-argument V3 script under an explicitly selected deployed cost vector, with the
+   * template and semantics variant the enacted {@code protocolMajor} selects (C before van Rossem,
+   * E from it on).
+   */
+  public static String evaluateV3(
+      byte[] scriptFlat, byte[] scriptContext, CostVector costVector, int protocolMajor) {
     Objects.requireNonNull(costVector, "costVector");
     requireLanguage(costVector, Language.PLUTUS_V3);
     return ScriptDataBuilderBridge.evalV3OneArgDeployed(
         copy(scriptFlat, "scriptFlat"),
         copy(scriptContext, "scriptContext"),
-        costVector.coefficients());
+        costVector.coefficients(),
+        protocolMajor);
   }
 
   /**

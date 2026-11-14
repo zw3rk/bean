@@ -51,6 +51,14 @@ import java.util.Map;
  * reports {@link BudgetExhausted}. The ledger takes only success or failure from phase 2 ({@code
  * evaluateScriptRestricting} returns no budget on failure, {@code PlutusLedgerApi/Common/Eval.hs}
  * d42f3e6897:183-189), so the difference reaches only error text and tooling, never a verdict.
+ *
+ * <p>Negative charges (only a governance-enacted cost model can produce them): bean adds each
+ * charge to the spend and fails as soon as the spend exceeds the ceiling; upstream subtracts from
+ * the remaining budget and fails when it drops below zero ({@code ExBudgetMode.hs}). Without
+ * saturation the two tests are the same at every check, but upstream checks pending steps only at
+ * its 200-step spends, so with a non-monotone spend (a negative step cost) bean can exhaust at a
+ * step where upstream's batched spend would have dipped back under the ceiling. Matching that needs
+ * the slippage schedule in every tier (HC30, kept); no deployed model has a negative cost.
  */
 public final class CostModel {
 

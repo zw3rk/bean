@@ -1352,24 +1352,24 @@ public final class Phase2Validator {
       int protocolMajor,
       CostModel.TextMeasureMode textMeasure) {
     int langId = costModelLanguageId(language);
-    // A null pparams (or no cost models at all) keeps the variant-E default — several callers pass
-    // null, and the eval path uses pparams only for the cost model. Read the vector straight out
-    // of the map (no per-call clone); it is never mutated, only hashed and compared.
+    // Read the vector straight out of the map (no per-call clone); it is never mutated, only
+    // hashed and compared.
     long[] flat = pparams == null ? null : pparams.costModels().byLanguage().get(langId);
     if (flat == null) {
       if (costModelsKnown(pparams)) {
         throw new IllegalStateException(
             "NoCostModel: no deployed cost model for Plutus" + language);
       }
-      return new CostModel(limit); // variant-E default (bean holds no cost models)
+      return defaultCostModel(language, limit, protocolMajor, textMeasure);
     }
     // The vector is the language's own (PlutusV4: cost model 3); its names and template are those
     // of the profile that evaluates it (PlutusV4: PlutusV3's, evaluatorLanguage).
     CostModelParamOrder.PlutusLanguage order = decodeLanguage(language);
-    // Select the structural template the deployed protocol version dictates (V3=E always; V1/V2
-    // step A→B→D at the Chang/vanRossem boundaries). The flat vector supplies coefficients; the
-    // template supplies the cost-function shape — and the V1/V2 templates DO carry the legacy
-    // integer-division leaves, so there is no maxBound padding (the G4 fix).
+    // Select the structural template the deployed protocol version dictates (V1/V2 step A→B→D at
+    // the Chang/vanRossem boundaries and F from Dijkstra; V3 is C before vanRossem, E from it, G
+    // from Dijkstra — CostModelTemplate.forLanguageAndProtocol). The flat vector supplies
+    // coefficients; the template supplies the cost-function shape — and the V1/V2 templates DO
+    // carry the legacy integer-division leaves, so there is no maxBound padding (the G4 fix).
     CostModelFromFlat.CostModelTemplate template =
         CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(order, protocolMajor);
     CostModelCache cached = COST_MODEL_CACHE;
@@ -1385,6 +1385,48 @@ public final class Phase2Validator {
     // and is strict [0,255] under PlutusV3 (C/E). A pre-Conway V2 script passing i>255 (or i<0)
     // succeeded on-chain under the wrapping denotation, so bean must evaluate it the same way — the
     // from-genesis soak's 422 V2-SPEND CONS_BYTESTRING safe-direction false-rejects.
+    return new CostModel(parts, limit, template, textMeasure);
+  }
+
+  private static final java.util.concurrent.atomic.AtomicBoolean DEFAULT_MODEL_WARNED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * The cost model when no protocol parameters, or no cost models at all, are in hand (tests,
+   * conformance, diagnostics; a node judges with its ledger's parameters — the mempool skips phase
+   * 2 without them, {@code Mempool.validatePhase2}). It used to be the static variant-E model for
+   * every language, which evaluated a PlutusV1/V2 script (and a pre-vanRossem V3 one) with the
+   * wrong builtin semantics ({@code consByteString} without its mod-256 wrap, the V3 text measure,
+   * maxBound-padded division leaves). It is now the language's own variant for {@code
+   * protocolMajor} with that variant's vendored default coefficients; a deployed vector can differ
+   * in coefficients, so the first use logs a warning. For PlutusV3/V4 at van Rossem it is the same
+   * model as before.
+   */
+  private static CostModel defaultCostModel(
+      WitnessSet.PlutusScript.Language language,
+      ExBudget limit,
+      int protocolMajor,
+      CostModel.TextMeasureMode textMeasure) {
+    CostModelParamOrder.PlutusLanguage order = decodeLanguage(language);
+    CostModelFromFlat.CostModelTemplate template =
+        CostModelFromFlat.CostModelTemplate.forLanguageAndProtocol(order, protocolMajor);
+    if (DEFAULT_MODEL_WARNED.compareAndSet(false, true)) {
+      TIER_LOG.log(
+          System.Logger.Level.WARNING,
+          "[phase2] no protocol cost models in hand: evaluating with the vendored default"
+              + " coefficients of each language's variant (first: Plutus"
+              + language
+              + " PV"
+              + protocolMajor
+              + " -> "
+              + template
+              + ")");
+    }
+    if (template == CostModelFromFlat.CostModelTemplate.VARIANT_E) {
+      return new CostModel(limit); // the static variant-E model: byte-identical to before
+    }
+    CostModelFromFlat.CostModelParts parts =
+        CostModel.fromFlatList(order, CostModelFromFlat.flatten(order, template), template);
     return new CostModel(parts, limit, template, textMeasure);
   }
 
