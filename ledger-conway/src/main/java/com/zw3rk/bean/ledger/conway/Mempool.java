@@ -2418,6 +2418,20 @@ public final class Mempool {
 
   private RuntimeException rebuildFault;
 
+  /**
+   * Test seam (HC6): the next incremental revalidation throws {@code fault} once it has kept {@code
+   * afterKept} held transactions. One shot.
+   */
+  void failNextIncrementalRevalidation(int afterKept, RuntimeException fault) {
+    synchronized (this) {
+      this.incrementalFaultAfterKept = afterKept;
+      this.incrementalFault = Objects.requireNonNull(fault, "fault");
+    }
+  }
+
+  private RuntimeException incrementalFault;
+  private int incrementalFaultAfterKept;
+
   /** How many rebuilds have thrown since this mempool was constructed. */
   synchronized long rebuildFailureCount() {
     return rebuildFailures;
@@ -6031,6 +6045,17 @@ public final class Mempool {
     long now = effectiveSlot();
     // Fresh overlay over the live base (already carrying this block's spends/produces) and a
     // matching validator — exactly the reset setTip() performs, but WITHOUT clearing the held set.
+    // HC6: the pass replaces the shared working overlay and validator before it has finished with
+    // the held set. Upstream runs every mempool mutation under withTMVar and restores the original
+    // state when it throws (ouroboros-consensus Util/STM.hs:229-266), and every sibling mutation
+    // here journals and restores; a non-ValidationException fault mid-pass would otherwise leave
+    // `working` holding only a prefix of the held txs' deltas, and the next admit would resolve
+    // a held tx's input again (double-spend admitted and diffused). So keep the prior pair and put
+    // it back on any throw; `accepted` is only edited after the pass, so it is untouched.
+    final Map<Transaction.Input, UtxoEntry> priorWorking = this.working;
+    final LedgerValidator priorValidator = this.validator;
+    final int priorDropRecords = dropRecorder == null ? 0 : dropRecorder.size();
+    boolean passComplete = false;
     this.working = new OverlayUtxoMap(validationBase);
     this.validator = newValidator(working, pparams);
     // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
@@ -6042,11 +6067,17 @@ public final class Mempool {
     // transaction's drains and registrations forward (see beginAccountsPass). Unconditional: a
     // survivor's verdict depends on which OTHER held txs survive, not only on the chain's accounts
     // version — see the class of failure described above this method.
-    RewardAccountView.Overlay accountsForPass = beginAccountsPass(List.of(), accepted.values());
+    RewardAccountView.Overlay accountsForPass = null;
     try {
+      accountsForPass = beginAccountsPass(List.of(), accepted.values());
       for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
         String idHex = entry.getKey();
         Tx tx = entry.getValue();
+        if (incrementalFault != null && kept >= incrementalFaultAfterKept) {
+          RuntimeException fault = incrementalFault;
+          incrementalFault = null;
+          throw fault;
+        }
         String dropReason = incrementalDropReason(tx, now, accountsForPass);
         if (dropReason == null) {
           // Still valid: replay its UTXO delta onto the progressive overlay so a chained descendant
@@ -6067,8 +6098,18 @@ public final class Mempool {
           }
         }
       }
+      passComplete = true;
     } finally {
       endAccountsPass();
+      if (!passComplete) {
+        this.working = priorWorking;
+        this.validator = priorValidator;
+        if (dropRecorder != null) {
+          while (dropRecorder.size() > priorDropRecords) {
+            dropRecorder.remove(dropRecorder.size() - 1);
+          }
+        }
+      }
     }
     boolean traceCounts = countTraceLive();
     ArrayList<byte[]> traced = null;
