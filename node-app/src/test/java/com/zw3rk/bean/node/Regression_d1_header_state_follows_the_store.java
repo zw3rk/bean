@@ -78,7 +78,11 @@ final class Regression_d1_header_state_follows_the_store {
    */
   @Test
   void aFirstBlockNamingTheGenesisLeavesTheHeaderStateAsItWas(@TempDir Path dir) {
-    BlockHeader refused = header(1, 500, GENESIS_MARKER, 0x21, 7);
+    // HC11: counter 1, not 7. A first-seen counter above 1 is now itself a CONS-5 violation against
+    // upstream's baseline 0, so 7 was refused by the header check before the store saw the block.
+    // 1 still discriminates: leaked into the counter state, it makes the linking header's 0 a
+    // violation (0 < 1), which the last assertion catches.
+    BlockHeader refused = header(1, 500, GENESIS_MARKER, 0x21, 1);
     BlockHeader linking = header(SNAPSHOT_BLOCK_NO + 1, 450, SNAPSHOT_HASH, 0x22, 0);
     AtomicInteger verified = new AtomicInteger();
     HeaderMonitor live = monitor(verified);

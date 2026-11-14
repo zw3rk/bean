@@ -1072,66 +1072,61 @@ public final class HeaderMonitor {
     // against the last counter m recorded for it — a smaller n is a replayed/rotated-out KES key, a
     // larger one skips ahead; the node rejects both (NoCounterForKeyHashOCERT / counter rule), and
     // skipping the check weakens key revocation. Monitor mode: log a violation and do NOT advance
-    // the counter on it; advance to n on a valid header. An issuer absent from the snapshot's
-    // counter map (e.g. registered after the snapshot) has no baseline — record n and validate its
-    // subsequent headers. σ-independent, so this runs across all epochs.
+    // the counter on it; advance to n on a valid header. σ-independent, so this runs across all
+    // epochs. HC11: an issuer absent from the snapshot's counter map (e.g. registered after the
+    // snapshot) is judged against upstream's default baseline m = 0 — upstream reads a missing
+    // entry as `Just 0` for a staked issuer and refuses an unstaked one, so either way a first
+    // counter above 1 is refused (ouroboros-consensus 0ce94ef21 Protocol/Praos.hs:648-671). The
+    // monitor is seeded only from a Haskell snapshot's PraosState, whose map is complete.
     boolean opcertValid = true;
-    Long m = ocertCounters.get(issuerHex);
-    if (m == null) {
-      putOcertCounter(issuerHex, opcertCounter);
-      if (!loggedUnknownOcertIssuer) {
-        loggedUnknownOcertIssuer = true;
-        LOG.log(
-            System.Logger.Level.INFO,
-            "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
-                + " after the snapshot); recording their counters and validating subsequent"
-                + " headers");
+    Long recorded = ocertCounters.get(issuerHex);
+    if (recorded == null && !loggedUnknownOcertIssuer) {
+      loggedUnknownOcertIssuer = true;
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
+              + " after the snapshot); judging their first counter against baseline 0 (HC11)");
+    }
+    long m = recorded == null ? 0L : recorded;
+    ocertChecked++;
+    // CON-12: the counter is a word64 on the wire — membership in `{m, m + 1 mod 2^64}`,
+    // since signed `m + 1` overflows at `Long.MAX_VALUE` (see `PeerHeaderValidator`).
+    if (opcertCounter != m && opcertCounter != m + 1) {
+      opcertValid = false;
+      ocertViolations++;
+      // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
+      // record its hash, the same as a crypto/leadership failure.
+      flagDivergentHeader(raw);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %s,"
+                  + " expected %s..%s — a replayed/stale or skipped KES key the network rejects"
+                  + " (CONS-5)",
+              issuerHex,
+              slot,
+              Long.toUnsignedString(opcertCounter),
+              Long.toUnsignedString(m),
+              Long.toUnsignedString(m + 1)));
+      if (enforce) {
+        // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
+        unwindEnforceRefusal(
+            preTickNonces, preTickEpoch, preCheckMaxProtocolMajor, issuerHex, preCheckOcertCounter);
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "opcert counter "
+                + opcertCounter
+                + " for issuer "
+                + issuerHex
+                + " outside expected "
+                + m
+                + ".."
+                + (m + 1)
+                + " (CONS-5)");
       }
     } else {
-      ocertChecked++;
-      // CON-12: the counter is a word64 on the wire — membership in `{m, m + 1 mod 2^64}`,
-      // since signed `m + 1` overflows at `Long.MAX_VALUE` (see `PeerHeaderValidator`).
-      if (opcertCounter != m && opcertCounter != m + 1) {
-        opcertValid = false;
-        ocertViolations++;
-        // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
-        // record its hash, the same as a crypto/leadership failure.
-        flagDivergentHeader(raw);
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "[hdrmon] DIVERGENCE (opcert counter): issuer %s at slot %d has counter %s,"
-                    + " expected %s..%s — a replayed/stale or skipped KES key the network rejects"
-                    + " (CONS-5)",
-                issuerHex,
-                slot,
-                Long.toUnsignedString(opcertCounter),
-                Long.toUnsignedString(m),
-                Long.toUnsignedString(m + 1)));
-        if (enforce) {
-          // BEAN-AR-20260818-09: this header is refused and never folded — unwind the epoch tick.
-          unwindEnforceRefusal(
-              preTickNonces,
-              preTickEpoch,
-              preCheckMaxProtocolMajor,
-              issuerHex,
-              preCheckOcertCounter);
-          throw new HeaderValidationException(
-              slot,
-              raw,
-              "opcert counter "
-                  + opcertCounter
-                  + " for issuer "
-                  + issuerHex
-                  + " outside expected "
-                  + m
-                  + ".."
-                  + (m + 1)
-                  + " (CONS-5)");
-        }
-      } else {
-        putOcertCounter(issuerHex, opcertCounter); // advance only on a valid counter
-      }
+      putOcertCounter(issuerHex, opcertCounter); // advance only on a valid counter
     }
 
     // Leadership (σ): prefer the live per-epoch stake distribution (maintained past the snapshot

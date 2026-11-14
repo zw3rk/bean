@@ -272,6 +272,22 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * HC11: declare the op-cert counter seed of every validator {@code factory} builds complete, so a
+   * first-seen issuer's counter is bounded to upstream's {@code {0, 1}} (see {@link
+   * PeerHeaderValidator#setOcertBaselineComplete}). Only for a snapshot boot: its counters are the
+   * Haskell snapshot's own {@code PraosState} map, or a checkpoint folded forward from it over
+   * Praos headers. A from-genesis seed folds no TPraos/Babbage header, so it stays first-seen.
+   */
+  static java.util.function.Supplier<PeerHeaderValidator> withCompleteOcertBaseline(
+      java.util.function.Supplier<PeerHeaderValidator> factory) {
+    return () -> {
+      PeerHeaderValidator v = factory.get();
+      v.setOcertBaselineComplete(true);
+      return v;
+    };
+  }
+
+  /**
    * ZD58: give every per-peer header validator {@code blockValidator}'s per-slot {@code
    * maxBlockHeaderSize} (the bound in force at the header's epoch, which follows enactments and
    * the frozen pulser) in place of the flat bound of the live tip. The flat bound lags a
@@ -868,6 +884,9 @@ final class MultiPeerFollowBoot {
             vrfKeyBinding,
             leiosParamsForEpoch);
     validatorFactory = withPerSlotHeaderBound(validatorFactory, branchBlockValidator); // ZD58
+    if (snapshotStateBytes != null) {
+      validatorFactory = withCompleteOcertBaseline(validatorFactory); // HC11: snapshot seed only
+    }
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")
