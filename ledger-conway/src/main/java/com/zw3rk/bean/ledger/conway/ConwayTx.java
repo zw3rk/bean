@@ -1107,6 +1107,7 @@ public final class ConwayTx {
     Set<Credential> seen = new HashSet<>();
     forEachSetItem(
         r,
+        !preConway,
         () -> {
           if (r.peekMajorType() != 4) {
             byte[] hash =
@@ -1347,6 +1348,7 @@ public final class ConwayTx {
     List<Cert> certs = new ArrayList<>();
     forEachSetItem(
         r,
+        !preConway,
         () -> {
           long fields = r.readArrayHeader(); // [tag, ...]
           // The node decodes the certificate tag as a bounded word and fails on any value outside
@@ -1446,6 +1448,7 @@ public final class ConwayTx {
               Set<BytesKey> seenOwners = new HashSet<>();
               forEachSetItem(
                   r,
+                  !preConway,
                   () -> {
                     byte[] owner = ConwayCbor.readHash(r, 28, "pool owner key-hash");
                     if (!seenOwners.add(BytesKey.of(owner))) {
@@ -2433,6 +2436,7 @@ public final class ConwayTx {
     StrictCborReader sr = new StrictCborReader(r);
     forEachSetItem(
         r,
+        !preConway,
         () -> {
           // decodeRecordNamed "TxIn" (const 2), either spelling (TxIn.hs:126-131, a8202cd7f3).
           boolean indef = sr.readRecordHeader(2); // [tx_id, index]
@@ -2532,6 +2536,7 @@ public final class ConwayTx {
               Set<VkeyWitKey> seen = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
+                  protocolMajor >= 9,
                   () -> {
                     boolean indef = sr.readRecordHeader(2);
                     // key and signature through decodeFixedSized: Ed25519 sizes 32 and 64
@@ -2556,6 +2561,7 @@ public final class ConwayTx {
               Set<BytesKey> seenNativeScriptHashes = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
+                  protocolMajor >= 9,
                   () -> {
                     byte[] raw = bytes(r.readRawItem());
                     NativeScript decoded = NativeScript.decodeChecked(raw, protocolMajor);
@@ -2578,6 +2584,7 @@ public final class ConwayTx {
               Set<BytesKey> seenRoots = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
+                  protocolMajor >= 9,
                   () -> {
                     WitnessSet.BootstrapWitness bw =
                         decodeBootstrapWitness(bytes(r.readRawItem()), protocolMajor);
@@ -2603,6 +2610,7 @@ public final class ConwayTx {
               Set<BytesKey> seenDatumHashes = protocolMajor >= 12 ? new HashSet<>() : null;
               forEachSetItem(
                   r,
+                  protocolMajor >= 9,
                   () -> {
                     byte[] rawDatum = bytes(r.readRawItem());
                     if (seenDatumHashes != null
@@ -2694,6 +2702,7 @@ public final class ConwayTx {
     Set<java.nio.ByteBuffer> seen = protocolMajor >= 9 ? new HashSet<>() : null;
     forEachSetItem(
         r,
+        protocolMajor >= 9,
         () -> {
           byte[] script = bytes(r.readByteString());
           if (seen != null && !seen.add(java.nio.ByteBuffer.wrap(script))) {

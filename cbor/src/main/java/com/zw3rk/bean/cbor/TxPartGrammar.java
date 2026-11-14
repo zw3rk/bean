@@ -187,6 +187,19 @@ public final class TxPartGrammar {
 
   private static final int SET_TAG = 258;
 
+  /**
+   * The decoder version from which a certificate list and the witness set's Plutus data may carry
+   * {@link #SET_TAG} (HC50): Conway's {@code eraProtVerLow}. From it the certificates are an {@code
+   * OSet}, read by {@code decodeOSet} = {@code allowTag setTag} first (cardano-ledger {@code
+   * a8202cd7f3} {@code Data/OSet/Strict.hs:109-116}, {@code Decoding/Decoder.hs:1073-1075}), and
+   * the Plutus data {@code allowTag setTag} ({@code Alonzo/TxWits.hs:337-350}). Below it both are
+   * read by {@code decodeListLenOrIndef}, which fails on a tag: certificates are a {@code
+   * StrictSeq} ({@code Babbage/TxBody.hs:133}, {@code decodeStrictSeq}, {@code
+   * Decoder.hs:1146-1147}), the data {@code decodeList}. {@code cardano-ledger-conway-1.22.1.0} has
+   * the same rules.
+   */
+  private static final int SET_TAG_VERSION = 9;
+
   /** The certificate tag of the Leios prototype's {@code bls_key_registration_cert}. */
   private static final long BLS_KEY_REGISTRATION_TAG = 19;
 
@@ -626,17 +639,17 @@ public final class TxPartGrammar {
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         long key = key();
         if (key == 1) {
-          sequence(this::txOut);
+          sequence(false, this::txOut); // a StrictSeq in every era: no tag (HC50)
         } else if (key == 16) {
           txOut();
         } else if (key == 4) {
-          sequence(this::certificate);
+          sequence(version >= SET_TAG_VERSION, this::certificate);
         } else if (key == 6 && (any() || version < RECORD_FIELDS_INSIDE_VERSION)) {
           update();
         } else if (key == 19) {
           votingProcedures();
         } else if (key == 20) {
-          sequence(this::proposalProcedure);
+          sequence(true, this::proposalProcedure);
         } else if (key == 23 && (any() || version >= RECORD_FIELDS_INSIDE_VERSION)) {
           subTransactions(topLevel);
         } else {
@@ -645,10 +658,21 @@ public final class TxPartGrammar {
       }
     }
 
-    /** A (possibly tag-258) list, definite or indefinite, each element read by {@code element}. */
-    private void sequence(Runnable element) {
+    /**
+     * A list, definite or indefinite, each element read by {@code element}; tag 258 before it only
+     * where {@code setTagAllowed} (HC50). A list upstream reads with {@code decodeListLenOrIndef}
+     * alone ({@code decodeStrictSeq}, {@code decodeList}) fails on any tag, so {@link #read}
+     * refuses the set tag there; {@link #normalize} refuses nothing.
+     */
+    private void sequence(boolean setTagAllowed, Runnable element) {
       if (r.peekMajorType() == 6) {
         long tag = r.readTag();
+        if (tag == SET_TAG && !setTagAllowed && !any()) {
+          throw new Refused(
+              "set tag 258 on a list read by decodeListLenOrIndef (a StrictSeq, or a set below"
+                  + " decoder version 9) at decoder version "
+                  + version);
+        }
         if (tag != SET_TAG || r.peekMajorType() != 4) {
           typed(); // the tagged item; the decoder refuses a foreign tag
           return;
@@ -1058,7 +1082,7 @@ public final class TxPartGrammar {
      */
     private void subTransactions(boolean topLevel) {
       if (topLevel) {
-        sequence(this::subTransaction);
+        sequence(true, this::subTransaction);
       } else if (any()) {
         typed();
       } else {
@@ -1107,7 +1131,7 @@ public final class TxPartGrammar {
           if (any()) {
             r.skipValue();
           } else {
-            sequence(this::plutusData);
+            sequence(version >= SET_TAG_VERSION, this::plutusData);
           }
         } else {
           typed();

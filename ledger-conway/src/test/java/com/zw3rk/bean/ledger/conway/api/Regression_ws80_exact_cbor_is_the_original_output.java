@@ -43,7 +43,7 @@ class Regression_ws80_exact_cbor_is_the_original_output {
   private static final String HEADER_FIRST_RETURN = "82" + ADDR + "9fff1a001e8480" + MA;
 
   private static List<LedgerIndexingProjection.IndexingView> project() {
-    String input = "d90102818258200" + "1".repeat(63) + "00";
+    String input = "818258200" + "1".repeat(63) + "00"; // pre-Conway: no set tag (HC50)
     String body =
         "a5"
             + "00"

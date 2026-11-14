@@ -1475,7 +1475,6 @@ final class LedgerAccountingProviderTest {
       byte[] inputTxId, long inputIndex, byte[] outputAddress, long outputCoin, long fee) {
     CborWriter body = new CborWriter().writeMapHeader(3);
     body.writeUInt(0)
-        .writeTag(258)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(inputTxId)
@@ -1513,11 +1512,10 @@ final class LedgerAccountingProviderTest {
       Optional<Long> totalCollateral) {
     int fields = 4 + (returnAddress == null ? 0 : 1) + (totalCollateral.isPresent() ? 1 : 0);
     CborWriter body = new CborWriter().writeMapHeader(fields);
-    body.writeUInt(0).writeTag(258).writeArrayHeader(0);
+    body.writeUInt(0).writeArrayHeader(0);
     body.writeUInt(1).writeArrayHeader(0);
     body.writeUInt(2).writeUInt(0);
     body.writeUInt(13)
-        .writeTag(258)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(inputTxId)
@@ -1536,7 +1534,7 @@ final class LedgerAccountingProviderTest {
 
   private static byte[] donationTx(long donation) {
     CborWriter body = new CborWriter().writeMapHeader(4);
-    body.writeUInt(0).writeTag(258).writeArrayHeader(0);
+    body.writeUInt(0).writeArrayHeader(0);
     body.writeUInt(1).writeArrayHeader(0);
     body.writeUInt(2).writeUInt(0);
     body.writeUInt(22).writeUInt(donation);
@@ -1557,7 +1555,6 @@ final class LedgerAccountingProviderTest {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeTag(258)
         .writeArrayHeader(0)
         .writeUInt(1)
         .writeArrayHeader(0)
@@ -1634,7 +1631,7 @@ final class LedgerAccountingProviderTest {
     Arrays.fill(address, 1, 29, (byte) 0x60);
     Arrays.fill(address, 29, 57, (byte) credentialByte);
     CborWriter body = new CborWriter().writeMapHeader(4);
-    body.writeUInt(0).writeTag(258).writeArrayHeader(0);
+    body.writeUInt(0).writeArrayHeader(0);
     body.writeUInt(1)
         .writeArrayHeader(1)
         .writeMapHeader(2)
