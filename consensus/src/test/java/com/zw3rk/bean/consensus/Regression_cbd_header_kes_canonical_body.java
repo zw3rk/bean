@@ -186,11 +186,12 @@ final class Regression_cbd_header_kes_canonical_body {
   }
 
   @Test
-  void aNonCanonicalBodySignedOverItsWireBytesStillVerifies() {
-    // Step 1 only: the wire slice is still accepted, so no header bean admitted before is refused.
-    // (Whether upstream refuses this is an oracle experiment, listed as a follow-up.)
+  void aNonCanonicalBodySignedOverItsWireBytesIsRefused() {
+    // M5: upstream verifies the canonical re-encoding only (serialize', the body is not memoized,
+    // Praos/BlockHeader.hs:115-119,141), so a signature over the non-canonical wire slice alone is
+    // refused there, and here by default (-Dcardano.bean.kesCanonicalOnly=false is the escape).
     byte[] wire = body(nonCanonical(fields()));
-    assertTrue(verifies(header(wire, wire)));
+    assertFalse(verifies(header(wire, wire)));
   }
 
   @Test

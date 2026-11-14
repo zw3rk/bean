@@ -33,9 +33,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Regression (M5): a Praos header whose KES signature covers only a non-canonical wire body (a slot
- * with a nine-byte head) verifies here, where upstream checks the canonical re-encoding and refuses
- * it. Count-first: counted always, refused only behind {@code -Dcardano.bean.kesCanonicalOnly=true}.
- * A canonical body, or a signature over the canonical form, is never affected.
+ * with a nine-byte head). Upstream verifies the canonical re-encoding of the decoded body and
+ * nothing else ({@code getSignableRepresentation = serialize'}, cardano-ledger {@code a8202cd7f3}
+ * {@code libs/cardano-protocol/src/Cardano/Protocol/Praos/BlockHeader.hs:115-119}), so it refuses
+ * that header. Refused here too by default, and counted; {@code
+ * -Dcardano.bean.kesCanonicalOnly=false} is the escape hatch that accepts it. A canonical body, or
+ * a signature over the canonical form of a non-canonical body, is always accepted.
  */
 final class Regression_zd_m5_kes_wire_body_only {
 
@@ -115,30 +118,66 @@ final class Regression_zd_m5_kes_wire_body_only {
     return HeaderValidator.verify(header, NONCE, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD);
   }
 
-  /** (+) Default: the wire-only header is still accepted, and it is counted. */
+  /** (-) Default: the wire-only header is refused, as upstream does, and counted. */
   @Test
-  void aWireOnlySignatureIsCountedAndStillAcceptedByDefault() {
+  void aWireOnlySignatureIsRefusedByDefault() {
     System.clearProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY);
     byte[] wire = array(nonCanonical());
     long before = HeaderValidator.kesWireOnlyCount();
-    assertTrue(verifies(header(wire, wire)));
+    assertFalse(verifies(header(wire, wire)), "signed over the non-canonical wire slice only");
     assertEquals(before + 1, HeaderValidator.kesWireOnlyCount());
   }
 
-  /** (-) With the switch on the wire-only header is refused; canonical forms still verify. */
+  /** (+) Default: the canonical forms verify, and nothing is counted. */
   @Test
-  void aWireOnlySignatureIsRefusedWhenTheSwitchIsOn() {
-    System.setProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY, "true");
+  void canonicalFormsVerifyByDefault() {
+    System.clearProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY);
+    byte[] wire = array(nonCanonical());
+    byte[] canonical = array(fields());
+    long before = HeaderValidator.kesWireOnlyCount();
+    assertTrue(
+        verifies(header(wire, canonical)), "non-canonical body signed over the canonical form");
+    assertTrue(verifies(header(canonical, canonical)), "canonical body");
+    assertEquals(before, HeaderValidator.kesWireOnlyCount());
+  }
+
+  /** (-) A signature over neither form is refused and is not a wire-only count. */
+  @Test
+  void aSignatureOverNeitherFormIsRefused() {
+    System.clearProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY);
+    byte[] wire = array(nonCanonical());
+    byte[] other = array(fields());
+    other[other.length - 1] ^= 1; // a different message: the protocol minor
+    long before = HeaderValidator.kesWireOnlyCount();
+    assertFalse(verifies(header(wire, other)));
+    assertEquals(before, HeaderValidator.kesWireOnlyCount());
+  }
+
+  /** (+) Escape hatch: {@code =false} accepts the wire-only header again, still counted. */
+  @Test
+  void theEscapeHatchAcceptsAWireOnlySignature() {
+    System.setProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY, "false");
     try {
       byte[] wire = array(nonCanonical());
-      byte[] canonical = array(fields());
-      assertFalse(verifies(header(wire, wire)));
       long before = HeaderValidator.kesWireOnlyCount();
-      assertTrue(verifies(header(wire, canonical)), "signed over the canonical form");
-      assertTrue(verifies(header(canonical, canonical)), "canonical body");
-      assertEquals(before, HeaderValidator.kesWireOnlyCount());
+      assertTrue(verifies(header(wire, wire)));
+      assertEquals(before + 1, HeaderValidator.kesWireOnlyCount());
     } finally {
       System.clearProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY);
+    }
+  }
+
+  /** (-) Any value other than {@code false} keeps the upstream refusal. */
+  @Test
+  void anyOtherValueKeepsTheRefusal() {
+    for (String v : new String[] {"true", "", "no", "0"}) {
+      System.setProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY, v);
+      try {
+        byte[] wire = array(nonCanonical());
+        assertFalse(verifies(header(wire, wire)), "value '" + v + "'");
+      } finally {
+        System.clearProperty(HeaderValidator.KES_CANONICAL_ONLY_PROPERTY);
+      }
     }
   }
 }
