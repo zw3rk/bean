@@ -59,6 +59,28 @@ final class RealDbSoakRunnerTest {
     assertEquals(42, RealDbSoakRunner.toOptionalLong(Optional.of(42L)).orElseThrow());
   }
 
+  /**
+   * HC74: the operator's real immutable store is opened read-only (the writable constructor
+   * migrates legacy files, creates segment 0 on an empty store and republishes the index on close).
+   * The module has no end-to-end store fixture, so this pins the open site and the read-only open's
+   * no-write behaviour on an empty store.
+   */
+  @Test
+  void opensTheOperatorsImmutableStoreReadOnly(@org.junit.jupiter.api.io.TempDir Path dir)
+      throws Exception {
+    String source = Files.readString(sourceFile());
+    assertTrue(contains(source, "\\bImmutableDb\\s*\\.\\s*openReadOnly\\s*\\("), "read-only open");
+    assertFalse(contains(source, "\\bnew\\s+ImmutableDb\\s*\\("), "no writable open");
+
+    org.junit.jupiter.api.Assertions.assertThrows(
+        com.zw3rk.bean.storage.StorageException.class,
+        () -> com.zw3rk.bean.storage.ImmutableDb.openReadOnly(dir, 1_000_000_000L),
+        "an empty store is refused, not initialised");
+    try (var listing = Files.list(dir)) {
+      assertEquals(0, listing.count(), "the refused read-only open of an empty store created nothing");
+    }
+  }
+
   @Test
   void scratchCleanupStreamsPostOrderWithoutMaterializingThePathTree() throws Exception {
     String source = Files.readString(sourceFile());

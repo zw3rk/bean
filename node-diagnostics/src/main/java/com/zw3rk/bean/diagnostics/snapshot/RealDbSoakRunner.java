@@ -71,6 +71,10 @@ import java.util.OptionalLong;
 public final class RealDbSoakRunner {
 
   private static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
+  // HC74: the operator's store is opened read-only (no migration, no segment 0 on an empty store,
+  // no index republish on close). The scan budget is enforced per run by maxBlocksScanned; this is
+  // only the open's own sanity cap (ImmutableDb.openReadOnly accepts at most 10^9).
+  private static final long MAX_OPEN_BLOCKS = 1_000_000_000L;
   private static final long SLOT_COEFFICIENT_INVERSE = 20L;
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
@@ -160,7 +164,9 @@ public final class RealDbSoakRunner {
     requireRealPathSeparation(request);
     Path runDirectory = Files.createTempDirectory(request.workDirectory(), "real-db-soak-");
     try (ChainDb chainDb =
-        new ChainDb(new ImmutableDb(request.immutableDb()), request.volatileDepth())) {
+        new ChainDb(
+            ImmutableDb.openReadOnly(request.immutableDb(), MAX_OPEN_BLOCKS),
+            request.volatileDepth())) {
       Optional<StoredBlock> tip = chainDb.settledTip();
       if (tip.isEmpty()) {
         return failed("immutable-db is empty");
