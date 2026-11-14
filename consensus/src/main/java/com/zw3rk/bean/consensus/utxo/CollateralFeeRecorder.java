@@ -69,12 +69,11 @@ import java.util.Set;
  * Forker.hs:632-685}: {@code resolveAndApplyLeiosClosure} folds the closure onto the unticked
  * parent ({@code Leios.hs:173-186}, entries in reference order), then {@code tickThenApply}s the
  * CertRB. That body's wire form is empty ({@code Forker.hs:632-633}). {@link UtxoBlockDiff#of}
- * still folds ranking-block transactions first and the closure after them. This recorder uses that
- * order, so a collateral input created by an earlier ranking-block transaction or an earlier
- * closure entry resolves from the block. On a CertRB the body is empty and the two orders see the
- * same coins. In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first trade-off.
- * Below W42 an {@code is_valid = false} closure entry is still refused and is not recorded. The key
- * is the ranking block's point plus the transaction id.
+ * folds in that order (G16): the closure entries first, then the ranking-block transactions. This
+ * recorder uses the same order, so a collateral input created by an earlier closure entry, or by
+ * any closure entry for a ranking-block transaction, resolves from the block. Below W42 an {@code
+ * is_valid = false} closure entry is still refused and is not recorded. The key is the ranking
+ * block's point plus the transaction id.
  *
  * <p>Recording never throws into the UTxO path: a failure is logged and leaves the record absent;
  * WS81: a storage failure also halts the node (NodeFatal), as upstream does for one anywhere. A
@@ -265,8 +264,9 @@ public final class CollateralFeeRecorder implements BlockSink {
 
   /**
    * {@link #balances(ConwayBlockBody, TxLevelProjection, CoinLookup)} plus, under W42, the closure
-   * entries {@link UtxoBlockDiff#of} folds after the ranking-block transactions. Below W42 {@code
-   * closure} is ignored: an {@code is_valid = false} entry is refused there and forfeits nothing.
+   * entries {@link UtxoBlockDiff#of} folds before the ranking-block transactions (G16). Below W42
+   * {@code closure} is ignored: an {@code is_valid = false} entry is refused there and forfeits
+   * nothing.
    */
   public static Balances balances(
       ConwayBlockBody body, List<byte[]> closure, TxLevelProjection levels, CoinLookup parentUtxo) {
@@ -281,10 +281,11 @@ public final class CollateralFeeRecorder implements BlockSink {
     Set<UtxoKey> spent = new HashSet<>();
     List<CollateralFeeStore.Fee> fees = new ArrayList<>();
     List<String> unresolved = new ArrayList<>();
-    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+    // G16: the closure onto the parent first, then the ranking block (UtxoBlockDiff#of's order).
+    for (ConwayBlockBody.BlockTransaction bt : decodedClosure) {
       absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
     }
-    for (ConwayBlockBody.BlockTransaction bt : decodedClosure) {
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       absorb(bt, levels, created, spent, parentUtxo, fees, unresolved);
     }
     return new Balances(fees, unresolved);

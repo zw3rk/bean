@@ -207,20 +207,22 @@ class UtxoBlockDiffTest {
   }
 
   @Test
-  void rankingAndEndorserFoldTogetherNewestWins() {
-    // The RB creates (id1,0); an EB tx then spends it. Net across RB+EB: the key is a Tombstone.
-    byte[] rbOut = conwayTxOut(enterpriseAddr(0x80), 5_000_000);
-    ConwayBlockBody.BlockTransaction rbTx = validTx(List.of(), List.of(rbOut));
-    byte[] id1 = bodyTxId(rbTx);
-    byte[] ebTxBody = body(List.of(new Transaction.Input(id1, 0)), List.of());
+  void rankingAndEndorserFoldTogetherClosureFirst() {
+    // G16: the closure folds onto the parent BEFORE the RB (ouroboros-consensus 840e789b
+    // Forker.hs:676-687). An EB tx creates (ebId,0); the RB then spends it. Net: a Tombstone.
+    byte[] ebOut = conwayTxOut(enterpriseAddr(0x80), 5_000_000);
+    byte[] ebTxBody = body(List.of(new Transaction.Input(txId(0x81), 0)), List.of(ebOut));
+    byte[] ebId = ConwayTx.txId(ebTxBody);
+    ConwayBlockBody.BlockTransaction rbTx =
+        validTx(List.of(new Transaction.Input(ebId, 0)), List.of());
 
     Map<UtxoKey, UtxoLookup> diff = UtxoBlockDiff.of(block(rbTx), List.of(ebTxBody));
 
-    assertEquals(1, diff.size(), "RB-created then EB-spent nets to one key");
+    assertEquals(2, diff.size(), "the closure's parent spend + the EB output, net-spent");
     assertSame(
         UtxoLookup.TOMBSTONE,
-        diff.get(key(id1, 0)),
-        "an EB tx spending an RB-created output nets to a Tombstone (newest-wins across RB+EB)");
+        diff.get(key(ebId, 0)),
+        "an RB tx spending an EB-closure output nets to a Tombstone (closure first, then the RB)");
   }
 
   @Test
