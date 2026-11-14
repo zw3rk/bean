@@ -22,13 +22,18 @@ import java.nio.channels.FileChannel;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A minimal append-only store for raw blocks, indexed by block number (M1). The on-disk format is a
  * sequence of {@code [u64 blockNo, u32 length, length bytes]} records; the {@code blockNo ->
- * (offset, length)} index is rebuilt by scanning the file on open, so blocks survive a restart.
+ * (offset, length)} index is rebuilt by scanning the file on open, so blocks survive a restart. The
+ * latest record for a number wins, in memory and on the rescan: after a reorg the new chain's block
+ * at a height replaces the old fork's (HC52). Upstream's VolatileDB is hash-keyed and keeps both
+ * forks (ouroboros-consensus 0ce94ef21 Storage/VolatileDB/API.hs); a number-keyed store can hold
+ * one body per height, so it holds the most recent one.
  *
  * <p>This is deliberately simple — the full mmap/FFM, hash-indexed, rollback- aware VolatileDB (and
  * ImmutableDB/LedgerDB) arrive in M2. It exists so M1 can persist what it follows and read it back.
@@ -78,9 +83,13 @@ public final class VolatileDb implements AutoCloseable {
   }
 
   /**
-   * Append a block, returning {@code true} if written. A {@code blockNo} already present is skipped
-   * (returns {@code false}): re-appending it would orphan the old record and grow the file without
-   * bound (M-10). On success the record is fsync'd so a crash/power-loss cannot lose it (C-2).
+   * Append a block, returning {@code true} if written. A {@code blockNo} already present with the
+   * same bytes is skipped (returns {@code false}): re-appending it would orphan the old record and
+   * grow the file without bound (M-10). A {@code blockNo} present with DIFFERENT bytes is a reorged
+   * replacement (HC52): it is appended and served from then on, and the rescan on the next open
+   * keeps it too (the later record wins). It used to be skipped, so {@link #get} kept serving the
+   * abandoned fork's body. On success the record is fsync'd so a crash/power-loss cannot lose it
+   * (C-2).
    */
   public synchronized boolean put(long blockNo, byte[] block) {
     if (fsyncFailed) {
@@ -106,7 +115,8 @@ public final class VolatileDb implements AutoCloseable {
               + MAX_BLOCK_LEN
               + " cap");
     }
-    if (index.containsKey(blockNo)) {
+    long[] existing = index.get(blockNo);
+    if (existing != null && sameBytesAt(existing, block)) {
       return false; // already stored; do not append a duplicate on-disk record
     }
     try {
@@ -137,6 +147,20 @@ public final class VolatileDb implements AutoCloseable {
     }
   }
 
+  /** Whether the record at {@code location} holds exactly {@code block}. */
+  private boolean sameBytesAt(long[] location, byte[] block) {
+    if (location[1] != block.length) {
+      return false;
+    }
+    try {
+      ByteBuffer buffer = ByteBuffer.allocate(block.length);
+      readFullyAt(buffer, location[0]);
+      return Arrays.equals(buffer.array(), block);
+    } catch (IOException e) {
+      throw new StorageException("reading stored block for comparison failed", e);
+    }
+  }
+
   /** Read back a stored block by number. */
   public Optional<byte[]> get(long blockNo) {
     long[] location = index.get(blockNo);
@@ -152,7 +176,7 @@ public final class VolatileDb implements AutoCloseable {
     }
   }
 
-  /** Number of distinct blocks stored. */
+  /** Number of distinct block numbers stored. */
   public int size() {
     return index.size();
   }
