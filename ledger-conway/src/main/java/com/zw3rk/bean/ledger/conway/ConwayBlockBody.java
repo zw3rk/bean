@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -383,6 +384,60 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   public static ConwayBlockBody decode(
       List<byte[]> segments, boolean preConway, int decoderVersion, TxLevelProjection dijkstra) {
+    try {
+      return decodeUnguarded(segments, preConway, decoderVersion, dijkstra);
+    } catch (StackOverflowError deep) {
+      throw decodeOverflowed(deep);
+    }
+  }
+
+  /**
+   * DEEP-STACK: blocks whose decode overflowed the thread stack. Read by {@link
+   * #decodeStackOverflows()}.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong DECODE_STACK_OVERFLOWS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  private static final System.Logger LOG = System.getLogger(ConwayBlockBody.class.getName());
+
+  /** DEEP-STACK: how many block bodies were refused because their decode overflowed the stack. */
+  public static long decodeStackOverflows() {
+    return DECODE_STACK_OVERFLOWS.get();
+  }
+
+  /**
+   * DEEP-STACK: a block body's decode overflowed the thread stack. The decode is a pure function of
+   * the body's bytes, so the overflow is that block's: it is refused as undecodable, the way every
+   * caller already refuses a body that fails to decode (the ledger gate's undecodable branch, the
+   * reorg's rejected branch block), instead of the {@link StackOverflowError} reaching a node-wide
+   * thread and halting the node. The decode walks are iterative (CBOR-DEPTH), so no upstream-valid
+   * block should reach this: it is logged at ERROR, as a bean defect to report, on the first
+   * overflow and then once per power of two.
+   */
+  private static RuntimeException decodeOverflowed(StackOverflowError deep) {
+    long n = DECODE_STACK_OVERFLOWS.incrementAndGet();
+    try {
+      if ((n & (n - 1)) == 0) {
+        StackTraceElement[] frames = deep.getStackTrace();
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "[block-decode] DEEP-STACK: a block body overflowed the thread stack while it was"
+                + " decoded (at "
+                + (frames.length > 0 ? frames[0] : "an unknown frame")
+                + "); refused as undecodable, the node goes on. Total so far: "
+                + n
+                + ". This is a bean defect: report this line with the block.",
+            n == 1 ? deep : null);
+      }
+    } catch (Throwable logFailed) {
+      // The refusal below stands even when the log line cannot be written.
+    }
+    return new CborException(
+        "block body nesting overflowed the decoder's stack (StackOverflowError)", deep);
+  }
+
+  private static ConwayBlockBody decodeUnguarded(
+      List<byte[]> segments, boolean preConway, int decoderVersion, TxLevelProjection dijkstra) {
     Objects.requireNonNull(dijkstra, "dijkstra");
     TxLevelProjection eraJudge = decoderVersion >= DIJKSTRA_DECODER_VERSION ? dijkstra : null;
     // D-BVEC: the three cross-segment invariants, unconditionally. This used to run only behind the
@@ -540,6 +595,15 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   public static ConwayBlockBody decodeNonSegregated(
       byte[] blockBody, int protocolMajor, TxLevelProjection dijkstra, boolean allowLegacyW35) {
+    try {
+      return decodeNonSegregatedUnguarded(blockBody, protocolMajor, dijkstra, allowLegacyW35);
+    } catch (StackOverflowError deep) {
+      throw decodeOverflowed(deep); // DEEP-STACK, as decode(List, boolean, int, TxLevelProjection)
+    }
+  }
+
+  private static ConwayBlockBody decodeNonSegregatedUnguarded(
+      byte[] blockBody, int protocolMajor, TxLevelProjection dijkstra, boolean allowLegacyW35) {
     Objects.requireNonNull(dijkstra, "dijkstra");
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
@@ -692,9 +756,13 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   public static BlockTransaction decodeBlockTransaction(
       byte[] encoded, TxLevelProjection dijkstra) {
     Objects.requireNonNull(dijkstra, "dijkstra");
-    TxEnvelope.Parts parts = openBlockTransaction(encoded);
-    return pairAtMajor(
-        parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid(), 12, dijkstra);
+    try {
+      TxEnvelope.Parts parts = openBlockTransaction(encoded);
+      return pairAtMajor(
+          parts.body(), parts.witnessSet(), parts.auxiliaryData(), parts.valid(), 12, dijkstra);
+    } catch (StackOverflowError deep) {
+      throw decodeOverflowed(deep); // DEEP-STACK: an Endorser Block closure entry, as a body
+    }
   }
 
   /**
