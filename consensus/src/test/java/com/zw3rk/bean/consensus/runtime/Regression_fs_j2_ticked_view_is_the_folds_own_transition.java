@@ -112,7 +112,7 @@ final class Regression_fs_j2_ticked_view_is_the_folds_own_transition {
     return List.of(new Relay.Address(new byte[] {10, 0, 0, 1}, port));
   }
 
-  private static LedgerState state() {
+  static LedgerState state() {
     LedgerState s = new LedgerState();
     Map<Credential, Long> stake = Map.of(K, 1_000_000_000_000L, U, 1_000_000_000_000L);
     Map<Credential, byte[]> delegations = Map.of(K, POOL_A, U, POOL_A);
@@ -148,11 +148,11 @@ final class Regression_fs_j2_ticked_view_is_the_folds_own_transition {
     return s;
   }
 
-  private static LedgerStateTracker tracker(LedgerState s) {
+  static LedgerStateTracker tracker(LedgerState s) {
     return new LedgerStateTracker(s, EpochSchedule.fromGenesis(EPOCH), 20, EPOCH, MAX_SUPPLY);
   }
 
-  private static TickedLedgerView.Request request(long slot) {
+  static TickedLedgerView.Request request(long slot) {
     return new TickedLedgerView.Request(
         slot,
         false,
@@ -165,7 +165,7 @@ final class Regression_fs_j2_ticked_view_is_the_folds_own_transition {
             new TickedLedgerView.VrfQuery(HEX.formatHex(VRF_C_NEXT), A)));
   }
 
-  private static byte[] checkpoint(LedgerStateTracker t) {
+  static byte[] checkpoint(LedgerStateTracker t) {
     return LedgerStateCheckpointCodec.encode(t.ledgerState().snapshot());
   }
 

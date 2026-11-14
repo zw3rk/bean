@@ -1311,12 +1311,15 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   /**
    * DEEP-STACK: judging a branch overflowed the thread stack. The judge reads the candidate against
-   * scratch state and writes no node state, so the overflow is that branch's: it is judged INVALID
-   * (refused under ENFORCE, logged under MONITOR) as a throwing validator's branch is, instead of
-   * the {@link StackOverflowError} reaching fork selection, which halts the node for any Error.
-   * Only the synchronous judge does this: on the async MONITOR worker the overflow is rethrown and
-   * keeps its T2 handling (it disables the monitor, the node carries on). The validation walks are
-   * iterative (CBOR-DEPTH), so this names a bean defect, not a bad block.
+   * scratch overlays of the tip's state. The one exception, a leg that crosses an epoch boundary,
+   * runs the real transition on the live state and undoes it ({@code
+   * LedgerStateTracker.tickedView}); an Error there is reported to NodeFatal at its source, which
+   * halts the node before this catch matters. Otherwise the overflow is that branch's: it is judged
+   * INVALID (refused under ENFORCE, logged under MONITOR) as a throwing validator's branch is,
+   * instead of the {@link StackOverflowError} reaching fork selection, which halts the node for any
+   * Error. Only the synchronous judge does this: on the async MONITOR worker the overflow is
+   * rethrown and keeps its T2 handling (it disables the monitor, the node carries on). The
+   * validation walks are iterative (CBOR-DEPTH), so this names a bean defect, not a bad block.
    */
   private static String overflowDetail(StackOverflowError deep) {
     StackTraceElement[] frames = deep.getStackTrace();
