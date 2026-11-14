@@ -237,15 +237,11 @@ final class BuiltinValue {
         w.writeInteger(te.getValue());
       }
     }
-    byte[] encoded = w.toByteArray();
-    if (encoded.length > BuiltinCbor.MAX_ENCODED_DATA_BYTES) {
-      throw new CekMachine.CekException(
-          "mapData: encoded Data exceeds "
-              + BuiltinCbor.MAX_ENCODED_DATA_BYTES
-              + " bytes, got "
-              + encoded.length);
-    }
-    return new UplcAst.Const.DataValue(encoded);
+    // No encoded-size bound (HC9): upstream fails only on the entry count above (Value.hs,
+    // 252301cbb7:457-461). The encoding is linear in a Value that is already resident at a larger
+    // size (at most 40,000 entries, about 3.4 MiB encoded), so the 2 MiB construction backstop of
+    // BuiltinCbor.MAX_ENCODED_DATA_BYTES bounds nothing here and only refused valid scripts.
+    return new UplcAst.Const.DataValue(w.toByteArray());
   }
 
   static UplcAst.Const unValueData(List<UplcAst.Const> args) {

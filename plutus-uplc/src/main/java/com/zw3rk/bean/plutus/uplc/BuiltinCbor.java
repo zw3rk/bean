@@ -64,6 +64,14 @@ final class BuiltinCbor {
    * for ~0.27% of the memory budget ({@code OutOfMemoryError}), and 31 doublings overflow the
    * unchecked {@code int} total ({@code NegativeArraySizeException}). Exceeding the ceiling fails
    * the script with {@link CekMachine.CekException} instead.
+   *
+   * <p>Known divergence (HC9, owner decision pending): upstream's container denotations are plain
+   * {@code Data} constructors that share their arguments ({@code Default/Builtins.hs}, plutus
+   * d42f3e6897:1506-1527), so a budget-legal script can build a {@code Data} whose encoding exceeds
+   * any fixed ceiling, and upstream runs it. Bean holds {@code Data} as its encoded bytes, so no
+   * ceiling is parity — only a structure-sharing representation is. The ceiling is a backstop
+   * against unbounded heap growth, not an upstream rule; {@code valueData} does not apply it (its
+   * output is bounded by upstream's own 40,000-entry limit).
    */
   static final int MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024;
 
