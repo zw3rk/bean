@@ -215,7 +215,7 @@ final class ScriptValidityTagTest {
     body.writeUInt(1)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeUInt(1);
     body.writeUInt(2).writeUInt(0);
     return new CborWriter()

@@ -282,7 +282,7 @@ final class Regression_a16_deregistration_with_a_reward_balance {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x50, 0x16, (byte) seed}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
         FEE,
         withdrawn,
         0L,

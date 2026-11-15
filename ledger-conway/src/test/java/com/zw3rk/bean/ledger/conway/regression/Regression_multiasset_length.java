@@ -58,7 +58,7 @@ final class Regression_multiasset_length {
         new CborWriter()
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeEncoded(value)
             .toByteArray();

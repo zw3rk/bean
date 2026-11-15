@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConwayRequiredSignersAndMirRecordsTest {
 
-  private static final String ADDR = "581d e0" + "11".repeat(28);
+  private static final String ADDR = "581d 60" + "11".repeat(28);
   private static final String CRED = "82 00 " + h28("11");
 
   // ---- required_signers: the credential arm ----

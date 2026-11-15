@@ -65,7 +65,7 @@ final class Regression_ws65_script_integrity_enforced_by_default {
     w.writeUInt(1)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeUInt(900_000);
     w.writeUInt(2).writeUInt(100_000);
     if (key11 != null) {

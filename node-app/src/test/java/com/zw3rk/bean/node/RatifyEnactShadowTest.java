@@ -880,7 +880,7 @@ final class RatifyEnactShadowTest {
   }
 
   private static byte[] rewardAccount() {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = (byte) 0xe0;
     return a;
   }

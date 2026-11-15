@@ -111,6 +111,25 @@ final class ConwayCbor {
   }
 
   /**
+   * As {@link #forEachSetItem(CborReader, Runnable)}, with the tag allowed only when {@code
+   * setTagAllowed} (HC50): pass {@code !preConway} for a body field, {@code protocolMajor >= 9} for
+   * a witness-set field. Below decoder version 9 upstream reads every one of these fields with
+   * {@code decodeListLenOrIndef}, which fails on any tag: a {@code StrictSeq} by {@code
+   * decodeStrictSeq}, a {@code Set} by {@code decodeSet}'s pre-9 arm ("set tag 258 is not
+   * permitted"), a witness field by {@code decodeList} (cardano-ledger {@code a8202cd7f3} {@code
+   * Decoding/Decoder.hs:929-952, :1146-1147}; {@code Alonzo/TxWits.hs:337-350, :629-634}; {@code
+   * cardano-ledger-conway-1.22.1.0} the same). Every Shelley-to-Babbage ledger did the same.
+   */
+  static void forEachSetItem(CborReader r, boolean setTagAllowed, Runnable item) {
+    if (!setTagAllowed && r.peekMajorType() == 6) {
+      throw new IllegalStateException(
+          "a tag before a list read by decodeListLenOrIndef: below decoder version 9 a set or"
+              + " sequence takes no set tag");
+    }
+    forEachSetItem(r, item);
+  }
+
+  /**
    * Consume the CBOR set tag, requiring it to be 258 (F5). Call <b>only</b> when a major-type-6 tag
    * is known present (the caller peeked major type 6) before a set. A Conway set may be a bare list
    * or carry the set tag 258 — the node permits but does not enforce 258 (cardano-ledger {@code

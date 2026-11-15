@@ -67,7 +67,7 @@ final class ConwayTxTest {
   @Test
   void decodesAStandaloneTransactionPreservingRawParts() {
     // transaction = [transaction_body, transaction_witness_set, bool valid, auxiliary_data/null]
-    byte[] rawBody = txBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = txBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
         new CborWriter()
@@ -107,7 +107,7 @@ final class ConwayTxTest {
   @Test
   void decodesBodyFieldsAndTxId() {
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] body = txBody(inputTxId, 7, address, 1_000_000, 170_000);
     byte[] segment = new CborWriter().writeArrayHeader(1).writeEncoded(body).toByteArray();
 
@@ -135,7 +135,7 @@ final class ConwayTxTest {
   void decodesReferenceInputsNetworkIdAndTreasuryValue() {
     byte[] spentTxId = filled(32, 0xAB);
     byte[] refTxId = filled(32, 0xCD);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     // tx_body { 0: inputs, 1: outputs, 2: fee, 15: network_id, 18: reference_inputs,
     //           21: current_treasury_value } — keys 15/18/21 were silently dropped before M-3.
     byte[] body =
@@ -496,7 +496,7 @@ final class ConwayTxTest {
         new CborWriter()
             .writeMapHeader(3)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00)) // address
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00)) // address
             .writeUInt(1)
             .writeUInt(2_000_000) // value (ada)
             .writeUInt(3)
@@ -519,7 +519,7 @@ final class ConwayTxTest {
         new CborWriter()
             .writeMapHeader(3)
             .writeUInt(0)
-            .writeBytes(filled(29, 0))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
             .writeUInt(1)
             .writeUInt(2_000_000)
             .writeUInt(3)
@@ -538,7 +538,7 @@ final class ConwayTxTest {
         new CborWriter()
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
             .writeUInt(1)
             .writeUInt(2_000_000)
             .toByteArray();
@@ -547,7 +547,7 @@ final class ConwayTxTest {
     byte[] legacy =
         new CborWriter()
             .writeArrayHeader(2)
-            .writeBytes(filled(29, 0x01))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x01))
             .writeUInt(2_000_000)
             .toByteArray();
     assertEquals(0, ConwayTx.decodeTxOutEntry(legacy).refScriptSize());
@@ -580,7 +580,7 @@ final class ConwayTxTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
             .writeUInt(1)
             .writeArrayHeader(2) // value = [coin, multiasset]
             .writeUInt(1_000_000);
@@ -705,7 +705,7 @@ final class ConwayTxTest {
   @Test
   void decodesLegacyOutputAndMultiAssetValue() {
     // tx_body with a legacy array output [addr, [coin, multiasset], datum_hash].
-    byte[] address = filled(29, 0x01);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x01);
     byte[] body =
         new CborWriter()
             .writeMapHeader(3)
@@ -863,7 +863,7 @@ final class ConwayTxTest {
   @Test
   void decodesCollateral() {
     byte[] colTxId = filled(32, 0xCC);
-    byte[] addr = filled(29, 0x00);
+    byte[] addr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     // tx_body { 0: inputs, 1: outputs(empty), 2: fee, 13: collateral, 16: return, 17: total }
     byte[] body =
         new CborWriter()

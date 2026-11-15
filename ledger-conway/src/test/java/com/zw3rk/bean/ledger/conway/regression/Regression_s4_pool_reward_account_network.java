@@ -244,7 +244,7 @@ final class Regression_s4_pool_reward_account_network {
 
   /** A balanced transaction (no fee, no pool deposit) paying to {@code network}. */
   private static Transaction tx(int network, byte[] rewardAccount, boolean withCollateral) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) (0x60 | network); // enterprise, key payment
     return new Transaction(
         filled(32, 0x5A),

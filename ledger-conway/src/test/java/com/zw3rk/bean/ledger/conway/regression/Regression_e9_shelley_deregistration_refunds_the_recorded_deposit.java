@@ -189,7 +189,7 @@ final class Regression_e9_shelley_deregistration_refunds_the_recorded_deposit {
 
   /** One input of {@link #FUNDED}, one output of {@code out}, no fee, and the certificates. */
   private static Transaction tx(long out, int registrations, int deregistrations, Cert... certs) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x61; // enterprise, key payment, mainnet
     return new Transaction(
         filled(32, 0x5A),

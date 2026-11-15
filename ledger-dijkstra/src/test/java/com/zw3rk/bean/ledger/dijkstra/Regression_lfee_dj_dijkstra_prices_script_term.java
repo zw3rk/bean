@@ -66,7 +66,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_lfee_dj_dijkstra_prices_script_term {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
   private static final long REDEEMER_MEM = 1_000_000L;
   private static final long FEE = 170_000L;
 

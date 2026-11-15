@@ -320,8 +320,11 @@ public final class Addresses {
         throw new IllegalStateException("bootstrap address root must be 28 bytes");
       }
       BootstrapAttributes attributes = readBootstrapAttributes(inner);
+      // The type is decodeWord8Canonical (Chain/Common/AddrSpendingData.hs:108-113): the shortest
+      // head, so `18 00` for 0 is refused.
+      int typeHead = inner.peekHeadByte();
       long addressType = inner.readUInt();
-      if ((addressType != 0 && addressType != 2) || inner.hasRemaining()) {
+      if (typeHead >= 0x18 || (addressType != 0 && addressType != 2) || inner.hasRemaining()) {
         throw new IllegalStateException("invalid bootstrap address type or trailing bytes");
       }
       return new PaymentAddress.Bootstrap(
@@ -368,7 +371,12 @@ public final class Addresses {
         // item, a non-bytestring, a non-canonical header or trailing bytes is one upstream never
         // decodes, so an address carrying one is malformed. This dedicated check also rejects the
         // indefinite-length form, so the definite-only read below only guards the other keys.
-        byte[] value = CborSegments.bytes(inner.readByteString());
+        // decodeBytes below version 12 takes a definite outer string only (Decoder.hs:358-363 at
+        // a8202cd7f3, :1261-1262 at the relays' tag), so the indefinite form is refused here.
+        if (inner.peekHeadByte() == 0x5f) {
+          throw new IllegalStateException("invalid bootstrap derivation-path attribute");
+        }
+        byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
         if (value.length == 0 || (value[0] & 0xff) == 0x5f) {
           throw new IllegalStateException("invalid bootstrap derivation-path attribute");
         }
@@ -393,15 +401,51 @@ public final class Addresses {
       // byronProtVer. An indefinite-length value is malformed.
       byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
       if (key == 2) {
-        CborReader magic = new CborReader(MemorySegment.ofArray(value));
-        long protocolMagic = magic.readUInt();
-        if (Long.compareUnsigned(protocolMagic, 0xffff_ffffL) > 0 || magic.hasRemaining()) {
+        // HC85 residual: upstream reads it with decodeFullDecoder … decodeWord32Canonical
+        // (Chain/Common/AddrAttributes.hs, identical at a8202cd7f3 and conway-1.22.1.0): the
+        // shortest head for the value, a Word32, nothing after it.
+        if (!isCanonicalWord32(value)) {
           throw new IllegalStateException("invalid bootstrap network-magic attribute");
         }
         networkId = 0;
       }
     }
     return new BootstrapAttributes(inner.copyBytes(start, inner.position()), networkId);
+  }
+
+  /**
+   * Whether {@code cbor} is exactly one unsigned integer that fits a Word32 in its shortest head,
+   * cborg's {@code decodeWord32Canonical} run with {@code decodeFullDecoder}: a one-byte head below
+   * 24, then widths 1, 2 and 4 with the value above what the narrower width holds. A wider head, a
+   * non-minimal head, another major type or a byte after the integer is refused.
+   */
+  static boolean isCanonicalWord32(byte[] cbor) {
+    if (cbor.length == 0 || (cbor[0] & 0xe0) != 0) {
+      return false;
+    }
+    int info = cbor[0] & 0x1f;
+    if (info < 24) {
+      return cbor.length == 1;
+    }
+    int width =
+        switch (info) {
+          case 24 -> 1;
+          case 25 -> 2;
+          case 26 -> 4;
+          default -> -1;
+        };
+    if (width < 0 || cbor.length != 1 + width) {
+      return false;
+    }
+    long value = 0;
+    for (int i = 1; i < cbor.length; i++) {
+      value = (value << 8) | (cbor[i] & 0xffL);
+    }
+    return switch (width) {
+      case 1 -> value >= 24;
+      case 2 -> value > 0xffL;
+      default -> value > 0xffffL;
+    };
   }
 
   /**

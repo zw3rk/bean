@@ -99,7 +99,7 @@ final class Regression_lw35_invalid_transaction_index_narrowing {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)

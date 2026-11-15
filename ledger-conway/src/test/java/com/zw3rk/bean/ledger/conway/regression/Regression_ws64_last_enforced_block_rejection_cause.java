@@ -118,7 +118,7 @@ final class Regression_ws64_last_enforced_block_rejection_cause {
     return new Transaction(
         filled(32, 0x5A),
         List.of(SPENT),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED))),
         0,
         0,
         0,

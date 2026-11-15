@@ -217,7 +217,7 @@ class DijkstraCborDatasetMappingsTest {
           new byte[][] {bstr(concat(new byte[] {0x60}, H28)), bstr(H28)};
       case "reward_account" -> new byte[][] {bstr(H29), bstr(H28)};
       case "alonzo_transaction_output" ->
-          new byte[][] {arr(bstr(H29), uint(0)), map(uint(0), bstr(H29), uint(1), uint(0))};
+          new byte[][] {arr(bstr(ADDR29), uint(0)), map(uint(0), bstr(ADDR29), uint(1), uint(0))};
       case "anchor" -> new byte[][] {anchor(), arr(text("a"), bstr(H28))};
       case "pool_metadata" -> new byte[][] {anchor(), EMPTY_ARRAY};
       case "asset_name" -> new byte[][] {bstr(new byte[] {0x61}), bstr(fill(33, 0x61))};
@@ -231,7 +231,7 @@ class DijkstraCborDatasetMappingsTest {
           new byte[][] {concat(new byte[] {(byte) 0xd9, 0x01, 0x03}, EMPTY_MAP), EMPTY_MAP};
       case "auxiliary_scripts" -> new byte[][] {EMPTY_ARRAY, uint(0)};
       case "babbage_transaction_output" ->
-          new byte[][] {map(uint(0), bstr(H29), uint(1), uint(0)), arr(bstr(H29), uint(0))};
+          new byte[][] {map(uint(0), bstr(ADDR29), uint(1), uint(0)), arr(bstr(ADDR29), uint(0))};
       case "big_int" -> new byte[][] {uint(0), EMPTY_MAP};
       case "block" -> new byte[][] {arr(header(), blockBody()), uint(1)};
       case "block_body" -> new byte[][] {blockBody(), uint(1)};
@@ -310,7 +310,7 @@ class DijkstraCborDatasetMappingsTest {
           };
       case "transaction" -> new byte[][] {txWithBody(body()), arr(body())};
       case "transaction_body" -> new byte[][] {body(), EMPTY_MAP};
-      case "transaction_output" -> new byte[][] {arr(bstr(H29), uint(0)), arr(uint(0))};
+      case "transaction_output" -> new byte[][] {arr(bstr(ADDR29), uint(0)), arr(uint(0))};
       case "transaction_witness_set" -> new byte[][] {EMPTY_MAP, map(uint(99), EMPTY_ARRAY)};
       case "value" -> new byte[][] {uint(5), text("a")};
       case "vkeywitness" -> new byte[][] {arr(bstr(H32), bstr(fill(64, 0x41))), EMPTY_ARRAY};

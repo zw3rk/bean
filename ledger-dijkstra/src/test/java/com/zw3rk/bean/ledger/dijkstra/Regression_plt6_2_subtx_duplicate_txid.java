@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_plt6_2_subtx_duplicate_txid {
 
-  private static final byte[] ADDRESS = DijkstraTestWire.filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /**
    * (+) two sub-transactions with distinct bodies decode in wire order. Passes before and after the

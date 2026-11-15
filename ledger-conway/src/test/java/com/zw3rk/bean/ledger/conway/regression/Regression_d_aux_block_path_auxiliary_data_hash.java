@@ -123,7 +123,7 @@ final class Regression_d_aux_block_path_auxiliary_data_hash {
     w.writeUInt(1) // outputs
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(900_000);
     w.writeUInt(2).writeUInt(100_000); // fee
     if (declaredAuxHash != null) {

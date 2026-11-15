@@ -347,7 +347,7 @@ final class Regression_p13_compact_value_offsets_and_repeated_rows {
 
   private static byte[] txOut(int tag, byte[] value, byte[] appendix) {
     // A testnet enterprise address: header 0x60, then a 28-byte payment key hash.
-    byte[] address = filled(29, 0xCD);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0xCD);
     address[0] = 0x60;
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     out.write(tag);

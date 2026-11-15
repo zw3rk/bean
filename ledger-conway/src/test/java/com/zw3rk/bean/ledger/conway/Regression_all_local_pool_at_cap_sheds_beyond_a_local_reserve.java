@@ -261,7 +261,7 @@ final class Regression_all_local_pool_at_cap_sheds_beyond_a_local_reserve {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x80))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
             .writeUInt(1)
             .writeUInt(2_000_000)
             .writeUInt(2)

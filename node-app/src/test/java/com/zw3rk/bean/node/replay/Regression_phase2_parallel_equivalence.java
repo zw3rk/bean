@@ -142,7 +142,7 @@ final class Regression_phase2_parallel_equivalence {
     return new Transaction(
         Blake2b.hash256(new byte[] {txIdSeed[0]}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
         0);
   }
 
@@ -155,7 +155,7 @@ final class Regression_phase2_parallel_equivalence {
   /** A plain 2-ada UTxO entry (no resolvable script), to seed. */
   private static UtxoEntry plain() {
     return LedgerValidator.entryOf(
-        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000)));
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(2_000_000)));
   }
 
   // ── the shared block stream + counter snapshot ─────────────────────────────

@@ -360,7 +360,6 @@ final class LedgerAccountingGenesisSeedCodecTest {
         new CborWriter()
             .writeMapHeader(3)
             .writeUInt(0)
-            .writeTag(258)
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(firstId)

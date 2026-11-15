@@ -244,7 +244,7 @@ final class Regression_s5_collateral_return_min_utxo {
 
   /** An enterprise key address on testnet: header {@code 0x60} and a 28-byte hash. */
   private static byte[] address() {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = 0x60;
     return address;
   }

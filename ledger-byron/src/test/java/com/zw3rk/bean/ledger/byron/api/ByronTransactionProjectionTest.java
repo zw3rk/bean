@@ -258,7 +258,8 @@ final class ByronTransactionProjectionTest {
         .writeArrayHeader(3)
         .writeArrayHeader(0)
         .writeEncoded(body)
-        .writeArrayHeader(0)
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData
+        .writeMapHeader(0)
         .toByteArray();
   }
 

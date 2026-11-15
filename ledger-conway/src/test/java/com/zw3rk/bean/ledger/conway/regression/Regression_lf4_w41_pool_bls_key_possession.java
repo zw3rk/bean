@@ -215,7 +215,7 @@ final class Regression_lf4_w41_pool_bls_key_possession {
 
   /** A balanced transaction (no fee, no pool deposit) that registers {@link #POOL_ID}. */
   private static Transaction tx(boolean withCollateral) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x61;
     return new Transaction(
         filled(32, 0x5A),

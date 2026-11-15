@@ -609,7 +609,6 @@ final class LedgerAccountingProviderCompleteBoundaryTest {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeTag(258)
         .writeArrayHeader(0)
         .writeUInt(1)
         .writeArrayHeader(0)

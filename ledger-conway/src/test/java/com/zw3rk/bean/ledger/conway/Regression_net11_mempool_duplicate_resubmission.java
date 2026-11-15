@@ -46,7 +46,7 @@ final class Regression_net11_mempool_duplicate_resubmission {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(new byte[29]) // a 29-byte address
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0)) // a 29-byte address
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(2) // fee

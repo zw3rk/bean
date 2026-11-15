@@ -123,7 +123,7 @@ final class Regression_isvalid_gaps_block_ref_script_cap {
   private static List<ConwayBlockBody.BlockTransaction> chainedBlock() {
     Transaction.Output deploy =
         new Transaction.Output(
-            filled(29, 0x00),
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
             Transaction.Value.ada(1),
             0,
             0,

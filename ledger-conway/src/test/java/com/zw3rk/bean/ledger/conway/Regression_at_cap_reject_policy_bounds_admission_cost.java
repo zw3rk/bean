@@ -224,7 +224,7 @@ final class Regression_at_cap_reject_policy_bounds_admission_cost {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x80))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
             .writeUInt(1)
             .writeUInt(2_000_000)
             .writeUInt(2)

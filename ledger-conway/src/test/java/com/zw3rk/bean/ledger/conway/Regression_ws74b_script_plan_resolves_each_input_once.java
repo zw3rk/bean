@@ -330,7 +330,7 @@ final class Regression_ws74b_script_plan_resolves_each_input_once {
   }
 
   /** A no-credential output address — spendable with no witness. */
-  private static final byte[] NO_CRED = filled(29, 0x80);
+  private static final byte[] NO_CRED = com.zw3rk.bean.testkit.TestAddresses.noCredential();
 
   /** An enterprise testnet address locked by the always-satisfied {@link #NATIVE_RAW} script. */
   private static byte[] nativeScriptAddress() {

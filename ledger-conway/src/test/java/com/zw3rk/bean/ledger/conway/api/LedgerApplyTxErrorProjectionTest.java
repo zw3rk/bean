@@ -64,7 +64,7 @@ final class LedgerApplyTxErrorProjectionTest {
 
   @Test
   void projectsOffendingOutputsAndDefensivelyCopiesEveryArrayAndCollection() {
-    byte[] address = filled(29, 0x33);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x33);
     MultiAsset assets =
         new MultiAsset(Map.of(new AssetId(POLICY_A, NAME_A), BigInteger.valueOf(7)));
     ConwayApplyTxErr.OutputTooBig.Output privateOutput =
@@ -76,7 +76,7 @@ final class LedgerApplyTxErrorProjectionTest {
     mutate(output.value().assets().getFirst().policyId());
     mutate(output.value().assets().getFirst().assetName());
 
-    assertArrayEquals(filled(29, 0x33), output.address());
+    assertArrayEquals(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x33), output.address());
     assertArrayEquals(POLICY_A, output.value().assets().getFirst().policyId());
     assertEquals(2_000_000, output.value().lovelace());
     assertThrows(UnsupportedOperationException.class, () -> output.value().assets().clear());

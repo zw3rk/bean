@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
  */
 final class W42TotalExUnitsTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
   private static final long TOP_MEM = 1_000_000L;
   private static final long SUB_MEM = 500_000L;
   private static final long TOTAL_MEM = TOP_MEM + SUB_MEM;

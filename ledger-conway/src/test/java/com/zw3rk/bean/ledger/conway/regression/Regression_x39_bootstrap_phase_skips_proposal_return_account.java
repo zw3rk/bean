@@ -173,7 +173,7 @@ final class Regression_x39_bootstrap_phase_skips_proposal_return_account {
 
   /** A balanced transaction tabling one info action whose deposit returns to {@code account}. */
   private static Transaction tx(byte[] account) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) (0x60 | TESTNET);
     return new Transaction(
         filled(32, 0x5A),

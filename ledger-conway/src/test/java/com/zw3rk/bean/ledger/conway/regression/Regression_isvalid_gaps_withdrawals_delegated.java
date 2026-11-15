@@ -217,7 +217,7 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
     return new Transaction(
         filled(32, id),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED))),
         0,
         0,
         0,

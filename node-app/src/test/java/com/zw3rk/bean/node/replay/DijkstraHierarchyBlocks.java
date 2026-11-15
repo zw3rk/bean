@@ -43,7 +43,7 @@ final class DijkstraHierarchyBlocks {
 
   /** A 29-byte CIP-19 enterprise payment address on the testnet. */
   static byte[] enterpriseAddress() {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = (byte) 0x60;
     return a;
   }

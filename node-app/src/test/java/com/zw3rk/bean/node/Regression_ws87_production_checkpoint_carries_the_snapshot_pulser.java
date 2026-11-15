@@ -91,7 +91,7 @@ final class Regression_ws87_production_checkpoint_carries_the_snapshot_pulser {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeUInt(deposit)
-        .writeBytes(new byte[29])
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeArrayHeader(1)
         .writeUInt(6) // InfoAction
         .writeArrayHeader(2)

@@ -63,7 +63,7 @@ final class Regression_con10_3_replay_prunes_enacted_and_settles_removed_deposit
   private static final String PAYMENT_WITH_PROPOSAL =
       "a4"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0"
           + "14 81 84 1a05f5e100"
           + " 581d e100000000000000000000000000000000000000000000000000000000"

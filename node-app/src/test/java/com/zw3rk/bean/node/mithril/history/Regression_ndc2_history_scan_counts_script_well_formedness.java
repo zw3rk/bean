@@ -140,7 +140,7 @@ final class Regression_ndc2_history_scan_counts_script_well_formedness {
   }
 
   private static byte[] enterprise() {
-    byte[] addr = filled(29, 0x11);
+    byte[] addr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     addr[0] = 0x60;
     return addr;
   }

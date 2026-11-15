@@ -86,7 +86,7 @@ final class DijkstraRefScriptFeeTierTest {
     // unmodeled is a no-op — no false-reject. Conserves: 1_170_000 in = 1_000_000 out + 170_000
     // fee.
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] tx = tx3(rawBody, vkeyWitnessSet(vkey(), bodyId(rawBody)));
 

@@ -65,7 +65,7 @@ final class BlockValidatorTest {
    * A script-locked output (header 0x10) — spendable without a vkey witness, to focus on inputs.
    */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static final byte[] SEED = filled(32, 0x01);

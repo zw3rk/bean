@@ -289,7 +289,7 @@ final class MempoolAtCapShedOldestModelTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x80)) // no-credential output — spendable with no witness
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential()) // no-credential output — spendable with no witness
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)

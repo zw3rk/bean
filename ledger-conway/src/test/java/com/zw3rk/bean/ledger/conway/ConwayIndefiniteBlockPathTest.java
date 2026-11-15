@@ -36,7 +36,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConwayIndefiniteBlockPathTest {
 
-  private static final String ADDR = "581d e0" + "11".repeat(28);
+  private static final String ADDR = "581d 60" + "11".repeat(28);
   private static final String VK = h32("aa");
   private static final String SIG = "5840" + "bb".repeat(64);
 

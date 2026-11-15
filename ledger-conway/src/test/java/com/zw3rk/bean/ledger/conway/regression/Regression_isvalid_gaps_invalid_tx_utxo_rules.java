@@ -198,7 +198,7 @@ final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
         new Transaction(
             filled(32, 0x5B),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
             0,
             0,
             0,

@@ -49,11 +49,11 @@ import java.util.Optional;
  * </ul>
  *
  * <p>Maps follow ledger {@code encodeMap} (definite at 23 entries or fewer, indefinite above). Sets
- * are tag 258 plus a definite array, keys in Haskell {@code Ord}: pool ids and owner hashes
- * unsigned lexicographic, delegator credentials script-before-key. This class is the codec. It does
- * not decide what a missing ledger answers. {@link #EMPTY_COMMITTEE} is the first example in the
- * vendored {@code queryLeiosCommittee.cbor} golden (a real empty set/mark committee), not a
- * stand-in for "bean has not looked".
+ * are tag 258 plus an array under the same 23 threshold (HC84), keys in Haskell {@code Ord}: pool
+ * ids and owner hashes unsigned lexicographic, delegator credentials script-before-key. This class
+ * is the codec. It does not decide what a missing ledger answers. {@link #EMPTY_COMMITTEE} is the
+ * first example in the vendored {@code queryLeiosCommittee.cbor} golden (a real empty set/mark
+ * committee), not a stand-in for "bean has not looked".
  */
 final class W42StakingQueries {
 
@@ -477,10 +477,11 @@ final class W42StakingQueries {
   private static void writeCredentialSet(CborWriter w, List<Credential> credentials) {
     List<Credential> sorted = new ArrayList<>(credentials);
     sorted.sort(StakingQueryCodec.CREDENTIAL_ORD);
-    w.writeTag(SET_TAG).writeArrayHeader(sorted.size());
+    writeSetHeader(w, sorted.size());
     for (Credential credential : sorted) {
       writeCredential(w, credential);
     }
+    finishSet(w, sorted.size());
   }
 
   private static List<byte[]> readHashSet(CborReader r) {
@@ -493,9 +494,31 @@ final class W42StakingQueries {
   private static void writeHashSet(CborWriter w, List<byte[]> hashes) {
     List<byte[]> sorted = new ArrayList<>(hashes);
     sorted.sort(UNSIGNED);
-    w.writeTag(SET_TAG).writeArrayHeader(sorted.size());
+    writeSetHeader(w, sorted.size());
     for (byte[] hash : sorted) {
       w.writeBytes(hash);
+    }
+    finishSet(w, sorted.size());
+  }
+
+  /**
+   * {@code encodeSet} at the Dijkstra version: tag 258, then a definite array up to 23 elements and
+   * an indefinite one above (cardano-ledger {@code 9df9f98c} {@code Encoder.hs} {@code encodeSet}
+   * over {@code variableListLenEncoding}; owners and delegators are {@code encCBOR} of a {@code
+   * Set}, {@code Api/State/Query.hs:570-585}) (HC84). Close with {@link #finishSet}.
+   */
+  private static void writeSetHeader(CborWriter w, int size) {
+    w.writeTag(SET_TAG);
+    if (size <= LENGTH_THRESHOLD) {
+      w.writeArrayHeader(size);
+    } else {
+      w.beginIndefiniteArray();
+    }
+  }
+
+  private static void finishSet(CborWriter w, int size) {
+    if (size > LENGTH_THRESHOLD) {
+      w.writeBreak();
     }
   }
 

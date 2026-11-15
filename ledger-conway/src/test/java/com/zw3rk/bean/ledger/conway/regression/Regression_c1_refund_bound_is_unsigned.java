@@ -134,7 +134,7 @@ final class Regression_c1_refund_bound_is_unsigned {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   private static Transaction tx(
@@ -163,7 +163,7 @@ final class Regression_c1_refund_bound_is_unsigned {
             .writeUInt(1) // outputs
             .writeArrayHeader(1)
             .writeArrayHeader(2)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1_000_000)
             .writeUInt(2) // fee
             .writeUInt(0)

@@ -244,7 +244,7 @@ final class LedgerValidatorStructuredRejectTest {
     // A 1-coin output is far below the min-UTxO for its size. Input == output == 1, fee 0 so value
     // conservation holds and the min-UTxO check is the sole failure reached.
     Transaction.Output tiny =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(1), 100, 0);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(1), 100, 0);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(tiny), 0);
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1), pp);
     var small =

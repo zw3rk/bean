@@ -100,7 +100,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       }
       byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       requireAttributesShape(attributes);
-      int addrType = Math.toIntExact(p.readUInt());
+      int addrType = readCanonicalWord8(p);
       if (p.hasRemaining()) {
         // Same reason inside the tag-24 payload: junk after `[root, attributes, addrType]` would be
         // covered by the CRC yet dropped by any re-encode.
@@ -151,7 +151,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
             "Byron address root must be 28 bytes, got " + root.byteSize());
       }
       requireAttributesShape(p.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      Math.toIntExact(p.readUInt());
+      readCanonicalWord8(p);
       if (p.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after a Byron address payload");
       }
@@ -164,25 +164,112 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   }
 
   /**
-   * ZD120: the attributes of an address are a map from a one-byte key to a byte string, {@code
-   * Map Word8 ByteString}, read whole and with nothing after it (cardano-ledger {@code 9df9f98c},
-   * {@code Byron/Chain/Common/Attributes.hs:213-222} {@code decCBORAttributes}). Any other item is
-   * refused, a CRC that covers it notwithstanding: the CRC is the forger's to compute.
+   * ZD120 / HC49: the attributes of an address are {@code Attributes AddrAttributes}, read by
+   * {@code decCBORAttributes} as {@code Map Word8 ByteString} at {@code byronProtVer = 1}, below 2,
+   * so by {@code decodeMapSkel} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Byron/Chain/Common/Attributes.hs:213-222}, {@code libs/cardano-ledger-binary/.../Decoder.hs:
+   * 726-756, :800-813}; identical at {@code cardano-ledger-conway-1.22.1.0}): a definite-length map
+   * whose keys are strictly increasing (descending or repeated keys are a canonicity violation),
+   * each key a Word8 and each value a definite byte string, read whole and with nothing after it.
+   * Then the two attributes the ledger interprets ({@code AddrAttributes.hs}): key 1, the HD
+   * derivation path, is one canonical definite byte string read whole ({@code decodeFull
+   * byronProtVer}, {@code decodeBytesCanonical}), and key 2, the network magic, is a canonical
+   * Word32 read whole ({@code decodeWord32Canonical}). Any other item is refused, a CRC that covers
+   * it notwithstanding: the CRC is the forger's to compute.
    */
   private static void requireAttributesShape(byte[] attributes) {
     CborReader a = new CborReader(MemorySegment.ofArray(attributes));
     long pairs = a.readMapHeader();
-    for (long i = 0; pairs < 0 ? !a.tryReadBreak() : i < pairs; i++) {
+    if (pairs < 0) {
+      throw new IllegalArgumentException("Byron address attributes must be a definite-length map");
+    }
+    long previous = -1;
+    for (long i = 0; i < pairs; i++) {
       long key = a.readUInt();
       if (key < 0 || key > 255) {
         throw new IllegalArgumentException(
             "Byron address attribute key must be a Word8, was " + Long.toUnsignedString(key));
       }
-      a.readByteString();
+      if (key <= previous) {
+        throw new IllegalArgumentException(
+            "Byron address attribute keys must be strictly increasing: " + key + " after " + previous);
+      }
+      previous = key;
+      byte[] value = CborSegments.bytes(a.readByteStringDefinite());
+      if (key == 1) {
+        requireCanonicalByteString(value);
+      } else if (key == 2 && !isCanonicalWord32(value)) {
+        throw new IllegalArgumentException(
+            "Byron address network magic must be a canonical Word32");
+      }
     }
     if (a.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes after the Byron address attributes");
     }
+  }
+
+  /**
+   * The address type, read as upstream's {@code decodeWord8Canonical} (Chain/Common/
+   * AddrSpendingData.hs:108-113, identical at {@code a8202cd7f3} and {@code
+   * cardano-ledger-conway-1.22.1.0}): the shortest head, at most 255. {@code 18 00} for 0 is refused.
+   * Which types exist is not judged here (this path only counts addresses).
+   */
+  private static int readCanonicalWord8(CborReader p) {
+    int head = p.peekHeadByte();
+    long value = p.readUInt();
+    if (value > 255 || head > 0x18 || (head == 0x18 && value < 24)) {
+      throw new IllegalArgumentException("Byron address type must be a canonical Word8");
+    }
+    return (int) value;
+  }
+
+  /** {@code decodeFull byronProtVer} of {@code decodeBytesCanonical}: one shortest-head bstr. */
+  private static void requireCanonicalByteString(byte[] cbor) {
+    if (cbor.length == 0 || (cbor[0] & 0xe0) != 0x40 || (cbor[0] & 0x1f) == 0x1f) {
+      throw new IllegalArgumentException("Byron address derivation path must be a byte string");
+    }
+    int info = cbor[0] & 0x1f;
+    CborReader path = new CborReader(MemorySegment.ofArray(cbor));
+    long len = path.readByteString().byteSize();
+    boolean canonicalHeader =
+        (info < 24 && len == info)
+            || (info == 24 && len >= 24 && len <= 0xffL)
+            || (info == 25 && len > 0xffL && len <= 0xffffL)
+            || (info == 26 && len > 0xffffL && len <= 0xffff_ffffL)
+            || (info == 27 && Long.compareUnsigned(len, 0xffff_ffffL) > 0);
+    if (!canonicalHeader || path.hasRemaining()) {
+      throw new IllegalArgumentException("Byron address derivation path is not canonical");
+    }
+  }
+
+  /** cborg {@code decodeWord32Canonical} over exactly {@code cbor}: shortest head, <= 2^32-1. */
+  private static boolean isCanonicalWord32(byte[] cbor) {
+    if (cbor.length == 0 || (cbor[0] & 0xe0) != 0) {
+      return false;
+    }
+    int info = cbor[0] & 0x1f;
+    if (info < 24) {
+      return cbor.length == 1;
+    }
+    int width =
+        switch (info) {
+          case 24 -> 1;
+          case 25 -> 2;
+          case 26 -> 4;
+          default -> -1;
+        };
+    if (width < 0 || cbor.length != 1 + width) {
+      return false;
+    }
+    long value = 0;
+    for (int i = 1; i < cbor.length; i++) {
+      value = (value << 8) | (cbor[i] & 0xffL);
+    }
+    return switch (width) {
+      case 1 -> value >= 24;
+      case 2 -> value > 0xffL;
+      default -> value > 0xffffL;
+    };
   }
 
   /**

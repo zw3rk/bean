@@ -87,7 +87,7 @@ final class LeiosEbTxTest {
 
   @Test
   void inspectDecodesAnEbTransaction() {
-    byte[] body = txBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] body = txBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] tx = standaloneTx(body);
 
     LeiosEbTx.Info info = LeiosEbTx.inspect(tx);
@@ -101,7 +101,7 @@ final class LeiosEbTxTest {
   @Test
   void appliesEbTransactionsAsAUtxoStateTransition() {
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] body = txBody(inputTxId, 4, filled(29, 0x11), 900_000, 100_000);
+    byte[] body = txBody(inputTxId, 4, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), 900_000, 100_000);
     byte[] tx = standaloneTx(body);
     byte[] refHash = Blake2b.hash256(tx); // EB references a tx by Blake2b256(serialize' tx)
 
@@ -134,7 +134,7 @@ final class LeiosEbTxTest {
 
   @Test
   void unknownInputIsAUtxoFailure() {
-    byte[] body = txBody(filled(32, 0xCD), 0, filled(29, 0x22), 500_000, 50_000);
+    byte[] body = txBody(filled(32, 0xCD), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 500_000, 50_000);
     byte[] tx = standaloneTx(body);
     byte[] refHash = Blake2b.hash256(tx);
     EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(refHash, tx.length)));

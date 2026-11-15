@@ -89,7 +89,7 @@ final class Regression_pool01_evict_after_validate {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x80)) // Byron/bootstrap header ⇒ null credential, no witness
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential()) // Byron/bootstrap header ⇒ null credential, no witness
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2) // fee

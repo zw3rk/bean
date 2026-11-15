@@ -69,7 +69,7 @@ final class Regression_ws65_ref_script_block_cap_enforced_by_default {
     return new Transaction(
         filled(32, id),
         List.of(spent),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(1))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(1))),
         0,
         0,
         0,

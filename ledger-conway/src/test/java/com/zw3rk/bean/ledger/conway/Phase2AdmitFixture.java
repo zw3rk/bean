@@ -188,7 +188,7 @@ final class Phase2AdmitFixture {
 
   /** A Babbage-form output {@code {0: enterprise address, 1: coin}} on network 0. */
   private static byte[] out(long coin) {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = (byte) 0x60;
     return new CborWriter()
         .writeMapHeader(2)

@@ -207,7 +207,7 @@ final class Regression_PLT3_5_sub_transaction_pool_deposit {
   private static Runnable hierarchy(
       CertState certState, byte[][] subCerts, long surplus, byte[][] subSeeds) {
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey()));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentInId = filled(32, 0xA1);
     byte[] subInId = filled(32, 0xB2);
 

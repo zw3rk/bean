@@ -57,7 +57,7 @@ final class Regression_a1_branch_ledger_threading {
 
   /** A script-locked output — spendable without a vkey witness, so inputs stay the subject. */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static ConwayBlockBody.BlockTransaction blockTx(Transaction tx) {

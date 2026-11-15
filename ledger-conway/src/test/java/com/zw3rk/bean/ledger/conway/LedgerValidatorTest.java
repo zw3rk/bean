@@ -331,7 +331,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // serializedSize 40 => minUTxO = (160 + 40) * 4310 = 862_000; 900_000 >= that.
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(900_000), 40);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(900_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -348,7 +348,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // 500_000 < minUTxO 862_000; ADA still conserves (600_000 in = 500_000 out + 100_000 fee).
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(500_000), 40);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(500_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -372,7 +372,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // 500_000 < minUTxO 862_000; ADA still conserves (600_000 in = 500_000 out + 100_000 fee).
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(500_000), 40);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(500_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     assertThrows(
         ValidationException.class,
@@ -388,7 +388,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     // serializedSize 40 => minUTxO = (160 + 40) * 4310 = 862_000; 900_000 >= that.
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(900_000), 40);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(900_000), 40);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1_000_000), pp);
     validator.applyTransaction(tx, witnessFor(txId));
@@ -406,7 +406,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(998_500), 40);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(998_500), 40);
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     // the spent input resolves to an output carrying a 100-byte reference script → surcharge 1500.
     utxo.put(spent, new UtxoEntry(1_000_000, null, MultiAsset.EMPTY, 100));
@@ -816,7 +816,7 @@ final class LedgerValidatorTest {
     outAssets.put(minted, BigInteger.ONE); // output carries the mint so out - in == mint holds
     Transaction.Output out =
         new Transaction.Output(
-            filled(29, 0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -856,7 +856,7 @@ final class LedgerValidatorTest {
     outAssets.put(minted, BigInteger.ONE);
     Transaction.Output out =
         new Transaction.Output(
-            filled(29, 0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), new Transaction.Value(1_000_000, new MultiAsset(outAssets)));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -1320,7 +1320,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output mainnetOut =
         new Transaction.Output(filled(29, 0x61), Transaction.Value.ada(1000));
-    byte[] mainnetReturn = filled(29, 0x01);
+    byte[] mainnetReturn = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x01);
     mainnetReturn[0] = (byte) 0xE1; // a key account address, mainnet (network bit 1)
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
@@ -1547,7 +1547,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
         new Transaction.Output(
-            filled(29, 0x00),
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
             new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
@@ -1566,7 +1566,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output out =
         new Transaction.Output(
-            filled(29, 0x00),
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
             new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(50)))));
     // mint 50 of the asset: out 50 - in 0 == mint 50.
     Transaction tx =
@@ -1604,7 +1604,7 @@ final class LedgerValidatorTest {
     // output has 100 of the asset, but the input has none and there is no mint.
     Transaction.Output out =
         new Transaction.Output(
-            filled(29, 0x00),
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
             new Transaction.Value(900_000, new MultiAsset(Map.of(asset, BigInteger.valueOf(100)))));
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 100_000);
 
@@ -1706,7 +1706,7 @@ final class LedgerValidatorTest {
     Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
     byte[] txId = Blake2b.hash256(new byte[] {9});
     Transaction.Output colReturn =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(3_000_000));
     // Σ collateral 5_000_000 == return 3_000_000 + total 2_000_000.
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), colReturn, 2_000_000);
@@ -1755,7 +1755,7 @@ final class LedgerValidatorTest {
     Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x02), 0);
     byte[] txId = Blake2b.hash256(new byte[] {9});
     Transaction.Output colReturn =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(3_000_000));
     // Σ collateral 5_000_000 != return 3_000_000 + total 1_000_000.
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), colReturn, 1_000_000);
@@ -1782,7 +1782,7 @@ final class LedgerValidatorTest {
     q.put(new AssetId(filled(28, 0xAB), new byte[0]), BigInteger.valueOf(1));
     Transaction.Value value = new Transaction.Value(1_000_000, new MultiAsset(q));
     int wire = MaryValueEncoder.encodedSize(value); // genuine canonical size, > 30
-    Transaction.Output big = new Transaction.Output(filled(29, 0x10), value, 0, wire);
+    Transaction.Output big = new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), value, 0, wire);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(big), 0);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -1802,7 +1802,7 @@ final class LedgerValidatorTest {
     byte[] txId = Blake2b.hash256(new byte[] {8});
     // A small value (100 bytes) on a script-locked output (no vkey witness needed); conserves 1000.
     Transaction.Output small =
-        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000), 0, 100);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1000), 0, 100);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(small), 0);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
@@ -1821,7 +1821,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {8});
     Transaction.Output out =
-        new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000), 0, 6000);
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1000), 0, 6000);
     Transaction tx = new Transaction(txId, List.of(spent), List.of(out), 0);
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(

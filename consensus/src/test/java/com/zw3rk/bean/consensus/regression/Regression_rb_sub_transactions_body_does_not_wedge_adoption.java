@@ -98,7 +98,7 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
     return a;
   }
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (2, [0, staker], poolId) ] }. */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {

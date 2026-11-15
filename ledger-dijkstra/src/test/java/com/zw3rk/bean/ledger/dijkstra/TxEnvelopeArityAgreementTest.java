@@ -144,7 +144,7 @@ final class TxEnvelopeArityAgreementTest {
   }
 
   private static byte[] enterpriseAddress() {
-    byte[] address = DijkstraTestWire.filled(29, 0x10);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10);
     address[0] = (byte) 0x60; // Shelley enterprise (key-hash payment, no stake part), network 0
     return address;
   }

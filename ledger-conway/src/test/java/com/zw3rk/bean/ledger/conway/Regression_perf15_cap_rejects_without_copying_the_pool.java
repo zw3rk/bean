@@ -125,7 +125,7 @@ final class Regression_perf15_cap_rejects_without_copying_the_pool {
     byte[] body =
         new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(1).writeArrayHeader(2)
             .writeBytes(inputId).writeUInt(0).writeUInt(1).writeArrayHeader(1).writeMapHeader(2)
-            .writeUInt(0).writeBytes(fill(29, 0x10)).writeUInt(1).writeUInt(1_000_000)
+            .writeUInt(0).writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10)).writeUInt(1).writeUInt(1_000_000)
             .writeUInt(2).writeUInt(0).toByteArray();
     byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter().writeArrayHeader(4).writeEncoded(body).writeEncoded(wits)

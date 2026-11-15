@@ -62,7 +62,7 @@ final class Regression_p21_replay_utxo_refuses_a_coin_of_2_63_or_more {
 
   /** An enterprise key address of the test network: {@code 0x60} and a 28-byte key hash. */
   private static byte[] address() {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = 0x60;
     return address;
   }
@@ -148,7 +148,8 @@ final class Regression_p21_replay_utxo_refuses_a_coin_of_2_63_or_more {
         .writeUInt(0) // ssc
         .writeUInt(0) // dlg
         .writeUInt(0) // upd
-        .writeUInt(0) // extra
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData (HC49)
+        .writeMapHeader(0)
         .toByteArray();
   }
 

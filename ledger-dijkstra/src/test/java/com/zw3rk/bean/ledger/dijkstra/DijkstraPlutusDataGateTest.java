@@ -49,7 +49,7 @@ final class DijkstraPlutusDataGateTest {
   private static String body(String outputExtra, int outputFields) {
     return hex(
         "a3 00 81 82 5820" + "33".repeat(32) + " 00",
-        " 01 81 a" + (2 + outputFields) + " 00 581d " + "00".repeat(29) + " 01 01 " + outputExtra,
+        " 01 81 a" + (2 + outputFields) + " 00 581d 60" + "00".repeat(28) + " 01 01 " + outputExtra,
         " 02 01");
   }
 

@@ -142,7 +142,8 @@ final class ByronTxTest {
         .writeUInt(0) // ssc
         .writeUInt(0) // dlg
         .writeUInt(0) // upd
-        .writeUInt(0) // extra
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData (HC49)
+        .writeMapHeader(0)
         .toByteArray();
   }
 

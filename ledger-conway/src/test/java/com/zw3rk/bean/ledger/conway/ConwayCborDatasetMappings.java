@@ -55,6 +55,10 @@ import java.util.function.UnaryOperator;
  */
 final class ConwayCborDatasetMappings {
 
+  /** A well-formed output address (enterprise, key payment credential): {@code bstr .size 29}. */
+  private static final byte[] ADDRESS = cat(hex("581d60"), new byte[28]);
+
+
   private ConwayCborDatasetMappings() {}
 
   @SuppressWarnings("unchecked")
@@ -322,13 +326,9 @@ final class ConwayCborDatasetMappings {
             + " cbor/src/main/java/com/zw3rk/bean/cbor/TxPartGrammar.java:155 (check), as"
             + " ConwayBlockBody.java:343",
         input -> {
-          byte[] body = new byte[input.length + 5];
-          body[0] = (byte) 0xa1; // { one entry
-          body[1] = 0x01; //   1: outputs
-          body[2] = (byte) 0x81; //   [ one output
-          body[3] = (byte) 0x82; //     [
-          body[4] = 0x40; //       h'' (the address, not examined here)
-          System.arraycopy(input, 0, body, 5, input.length);
+          // { 1: [ [ address, <the value item> ] ] }. The address is not what is examined, but the
+          // output decoder reads it as upstream's fromCborBothAddr does, so it is a readable one.
+          byte[] body = cat(hex("a1018182"), ADDRESS, input);
           TxPartGrammar.check(body, TxPartGrammar.Part.BODY, decoderVersion);
           byte[] normalized = TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY);
           CborReader r = new CborReader(MemorySegment.ofArray(normalized));
@@ -499,7 +499,7 @@ final class ConwayCborDatasetMappings {
         "ConwayOutputCodec.java:150 (decodeDatumOption) via output key 2",
         "ConwayEncoders.datumOption: [0,hash] or [1,#6.24(inline)]; the inline BinaryData bytes are"
             + " bean's retained slice (memoised upstream, Plutus/Data.hs:151-152)",
-        in -> bodyWithOutput(cat(hex("a30040010002"), in)),
+        in -> bodyWithOutput(cat(hex("a300"), ADDRESS, hex("010002"), in)),
         pv,
         t -> ConwayEncoders.datumOption(only(t.body().outputs(), "output").datum()));
   }
@@ -697,7 +697,7 @@ final class ConwayCborDatasetMappings {
         "ConwayEncoders.referenceScript: [type, plutus bytes], or [0, native] from the typed"
             + " NativeScript tree (Alonzo/Scripts.hs:709-726; the Timelock is memoised upstream and"
             + " its retained rawScript is checked against the tree in tests)",
-        in -> bodyWithOutput(cat(hex("a30040010003"), cborInCbor(in))),
+        in -> bodyWithOutput(cat(hex("a300"), ADDRESS, hex("010003"), cborInCbor(in))),
         pv,
         t -> ConwayEncoders.referenceScript(only(t.body().outputs(), "output")));
   }
@@ -932,7 +932,7 @@ final class ConwayCborDatasetMappings {
             + " TxPartGrammar.check(BODY)",
         input -> {
           requireSingleItem(input);
-          byte[] body = cat(hex("a1018182408200"), input);
+          byte[] body = cat(cat(hex("a1018182"), ADDRESS, hex("8200")), input);
           TxPartGrammar.check(body, TxPartGrammar.Part.BODY, decoderVersion);
           byte[] normalized = TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY);
           CborReader r = new CborReader(MemorySegment.ofArray(normalized));
@@ -1242,7 +1242,7 @@ final class ConwayCborDatasetMappings {
         "TxPartGrammar.java:737 (datumOption inline #6.24(bytes .cbor plutus_data)) +"
             + " ConwayOutputCodec.java:150 via output key 2",
         "ConwayEncoders.datumOption inline arm: #6.24 over the retained Plutus Data bytes",
-        in -> bodyWithOutput(cat(hex("a300400100028201"), in)),
+        in -> bodyWithOutput(cat(hex("a300"), ADDRESS, hex("0100028201"), in)),
         pv,
         t ->
             new CborWriter()
@@ -1622,7 +1622,7 @@ final class ConwayCborDatasetMappings {
         "ConwayOutputCodec.java:660 (decodeMultiAssetStrict -> requireAmountDomain) via output"
             + " multiasset amount",
         StockCbor.UINT,
-        in -> bodyWithOutput(cat(hex("82408200a1581c"), zeros(28), hex("a140"), in)),
+        in -> bodyWithOutput(cat(hex("82"), ADDRESS, hex("8200a1581c"), zeros(28), hex("a140"), in)),
         pv);
   }
 

@@ -246,7 +246,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
    * shift}. No fee, so the aggregate balances for every {@code shift}.
    */
   private static byte[] hierarchy(long shift) {
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] subBody =
         new CborWriter()
             .writeMapHeader(2)
@@ -307,7 +307,7 @@ final class Regression_q6_legacy_mode_parent_conserves_alone {
    */
   private static byte[] poolHierarchy(
       boolean parentRegisters, boolean subRegisters, long parentPays, long subPays) {
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     CborWriter sub =
         new CborWriter()
             .writeMapHeader(subRegisters ? 3 : 2)

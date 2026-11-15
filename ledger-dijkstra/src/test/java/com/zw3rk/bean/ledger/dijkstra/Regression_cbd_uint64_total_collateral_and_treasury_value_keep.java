@@ -59,7 +59,7 @@ final class Regression_cbd_uint64_total_collateral_and_treasury_value_keep {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x61))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.uniform(0x61))
         .writeUInt(1)
         .writeUInt(800_000)
         .writeUInt(2)

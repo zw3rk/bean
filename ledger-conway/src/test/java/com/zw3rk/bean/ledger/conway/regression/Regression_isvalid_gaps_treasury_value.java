@@ -165,7 +165,7 @@ final class Regression_isvalid_gaps_treasury_value {
     return new Transaction(
         filled(32, valid ? 0x5A : 0x5B),
         List.of(SPENT),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED))),
         0,
         0,
         0,

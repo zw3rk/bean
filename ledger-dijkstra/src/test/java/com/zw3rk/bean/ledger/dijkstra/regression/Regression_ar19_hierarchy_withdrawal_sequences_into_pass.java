@@ -73,7 +73,7 @@ import org.junit.jupiter.api.Test;
 final class Regression_ar19_hierarchy_withdrawal_sequences_into_pass {
 
   private static final byte[] SEED = filled(32, 0x42);
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   private static final long BALANCE = 250_000L;
 

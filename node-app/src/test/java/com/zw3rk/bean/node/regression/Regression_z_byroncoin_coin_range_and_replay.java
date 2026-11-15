@@ -171,7 +171,8 @@ final class Regression_z_byroncoin_coin_range_and_replay {
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeUInt(0)
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData (HC49)
+        .writeMapHeader(0)
         .toByteArray();
   }
 

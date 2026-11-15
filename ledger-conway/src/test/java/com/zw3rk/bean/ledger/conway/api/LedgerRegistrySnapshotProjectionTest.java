@@ -123,7 +123,7 @@ final class LedgerRegistrySnapshotProjectionTest {
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x22))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22))
         .writeArrayHeader(0)
         .writeArrayHeader(0);
     if (url == null) {

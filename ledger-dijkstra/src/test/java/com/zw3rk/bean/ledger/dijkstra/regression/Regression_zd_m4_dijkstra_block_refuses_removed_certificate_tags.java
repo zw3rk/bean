@@ -46,8 +46,8 @@ final class Regression_zd_m4_dijkstra_block_refuses_removed_certificate_tags {
         + (3 + extraPairs)
         + " 00 81 82 5820"
         + "33".repeat(32)
-        + " 00 01 81 a2 00 581d"
-        + "00".repeat(29)
+        + " 00 01 81 a2 00 581d 60"
+        + "00".repeat(28)
         + " 01 1a 00989680 02 00 "
         + extra;
   }

@@ -188,7 +188,7 @@ final class Regression_rul03_isvalid_ref_script_cap_gated {
         new Transaction(
             filled(32, valid ? 0x7A : 0x7B),
             List.of(REGULAR),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED))),
             0L, // fee
             0L, // withdrawals total
             0L, // donation

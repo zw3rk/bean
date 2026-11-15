@@ -277,7 +277,7 @@ final class Regression_e2_block_path_enforces_the_script_plan_by_default {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static Transaction.Input input(int fill) {

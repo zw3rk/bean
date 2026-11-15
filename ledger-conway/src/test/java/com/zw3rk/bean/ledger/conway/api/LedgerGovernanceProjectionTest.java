@@ -69,8 +69,8 @@ final class LedgerGovernanceProjectionTest {
             projected.proposals().get(2).action());
     assertEquals(
         java.util.List.of(
-            new LedgerGovernanceProjection.Withdrawal(filled(29, 0x21), 4),
-            new LedgerGovernanceProjection.Withdrawal(filled(29, 0x22), 6)),
+            new LedgerGovernanceProjection.Withdrawal(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x21), 4),
+            new LedgerGovernanceProjection.Withdrawal(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 6)),
         treasury.withdrawals());
     assertArrayEquals(filled(28, 0x23), treasury.guardrailScriptHash().orElseThrow());
 
@@ -244,9 +244,9 @@ final class LedgerGovernanceProjectionTest {
         .writeArrayHeader(3)
         .writeUInt(2)
         .writeMapHeader(2)
-        .writeBytes(filled(29, 0x21))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x21))
         .writeUInt(4)
-        .writeBytes(filled(29, 0x22))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22))
         .writeUInt(6)
         .writeBytes(filled(28, 0x23))
         .writeNull();

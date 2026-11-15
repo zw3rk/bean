@@ -269,7 +269,7 @@ final class W42PoolVrfOccurrenceTest {
     return new Transaction(
         filled(32, 0x40 + fill),
         List.of(spent),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(outputCoin))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(outputCoin))),
         FEE,
         0,
         0,

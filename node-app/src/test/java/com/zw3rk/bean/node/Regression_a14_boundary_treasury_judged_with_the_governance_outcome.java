@@ -130,7 +130,7 @@ final class Regression_a14_boundary_treasury_judged_with_the_governance_outcome 
         new Transaction(
             filled(32, 0x5A),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(10_000_000L))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(10_000_000L))),
             0,
             0,
             0,

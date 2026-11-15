@@ -67,7 +67,7 @@ final class Regression_ws65_invalid_tx_rules_enforced_by_default {
         new Transaction(
             filled(32, id),
             List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED + 1))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(FUNDED + 1))),
             0,
             0,
             0,

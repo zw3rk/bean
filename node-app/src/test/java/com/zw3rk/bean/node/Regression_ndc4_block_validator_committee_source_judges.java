@@ -71,7 +71,7 @@ final class Regression_ndc4_block_validator_committee_source_judges {
         new Transaction(
             filled(32, 0x5A),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(10_000_000L))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(10_000_000L))),
             0,
             0,
             0,

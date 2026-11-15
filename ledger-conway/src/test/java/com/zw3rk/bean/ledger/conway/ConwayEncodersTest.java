@@ -123,7 +123,7 @@ class ConwayEncodersTest {
   }
 
   private static byte[] reencodeDatum(byte[] sample) {
-    DecodedTransaction t = decode(txWithBody(bodyWithOutput(cat(hex("a30040010002"), sample))));
+    DecodedTransaction t = decode(txWithBody(bodyWithOutput(cat(hex("a300581d60"), h28(0), hex("010002"), sample))));
     return ConwayEncoders.datumOption(only(t.body().outputs(), "output").datum());
   }
 
@@ -134,7 +134,7 @@ class ConwayEncodersTest {
 
   private static byte[] reencodeScript(byte[] sample) {
     DecodedTransaction t =
-        decode(txWithBody(bodyWithOutput(cat(hex("a30040010003"), cborInCbor(sample)))));
+        decode(txWithBody(bodyWithOutput(cat(hex("a300581d60"), h28(0), hex("010003"), cborInCbor(sample)))));
     return ConwayEncoders.referenceScript(only(t.body().outputs(), "output"));
   }
 
@@ -841,10 +841,14 @@ class ConwayEncodersTest {
 
   @Test
   void aCertificateSetIsAFixedPointOfDecodeAndEncodeAtEverySize() {
-    for (int n : new int[] {0, 1, 22, 23, 24, 25, 40}) {
+    for (int n : new int[] {1, 22, 23, 24, 25, 40}) {
       byte[] set = cat(hex("d90102"), seq(n, ConwayEncodersTest::regCert));
       assertEquals(hexOf(set), hexOf(reencodeCertSet(set)), "n=" + n);
     }
+    // HC1: a supplied empty set is not a Conway value: the body decode refuses it
+    // (Conway/TxBody.hs:197-201 fieldGuarded "Certificates" "non-empty").
+    byte[] empty = cat(hex("d90102"), seq(0, ConwayEncodersTest::regCert));
+    assertThrows(IllegalStateException.class, () -> reencodeCertSet(empty));
   }
 
   @Test

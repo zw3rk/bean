@@ -98,7 +98,7 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   /** The vkey-locked collateral every redeemers-bearing transaction must pledge (BEAN-AR2-02). */

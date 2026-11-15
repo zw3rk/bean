@@ -119,7 +119,7 @@ final class Regression_ar26_phase2_monitor_uses_enacted_major {
         new Transaction(
             tx2Id,
             List.of(new Transaction.Input(tx1Id, 0)),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0);
     WitnessSet ws2 =
         new WitnessSet(

@@ -619,8 +619,14 @@ public final class UpdateProposals {
    * {@code ProtVerHigh}: 3 in Shelley, 4 in Allegra, 5 in Mary, 7 in Alonzo, 9 in Babbage) and
    * reads the minor as a {@code Word32}; {@code cardano-ledger-conway-1.22.1.0} has no era cap
    * ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:457-463}) and reads the minor
-   * as a {@code Natural} below decoder version 12 ({@code BaseTypes.hs:241-248}). The minor is read
-   * as an unsigned integer, as before.
+   * as a {@code Natural} below decoder version 12 ({@code BaseTypes.hs:241-248}). A pre-Conway
+   * update is read at its era's decoder version (2 to 8), so the union of the two is the relays'
+   * {@code Natural} with no era cap: {@code decodeNatural}, i.e. {@code decodeInteger} and
+   * non-negative ({@code Decoding/Decoder.hs:1337-1343} at the tag), any width and a bignum
+   * included ({@link #readInteger}). A minor at or above {@code 2^32} therefore decodes (HC48).
+   * A Natural beyond {@code Word64} is refused here: the relays decode it but refuse the
+   * transaction ({@code PVCannotFollowPPUP}, {@code Shelley/Rules/Ppup.hs:172-178}), since no
+   * reachable current minor is one below it, so the block verdict is the same.
    */
   private static long[] readProtocolVersion(CborReader r) {
     StrictCborReader strict = new StrictCborReader(r);
@@ -633,9 +639,13 @@ public final class UpdateProposals {
               + " exceeds the highest version "
               + MAX_VERSION);
     }
-    long minor = r.readUInt();
+    BigInteger minor = readInteger(r);
+    if (minor.signum() < 0 || minor.bitLength() > 64) {
+      throw new CborException(
+          "protocol version minor " + minor + " is not a Natural within Word64");
+    }
     strict.readRecordEnd(indefinite);
-    return new long[] {major, minor};
+    return new long[] {major, minor.longValue()};
   }
 
   /** The size of the hash of a {@code Nonce}: a {@code Hash Blake2b_256}. */

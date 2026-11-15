@@ -53,7 +53,7 @@ final class HierarchyWire {
   static final long FEE = 200_000L;
 
   /** A payment-only testnet address. */
-  static final byte[] ADDRESS = filled(29, 0x00);
+  static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** One entry of a body map: its key and its value, already encoded. */
   record Field(int key, byte[] value) {}

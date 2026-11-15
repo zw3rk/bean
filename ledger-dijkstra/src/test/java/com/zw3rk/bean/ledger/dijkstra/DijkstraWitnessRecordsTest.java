@@ -39,7 +39,7 @@ final class DijkstraWitnessRecordsTest {
   }
 
   private static final String SUB_BODY =
-      "a2 00 81 82 5820" + "33".repeat(32) + " 00 01 81 a2 00 581d " + "00".repeat(29) + " 01 01";
+      "a2 00 81 82 5820" + "33".repeat(32) + " 00 01 81 a2 00 581d 60" + "00".repeat(28) + " 01 01";
 
   private static int redeemersOfSubTransaction(String witnessSet) {
     var subs =

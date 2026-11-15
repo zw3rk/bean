@@ -303,10 +303,10 @@ final class TxLevelProjectionSeamTest {
     // Keys 19/20 ride the same ambiguity (Rules/SubLedger.hs GOV writes into the same
     // certStateAfterSubLedgers the valid arm drops at the pin), so they are refused the same way —
     // and by PRESENCE, exactly as DijkstraTx enforces the sub level's fee/collateral asymmetry.
-    // Both values below are EMPTY: over-refusing costs a counted, recoverable drop, while
-    // under-refusing is the silent divergence the refusal exists to prevent.
-    for (Map.Entry<Integer, byte[]> govKey :
-        Map.of(19, emptyMap(), 20, emptySet()).entrySet()) {
+    // HC1: an EMPTY value is refused by the body decoder itself now (Dijkstra/TxBody.hs failOnNull,
+    // d93c6546 :421, :428), so the presence rule is shown with one vote / one proposal, and the
+    // empty values are checked to stay refused below.
+    for (Map.Entry<Integer, byte[]> govKey : Map.of(19, oneVote(), 20, oneProposal()).entrySet()) {
       byte[] subWithGov =
           DijkstraSubTxWire.body(
               Map.of(
@@ -326,6 +326,21 @@ final class TxLevelProjectionSeamTest {
       assertTrue(
           refused.getMessage().contains("body key " + govKey.getKey()),
           "the refusal must name the key: " + refused.getMessage());
+    }
+    for (Map.Entry<Integer, byte[]> govKey : Map.of(19, emptyMap(), 20, emptySet()).entrySet()) {
+      byte[] subWithEmpty =
+          DijkstraSubTxWire.body(
+              Map.of(
+                  0,
+                  DijkstraSubTxWire.inputSet(SUB_A_INPUT, 0),
+                  1,
+                  DijkstraSubTxWire.outputs(DijkstraSubTxWire.txOut(ADDRESS, 1_000_000)),
+                  govKey.getKey(),
+                  govKey.getValue()));
+      assertThrows(
+          RuntimeException.class,
+          () -> PROJECTION.levelsOf(hierarchyBody(subWithEmpty)),
+          "an empty body key " + govKey.getKey() + " stays refused");
     }
   }
 
@@ -348,7 +363,7 @@ final class TxLevelProjectionSeamTest {
                 DijkstraSubTxWire.stakeRegistrationCerts(
                     DijkstraSubTxWire.filled(28, 0xEE), 2_000_000),
                 19,
-                emptyMap(),
+                oneVote(),
                 23,
                 DijkstraSubTxWire.subTransactionSet(
                     List.of(DijkstraSubTxWire.subTransaction(subA)))));
@@ -446,6 +461,41 @@ final class TxLevelProjectionSeamTest {
 
   private static byte[] uint(long v) {
     return new CborWriter().writeUInt(v).toByteArray();
+  }
+
+  /** {@code {[0, h28]: {[h32, 0]: [0, null]}}}: one committee-hot-key vote on one action. */
+  private static byte[] oneVote() {
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(DijkstraSubTxWire.filled(28, 0x22))
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(DijkstraSubTxWire.filled(32, 0x33))
+        .writeUInt(0)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** {@code 258([[0, reward_account, [6], ["", h32]]])}: one info-action proposal. */
+  private static byte[] oneProposal() {
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xe0;
+    return new CborWriter()
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(4)
+        .writeUInt(0)
+        .writeBytes(rewardAccount)
+        .writeArrayHeader(1)
+        .writeUInt(6)
+        .writeArrayHeader(2)
+        .writeText("")
+        .writeBytes(DijkstraSubTxWire.filled(32, 0x44))
+        .toByteArray();
   }
 
   /** An empty {@code voting_procedures} map — key 19 present, nothing in it. */

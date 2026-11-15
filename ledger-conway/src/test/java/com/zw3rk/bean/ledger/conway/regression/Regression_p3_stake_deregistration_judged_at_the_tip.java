@@ -312,7 +312,7 @@ final class Regression_p3_stake_deregistration_judged_at_the_tip {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x50, 0x03, (byte) seed}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
         FEE,
         0,
         0,

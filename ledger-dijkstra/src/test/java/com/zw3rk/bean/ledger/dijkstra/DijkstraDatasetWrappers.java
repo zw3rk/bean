@@ -50,6 +50,13 @@ final class DijkstraDatasetWrappers {
   /** A 29-byte reward account or Shelley enterprise address: header byte then a 28-byte hash. */
   static final byte[] H29 = concat(new byte[] {(byte) 0xe0}, H28);
 
+  /**
+   * An output address the output decoder reads (enterprise, key payment credential, header 0x60):
+   * {@link #H29} is a reward account (header 0xe0), which upstream's address decoder refuses in an
+   * output.
+   */
+  static final byte[] ADDR29 = concat(new byte[] {0x60}, H28);
+
   static byte[] fill(int length, int value) {
     byte[] b = new byte[length];
     Arrays.fill(b, (byte) value);
@@ -161,7 +168,7 @@ final class DijkstraDatasetWrappers {
 
   /** A babbage-form output {@code {0: address, 1: coin 0, extraKey: extra}}. */
   static byte[] outputWith(long extraKey, byte[] extra) {
-    return map(uint(0), bstr(H29), uint(1), uint(0), uint(extraKey), extra);
+    return map(uint(0), bstr(ADDR29), uint(1), uint(0), uint(extraKey), extra);
   }
 
   /** A pool registration certificate whose {@code relays} is {@code [relay]}. */

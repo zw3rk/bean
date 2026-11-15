@@ -57,7 +57,7 @@ final class OptimisticSetTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(new byte[29])
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeUInt(1)
         .writeUInt(5_000L + salt)
         .writeUInt(2)
@@ -75,7 +75,7 @@ final class OptimisticSetTest {
       }
     }
     if (extraKey == 5) {
-      w.writeUInt(5).writeMapHeader(1).writeBytes(new byte[29]).writeUInt(1);
+      w.writeUInt(5).writeMapHeader(1).writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0)).writeUInt(1);
     } else if (extraKey == 22) {
       w.writeUInt(22).writeUInt(1);
     } else if (extraKey == 4) {

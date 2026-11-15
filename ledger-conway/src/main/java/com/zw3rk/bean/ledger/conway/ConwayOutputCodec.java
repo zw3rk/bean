@@ -382,14 +382,16 @@ final class ConwayOutputCodec {
     // TypeMapLen64, 0xBB) is not listed and falls to the array arm, which refuses the major
     // mismatch. A major-type check alone would take the map arm for 0xBB.
     if (r.peekMajorType() == 5 && r.peekHeadByte() != 0xBB) { // post-alonzo map form
-      boolean enforceDistinctKeys =
-          !allowEmptyMultiAssetTop || StrictWireValidation.enforcementConfigured();
+      // HC2: a repeated field key fails the decode at EVERY decoder version. The version picks
+      // upstream's engine only: below 12 the Coders SparseKeyed engine, whose applyField fails
+      // `Set.member tag seen` with duplicateKey unconditionally (Coders.hs:565-571, :634-640 at
+      // a8202cd7f3 and cardano-ledger-conway-1.22.1.0, which has no other engine), from 12
+      // decodeSparseKeyed ("Duplicate field key", Decoder.hs:1267-1276); Babbage/TxOut.hs:614-618.
+      // Stored outputs (atRest) were judged when admitted, and bean never throws on data it holds.
+      boolean enforceDistinctKeys = !atRest || StrictWireValidation.enforcementConfigured();
       forEachMapEntry(
           r,
           key -> {
-            // decodeSparseKeyed (Babbage/TxOut.hs:618-630, Decoder.hs:1267-1276) rejects a repeated
-            // field key at decoderVersion >= 12 (!allowEmptyMultiAssetTop), or on Conway when
-            // ADR-09 StrictWireValidation is enabled.
             if (enforceDistinctKeys && key >= 0 && key <= 3) {
               if ((state.seenKeys & (1 << key)) != 0) {
                 throw new IllegalStateException(
@@ -421,6 +423,7 @@ final class ConwayOutputCodec {
       if (state.address == null) {
         throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
+      requireDecodableAddress(state.address, atRest);
       if (state.value == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
@@ -447,6 +450,7 @@ final class ConwayOutputCodec {
       throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
     }
     byte[] address = bytes(r.readByteString());
+    requireDecodableAddress(address, atRest);
     long valStart = r.position();
     Transaction.Value value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
     int rawValueLen = Math.toIntExact(r.position() - valStart);
@@ -478,6 +482,41 @@ final class ConwayOutputCodec {
         null,
         datum,
         state.refScriptSize);
+  }
+
+  /**
+   * HC2 residual: an output's address is read by upstream's {@code fromCborBothAddr} as part of
+   * decoding the output, so an address that decoder cannot read fails the decode of the
+   * transaction, with or without the strict-wire switch (cardano-ledger {@code a8202cd7f3} and
+   * {@code cardano-ledger-conway-1.22.1.0}, {@code Cardano/Ledger/Address.hs} {@code
+   * decodeAddrStateLenientT}): an empty buffer, a Shelley address cut short of its credentials or
+   * pointer, a Byron address {@code decodeFull'} refuses (a bad CRC, an attribute map that is not
+   * canonical, a network magic that is not a canonical Word32).
+   *
+   * <p>Only the era-independent lenient reading is judged here, {@link
+   * Addresses#outputAddressViolation} at a major below Babbage. Upstream also refuses, at decode, a
+   * Shelley header with an unused bit (every version), trailing bytes (from v7) and a wide pointer
+   * (from v9); bean does not refuse those here yet (owner decision pending). They are not unjudged
+   * meanwhile: the mempool path enforces the trailing-byte and pointer rules in {@code
+   * LedgerValidator#requireOutputAddress}; on the block path an unused-bit header fails the shape
+   * check or the network check (enforced), while trailing bytes and a wide pointer are only counted
+   * as {@code MonitoredRule.OUTPUT_ADDRESS} (#156). A stored output ({@code atRest}) was judged when
+   * admitted and is read as it stands.
+   */
+  private static void requireDecodableAddress(byte[] address, boolean atRest) {
+    if (atRest) {
+      return;
+    }
+    if (address.length > 0) {
+      int header = address[0] & 0xff;
+      if (header != 0x82 && (header & 0x8e) != 0) {
+        return; // unused header bits: kept off decode for now, see above
+      }
+    }
+    String violation = Addresses.outputAddressViolation(address, 6);
+    if (violation != null) {
+      throw new TxFieldRefused("transaction_output address does not decode: " + violation);
+    }
   }
 
   /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */

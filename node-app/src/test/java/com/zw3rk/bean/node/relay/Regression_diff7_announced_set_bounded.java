@@ -87,7 +87,7 @@ final class Regression_diff7_announced_set_bounded {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(2)

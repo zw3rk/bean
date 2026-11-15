@@ -52,7 +52,7 @@ final class Regression_top_level_required_top_level_guards {
     // A top-level body {0: inputs, 1: outputs, 2: fee, 24: required_top_level_guards}. Key 24 is
     // valid ONLY inside a sub_transaction_body; at the top level the Dijkstra decoder rejects it.
     byte[] credHash = filled(28, 0x24);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody =
         new CborWriter()
             .writeMapHeader(4)

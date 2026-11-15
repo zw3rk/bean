@@ -355,28 +355,28 @@ final class LeiosEbAdversarialSuiteTest {
   /** tx: SEED_INPUT#0 (1_170_000) → 1_000_000 + fee 170_000, witnessed by SEED — VALID. */
   private static byte[] validSpendTx() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, filled(29, 0x11), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), 1_000_000, 170_000);
     return standaloneTx(rawBody, vkeyWitnessSet(SEED, vkey, Blake2b.hash256(rawBody)));
   }
 
   /** tx: also spends SEED_INPUT#0 — after validSpendTx tombstoned it, this is BadInputsUTxO. */
   private static byte[] secondSpendOfSameInput() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, filled(29, 0x22), 900_000, 270_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 900_000, 270_000);
     return standaloneTx(rawBody, vkeyWitnessSet(SEED, vkey, Blake2b.hash256(rawBody)));
   }
 
   /** tx: SEED_INPUT#0 (1_170_000) → 1_000_000 + fee 100_000 — Σout+fee ≠ Σin, non-conserving. */
   private static byte[] nonConservingTx() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, filled(29, 0x11), 1_000_000, 100_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), 1_000_000, 100_000);
     return standaloneTx(rawBody, vkeyWitnessSet(SEED, vkey, Blake2b.hash256(rawBody)));
   }
 
   /** tx: value-conserving but witnessed by the WRONG key — UTXOW rejects the unauthorized spend. */
   private static byte[] badWitnessTx() {
     byte[] wrongVkey = Ed25519.derivePublicKey(WRONG_SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, filled(29, 0x11), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), 1_000_000, 170_000);
     return standaloneTx(rawBody, vkeyWitnessSet(WRONG_SEED, wrongVkey, Blake2b.hash256(rawBody)));
   }
 

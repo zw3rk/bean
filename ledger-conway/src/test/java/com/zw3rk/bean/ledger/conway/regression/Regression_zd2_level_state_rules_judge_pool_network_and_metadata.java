@@ -62,7 +62,7 @@ final class Regression_zd2_level_state_rules_judge_pool_network_and_metadata {
   }
 
   private static Transaction tx(byte[] rewardAccount, Cert.PoolRegister.MetadataRef metadata) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) (0x60 | MAINNET);
     return new Transaction(
         filled(32, 0x5A),

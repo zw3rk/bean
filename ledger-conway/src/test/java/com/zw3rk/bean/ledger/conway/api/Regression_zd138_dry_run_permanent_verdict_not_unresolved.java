@@ -50,7 +50,7 @@ final class Regression_zd138_dry_run_permanent_verdict_not_unresolved {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x80))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
         .writeUInt(1)
         .writeUInt(1_000_000);
     body.writeUInt(2).writeUInt(0);

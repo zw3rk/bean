@@ -129,7 +129,7 @@ final class AdmissionRulesSeamTest {
   void outputRulesCarryTheStructuralAddressRule() {
     // A 29-byte type-0 (key/key) header: the network nibble is right, the shape is not — type 0
     // needs 1 + 28 + 28 bytes. The other half of the gap the mirror had (DEF-03 / W-2).
-    byte[] malformed = filled(29, 0x11);
+    byte[] malformed = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     malformed[0] = 0x00;
     assertTrue(
         rejects(tx(List.of(output(malformed, NEUTRAL_COIN, 5))))
@@ -283,14 +283,14 @@ final class AdmissionRulesSeamTest {
 
   /** A 29-byte CIP-19 enterprise payment address on the given network. */
   private static byte[] address(int networkId) {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = (byte) (0x60 | (networkId & 0x0F));
     return a;
   }
 
   /** A 29-byte type-14 (key) reward account on the given network. */
   private static byte[] rewardAccount(int networkId) {
-    byte[] a = filled(29, 0x22);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22);
     a[0] = (byte) (0xE0 | (networkId & 0x0F));
     return a;
   }

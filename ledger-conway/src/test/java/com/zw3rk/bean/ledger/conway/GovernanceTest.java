@@ -117,7 +117,7 @@ final class GovernanceTest {
             // proposal 1: gov_action [4, prev/nil, set, {cred=>epoch}, unit_interval]
             .writeArrayHeader(4)
             .writeUInt(0)
-            .writeBytes(filled(29, 0xE2))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0xE2))
             .writeArrayHeader(5)
             .writeUInt(4)
             .writeNull()
@@ -130,7 +130,7 @@ final class GovernanceTest {
     // proposal 2: gov_action [6] InfoAction
     w.writeArrayHeader(4)
         .writeUInt(0)
-        .writeBytes(filled(29, 0xE3))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0xE3))
         .writeArrayHeader(1)
         .writeUInt(6);
     anchor(w);

@@ -141,7 +141,7 @@ final class Regression_sec_plt2_phase1_before_phase2 {
 
   private static byte[] out(long coin) {
     // A Babbage-form output on the wildcard network (-1 skips the network rule).
-    byte[] addr = filled(29, 0x11);
+    byte[] addr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     addr[0] = 0x60;
     return new CborWriter()
         .writeMapHeader(2)

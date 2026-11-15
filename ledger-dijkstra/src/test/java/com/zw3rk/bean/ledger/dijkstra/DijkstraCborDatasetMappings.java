@@ -475,7 +475,7 @@ final class DijkstraCborDatasetMappings {
             + ", ConwayOutputCodec.decodeSizedOutput (ledger-conway :125) reaching decodeValue"
             + " (:346)",
         null,
-        in -> txWithBody(bodyWithOutput(arr(bstr(H29), in))),
+        in -> txWithBody(bodyWithOutput(arr(bstr(ADDR29), in))),
         d -> {
           List<Transaction.Output> outs = d.body().outputs();
           if (outs.size() != 1) {
@@ -949,7 +949,7 @@ final class DijkstraCborDatasetMappings {
         "%multiasset<positive_coin>",
         TX_ENTRY + ", ConwayOutputCodec.decodeMultiAsset (ledger-conway :395)",
         NO_ENCODER,
-        in -> txWithBody(bodyWithOutput(arr(bstr(H29), arr(uint(0), in)))));
+        in -> txWithBody(bodyWithOutput(arr(bstr(ADDR29), arr(uint(0), in)))));
   }
 
   private static RuleMapping addrKeyhash() {
@@ -1124,7 +1124,7 @@ final class DijkstraCborDatasetMappings {
           if (in.length == 0 || (in[0] & 0xE0) != 0x00) {
             throw new CborException("coin must be an unsigned integer");
           }
-          return txWithBody(bodyWithOutput(arr(bstr(H29), in)));
+          return txWithBody(bodyWithOutput(arr(bstr(ADDR29), in)));
         });
   }
 

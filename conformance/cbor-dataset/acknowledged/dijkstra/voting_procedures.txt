@@ -1,5 +1,0 @@
-# Acknowledged divergences of dijkstra/voting_procedures.
-# sample id <TAB> expected <TAB> bean outcome <TAB> note <TAB> status
-voting_procedures/manual-invalid/auto-map-0-occur-value-too-few-0-entries-where-a0	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedures/manual-invalid/auto-map-1-occur-value-too-few-0-entries-where-a0	REJECT	ACCEPT	-	UNTRIAGED
-voting_procedures/manual-invalid/empty	REJECT	ACCEPT	-	UNTRIAGED

@@ -255,7 +255,7 @@ final class Regression_ndc4_dijkstra_deleg_pool_rules {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(INPUT - FEE)
         .writeUInt(2)

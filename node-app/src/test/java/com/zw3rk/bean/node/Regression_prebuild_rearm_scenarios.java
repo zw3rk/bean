@@ -372,7 +372,7 @@ final class Regression_prebuild_rearm_scenarios {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10, 0))
+            .writeBytes(address())
             .writeUInt(1)
             .writeUInt(5_000)
             .writeUInt(2)
@@ -396,6 +396,13 @@ final class Regression_prebuild_rearm_scenarios {
   /**
    * {@code n} bytes of {@code b}, with the last byte replaced by {@code last} (a distinguisher).
    */
+  /** A readable output address that varies in its tail (the header must stay one upstream reads). */
+  private static byte[] address() {
+    byte[] a = filled(29, 0x10, 0);
+    a[0] = 0x60;
+    return a;
+  }
+
   private static byte[] filled(int n, int b, int last) {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);

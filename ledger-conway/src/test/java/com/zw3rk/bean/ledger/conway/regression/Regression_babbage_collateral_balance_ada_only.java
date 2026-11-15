@@ -86,7 +86,7 @@ final class Regression_babbage_collateral_balance_ada_only {
     retAssets.put(assetA, BigInteger.valueOf(10));
     Transaction.Output colReturn =
         new Transaction.Output(
-            filled(29, 0x00), new Transaction.Value(3_000_000, new MultiAsset(retAssets)));
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), new Transaction.Value(3_000_000, new MultiAsset(retAssets)));
 
     // Σ collateral 5_000_000 == return 3_000_000 + total 2_000_000; balance multi-asset = {} (ada-only).
     Transaction.Collateral collateral =
@@ -120,7 +120,7 @@ final class Regression_babbage_collateral_balance_ada_only {
 
     // ada-only return: the coin balances (5M == 3M + 2M) but assetA is left in the balance.
     Transaction.Output adaOnlyReturn =
-        new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(3_000_000));
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(3_000_000));
     Transaction.Collateral collateral =
         new Transaction.Collateral(List.of(collateralIn), adaOnlyReturn, 2_000_000);
     Transaction tx =

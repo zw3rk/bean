@@ -57,7 +57,7 @@ final class Regression_ws65_treasury_value_enforced_by_default {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static ConwayBlockBody.BlockTransaction blockTx(Transaction tx) {

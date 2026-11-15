@@ -231,7 +231,7 @@ final class Regression_c11_proposal_return_account_is_an_account_address {
 
   /** A balanced transaction tabling one info action whose deposit returns to {@code account}. */
   private static Transaction tx(int network, byte[] account, boolean withCollateral) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) (0x60 | network); // enterprise, key payment
     return new Transaction(
         filled(32, 0x5A),

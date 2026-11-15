@@ -67,7 +67,7 @@ import org.junit.jupiter.api.Test;
  */
 final class DijkstraSubLedgerOrderingTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   @Test
   void acceptsTwoIndependentSubTransactionsSpendingOriginalUtxos() {

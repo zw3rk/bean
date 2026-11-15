@@ -161,7 +161,7 @@ final class LedgerHandleTxApplierTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     byte[] keyHash = Blake2b.hash224(vkey);
     byte[] inAddr = enterprise(keyHash); // enterprise: header 0x60 ‖ payment key hash
-    byte[] outAddr = filled(29, 0x11);
+    byte[] outAddr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     byte[] inputTxId = filled(32, 0xAB);
 
     byte[] rawBody = conwayShapedBody(inputTxId, 0, outAddr, 1_000_000, 170_000);
@@ -196,13 +196,13 @@ final class LedgerHandleTxApplierTest {
     // throw and leave the caller's handle reference untouched (no partial apply).
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     byte[] inputTxId = filled(32, 0x09);
-    byte[] outAddr = filled(29, 0x11);
+    byte[] outAddr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, outAddr, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
 
     // A settled store holding an unrelated UTxO (so the handle is non-trivial but lacks the input).
-    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xCC), filled(29, 0x22), 9)) {
+    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xCC), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
       LedgerHandle base = LedgerHandle.base(s);
       LedgerHandleTxApplier applier = new LedgerHandleTxApplier(SLOT);
 
@@ -220,7 +220,7 @@ final class LedgerHandleTxApplierTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     byte[] otherHash = filled(28, 0x55); // not the witness key's hash
     byte[] inAddr = enterprise(otherHash);
-    byte[] outAddr = filled(29, 0x11);
+    byte[] outAddr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     byte[] inputTxId = filled(32, 0xAB);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, outAddr, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
@@ -348,7 +348,7 @@ final class LedgerHandleTxApplierTest {
     // An EB whose only reference is already in the reuse set applies nothing: applyEb returns the
     // base handle unchanged (assertSame — no new layer, no copy).
     byte[] txHash = filled(32, 0x07);
-    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xAB), filled(29, 0x00), 1)) {
+    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1)) {
       LedgerHandle base = LedgerHandle.base(s);
       EndorserBlock eb = new EndorserBlock(java.util.List.of(new EndorserBlock.TxRef(txHash, 1)));
       LeiosSeenTxSet reuse = new LeiosSeenTxSet();

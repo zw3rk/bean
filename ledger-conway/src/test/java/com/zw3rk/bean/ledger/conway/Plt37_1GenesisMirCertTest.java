@@ -65,14 +65,13 @@ final class Plt37_1GenesisMirCertTest {
 
   /** A pre-Conway tx_body {0, 1, 2, 4} with [genesis-deleg, mir, reg-staking] certificates. */
   private static byte[] preConwayBody() {
-    CborWriter certs = new CborWriter().writeTag(258).writeArrayHeader(3);
+    CborWriter certs = new CborWriter().writeArrayHeader(3);
     writeGenesisDeleg(certs);
     writeMir(certs);
     writeRegStaking(certs);
     return new CborWriter()
         .writeMapHeader(4)
         .writeUInt(0)
-        .writeTag(258)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(filled(32, 0xAB))
@@ -81,7 +80,7 @@ final class Plt37_1GenesisMirCertTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)
@@ -143,7 +142,7 @@ final class Plt37_1GenesisMirCertTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)

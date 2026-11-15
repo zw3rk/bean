@@ -89,7 +89,7 @@ final class Regression_zd120_byron_address_attributes_are_a_map {
   /** (+) The empty map, and the maps real addresses carry. */
   @Test
   void theEmptyMapAndOrdinaryAttributesDecode() {
-    for (String attributes : new String[] {"a0", "a10141aa", "a2014101024100", "bf0141aaff"}) {
+    for (String attributes : new String[] {"a0", "a10341aa", "a2034101044100", "a2014140024105"}) {
       byte[] address = address(attributes);
       assertDoesNotThrow(() -> ByronAddress.decode(address), attributes);
       byte[] root = new byte[28];

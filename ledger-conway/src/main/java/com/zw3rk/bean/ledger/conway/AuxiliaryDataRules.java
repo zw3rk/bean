@@ -90,10 +90,10 @@ final class AuxiliaryDataRules {
    * auxiliary-data map takes only the keys the ledger decodes — {@code 0} (transaction metadata),
    * {@code 1} (native scripts) and {@code 2} to {@code 5} (Plutus V1 to V4 scripts). Each Plutus
    * script key {@code 2..5} is admitted only from the protocol major that introduced its language
-   * ({@link #minMajorForAuxScriptKey}), and a repeated key is refused from protocol major 12
-   * (upstream {@code decodeAuxData}, cardano-ledger {@code Alonzo/TxAuxData.hs}). Any other key is
-   * refused at every version: the ledger has no decoder for it, so accepting it would admit
-   * auxiliary data the network drops at decode.
+   * ({@link #minMajorForAuxScriptKey}), and a repeated key is refused at every version (upstream
+   * {@code Alonzo/TxAuxData.hs}: both of its map engines refuse one, HC7). Any other key is refused
+   * at every version: the ledger has no decoder for it, so accepting it would admit auxiliary data
+   * the network drops at decode.
    *
    * @param protocolMajor the tip's protocol major; at {@code <= 2} only the tag/map shape is judged
    *     (the key gates need a post-Shelley era)
@@ -124,7 +124,10 @@ final class AuxiliaryDataRules {
           && protocolMajor < minMajorForAuxScriptKey(key)) {
         throw new ValidationException(auxScriptKeyMessage(key));
       }
-      if (protocolMajor >= 12 && !seenKeys.add(key)) {
+      // HC7: a repeated key fails at every version (Coders.hs:565-571 below 12,
+      // Decoder.hs:1267-1276
+      // from 12): the version picks upstream's engine, not its strictness.
+      if (!seenKeys.add(key)) {
         throw new ValidationException("duplicate auxiliary_data map key " + key);
       }
       reader.skipValue();

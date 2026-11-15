@@ -717,7 +717,7 @@ final class SnapshotNodeQueryStateStakingTest {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeUInt(deposit)
-        .writeBytes(new byte[29])
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeArrayHeader(1)
         .writeUInt(6) // InfoAction
         .writeArrayHeader(2)

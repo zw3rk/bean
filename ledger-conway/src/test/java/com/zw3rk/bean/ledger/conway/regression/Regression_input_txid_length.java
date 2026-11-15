@@ -47,6 +47,7 @@ final class Regression_input_txid_length {
     Arrays.fill(txId, (byte) 0x0A);
     byte[] scriptAddr = new byte[29];
     Arrays.fill(scriptAddr, (byte) 0x10);
+    scriptAddr[0] = 0x71; // enterprise, script credential
     byte[] body =
         new CborWriter()
             .writeMapHeader(3)

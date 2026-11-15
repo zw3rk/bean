@@ -59,7 +59,7 @@ import org.junit.jupiter.api.Test;
 final class Regression_204_subtx_withdrawal_fails_closed {
 
   private static final byte[] SEED = filled(32, 0x42);
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   // ---- (-) a withdrawal on the PARENT of a sub-tx hierarchy is refused -------
 

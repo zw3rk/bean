@@ -38,8 +38,8 @@ final class LedgerIndexingProjectionTest {
   private static final byte[] INPUT_A = filled(32, 0x11);
   private static final byte[] INPUT_B = filled(32, 0x22);
   private static final byte[] COLLATERAL = filled(32, 0x33);
-  private static final byte[] ADDRESS = filled(29, 0x41);
-  private static final byte[] COLLATERAL_ADDRESS = filled(29, 0x42);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x41);
+  private static final byte[] COLLATERAL_ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x42);
   private static final byte[] STAKE_KEY = filled(28, 0x51);
   private static final byte[] POOL_ID = filled(28, 0x52);
   private static final byte[] POLICY_A = filled(28, 0x61);

@@ -289,7 +289,7 @@ final class Regression_x38_tag0_registration_records_the_key_deposit_in_force {
 
   /** One input of {@link #FUNDED}, one output of {@code out}, no fee, and the certificates. */
   private static Transaction tx(long out, Cert... certs) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x61; // enterprise, key payment, mainnet
     return new Transaction(
         filled(32, 0x5A),

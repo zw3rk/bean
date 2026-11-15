@@ -153,7 +153,7 @@ final class HierarchyCertificateFixtures {
   }
 
   static byte[] hierarchy(long parentOutputDelta, byte[]... certs) {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = (byte) (0x60 | NETWORK);
     byte[] subBody =
         new CborWriter()

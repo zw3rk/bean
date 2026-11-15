@@ -264,7 +264,7 @@ final class Regression_s6_collateral_return_max_value_size {
 
   /** An enterprise key address on testnet: header {@code 0x60} and a 28-byte hash. */
   private static byte[] address() {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = 0x60;
     return address;
   }

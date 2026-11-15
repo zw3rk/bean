@@ -158,7 +158,7 @@ final class Regression_plt5_7_decode_cache_no_cross_tx_reuse {
 
   @Test
   void differentTxDoesNotReusePriorDecoded() throws Exception {
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] bodyA = conwayShapedBody(filled(32, 0xAB), 7, address, 1_000_000L, 170_000L);
     byte[] bodyB = conwayShapedBody(filled(32, 0xAB), 7, address, 1_000_000L, 170_001L);
     byte[] wits = guardingWitnessSet();
@@ -183,7 +183,7 @@ final class Regression_plt5_7_decode_cache_no_cross_tx_reuse {
 
   @Test
   void sameTxStillReusesCachedDecoded() throws Exception {
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] bodyA = conwayShapedBody(filled(32, 0xAB), 7, address, 1_000_000L, 170_000L);
     byte[] wits = guardingWitnessSet();
 

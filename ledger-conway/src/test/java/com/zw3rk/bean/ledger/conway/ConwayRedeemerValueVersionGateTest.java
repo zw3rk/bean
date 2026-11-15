@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConwayRedeemerValueVersionGateTest {
 
-  private static final String ADDR = "581d e0" + "11".repeat(28);
+  private static final String ADDR = "581d 60" + "11".repeat(28);
   private static final String INDEF_VALUE_WITNESS = "a1 05 a1 82 00 00 9f 00 82 01 02 ff";
   private static final String DEFINITE_VALUE_WITNESS = "a1 05 a1 82 00 00 82 00 82 01 02";
 

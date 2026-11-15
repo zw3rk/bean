@@ -566,7 +566,7 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x80))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)

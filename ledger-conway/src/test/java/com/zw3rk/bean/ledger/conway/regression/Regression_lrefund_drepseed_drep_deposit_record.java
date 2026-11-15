@@ -203,7 +203,7 @@ final class Regression_lrefund_drepseed_drep_deposit_record {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x7D, (byte) seed}),
         List.of(spent),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(10_000_000 + refund))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(10_000_000 + refund))),
         1_000_000,
         0,
         0,

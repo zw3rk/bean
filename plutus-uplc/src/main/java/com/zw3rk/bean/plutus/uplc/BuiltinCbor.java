@@ -1922,6 +1922,22 @@ final class BuiltinCbor {
     return skipValueFast(data, pos, childDepth);
   }
 
+  /**
+   * HC37: a chunk of an indefinite-length byte string must itself be a DEFINITE byte string (RFC
+   * 8949 §3.2.3) — the rule {@link #decodeCborByteString(byte[], int[], int)} (PLT-8) and cborg
+   * apply. Without it the skipper accepted a nested indefinite chunk or a chunk of another major
+   * type, so a container split around a leaf that {@code unBData} refuses.
+   */
+  private static void requireDefiniteByteStringChunk(byte[] data, int pos) {
+    int chunk = data[pos] & 0xFF;
+    if ((chunk >> 5) != 2 || (chunk & 0x1F) == 31) {
+      throw new IllegalArgumentException(
+          "skipCborValue: indefinite byte-string chunk at offset "
+              + pos
+              + " is not a definite byte string");
+    }
+  }
+
   private static int skipValueFast(byte[] data, int pos, int depth) {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("skipCborValue: CBOR nesting exceeds " + MAX_DATA_DEPTH);
@@ -1957,6 +1973,7 @@ final class BuiltinCbor {
       case 2 -> {
         if (additional == 31) {
           while (pos < limit && (data[pos] & 0xFF) != 0xFF) {
+            requireDefiniteByteStringChunk(data, pos);
             pos = skipValueFast(data, pos, depth + 1);
           }
           if (pos >= limit) {
@@ -2082,6 +2099,7 @@ final class BuiltinCbor {
           // indefinite-length: skip definite chunks until the break
           pos = posHeaderEnd(pos, additional);
           while (pos < data.length && (data[pos] & 0xFF) != 0xFF) {
+            requireDefiniteByteStringChunk(data, pos);
             posRef[0] = pos;
             skipCborValue(data, posRef, depth + 1);
             pos = posRef[0];

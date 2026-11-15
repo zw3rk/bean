@@ -134,7 +134,7 @@ final class Regression_l_refund_unbounded_cross_tx_refund {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   /** A validator over one funded input, with pparams and an empty (wired) certificate state. */

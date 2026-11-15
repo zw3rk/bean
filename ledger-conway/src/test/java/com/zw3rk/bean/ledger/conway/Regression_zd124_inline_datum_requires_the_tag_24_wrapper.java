@@ -45,7 +45,7 @@ final class Regression_zd124_inline_datum_requires_the_tag_24_wrapper {
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x10))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)

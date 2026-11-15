@@ -191,7 +191,7 @@ final class Regression_rul03_isvalid_certs_rules_gated {
         new Transaction(
             filled(32, valid ? 0x5A : 0x5B),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(outputCoin))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(outputCoin))),
             0,
             0,
             0,
