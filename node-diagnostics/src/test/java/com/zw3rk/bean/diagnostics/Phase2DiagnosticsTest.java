@@ -803,7 +803,7 @@ final class Phase2DiagnosticsTest {
         new CborWriter()
             .writeMapHeader(referenceScript == null ? 2 : 3)
             .writeUInt(0)
-            .writeBytes(fill(29, 0))
+            .writeBytes(enterpriseAddress(0))
             .writeUInt(1)
             .writeUInt(1_000_000);
     if (referenceScript != null) {
@@ -845,7 +845,7 @@ final class Phase2DiagnosticsTest {
     for (int outputIndex = 0; outputIndex < outputCount; outputIndex++) {
       body.writeMapHeader(2)
           .writeUInt(0)
-          .writeBytes(fill(29, outputIndex))
+          .writeBytes(enterpriseAddress(outputIndex))
           .writeUInt(1)
           .writeUInt(1);
     }
@@ -865,7 +865,7 @@ final class Phase2DiagnosticsTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(fill(29, 0))
+        .writeBytes(enterpriseAddress(0))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)
@@ -947,6 +947,16 @@ final class Phase2DiagnosticsTest {
     return Files.isRegularFile(root)
         ? root
         : Path.of("../node-app/src/test/resources/block/preview-conway-block-txs.cbor");
+  }
+
+  /**
+   * A 29-byte testnet enterprise key address (header {@code 0x60}) whose key hash is {@code value}
+   * repeated: an output address the Conway decoder can read (HC2 refuses one upstream cannot).
+   */
+  private static byte[] enterpriseAddress(int value) {
+    byte[] address = fill(29, value);
+    address[0] = 0x60;
+    return address;
   }
 
   private static byte[] fill(int size, int value) {
