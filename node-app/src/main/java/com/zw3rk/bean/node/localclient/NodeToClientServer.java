@@ -411,7 +411,9 @@ public final class NodeToClientServer implements AutoCloseable {
                     PeerThreadFailures.endsConnection("local-statequery-server", ready))
                 .start(
                     new LocalStateQueryServer(
-                            ready.responderChannel(LOCAL_STATE_QUERY), queryHandler)
+                            ready.responderChannel(LOCAL_STATE_QUERY),
+                            // HC22: answers are encoded for the negotiated version.
+                            queryHandler.forNodeToClientVersion(handshake.version()))
                         ::run);
         Thread txMonitor =
             Thread.ofVirtual()

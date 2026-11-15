@@ -98,4 +98,15 @@ public interface LocalStateQueryHandler {
   default LocalStateQueryHandler snapshotForSession() {
     return this;
   }
+
+  /**
+   * HC22: the handler for a connection that negotiated NodeToClient {@code version} (16..23, the
+   * number without bit 15). Upstream builds the state-query codec from the negotiated version, and
+   * some results are encoded per version (ouroboros-consensus {@code 0ce94ef21} {@code
+   * Shelley/Ledger/Query.hs:1105-1125}). The default returns {@code this} (a handler whose answers
+   * do not depend on the version).
+   */
+  default LocalStateQueryHandler forNodeToClientVersion(int version) {
+    return this;
+  }
 }

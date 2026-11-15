@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
 import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.lang.foreign.MemorySegment;
@@ -69,6 +70,36 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * the era index in the {@code QueryIfCurrent} envelope. We serve era 7 alongside Conway (#99).
    */
   private static final int DIJKSTRA_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
+  /**
+   * HC4: the last index of the Cardano era list (Byron 0 … Dijkstra 7). An index past it does not
+   * decode upstream ({@code decodeNS}), so the exchange ends.
+   */
+  private static final int LAST_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
+
+  /**
+   * HC4: when true, a Conway query on a Dijkstra ledger (and a Dijkstra query on any other ledger)
+   * gets the upstream era-mismatch reply. When false (the default) both of those eras are served
+   * whatever the ledger's era, as since #99: bean-wallet hard-codes the Conway envelope and is the
+   * documented magic-164 tool. Every other era is answered as upstream does in both modes.
+   * Property {@code cardano.bean.n2c.strictEraMatch}, read at class load.
+   */
+  private static volatile boolean strictEraMatch =
+      Boolean.getBoolean("cardano.bean.n2c.strictEraMatch");
+
+  /** HC4: Conway/Dijkstra queries answered on a ledger of another era (strict mode would not). */
+  private static final java.util.concurrent.atomic.AtomicLong CROSS_ERA_ANSWERS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** For tests: switch the strict era match on or off. */
+  static void strictEraMatch(boolean strict) {
+    strictEraMatch = strict;
+  }
+
+  /** How many Conway/Dijkstra queries were answered on a ledger of another era. */
+  static long crossEraAnswers() {
+    return CROSS_ERA_ANSWERS.get();
+  }
 
   private final long networkMagic;
   private final NodeQueryState state;
@@ -132,6 +163,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@link LeiosPrototype#W42} ({@link #protocolParameters()}). Defaults to the armed generation.
    */
   private final Supplier<LeiosPrototype> generation;
+
+  /**
+   * HC22: the NodeToClient version the connection negotiated (16..23). It selects the {@code
+   * GetGenesisConfig} encoding: V16..V20 map to {@code ShelleyNodeToClientVersion8..12}, which get
+   * {@code LegacyShelleyGenesis}; V21..V23 map to {@code 13..15} (ouroboros-consensus {@code
+   * 0ce94ef21} {@code Cardano/Node.hs:448-458}, {@code Shelley/Ledger/Query.hs:1113-1125}). A
+   * dispatcher no connection has versioned answers as the newest version.
+   */
+  private final int nodeToClientVersion;
+
+  /** HC22: the first NodeToClient version whose Shelley query version is 13 (V21). */
+  private static final int FIRST_SHELLEY_V13_VERSION = 21;
 
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
@@ -276,6 +319,31 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       Long safeFromTipSlots,
       Long shelleySlotLengthMs,
       ShelleyGenesis shelleyGenesis) {
+    this(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        shelleyGenesis,
+        NodeToClientHandshake.MAX_VERSION);
+  }
+
+  private LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride,
+      Supplier<LeiosPrototype> generation,
+      Long safeFromTipSlots,
+      Long shelleySlotLengthMs,
+      ShelleyGenesis shelleyGenesis,
+      int nodeToClientVersion) {
+    this.nodeToClientVersion = nodeToClientVersion;
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
@@ -289,10 +357,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * NET3-2: freeze this dispatcher's acquired view for one {@code Acquired} session. The returned
-   * dispatcher answers every query of the session from the tip (and tip era) captured <em>now</em>
-   * — so repeated {@code GetChainPoint}/{@code GetChainBlockNo}/{@code GetEpochNo} (and the
-   * era-gated envelopes) stay mutually consistent while the node adopts blocks or rolls back —
-   * while every other query reads the live state as before. A new per-session instance, so the
+   * dispatcher answers every query of the session from the tip, tip era and (HC5) protocol
+   * parameters captured <em>now</em> — so repeated {@code GetChainPoint}/{@code GetChainBlockNo}/
+   * {@code GetEpochNo}/{@code GetCurrentPParams} (and the era-gated envelopes) stay mutually
+   * consistent while the node adopts blocks, rolls back or enacts — while every other query reads
+   * the live state as before. A new per-session instance, so the
    * shared dispatcher behind concurrent N2C connections keeps no session state. The server
    * refreshes it on {@code ReAcquire} and drops it on {@code Release}/{@code Done}.
    */
@@ -301,31 +370,60 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     Era pinnedEra = currentEra.get();
     return new LocalStateQueryDispatcher(
         networkMagic,
-        new PinnedTipState(state, state.tip()),
+        new PinnedTipState(state, state.tip(), state.protocolParametersCbor()),
         () -> pinnedEra,
         systemStartMs,
         epochScheduleOverride,
         generation,
         safeFromTipSlots,
         shelleySlotLengthMs,
-        shelleyGenesis);
+        shelleyGenesis,
+        nodeToClientVersion);
+  }
+
+  /**
+   * HC22: this dispatcher for a connection that negotiated NodeToClient {@code version}; see
+   * {@link #nodeToClientVersion}. The shared dispatcher keeps no per-connection state.
+   */
+  @Override
+  public LocalStateQueryHandler forNodeToClientVersion(int version) {
+    if (version < NodeToClientHandshake.MIN_VERSION
+        || version > NodeToClientHandshake.MAX_VERSION) {
+      throw new IllegalArgumentException("NodeToClient version " + version + " is not served");
+    }
+    return new LocalStateQueryDispatcher(
+        networkMagic,
+        state,
+        currentEra,
+        systemStartMs,
+        epochScheduleOverride,
+        generation,
+        safeFromTipSlots,
+        shelleySlotLengthMs,
+        shelleyGenesis,
+        version);
   }
 
   /**
    * NET3-2: a {@link NodeQueryState} with the acquired tip frozen — every other query delegates to
    * the live state. Pinning the whole ledger (UTxO overlays, live {@code LedgerState}) is
    * infeasible — those are mutated in place by the follow loop — so only the tip-derived answers
-   * (point, block number, epoch number, current era) are session-stable; content queries (UTxO,
-   * stake, pools) still read the live state, exactly as a node that re-resolves them per query
-   * would.
+   * (point, block number, epoch number, current era) and, HC5, the protocol parameters are
+   * session-stable; content queries (UTxO, stake, pools, proposals) still read the live state.
+   * Upstream answers every query of a session from a read-only forker at the acquired point
+   * (ouroboros-consensus {@code 0ce94ef21} {@code MiniProtocol/LocalStateQuery/Server.hs:47-81});
+   * that residual is HC5's open part. The parameters can be pinned because an enactment replaces
+   * the served bytes rather than mutating them ({@link SnapshotNodeQueryState#enact}).
    */
   private static final class PinnedTipState implements NodeQueryState {
     private final NodeQueryState live;
     private final Optional<Tip> pinnedTip;
+    private final byte[] pinnedProtocolParameters;
 
-    PinnedTipState(NodeQueryState live, Optional<Tip> pinnedTip) {
+    PinnedTipState(NodeQueryState live, Optional<Tip> pinnedTip, byte[] protocolParameters) {
       this.live = live;
       this.pinnedTip = pinnedTip;
+      this.pinnedProtocolParameters = protocolParameters;
     }
 
     @Override
@@ -340,7 +438,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
     @Override
     public byte[] protocolParametersCbor() {
-      return live.protocolParametersCbor();
+      return pinnedProtocolParameters;
     }
 
     @Override
@@ -514,17 +612,67 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
-   * Dispatch a HardFork block query: {@code [2, hfq]} QueryHardFork / {@code [0, ns]} IfCurrent.
+   * Dispatch a HardFork block query: {@code [0, ns]} QueryIfCurrent / {@code [1, q, era]}
+   * QueryAnytime / {@code [2, hfq]} QueryHardFork (ouroboros-consensus {@code 0ce94ef21} {@code
+   * SerialiseNodeToClient.hs:458-479}).
    */
   private byte[] blockQuery(CborReader r) {
     long outerLen = r.readArrayHeader();
-    requireLen(outerLen, 2, "HardFork block query");
     int arm = readBoundedTag(r);
     return switch (arm) {
-      case 2 -> queryHardFork(r);
-      case 0 -> queryIfCurrent(r);
-      default -> throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
+      case 0 -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        yield queryIfCurrent(r);
+      }
+      case 1 -> {
+        requireLen(outerLen, 3, "QueryAnytime");
+        yield queryAnytime(r);
+      }
+      case 2 -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        yield queryHardFork(r);
+      }
+      default -> {
+        requireLen(outerLen, 2, "HardFork block query");
+        throw new UnsupportedOperationException("unsupported HardFork query arm " + arm);
+      }
     };
+  }
+
+  /**
+   * HC79: {@code QueryAnytime}: {@code [0]} GetEraStart, then the era index ({@code Ledger/Query.hs
+   * :538-550}, {@code SingleEraBlock.hs:173-179}). The result is a bare {@code Maybe Bound}
+   * ({@code :552-553}): the start of a past or the current era; {@code Nothing} for a later era.
+   * Upstream answers the next era with its start once the ledger knows the transition ({@code
+   * :484-495}); bean does not track a scheduled transition and answers {@code Nothing} for it, which
+   * is the upstream answer until a hard fork is confirmed. The starts come from {@link EraStarts};
+   * an era whose start is not known for this network ends the exchange, as before.
+   */
+  private byte[] queryAnytime(CborReader r) {
+    long qLen = r.readArrayHeader();
+    requireLen(qLen, 1, "QueryAnytime");
+    int q = readBoundedTag(r);
+    if (q != 0) {
+      throw new IllegalArgumentException("QueryAnytime: invalid tag " + q);
+    }
+    long rawEra = r.readUInt();
+    if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+      throw new IllegalArgumentException(
+          "EraIndex: invalid index " + Long.toUnsignedString(rawEra));
+    }
+    int era = (int) rawEra;
+    if (era > currentEra.get().telescopeIndex()) {
+      return new byte[] {(byte) 0x80}; // Nothing
+    }
+    long[] start = EraStarts.start(networkMagic, era);
+    if (start == null) {
+      throw new UnsupportedOperationException(
+          "GetEraStart: the start of era " + era + " on network magic " + networkMagic
+              + " is not known to this node");
+    }
+    CborWriter w = new CborWriter().writeArrayHeader(1).writeArrayHeader(3); // Just Bound
+    writeBoundTimeSeconds(w, start[0]);
+    return w.writeUInt(start[1]).writeUInt(start[2]).toByteArray();
   }
 
   /**
@@ -539,46 +687,39 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig / {@code [3, 40, maybeSet, bool]}
    * GetStakePoolState and {@code [1, 41]} GetLeiosCommittee, the last two only while the armed
    * generation is at least W42. Results carry the current-era success envelope {@code [1, result]}
-   * (encodeEitherMismatch Right with the HardFork enabled). Conway (index 6) and Dijkstra (index 7)
-   * are served — Dijkstra reuses the Conway query surface (#99); any other era is rejected (a clear
-   * failure — the server ends the connection, per {@code LocalStateQueryServer}'s class javadoc —
-   * not a wrong answer).
+   * (encodeEitherMismatch Right with the HardFork enabled).
+   *
+   * <p>HC4: a query of the ledger's own era is served. A query of another era gets the era-mismatch
+   * result in band, as upstream's {@code interpretQueryIfCurrent} answers {@code Left
+   * MismatchEraInfo} (ouroboros-consensus {@code 0ce94ef21} {@code
+   * HardFork/Combinator/Ledger/Query.hs:365-387}, encoded by {@code encodeEitherMismatch}, {@code
+   * Serialisation/Common.hs:530-559}). Unless {@link #strictEraMatch} is set, Conway (6) and
+   * Dijkstra (7) queries are still served on a ledger of the other era (#99; Dijkstra reuses the
+   * Conway query surface). Only an era index past Dijkstra, or an inner query the era's decoder
+   * rejects, ends the exchange, as a decode failure does upstream.
    */
   private byte[] queryIfCurrent(CborReader r) {
     long nsLen = r.readArrayHeader(); // [eraIndex, innerEraQuery]  (encodeNS)
     requireLen(nsLen, 2, "QueryIfCurrent");
-    long eraIndex = r.readUInt();
-    // LF2 (gate G2): a process that does not run the Dijkstra era (--leios off) refuses an era-7
-    // query by name; the server ends the connection, as for every era it does not serve.
-    if (eraIndex == DIJKSTRA_ERA_INDEX) {
-      DijkstraIntake.admit(
-          DijkstraIntake.Intake.LOCAL_STATE_QUERY,
-          Era.DIJKSTRA,
-          () -> "QueryIfCurrent era " + DIJKSTRA_ERA_INDEX);
+    long rawEra = r.readUInt();
+    if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+      throw new IllegalArgumentException(
+          "QueryIfCurrent era index " + Long.toUnsignedString(rawEra) + " is past Dijkstra (7)");
     }
-    // The inner Shelley query (pparams/utxo/deleg/staking) is era-independent, so we serve both
-    // Conway (6) and Dijkstra (7) — Dijkstra reuses the Conway query surface, the only wire
-    // difference being the era index in the envelope (#99). A from-genesis / snapshot follower's
-    // currentEra defaults to Conway, yet a Dijkstra-aware cardano-cli wraps the same query in the
-    // era-7 envelope; we accept it regardless of the tracked tip era. We also keep accepting the
-    // live tip era explicitly, so a future era the tip reports is served as it lands. Any other era
-    // is rejected — a clear failure (the server ends the connection), not a wrong answer.
-    if (eraIndex != CONWAY_ERA_INDEX
-        && eraIndex != DIJKSTRA_ERA_INDEX
-        && eraIndex != currentEra.get().telescopeIndex()) {
-      throw new UnsupportedOperationException(
-          "only Conway / Dijkstra / current-era ("
-              + currentEra.get().displayName()
-              + ") queries are served; era "
-              + eraIndex);
+    int eraIndex = (int) rawEra;
+    Era queried = Era.forTelescopeIndex(eraIndex).orElseThrow();
+    Era ledger = currentEra.get();
+    if (!servesEra(queried, ledger)) {
+      requireDecodableEraQuery(r, queried);
+      return eraMismatch(queried, ledger);
     }
     long innerLen = r.readArrayHeader(); // inner Shelley query: [tag] or [tag, arg]
     int tag = readBoundedTag(r);
     // Tags 40 and 41 exist on the V23 query surface (ouroboros-consensus 840e789b
     // Shelley/Ledger/Query.hs:332-341, :833-836, :917-921). blockQueryIsSupportedOnVersion is
     // const True for both at that pin (:528-531): the prototype only negotiates
-    // ShelleyNodeToClientVersion15. This dispatcher has no per-session version, and bean already
-    // offers NodeToClient V23. A generation below W42 keeps the old refusal.
+    // ShelleyNodeToClientVersion15, and support on a version is a client-side check upstream, so
+    // the negotiated version (HC22) does not gate them. A generation below W42 keeps the refusal.
     if ((tag == 40 || tag == 41) && !generation.get().atLeast(LeiosPrototype.W42)) {
       throw new UnsupportedOperationException(
           "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -602,7 +743,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
       // other arity is a malformed envelope, not a query with extra items to skip.
       switch (tag) {
-        case 1, 3, 7, 11, 16, 37 -> {
+        case 0, 1, 3, 7, 11, 16, 37 -> {
           requireLen(innerLen, 1, "Conway query tag " + tag);
           arg = null;
         }
@@ -617,6 +758,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     byte[] result =
         switch (tag) {
           case 3 -> protocolParameters(); // GetCurrentPParams
+          // GetLedgerTip (no arg, HC23) — the served ledger's tip point, encodePoint (consensus
+          // 0ce94ef21 Shelley/Ledger/Query.hs:943, :1007). bean serves the ledger at the (acquired)
+          // chain tip, so it is that tip's point.
+          case 0 -> chainPoint();
           // GetEpochNo (no arg) — the current epoch (bare EpochNo, a uint). `query
           // leadership-schedule` fires this after era/pparams/protocol-state/era-history.
           case 1 -> epochNo();
@@ -685,6 +830,123 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);
     return response;
+  }
+
+  /** Logged once: the first Conway/Dijkstra query answered on a ledger of another era. */
+  private static final java.util.concurrent.atomic.AtomicBoolean CROSS_ERA_LOGGED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
+  /**
+   * HC4: whether a {@code QueryIfCurrent} of {@code queried} is answered from this node's state on
+   * a ledger in {@code ledger}; otherwise it gets the era-mismatch reply. LF2 (gate G2): a process
+   * that does not run the Dijkstra era (--leios off) refuses an era-7 query by name (counted) — as
+   * the mismatch reply, which is how upstream refuses a query of an era its ledger is not in.
+   */
+  private static boolean servesEra(Era queried, Era ledger) {
+    if (queried == Era.DIJKSTRA) {
+      try {
+        DijkstraIntake.admit(
+            DijkstraIntake.Intake.LOCAL_STATE_QUERY,
+            Era.DIJKSTRA,
+            () -> "QueryIfCurrent era " + DIJKSTRA_ERA_INDEX);
+      } catch (DijkstraIntake.Refused refused) {
+        return false;
+      }
+    }
+    if (queried == ledger) {
+      return true;
+    }
+    if (strictEraMatch || (queried != Era.CONWAY && queried != Era.DIJKSTRA)) {
+      return false;
+    }
+    CROSS_ERA_ANSWERS.incrementAndGet();
+    if (CROSS_ERA_LOGGED.compareAndSet(false, true)) {
+      System.getLogger(LocalStateQueryDispatcher.class.getName())
+          .log(
+              System.Logger.Level.INFO,
+              "n2c lsq: answering a "
+                  + queried.displayName()
+                  + " query on a "
+                  + ledger.displayName()
+                  + " ledger (a stock node answers an era mismatch; logged once; set"
+                  + " -Dcardano.bean.n2c.strictEraMatch=true to answer as it does)");
+    }
+    return true;
+  }
+
+  /**
+   * HC4: the era-mismatch result, {@code encodeEitherMismatch}'s {@code Left}: a length-2 array of
+   * two {@code encodeNS} pairs {@code [index, eraName]}, the query's era first and the ledger's
+   * second (ouroboros-consensus {@code 0ce94ef21} {@code Serialisation/Common.hs:547-559}, {@code
+   * AcrossEras.hs:128-136}; the names are {@code singleEraName}, the ledger's {@code eraName}).
+   */
+  private static byte[] eraMismatch(Era queried, Era ledger) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(2)
+        .writeUInt(queried.telescopeIndex())
+        .writeText(queried.displayName())
+        .writeArrayHeader(2)
+        .writeUInt(ledger.telescopeIndex())
+        .writeText(ledger.displayName())
+        .toByteArray();
+  }
+
+  /**
+   * HC4: consume the inner query of a {@code QueryIfCurrent} that gets the mismatch reply, failing
+   * as upstream's decoder does on one it rejects: Byron's is the bare word {@code 0} ({@code
+   * GetUpdateInterfaceState}, {@code Byron/Ledger/Ledger.hs:559-564}); every Shelley-based era uses
+   * {@code decodeShelleyQuery} ({@code Shelley/Ledger/Query.hs:916-990}). The arguments are skipped
+   * as CBOR items, not decoded.
+   */
+  private void requireDecodableEraQuery(CborReader r, Era era) {
+    if (era == Era.BYRON) {
+      if (r.readUInt() != 0) {
+        throw new IllegalArgumentException("Byron query: invalid tag");
+      }
+      return;
+    }
+    requireDecodableShelleyQuery(r, era.telescopeIndex() >= CONWAY_ERA_INDEX);
+  }
+
+  /** {@code decodeShelleyQuery}'s {@code (len, tag)} table; {@code conway} = {@code requireCG}. */
+  private void requireDecodableShelleyQuery(CborReader r, boolean conway) {
+    long len = r.readArrayHeader();
+    int tag = readBoundedTag(r);
+    boolean known =
+        switch ((int) Math.min(len, 9)) {
+          case 1 ->
+              switch (tag) {
+                case 0, 1, 3, 4, 5, 7, 8, 11, 12, 13, 14, 16, 18, 24, 29, 34, 37, 38 -> true;
+                case 23, 32, 33 -> conway;
+                case 41 -> conway && generation.get().atLeast(LeiosPrototype.W42);
+                default -> false;
+              };
+          case 2 ->
+              switch (tag) {
+                case 2, 6, 9, 10, 15, 17, 19, 20, 21, 22, 34, 36 -> true;
+                case 25, 26, 28, 30, 31, 35, 39 -> conway;
+                default -> false;
+              };
+          case 3 -> tag == 40 && conway && generation.get().atLeast(LeiosPrototype.W42);
+          case 4 -> tag == 27 && conway;
+          default -> false;
+        };
+    if (!known) {
+      throw new IllegalArgumentException(
+          "decodeShelleyQuery: invalid (len, tag) = (" + len + ", " + tag + ")");
+    }
+    if (len == 2 && tag == 9) {
+      requireDecodableShelleyQuery(r, conway); // GetCBOR wraps a whole query
+    } else if (len == 2 && tag == 34) {
+      if (Long.compareUnsigned(r.readUInt(), 1) > 0) {
+        throw new IllegalArgumentException("GetLedgerPeerSnapshot: invalid peer kind");
+      }
+    } else {
+      for (long i = 1; i < len; i++) {
+        r.skipValue();
+      }
+    }
   }
 
   /** Longest a parked query waits for the boot to bind the ledger; then it answers as before. */
@@ -982,7 +1244,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * ToCBOR}/{@code FromCBOR} wrapper around {@code Cardano.Ledger.Shelley.Genesis.ShelleyGenesis}
    * itself (source-verified: {@code Ouroboros.Consensus.Shelley.Ledger.Config}'s {@code newtype
    * CompactGenesis = CompactGenesis { getCompactGenesis :: ShelleyGenesis } deriving newtype
-   * (ToCBOR, FromCBOR)} — bean's negotiated {@code ShelleyNodeToClientVersion} is {@code >=13}, the
+   * (ToCBOR, FromCBOR)} — for a connection whose {@code ShelleyNodeToClientVersion} is {@code >=13}
+   * (N2C V21+; HC22: V16..V20 get the legacy form, {@link #writeProtocolVersion}), the
    * same threshold {@code GetCurrentPParams} already crosses to use its own current/direct form
    * rather than the pre-node-10.5 {@code LegacyShelleyGenesis} shim; {@code
    * Ouroboros.Consensus.Shelley.Ledger.Query.currentPParamsEnDecoding} /{@code
@@ -1026,8 +1289,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * blocks (identical on all three save {@code protocolVersion.major}).
    */
   private byte[] genesisConfig() {
+    // HC22: below ShelleyNodeToClientVersion13 (N2C V21) the genesis is LegacyShelleyGenesis, whose
+    // sgProtocolParams is the 18-field LegacyPParams with pvMajor/pvMinor flat (consensus 0ce94ef21
+    // Query/LegacyShelleyGenesis.hs:32-53, Query/LegacyPParams.hs:43-66).
+    boolean legacy = nodeToClientVersion < FIRST_SHELLEY_V13_VERSION;
     if (shelleyGenesis != null) {
-      return genesisConfigFromShelleyGenesis(shelleyGenesis);
+      return genesisConfigFromShelleyGenesis(shelleyGenesis, legacy);
     }
     GenesisConfigConstants.Network net = GenesisConfigConstants.forMagic(networkMagic);
     CborWriter w = new CborWriter();
@@ -1043,7 +1310,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeUInt(SLOT_LENGTH_MICROS);
     w.writeUInt(UPDATE_QUORUM);
     w.writeUInt(MAX_LOVELACE_SUPPLY);
-    shelleyGenesisPParams(w, net.sgProtocolParamsMajor());
+    shelleyGenesisPParams(w, net.sgProtocolParamsMajor(), legacy);
     writeGenDelegs(w, net.genDelegs());
     w.writeMapHeader(0); // initialFunds = {}
     w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
@@ -1061,7 +1328,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
    * staking} stay empty, exactly as the table answers.
    */
-  private static byte[] genesisConfigFromShelleyGenesis(ShelleyGenesis genesis) {
+  private static byte[] genesisConfigFromShelleyGenesis(ShelleyGenesis genesis, boolean legacy) {
     ShelleyGenesis.InitialPParams pp = genesis.initialPParams();
     CborWriter w = new CborWriter();
     w.writeArrayHeader(15);
@@ -1076,7 +1343,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeUInt(genesis.slotLengthMicros());
     w.writeUInt(genesis.updateQuorum());
     w.writeUInt(genesis.maxLovelaceSupply());
-    shelleyGenesisPParamsFrom(w, pp);
+    shelleyGenesisPParamsFrom(w, pp, legacy);
     writeGenDelegs(w, genDelegsOf(genesis));
     w.writeMapHeader(0); // initialFunds = {}
     w.writeArrayHeader(2).writeMapHeader(0).writeMapHeader(0); // staking = [pools={}, stake={}]
@@ -1103,9 +1370,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return out;
   }
 
-  /** {@code sgProtocolParams} from the loaded genesis's genesis-time Shelley pparams. */
-  private static void shelleyGenesisPParamsFrom(CborWriter w, ShelleyGenesis.InitialPParams pp) {
-    w.writeArrayHeader(17);
+  /**
+   * {@code sgProtocolParams} from the loaded genesis's genesis-time Shelley pparams; {@code legacy}
+   * writes the 18-field {@code LegacyPParams} (HC22, see {@link #writeProtocolVersion}).
+   */
+  private static void shelleyGenesisPParamsFrom(
+      CborWriter w, ShelleyGenesis.InitialPParams pp, boolean legacy) {
+    w.writeArrayHeader(legacy ? 18 : 17);
     w.writeUInt(pp.minFeeA());
     w.writeUInt(pp.minFeeB());
     w.writeUInt(pp.maxBlockBodySize());
@@ -1120,7 +1391,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     writeRatio(w, pp.tau());
     writeRatio(w, pp.decentralisation());
     w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
-    w.writeArrayHeader(2).writeUInt(pp.protocolMajor()).writeUInt(pp.protocolMinor());
+    writeProtocolVersion(w, pp.protocolMajor(), pp.protocolMinor(), legacy);
     w.writeUInt(pp.minUTxOValue());
     w.writeUInt(pp.minPoolCost());
   }
@@ -1162,8 +1433,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * 3/1000, tau 2/10, d 1/1, extraEntropy NeutralNonce, minUTxOValue 1_000_000, minPoolCost
    * 340_000_000.
    */
-  private static void shelleyGenesisPParams(CborWriter w, int protocolVersionMajor) {
-    w.writeArrayHeader(17);
+  private static void shelleyGenesisPParams(
+      CborWriter w, int protocolVersionMajor, boolean legacy) {
+    w.writeArrayHeader(legacy ? 18 : 17);
     w.writeUInt(44); // minFeeA
     w.writeUInt(155_381); // minFeeB
     w.writeUInt(65_536); // maxBBSize
@@ -1178,9 +1450,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     boundedRatio(w, 2, 10); // tau = 2/10
     boundedRatio(w, 1, 1); // d (decentralisation) = 1/1
     w.writeArrayHeader(1).writeUInt(0); // extraEntropy = NeutralNonce
-    w.writeArrayHeader(2).writeUInt(protocolVersionMajor).writeUInt(0); // protocolVersion [maj,min]
+    writeProtocolVersion(w, protocolVersionMajor, 0, legacy); // protocolVersion
     w.writeUInt(1_000_000); // minUTxOValue
     w.writeUInt(340_000_000); // minPoolCost
+  }
+
+  /**
+   * The Shelley pparams' protocol version: one nested {@code [major, minor]} ({@code ProtVer}), or
+   * — HC22, the {@code LegacyPParams} form below N2C V21 — {@code major} and {@code minor} as two
+   * flat fields (consensus {@code 0ce94ef21} {@code Query/LegacyPParams.hs:61-62}).
+   */
+  private static void writeProtocolVersion(CborWriter w, long major, long minor, boolean legacy) {
+    if (!legacy) {
+      w.writeArrayHeader(2);
+    }
+    w.writeUInt(major).writeUInt(minor);
   }
 
   /**
