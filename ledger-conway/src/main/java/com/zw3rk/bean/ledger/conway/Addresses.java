@@ -373,6 +373,9 @@ public final class Addresses {
         // indefinite-length form, so the definite-only read below only guards the other keys.
         // decodeBytes below version 12 takes a definite outer string only (Decoder.hs:358-363 at
         // a8202cd7f3, :1261-1262 at the relays' tag), so the indefinite form is refused here.
+        if (inner.peekHeadByte() == 0x5f) {
+          throw new IllegalStateException("invalid bootstrap derivation-path attribute");
+        }
         byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
         if (value.length == 0 || (value[0] & 0xff) == 0x5f) {
           throw new IllegalStateException("invalid bootstrap derivation-path attribute");
