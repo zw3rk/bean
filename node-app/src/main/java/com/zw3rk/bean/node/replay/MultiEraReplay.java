@@ -140,6 +140,11 @@ public final class MultiEraReplay {
   // outside the set is then not known to be a non-redeem one.
   private ByronTxRules.Context byronRules;
   private final java.util.HashSet<java.nio.ByteBuffer> redeemOutpoints = new java.util.HashSet<>();
+  // L2: outputs whose Byron address the fold could not decode. Spending one leaves the redeem
+  // exemption undecided (the node cannot decode such a block at all, so it is never known
+  // non-redeem here).
+  private final java.util.HashSet<java.nio.ByteBuffer> unknownAddressOutpoints =
+      new java.util.HashSet<>();
   private boolean byronAddressesKnown = true;
   private long byronRuleJudged;
   private long byronRuleAbstained;
@@ -275,7 +280,9 @@ public final class MultiEraReplay {
     // byte is 0x82 is the Byron one (header type 8).
     if (address.length > 0 && address[0] == (byte) 0x82) {
       ByronTxRules.AddressFacts facts = ByronTxRules.addressFacts(address);
-      if (facts != null && facts.redeem()) {
+      if (facts == null) {
+        unknownAddressOutpoints.add(outpoint(txId, index));
+      } else if (facts.redeem()) {
         redeemOutpoints.add(outpoint(txId, index));
       }
     }
@@ -977,10 +984,17 @@ public final class MultiEraReplay {
       java.math.BigInteger in = java.math.BigInteger.ZERO;
       boolean allResolved = true;
       boolean allRedeem = true;
+      boolean aKnownNonRedeem = false;
       for (ByronTx.Input input : tx.inputs()) {
-        allRedeem &=
-            !redeemOutpoints.isEmpty()
-                && redeemOutpoints.remove(outpoint(input.txId(), input.index()));
+        // isRedeemUTxO (UTxO/UTxO.hs:190-194) reads the address of each spent output: a redeem
+        // one, one whose address the fold could not read (L2), or one it knows is neither.
+        java.nio.ByteBuffer spent = outpoint(input.txId(), input.index());
+        boolean redeem = redeemOutpoints.remove(spent);
+        boolean unknownAddress = !redeem && unknownAddressOutpoints.remove(spent);
+        if (!redeem) {
+          allRedeem = false;
+          aKnownNonRedeem |= !unknownAddress && byronAddressesKnown;
+        }
         long coin = utxo.remove(input.txId(), input.index());
         if (coin == ShardedCoinUtxoMap.NOT_FOUND) {
           danglingInputs++;
@@ -996,7 +1010,9 @@ public final class MultiEraReplay {
       for (int j = 0; j < outs.size(); j++) {
         ByronTxRules.AddressFacts facts = ByronTxRules.addressFacts(outs.get(j).address());
         outFacts.add(facts);
-        if (facts != null && facts.redeem()) {
+        if (facts == null) {
+          unknownAddressOutpoints.add(outpoint(tx.txId(), j));
+        } else if (facts.redeem()) {
           redeemOutpoints.add(outpoint(tx.txId(), j));
         }
         long outCoin = outs.get(j).coin();
@@ -1031,7 +1047,7 @@ public final class MultiEraReplay {
               tx,
               outFacts,
               allResolved ? in.subtract(out) : null,
-              allRedeem ? Boolean.TRUE : byronAddressesKnown ? Boolean.FALSE : null);
+              allRedeem ? Boolean.TRUE : aKnownNonRedeem ? Boolean.FALSE : null);
       switch (verdict.verdict()) {
         case PASS -> byronRuleJudged++;
         case ABSTAIN -> byronRuleAbstained++;

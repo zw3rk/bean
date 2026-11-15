@@ -113,6 +113,29 @@ final class Regression_hc12_byron_rules_abstain_without_their_context {
   }
 
   @Test
+  void anOutputWhoseAddressDoesNotDecodeIsNotAKnownNonRedeemInput() {
+    // HC12-L2: the first transaction pays an output whose address bean cannot decode (a CRC
+    // mismatch); the second, in the same block, spends it paying 1000 lovelace. The fold does not
+    // know whether that input is a redeem address (the node cannot decode such a block at all), so
+    // the fee check abstains. Before, the outpoint counted as a known non-redeem input and the
+    // spend was refused.
+    byte[] good = address();
+    byte[] bad = good.clone();
+    bad[bad.length - 1] ^= 0x01; // the CRC no longer matches the payload
+    byte[] pay = SyntheticTxChain.byronTx(genesisTxId(), 0, bad, COIN - 1_000_000);
+    byte[] spend =
+        SyntheticTxChain.byronTx(
+            SyntheticTxChain.byronTxId(pay), 0, address(), COIN - 1_000_000 - 1_000);
+    MultiEraReplay fold = new MultiEraReplay(2_000_000L);
+    fold.seedOutput(genesisTxId(), 0, COIN, address());
+    fold.installByronTxRules(GENESIS, ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC);
+    fold.applyBlock(
+        SyntheticTxChain.byronMain(0, 1, SyntheticConwayChain.filled(32, 0x44), pay, spend));
+    assertEquals(0, fold.byronRuleViolations(), fold.firstByronRuleViolation());
+    assertEquals(2, fold.byronRuleAbstained());
+  }
+
+  @Test
   void anInputWhoseAddressTheFoldDoesNotHoldMayBeARedemption() {
     // Seeded without its address: the input may be a redeem address, which pays no minimum fee.
     MultiEraReplay fold = new MultiEraReplay(2_000_000L);
