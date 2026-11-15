@@ -654,6 +654,7 @@ public final class LeiosProducerService {
           r -> {
             Thread t = new Thread(r, "leios-cert-selfcheck-warm");
             t.setDaemon(true);
+            t.setUncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER);
             return t;
           });
 
