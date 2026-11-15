@@ -47,7 +47,12 @@ final class Regression_zd31_byron_block_envelope_and_body_arities {
       w.writeArrayHeader(0); // ssc, dlg, upd (and any excess): stand-in items
     }
     for (int i = 2; i < envelopeArity; i++) {
-      w.writeArrayHeader(0); // extra (and any excess)
+      if (i == 2) {
+        // HC49 residual: the extra is [{}], the empty ExtraBodyData (Block.hs decCBORABlock).
+        w.writeArrayHeader(1).writeMapHeader(0);
+      } else {
+        w.writeArrayHeader(0); // any excess item
+      }
     }
     return w.toByteArray();
   }

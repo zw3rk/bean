@@ -86,7 +86,8 @@ final class Regression_zd_m1_byron_output_address_is_decoded {
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeUInt(0)
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData
+        .writeMapHeader(0)
         .toByteArray();
   }
 

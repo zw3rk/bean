@@ -84,7 +84,8 @@ final class Regression_hc49_byron_tx_attributes_are_a_map_word8_bytes {
         .writeUInt(0)
         .writeUInt(0)
         .writeUInt(0)
-        .writeUInt(0)
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData
+        .writeMapHeader(0)
         .toByteArray();
   }
 

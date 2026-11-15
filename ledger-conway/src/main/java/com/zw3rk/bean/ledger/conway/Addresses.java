@@ -393,15 +393,51 @@ public final class Addresses {
       // byronProtVer. An indefinite-length value is malformed.
       byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
       if (key == 2) {
-        CborReader magic = new CborReader(MemorySegment.ofArray(value));
-        long protocolMagic = magic.readUInt();
-        if (Long.compareUnsigned(protocolMagic, 0xffff_ffffL) > 0 || magic.hasRemaining()) {
+        // HC85 residual: upstream reads it with decodeFullDecoder … decodeWord32Canonical
+        // (Chain/Common/AddrAttributes.hs, identical at a8202cd7f3 and conway-1.22.1.0): the
+        // shortest head for the value, a Word32, nothing after it.
+        if (!isCanonicalWord32(value)) {
           throw new IllegalStateException("invalid bootstrap network-magic attribute");
         }
         networkId = 0;
       }
     }
     return new BootstrapAttributes(inner.copyBytes(start, inner.position()), networkId);
+  }
+
+  /**
+   * Whether {@code cbor} is exactly one unsigned integer that fits a Word32 in its shortest head,
+   * cborg's {@code decodeWord32Canonical} run with {@code decodeFullDecoder}: a one-byte head below
+   * 24, then widths 1, 2 and 4 with the value above what the narrower width holds. A wider head, a
+   * non-minimal head, another major type or a byte after the integer is refused.
+   */
+  static boolean isCanonicalWord32(byte[] cbor) {
+    if (cbor.length == 0 || (cbor[0] & 0xe0) != 0) {
+      return false;
+    }
+    int info = cbor[0] & 0x1f;
+    if (info < 24) {
+      return cbor.length == 1;
+    }
+    int width =
+        switch (info) {
+          case 24 -> 1;
+          case 25 -> 2;
+          case 26 -> 4;
+          default -> -1;
+        };
+    if (width < 0 || cbor.length != 1 + width) {
+      return false;
+    }
+    long value = 0;
+    for (int i = 1; i < cbor.length; i++) {
+      value = (value << 8) | (cbor[i] & 0xffL);
+    }
+    return switch (width) {
+      case 1 -> value >= 24;
+      case 2 -> value > 0xffL;
+      default -> value > 0xffffL;
+    };
   }
 
   /**

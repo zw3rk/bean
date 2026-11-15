@@ -155,7 +155,7 @@ public record ByronTx(
     }
     ir.readRawItem(); // header
     CborReader br = new CborReader(ir.readRawItem());
-    ir.skipValue(); // extra
+    requireEmptyExtraBodyData(ir);
     if (ir.hasRemaining()) {
       throw new CborException("trailing bytes after a Byron block's extra field");
     }
@@ -312,6 +312,26 @@ public record ByronTx(
     }
 
     return new ByronTx(txId, inputs, outputs, witnesses);
+  }
+
+  /**
+   * HC49 residual: the block's {@code extra} is the deprecated ExtraBodyData, dropped by {@code
+   * enforceSize "ExtraBodyData" 1 >> dropEmptyAttributes} (cardano-ledger {@code a8202cd7f3},
+   * {@code eras/byron/ledger/impl/src/Cardano/Chain/Block/Block.hs:326-335}, {@code
+   * Chain/Common/Attributes.hs:241-244}; identical at {@code cardano-ledger-conway-1.22.1.0}): a
+   * definite one-element array holding a definite empty map, {@code [{}]}. Anything else fails the
+   * block upstream.
+   */
+  private static void requireEmptyExtraBodyData(CborReader r) {
+    long arity = r.readArrayHeader();
+    if (arity != 1) {
+      throw new CborException("Byron block ExtraBodyData must be a 1-element array, was " + arity);
+    }
+    long pairs = r.readMapHeader();
+    if (pairs != 0) {
+      throw new CborException(
+          "Byron block ExtraBodyData attributes must be an empty definite map, was " + pairs);
+    }
   }
 
   /**
