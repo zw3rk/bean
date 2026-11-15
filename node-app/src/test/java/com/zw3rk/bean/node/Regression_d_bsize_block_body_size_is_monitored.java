@@ -148,7 +148,10 @@ final class Regression_d_bsize_block_body_size_is_monitored {
     assertTrue(detail.contains("WrongBlockBodySizeBBODY"), detail);
   }
 
-  /** (−) Enforced, the same violation rejects; it is judged but not counted as a divergence. */
+  /**
+   * (−) Enforced, the same violation rejects; it is judged and counted as a divergence (HC72: the
+   * enforcing node's counter must not read clean while it rejects).
+   */
   @Test
   void anEnforcedViolationRejects() throws Exception {
     BlockValidator validator = new BlockValidator(null, null, -1);
@@ -162,7 +165,12 @@ final class Regression_d_bsize_block_body_size_is_monitored {
 
     assertTrue(ex.getMessage().contains("WrongBlockBodySizeBBODY"), ex.getMessage());
     assertEquals(1, validator.monitoredJudged(MonitoredRule.BLOCK_BODY_SIZE));
-    assertEquals(0, validator.monitoredDivergenceCount(MonitoredRule.BLOCK_BODY_SIZE));
+    assertEquals(1, validator.monitoredDivergenceCount(MonitoredRule.BLOCK_BODY_SIZE));
+    assertTrue(
+        validator
+            .monitoredDivergenceDetails(MonitoredRule.BLOCK_BODY_SIZE)
+            .get(0)
+            .contains("WrongBlockBodySizeBBODY"));
   }
 
   /** (+/−) The single-peer ({@code --target}) fetch boundary judges every block it accepts. */

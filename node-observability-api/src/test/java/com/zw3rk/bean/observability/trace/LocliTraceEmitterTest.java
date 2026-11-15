@@ -271,6 +271,21 @@ final class LocliTraceEmitterTest {
     assertAt("2026-10-29T12:34:56.0012Z", Instant.parse("2026-10-29T12:34:56.0012Z"));
   }
 
+  /** HC75: the fraction is ASCII under a default locale with non-ASCII digits. */
+  @Test
+  void atStaysRfc3339UnderANonAsciiDigitLocale() {
+    java.util.Locale saved = java.util.Locale.getDefault();
+    try {
+      for (String tag : List.of("hi-IN-u-nu-deva", "ar-EG-u-nu-arab")) {
+        java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag));
+        assertAt("2026-10-29T12:34:56.0012Z", Instant.parse("2026-10-29T12:34:56.0012Z"));
+        assertAt("2026-10-29T12:34:56.123456789Z", FIXED_AT);
+      }
+    } finally {
+      java.util.Locale.setDefault(saved);
+    }
+  }
+
   private static void assertAt(String expected, Instant at) {
     StringBuilder sb = new StringBuilder();
     LocliTraceEmitter.appendAt(sb, at);

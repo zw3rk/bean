@@ -151,7 +151,7 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     sb.append(AT_SECONDS.format(at));
     int nano = at.getNano();
     if (nano != 0) {
-      String frac = String.format("%09d", nano).replaceFirst("0+$", "");
+      String frac = String.format(java.util.Locale.ROOT, "%09d", nano).replaceFirst("0+$", "");
       sb.append('.').append(frac);
     }
     sb.append('Z');

@@ -754,7 +754,9 @@ public final class BlockValidator {
       FetchedBlockVerifier.verifyDeclaredBodySize(point, view);
     } catch (ProtocolException mismatch) {
       if (blockBodySizeEnforce) {
-        recordMonitored(MonitoredRule.BLOCK_BODY_SIZE, 1, 0, List.of());
+        // HC72: an enforcing refusal is still a divergence from the chain's verdict; record it as
+        // the monitor arm and BLOCK_EX_UNITS do, so the lifetime counters keep the evidence trail.
+        recordMonitored(MonitoredRule.BLOCK_BODY_SIZE, 1, 1, List.of(mismatch.getMessage()));
         throw mismatch;
       }
       violation = mismatch.getMessage();
@@ -4665,29 +4667,29 @@ public final class BlockValidator {
     return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
   }
 
-  public long scriptIntegrityJudged() {
+  public synchronized long scriptIntegrityJudged() {
     return scriptIntegrityJudged;
   }
 
-  public long scriptIntegrityDivergenceCount() {
+  public synchronized long scriptIntegrityDivergenceCount() {
     return scriptIntegrityDivergences;
   }
 
   /** The first {@link #DIVERGENCE_DETAIL_CAP} integrity mismatches. The count is not capped. */
-  public List<String> scriptIntegrityDivergenceDetails() {
+  public synchronized List<String> scriptIntegrityDivergenceDetails() {
     return List.copyOf(scriptIntegrityDetails);
   }
 
-  public long scriptPlanJudged() {
+  public synchronized long scriptPlanJudged() {
     return scriptPlanJudged;
   }
 
-  public long scriptPlanDivergenceCount() {
+  public synchronized long scriptPlanDivergenceCount() {
     return scriptPlanDivergences;
   }
 
   /** The first {@link #DIVERGENCE_DETAIL_CAP} script-plan failures. The count is not capped. */
-  public List<String> scriptPlanDivergenceDetails() {
+  public synchronized List<String> scriptPlanDivergenceDetails() {
     return List.copyOf(scriptPlanDetails);
   }
 
@@ -4734,13 +4736,13 @@ public final class BlockValidator {
     }
   }
 
-  void recordScriptIntegrity(long judged, long divergences, List<String> details) {
+  synchronized void recordScriptIntegrity(long judged, long divergences, List<String> details) {
     scriptIntegrityJudged += judged;
     scriptIntegrityDivergences += divergences;
     appendCapped(scriptIntegrityDetails, details);
   }
 
-  void recordScriptPlan(long judged, long divergences, List<String> details) {
+  synchronized void recordScriptPlan(long judged, long divergences, List<String> details) {
     scriptPlanJudged += judged;
     scriptPlanDivergences += divergences;
     appendCapped(scriptPlanDetails, details);

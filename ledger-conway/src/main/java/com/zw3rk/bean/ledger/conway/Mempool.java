@@ -2467,6 +2467,20 @@ public final class Mempool {
 
   private RuntimeException rebuildFault;
 
+  /**
+   * Test seam (HC6): the next incremental revalidation throws {@code fault} once it has kept {@code
+   * afterKept} held transactions. One shot.
+   */
+  void failNextIncrementalRevalidation(int afterKept, RuntimeException fault) {
+    synchronized (this) {
+      this.incrementalFaultAfterKept = afterKept;
+      this.incrementalFault = Objects.requireNonNull(fault, "fault");
+    }
+  }
+
+  private RuntimeException incrementalFault;
+  private int incrementalFaultAfterKept;
+
   /** How many rebuilds have thrown since this mempool was constructed. */
   synchronized long rebuildFailureCount() {
     return rebuildFailures;
@@ -6093,8 +6107,17 @@ public final class Mempool {
     long now = effectiveSlot();
     // Fresh overlay over the live base (already carrying this block's spends/produces) and a
     // matching validator — exactly the reset setTip() performs, but WITHOUT clearing the held set.
-    this.working = new OverlayUtxoMap(validationBase);
-    this.validator = newValidator(working, pparams);
+    // HC6: the pass replaces the shared working overlay and validator before it has finished with
+    // the held set. Upstream runs every mempool mutation under withTMVar and restores the original
+    // state when it throws (ouroboros-consensus Util/STM.hs:229-266), and every sibling mutation
+    // here journals and restores; a non-ValidationException fault mid-pass would otherwise leave
+    // `working` holding only a prefix of the held txs' deltas, and the next admit would resolve
+    // a held tx's input again (double-spend admitted and diffused). So keep the prior pair and put
+    // it back on any throw; `accepted` is only edited after the pass, so it is untouched.
+    final Map<Transaction.Input, UtxoEntry> priorWorking = this.working;
+    final LedgerValidator priorValidator = this.validator;
+    final int priorDropRecords = dropRecorder == null ? 0 : dropRecorder.size();
+    boolean passComplete = false;
     // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
     // keyed entry, so collect the ids to drop and apply the removals after the pass.
     List<String> toDrop = new ArrayList<>();
@@ -6104,11 +6127,23 @@ public final class Mempool {
     // transaction's drains and registrations forward (see beginAccountsPass). Unconditional: a
     // survivor's verdict depends on which OTHER held txs survive, not only on the chain's accounts
     // version — see the class of failure described above this method.
-    RewardAccountView.Overlay accountsForPass = beginAccountsPass(List.of(), accepted.values());
+    RewardAccountView.Overlay accountsForPass = null;
     try {
+      // F2: build both into locals first, so a throw from newValidator (it reads the externally
+      // installed tip supplier) cannot leave a fresh overlay paired with the prior validator.
+      OverlayUtxoMap freshWorking = new OverlayUtxoMap(validationBase);
+      LedgerValidator freshValidator = newValidator(freshWorking, pparams);
+      this.working = freshWorking;
+      this.validator = freshValidator;
+      accountsForPass = beginAccountsPass(List.of(), accepted.values());
       for (Map.Entry<String, Tx> entry : accepted.entrySet()) {
         String idHex = entry.getKey();
         Tx tx = entry.getValue();
+        if (incrementalFault != null && kept >= incrementalFaultAfterKept) {
+          RuntimeException fault = incrementalFault;
+          incrementalFault = null;
+          throw fault;
+        }
         String dropReason = incrementalDropReason(tx, now, accountsForPass);
         if (dropReason == null) {
           // Still valid: replay its UTXO delta onto the progressive overlay so a chained descendant
@@ -6129,8 +6164,18 @@ public final class Mempool {
           }
         }
       }
+      passComplete = true;
     } finally {
       endAccountsPass();
+      if (!passComplete) {
+        this.working = priorWorking;
+        this.validator = priorValidator;
+        if (dropRecorder != null) {
+          while (dropRecorder.size() > priorDropRecords) {
+            dropRecorder.remove(dropRecorder.size() - 1);
+          }
+        }
+      }
     }
     boolean traceCounts = countTraceLive();
     ArrayList<byte[]> traced = null;
@@ -6641,10 +6686,75 @@ public final class Mempool {
       return; // relaxed mode: no UTxO overlay to maintain
     }
     revalidationPasses++; // instrumentation: a second O(mempool) rebuild (Fix B collapses this)
+    // HC6/F1: build into locals and publish only on success. A fault mid-replay (decode-on-demand
+    // entryOf) then leaves the prior overlay in place, whose spends still cover every held input,
+    // instead of a prefix that lets the next admit double-spend a later held tx's input.
+    try {
+      OverlayUtxoMap fresh = new OverlayUtxoMap(validationBase);
+      LedgerValidator freshValidator = newValidator(fresh, pparams);
+      int replayed = 0;
+      for (Tx tx : accepted.values()) {
+        throwInjectedReplayFault(replayed++);
+        applyDeltaTo(fresh, tx);
+      }
+      this.working = fresh;
+      this.validator = freshValidator;
+    } catch (RuntimeException failed) {
+      // Fail closed. Here `accepted` has already shrunk, so the prior overlay still holds the
+      // removed txs' outputs: keeping it would admit a dependent against an output that no longer
+      // exists and the forge could pack an invalid block. The overlay must never contain outputs
+      // of txs that are not in the mempool, so drop the whole held set (as a tip reset does, and
+      // as upstream's resync would) and say so loudly.
+      overlayFaultResets++;
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "mempool overlay rebuild after remove() failed ("
+              + overlayFaultResets
+              + "); the held set was reset to empty to keep the overlay consistent",
+          failed);
+      resetHeldSetFailClosed();
+    }
+  }
+
+  /** Fault-driven resets of the held set by {@link #rebuildWorkingOverlay}. */
+  private long overlayFaultResets;
+
+  /** How many times a failed {@code remove()} overlay rebuild reset the held set. */
+  synchronized long overlayFaultResetCount() {
+    return overlayFaultResets;
+  }
+
+  /** The held-set part of {@link #setTip}: empty overlay over the live base, nothing held. */
+  private void resetHeldSetFailClosed() {
+    invalidateForgeFacts();
     this.working = new OverlayUtxoMap(validationBase);
     this.validator = newValidator(working, pparams);
-    for (Tx tx : accepted.values()) {
-      applyDeltaTo(working, tx);
+    clearAccepted();
+    this.localOriginIds.clear();
+    this.diffusedIds.clear();
+    clearAdmittedStamps();
+    this.bytes = 0;
+  }
+
+  /**
+   * Test seam (HC6/F1): the next {@link #rebuildWorkingOverlay} or re-admit replay throws {@code
+   * fault} once it has replayed {@code afterTxs} held transactions. One shot.
+   */
+  void failNextOverlayReplay(int afterTxs, RuntimeException fault) {
+    synchronized (this) {
+      this.replayFaultAfter = afterTxs;
+      this.replayFault = Objects.requireNonNull(fault, "fault");
+    }
+  }
+
+  private RuntimeException replayFault;
+  private int replayFaultAfter;
+
+  private void throwInjectedReplayFault(int replayed) {
+    if (replayFault != null && replayed >= replayFaultAfter) {
+      RuntimeException fault = replayFault;
+      replayFault = null;
+      throw fault;
     }
   }
 
@@ -7517,10 +7627,24 @@ public final class Mempool {
     // over an empty base permanently upgraded its admission posture: validate() starts judging
     // validity interval, script well-formedness and ex-units once a validator exists.
     if (fullValidation) {
-      this.working = new OverlayUtxoMap(validationBase != null ? validationBase : Map.of());
-      this.validator = newValidator(working, pparams);
-      for (Tx held : accepted.values()) {
-        applyDelta(held);
+      // HC6/F1: restore the prior pair if the replay throws, so no prefix overlay survives.
+      final Map<Transaction.Input, UtxoEntry> priorWorking = this.working;
+      final LedgerValidator priorValidator = this.validator;
+      boolean replayed = false;
+      try {
+        this.working = new OverlayUtxoMap(validationBase != null ? validationBase : Map.of());
+        this.validator = newValidator(working, pparams);
+        int n = 0;
+        for (Tx held : accepted.values()) {
+          throwInjectedReplayFault(n++);
+          applyDelta(held);
+        }
+        replayed = true;
+      } finally {
+        if (!replayed) {
+          this.working = priorWorking;
+          this.validator = priorValidator;
+        }
       }
     }
     int readmitted = 0;
@@ -7539,8 +7663,9 @@ public final class Mempool {
         candidates.add(d.tx());
       }
     }
-    beginAccountsPass(List.copyOf(accepted.values()), candidates);
     try {
+      // HC6/F1: inside the try, so a throw here does not strand accountsPass.
+      beginAccountsPass(List.copyOf(accepted.values()), candidates);
       // Snapshot the entries so removals during the pass do not disturb iteration; oldest-first so
       // a
       // chained batch re-admits in arrival order (validate() applies each delta to `working`).
