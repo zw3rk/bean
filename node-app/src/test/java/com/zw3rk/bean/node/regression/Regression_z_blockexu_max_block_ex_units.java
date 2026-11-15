@@ -891,9 +891,11 @@ final class Regression_z_blockexu_max_block_ex_units {
             .writeBytes(VALIDATOR_V3.scriptHash())
             .toByteArray());
     byte[] guardedBody = DijkstraSubTxWire.body(fields);
+    // The guard script itself is witnessed (key 7), so UTXOW, in upstream's order (missing
+    // scripts before the needed vkey witnesses, HC41/L5), reaches the pool operator's witness.
     byte[] guardingWitness =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(3)
             .writeUInt(0)
             .writeArrayHeader(1)
             .writeArrayHeader(2)
@@ -909,6 +911,10 @@ final class Regression_z_blockexu_max_block_ex_units {
             .writeArrayHeader(2)
             .writeUInt(1_000_000L)
             .writeUInt(1_000_000_000L)
+            .writeUInt(7)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(VALIDATOR_V3.cbor())
             .toByteArray();
     byte[] guardedTx = DijkstraSubTxWire.tx3(guardedBody, guardingWitness);
     byte[] rawBlock =
