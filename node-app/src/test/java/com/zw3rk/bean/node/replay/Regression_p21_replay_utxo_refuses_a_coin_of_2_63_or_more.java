@@ -49,6 +49,14 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_p21_replay_utxo_refuses_a_coin_of_2_63_or_more {
 
+  /**
+   * A CRC-valid Byron address (zero root, no attributes, type 0): the decode refuses a malformed
+   * output address by default (cardano.bean.byron.address.enforce).
+   */
+  private static final byte[] STAND_IN_ADDRESS =
+      com.zw3rk.bean.ledger.byron.ByronAddress.encode(
+          new byte[28], new CborWriter().writeMapHeader(0).toByteArray(), 0);
+
   /** The unsigned 64-bit amount 2^63, as {@code CborReader.readUInt} returns it. */
   private static final long TWO_POW_63 = Long.MIN_VALUE;
 
@@ -123,7 +131,7 @@ final class Regression_p21_replay_utxo_refuses_a_coin_of_2_63_or_more {
         .writeCborInCbor(outRef)
         .writeArrayHeader(1) // outputs
         .writeArrayHeader(2)
-        .writeBytes(new byte[] {0x01}) // stand-in address
+        .writeEncoded(STAND_IN_ADDRESS)
         .writeUInt(outputCoin)
         .writeMapHeader(0) // attributes
         .toByteArray();

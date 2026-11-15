@@ -48,6 +48,14 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_z_byroncoin_coin_range_and_replay {
 
+  /**
+   * A CRC-valid Byron address (zero root, no attributes, type 0): the decode refuses a malformed
+   * output address by default (cardano.bean.byron.address.enforce).
+   */
+  private static final byte[] STAND_IN_ADDRESS =
+      com.zw3rk.bean.ledger.byron.ByronAddress.encode(
+          new byte[28], new CborWriter().writeMapHeader(0).toByteArray(), 0);
+
   private static final long MAX_LOVELACE = 45_000_000_000_000_000L;
 
   @Test
@@ -151,7 +159,7 @@ final class Regression_z_byroncoin_coin_range_and_replay {
         .writeCborInCbor(outRef)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(new byte[] {0x01})
+        .writeEncoded(STAND_IN_ADDRESS)
         .writeUInt(outputCoin)
         .writeMapHeader(0)
         .toByteArray();

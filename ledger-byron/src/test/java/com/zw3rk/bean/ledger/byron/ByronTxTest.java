@@ -44,6 +44,13 @@ import org.junit.jupiter.api.Test;
  */
 final class ByronTxTest {
 
+  /**
+   * A CRC-valid Byron address (zero root, no attributes, type 0): the output address the decode
+   * accepts now that it refuses a malformed one by default (cardano.bean.byron.address.enforce).
+   */
+  private static final byte[] STAND_IN_ADDRESS =
+      ByronAddress.encode(new byte[28], new CborWriter().writeMapHeader(0).toByteArray(), 0);
+
   private static byte[] resource(String name) throws IOException {
     try (InputStream in = ByronTxTest.class.getResourceAsStream("/byron/" + name)) {
       if (in == null) {
@@ -167,7 +174,7 @@ final class ByronTxTest {
         .writeBytes(outRef)
         .writeArrayHeader(1) // outputs
         .writeArrayHeader(2)
-        .writeBytes(new byte[] {0x01}) // stand-in address
+        .writeEncoded(STAND_IN_ADDRESS)
         .writeUInt(7)
         .writeMapHeader(0) // attributes
         .toByteArray();
@@ -285,7 +292,7 @@ final class ByronTxTest {
     }
     return w.writeArrayHeader(1) // outputs
         .writeArrayHeader(2)
-        .writeBytes(new byte[] {0x01}) // stand-in address
+        .writeEncoded(STAND_IN_ADDRESS)
         .writeUInt(7)
         .writeMapHeader(0) // attributes
         .toByteArray();

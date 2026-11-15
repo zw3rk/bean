@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -43,6 +44,13 @@ import org.junit.jupiter.api.Test;
  * applied it.
  */
 final class Regression_byr14_1_tx_and_witness_decode_bounds {
+
+  /**
+   * A CRC-valid Byron address (zero root, no attributes, type 0): the output address the decode
+   * accepts now that it refuses a malformed one by default (cardano.bean.byron.address.enforce).
+   */
+  private static final byte[] STAND_IN_ADDRESS =
+      ByronAddress.encode(new byte[28], new CborWriter().writeMapHeader(0).toByteArray(), 0);
 
   private static final long MAINNET_MAGIC = 764_824_073L;
 
@@ -222,7 +230,7 @@ final class Regression_byr14_1_tx_and_witness_decode_bounds {
 
   /**
    * A {@code tx = [[txin], [txout], attributes]} with one regular input and one 7-lovelace output
-   * to a 1-byte stand-in address (never address-decoded, as in {@code ByronTxTest}).
+   * to {@link #STAND_IN_ADDRESS}, a CRC-valid Byron address.
    */
   private static byte[] txSpending(long envelopeTag, long index) {
     return txWithInputsAndOutputs(1, 1, envelopeTag, index);
@@ -246,7 +254,7 @@ final class Regression_byr14_1_tx_and_witness_decode_bounds {
     }
     w.writeArrayHeader(outputCount);
     for (int i = 0; i < outputCount; i++) {
-      w.writeArrayHeader(2).writeBytes(new byte[] {0x01}).writeUInt(7);
+      w.writeArrayHeader(2).writeEncoded(STAND_IN_ADDRESS).writeUInt(7);
     }
     return w.writeMapHeader(0).toByteArray(); // attributes
   }
@@ -269,7 +277,7 @@ final class Regression_byr14_1_tx_and_witness_decode_bounds {
         new CborWriter()
             .writeArrayHeader(1)
             .writeArrayHeader(2)
-            .writeBytes(new byte[] {0x01})
+            .writeEncoded(STAND_IN_ADDRESS)
             .writeUInt(7)
             .toByteArray();
     byte[][] parts = {

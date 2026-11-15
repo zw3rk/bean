@@ -43,6 +43,14 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_t16_byron_txin_id_must_be_32_bytes {
 
+  /**
+   * A CRC-valid Byron address (zero root, no attributes, type 0): the decode refuses a malformed
+   * output address by default (cardano.bean.byron.address.enforce).
+   */
+  private static final byte[] STAND_IN_ADDRESS =
+      com.zw3rk.bean.ledger.byron.ByronAddress.encode(
+          new byte[28], new CborWriter().writeMapHeader(0).toByteArray(), 0);
+
   private static byte[] filled(int length, int value) {
     byte[] bytes = new byte[length];
     Arrays.fill(bytes, (byte) value);
@@ -72,7 +80,7 @@ final class Regression_t16_byron_txin_id_must_be_32_bytes {
         .writeCborInCbor(outRef)
         .writeArrayHeader(1) // outputs
         .writeArrayHeader(2)
-        .writeBytes(new byte[] {0x01}) // stand-in address
+        .writeEncoded(STAND_IN_ADDRESS)
         .writeUInt(7)
         .writeMapHeader(0) // attributes
         .writeArrayHeader(0) // witnesses

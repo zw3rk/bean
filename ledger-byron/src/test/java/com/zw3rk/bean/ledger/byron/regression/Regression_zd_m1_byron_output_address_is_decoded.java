@@ -34,8 +34,9 @@ import org.junit.jupiter.api.Test;
  * decoder reads it ({@code decodeCrcProtected}, cardano-ledger {@code a8202cd7f3}, {@code
  * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:216-219}). An address that is no Byron
  * address maps to no credential in the import fold, so a later spend of it asks for no signature.
- * The refusal is behind {@value ByronTx#ADDRESS_ENFORCE_PROPERTY} (count first); the count runs
- * either way.
+ * The refusal is on by default (flipped 2026-11-15 after a zero count on mainnet and preprod
+ * Byron history); {@value ByronTx#ADDRESS_ENFORCE_PROPERTY}{@code =false} is the escape hatch back
+ * to count and log. The count runs either way.
  */
 final class Regression_zd_m1_byron_output_address_is_decoded {
 
@@ -128,10 +129,48 @@ final class Regression_zd_m1_byron_output_address_is_decoded {
     assertThrows(CborException.class, () -> ByronTx.decodeBlockTxs(blockPaying(standIn)));
   }
 
+  /** A CRC-valid address whose network magic is the non-canonical Word32 {@code 18 01} (HC49). */
+  private static byte[] nonCanonicalMagicAddress() {
+    byte[] attributes =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeUInt(2)
+            .writeBytes(new byte[] {0x18, 0x01})
+            .toByteArray();
+    return ByronAddress.encode(new byte[28], attributes, 0);
+  }
+
   @Test
-  void withoutTheSwitchAMalformedAddressIsCountedAndStillAccepted() {
+  void byDefaultAMalformedAddressIsRefusedAndCounted() {
+    long before = ByronTx.malformedAddressCount();
+    assertThrows(
+        CborException.class, () -> ByronTx.decodeBlockTxs(blockPaying(badCrcAddress())));
+    assertThrows(
+        CborException.class,
+        () -> ByronTx.decodeBlockTxs(blockPaying(nonCanonicalMagicAddress())));
+    assertEquals(before + 2, ByronTx.malformedAddressCount());
+  }
+
+  @Test
+  void byDefaultACrcValidAddressAndRealMainnetOutputsAreAccepted() throws IOException {
+    long before = ByronTx.malformedAddressCount();
+    assertEquals(1, ByronTx.decodeBlockTxs(blockPaying(validAddress())).size());
+    assertEquals(3, ByronTx.decodeBlockTxs(mainnetBlock()).size());
+    assertEquals(before, ByronTx.malformedAddressCount());
+  }
+
+  @Test
+  void theEscapeHatchCountsAMalformedAddressAndStillAcceptsIt() {
+    System.setProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY, " FALSE ");
     long before = ByronTx.malformedAddressCount();
     assertEquals(1, ByronTx.decodeBlockTxs(blockPaying(badCrcAddress())).size());
     assertEquals(before + 1, ByronTx.malformedAddressCount());
+  }
+
+  @Test
+  void anyOtherValueKeepsTheRefusal() {
+    System.setProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY, "no");
+    assertThrows(
+        CborException.class, () -> ByronTx.decodeBlockTxs(blockPaying(badCrcAddress())));
   }
 }

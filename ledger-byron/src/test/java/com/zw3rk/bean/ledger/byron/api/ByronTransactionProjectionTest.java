@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.byron.ByronAddress;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
@@ -50,8 +51,8 @@ final class ByronTransactionProjectionTest {
 
     byte[] firstInput = filled(32, 0x11);
     byte[] secondInput = filled(32, 0x22);
-    byte[] firstAddress = new CborWriter().writeBytes(new byte[] {0x31}).toByteArray();
-    byte[] secondAddress = new CborWriter().writeBytes(new byte[] {0x32}).toByteArray();
+    byte[] firstAddress = address(0x31);
+    byte[] secondAddress = address(0x32);
     List<ByronTransactionProjection.TransactionView> synthetic =
         ByronTransactionProjection.fromBlock(
             block(
@@ -98,7 +99,7 @@ final class ByronTransactionProjectionTest {
     byte[] raw =
         block(
             List.of(new InputWire(filled(32, 0x11), 7)),
-            List.of(new OutputWire(new byte[] {0x41, 0x01}, 4_000_000)));
+            List.of(new OutputWire(address(0x41), 4_000_000)));
     byte[] expectedRaw = raw.clone();
     ByronTransactionProjection.TransactionView projected =
         ByronTransactionProjection.fromBlock(raw).getFirst();
@@ -286,4 +287,9 @@ final class ByronTransactionProjectionTest {
   private record InputWire(byte[] txId, long index) {}
 
   private record OutputWire(byte[] address, long coin) {}
+
+  /** A CRC-valid Byron address whose root is {@code b} repeated (the decode refuses others). */
+  private static byte[] address(int b) {
+    return ByronAddress.encode(filled(28, b), new CborWriter().writeMapHeader(0).toByteArray(), 0);
+  }
 }

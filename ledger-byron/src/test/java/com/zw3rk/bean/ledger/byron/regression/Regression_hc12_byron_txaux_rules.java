@@ -18,8 +18,10 @@ package com.zw3rk.bean.ledger.byron.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -286,7 +288,16 @@ final class Regression_hc12_byron_txaux_rules {
     assertEquals(Verdict.PASS, verdictFor(magic, preprod));
     assertEquals(Verdict.FAIL, verdictFor(magic, noMagic));
     assertEquals(Verdict.FAIL, verdictFor(magic, other));
-    assertEquals(Verdict.FAIL, verdictFor(magic, nonCanonical));
+    // HC49: by default the decode itself refuses this address (cardano.bean.byron.address.enforce,
+    // on since 2026-11-15); under the count-only escape hatch the network rule refuses it (HC12).
+    assertThrows(
+        CborException.class, () -> decodeOne(tx(List.of(nonCanonical), 1, noAttributes())));
+    System.setProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY, "false");
+    try {
+      assertEquals(Verdict.FAIL, verdictFor(magic, nonCanonical));
+    } finally {
+      System.clearProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY);
+    }
     assertEquals(Verdict.PASS, verdictFor(none, noMagic));
     assertEquals(Verdict.FAIL, verdictFor(none, addressWithMagic(MAINNET_MAGIC)));
     // The node configuration's setting unknown: refuse only what both settings refuse.

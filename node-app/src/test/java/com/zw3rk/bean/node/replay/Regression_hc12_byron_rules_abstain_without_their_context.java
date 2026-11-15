@@ -18,11 +18,14 @@ package com.zw3rk.bean.node.replay;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
+import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.byron.ByronTxRules;
 import com.zw3rk.bean.node.sync.SyntheticConwayChain;
 import com.zw3rk.bean.node.sync.SyntheticTxChain;
@@ -126,13 +129,25 @@ final class Regression_hc12_byron_rules_abstain_without_their_context {
     byte[] spend =
         SyntheticTxChain.byronTx(
             SyntheticTxChain.byronTxId(pay), 0, address(), COIN - 1_000_000 - 1_000);
-    MultiEraReplay fold = new MultiEraReplay(2_000_000L);
-    fold.seedOutput(genesisTxId(), 0, COIN, address());
-    fold.installByronTxRules(GENESIS, ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC);
-    fold.applyBlock(
-        SyntheticTxChain.byronMain(0, 1, SyntheticConwayChain.filled(32, 0x44), pay, spend));
-    assertEquals(0, fold.byronRuleViolations(), fold.firstByronRuleViolation());
-    assertEquals(2, fold.byronRuleAbstained());
+    byte[] block =
+        SyntheticTxChain.byronMain(0, 1, SyntheticConwayChain.filled(32, 0x44), pay, spend);
+    // By default the decode refuses the block for that address (cardano.bean.byron.address.enforce,
+    // on since 2026-11-15), as the node does; L2 is the fold under the count-only escape hatch.
+    MultiEraReplay strict = new MultiEraReplay(2_000_000L);
+    strict.seedOutput(genesisTxId(), 0, COIN, address());
+    strict.installByronTxRules(GENESIS, ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC);
+    assertThrows(CborException.class, () -> strict.applyBlock(block));
+    System.setProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY, "false");
+    try {
+      MultiEraReplay fold = new MultiEraReplay(2_000_000L);
+      fold.seedOutput(genesisTxId(), 0, COIN, address());
+      fold.installByronTxRules(GENESIS, ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC);
+      fold.applyBlock(block);
+      assertEquals(0, fold.byronRuleViolations(), fold.firstByronRuleViolation());
+      assertEquals(2, fold.byronRuleAbstained());
+    } finally {
+      System.clearProperty(ByronTx.ADDRESS_ENFORCE_PROPERTY);
+    }
   }
 
   @Test

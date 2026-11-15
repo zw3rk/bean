@@ -98,9 +98,14 @@ public record ByronTx(
    * block on a CRC or payload mismatch (cardano-ledger {@code a8202cd7f3}, {@code
    * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:216-219}, {@code
    * Cardano/Chain/Common/Address.hs:167-176}, {@code Cardano/Chain/Common/CBOR.hs:125-140}). The
-   * check here is a subset of that decode, so it never refuses what the node accepts. Default OFF
-   * (count and log): it changes whether a followed block is accepted, so it flips only after the
-   * count shows no disagreement on real data (ZD M1).
+   * check here is a subset of that decode, so it never refuses what the node accepts. With HC49 the
+   * decode also holds the address to upstream's canonical attributes ({@code decodeMapSkel}, a
+   * canonical Word32 magic and derivation path, a canonical Word8 type).
+   *
+   * <p>Default ON since 2026-11-15 (ZD M1 "count first, then flip"): with the switch on, the
+   * Mithril-certified mainnet Byron chunks 0-207 (2,400,911 transactions) and the preprod Byron
+   * chunks 0-4 decode without one refusal. {@code false} (trimmed, case-insensitive) is the escape
+   * hatch back to count and log; any other value keeps the refusal.
    */
   public static final String ADDRESS_ENFORCE_PROPERTY = "cardano.bean.byron.address.enforce";
 
@@ -113,15 +118,19 @@ public record ByronTx(
     return MALFORMED_ADDRESSES.get();
   }
 
-  /** Whether {@link #ADDRESS_ENFORCE_PROPERTY} is set: a malformed output address is refused. */
+  /**
+   * Whether a malformed output address is refused: unless {@link #ADDRESS_ENFORCE_PROPERTY} is
+   * {@code false}.
+   */
   static boolean addressEnforced() {
-    return Boolean.getBoolean(ADDRESS_ENFORCE_PROPERTY);
+    String value = System.getProperty(ADDRESS_ENFORCE_PROPERTY);
+    return value == null || !value.trim().equalsIgnoreCase("false");
   }
 
   /**
    * The output address must read as a CRC-valid Byron address ({@link
-   * ByronAddress#decodeRootInto}). Counts and logs a failure; refuses it only under {@link
-   * #ADDRESS_ENFORCE_PROPERTY}.
+   * ByronAddress#decodeRootInto}). Counts a failure and refuses it, unless {@link
+   * #ADDRESS_ENFORCE_PROPERTY} is {@code false} (then it is logged and accepted).
    */
   private static void checkOutputAddress(byte[] address, byte[] scratchRoot) {
     try {
@@ -140,7 +149,7 @@ public record ByronTx(
                 + n
                 + ", accepted because -D"
                 + ADDRESS_ENFORCE_PROPERTY
-                + " is not set");
+                + "=false");
       }
     }
   }
