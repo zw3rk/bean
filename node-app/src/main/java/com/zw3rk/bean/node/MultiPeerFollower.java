@@ -1386,10 +1386,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * Adopt-stuck watch: the result of the last adopt ATTEMPT that did not switch — a fetch/verify
-   * failure ({@code CANNOT_FETCH}) or a correctly-rejected {@code >k} deep fork ({@code
-   * REJECTED_TOO_DEEP}). Written by {@link #selectAndMaybeSwitch} under {@code selectionMonitor};
-   * cleared to {@code null} on any SWITCHED adoption (so a success immediately marks "not
-   * failing"). A benign {@code KEPT} (the candidate did not out-score us) is deliberately NOT
+   * failure ({@code CANNOT_FETCH}), a correctly-rejected {@code >k} deep fork ({@code
+   * REJECTED_TOO_DEEP}), or a branch the enforcing ledger gate held as unjudgeable ({@code
+   * HELD_UNJUDGED}) or refused ({@code REJECTED_INVALID}), C5. Written by {@link
+   * #selectAndMaybeSwitch} under {@code selectionMonitor}; cleared to {@code null} on any SWITCHED
+   * adoption (so a success immediately marks "not failing"). A benign {@code KEPT} (the candidate did not out-score us) is deliberately NOT
    * recorded, so it can never clobber a recent real failure. Read by the follow loop's adopt-stuck
    * tick. Volatile single reference ⇒ never torn.
    */
@@ -2758,10 +2759,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // to
     // adopt.
     AdoptOutcomeStamp last = lastAdoptStuckOutcome;
+    // C5: a candidate the enforcing ledger gate keeps holding as unjudgeable (HELD_UNJUDGED), or
+    // keeps refusing (REJECTED_INVALID) while the tip stays frozen, is a chain we are stuck unable
+    // to adopt as well: under enforce, a false divergence on the honest chain would otherwise stall
+    // with only the throttled STUCK line.
     boolean adoptFailing =
         hasPeers
             && last != null
-            && last.outcome() == ChainSelection.Outcome.CANNOT_FETCH
+            && (last.outcome() == ChainSelection.Outcome.CANNOT_FETCH
+                || last.outcome() == ChainSelection.Outcome.HELD_UNJUDGED
+                || last.outcome() == ChainSelection.Outcome.REJECTED_INVALID)
             && now - last.atMillis() <= ADOPT_STUCK_OUTCOME_STALENESS_MILLIS;
     boolean fired = wd.stuck(tipVersion, peerLead, adoptFailing, now);
     boolean peerMeaningfullyAhead =
@@ -5140,8 +5147,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           // (REJECTED_TOO_DEEP) or a benign KEPT (the candidate did not out-score us — NOT
           // recorded,
           // so a KEPT tick can never clobber a recent real failure).
+          // C5: an enforcing gate's HELD_UNJUDGED (preferred, fetched, not judgeable here) and its
+          // REJECTED_INVALID are recorded too, so a hold, or a refusal of the chain the peers are
+          // ahead on, that persists is an alarm, not a silent stall. Neither is a ban or a peer
+          // failure.
           if (outcome == ChainSelection.Outcome.CANNOT_FETCH
-              || outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
+              || outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP
+              || outcome == ChainSelection.Outcome.HELD_UNJUDGED
+              || outcome == ChainSelection.Outcome.REJECTED_INVALID) {
             lastAdoptStuckOutcome =
                 new AdoptOutcomeStamp(
                     System.currentTimeMillis(), outcome, report.tipBlockNo(), peer);
@@ -5482,10 +5495,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * Called under {@code selectionMonitor}.
    *
    * @return {@link ChainSelection.Outcome#SWITCHED} and the deep report if the re-anchor adopted
-   *     the trusted chain, else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held, never
-   *     banned). The deep report is kept either way: a rejection's retained prefix is traced here,
-   *     and a switch's committed tip is traced by the caller from this report, not from the shallow
-   *     one it still holds. A backoff returns no report.
+   *     the trusted chain, {@link ChainSelection.Outcome#HELD_UNJUDGED} when the enforcing ledger
+   *     gate could not judge it (C5), else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held,
+   *     never banned). The deep report is kept either way: a rejection's retained prefix is
+   *     traced here, and a switch's committed tip is traced by the caller from this report, not
+   *     from the shallow one it still holds. A backoff returns no report.
    */
   private ReanchorResult reAnchorToTrustedPeer(
       String peer,
@@ -5574,6 +5588,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             String.format(
                 "chunk bodies did not arrive in budget (%d blk / %.1f MB) — retrying",
                 report.chunkBlocks(), report.chunkBytes() / (1024.0 * 1024.0));
+      } else if (outcome == ChainSelection.Outcome.HELD_UNJUDGED) {
+        // C5: the enforcing ledger gate could not judge the trusted chain from its ancestor (the
+        // ledger state there is not retained). Not a depth refusal: say so, and keep the outcome so
+        // the adopt-stuck watchdog alarms on a hold that does not clear.
+        reason =
+            String.format(
+                "the ledger gate cannot judge the trusted chain from its ancestor (block %d, depth"
+                    + " %d): the ledger state there is not retained, so it is HELD unjudged (needs a"
+                    + " re-sync, or -D%s=monitor to adopt it unjudged)",
+                report.ancestorBlockNo(),
+                report.rollbackDepth(),
+                MultiPeerBranchLedgerGate.MODE_PROPERTY);
       } else {
         reason =
             String.format(
@@ -5588,8 +5614,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
               "[multipeer] trusted seed %s re-anchor pending (outcome=%s): %s; holding (NOT"
                   + " banned)",
               peer, outcome, reason));
-      // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans.
-      outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
+      // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans. C5: a
+      // gate hold stays HELD_UNJUDGED (never banned either: the caller bans only on its own BAN
+      // policy, never on this result), so the watchdog sees it.
+      if (outcome != ChainSelection.Outcome.HELD_UNJUDGED) {
+        outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
+      }
     }
     return new ReanchorResult(outcome, report);
   }

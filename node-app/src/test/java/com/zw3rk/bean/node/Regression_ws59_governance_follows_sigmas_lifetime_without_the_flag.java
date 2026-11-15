@@ -54,7 +54,7 @@ import org.junit.jupiter.api.Test;
  * {@code GovernanceBoot.buildRatifyMonitor} wiring with no snapshot query state, so the OLD served-
  * pparams source can never move (modelled directly, by seeding the tracker with a supplier that
  * never changes — exactly a snapshot's served pparams without the flag). The flag is off throughout
- * (the shipped default).
+ * (=false, the escape hatch; on by default since C5-PP).
  */
 final class Regression_ws59_governance_follows_sigmas_lifetime_without_the_flag {
 
@@ -70,7 +70,7 @@ final class Regression_ws59_governance_follows_sigmas_lifetime_without_the_flag 
   void aSnapshotBootWithoutTheFlagStillFollowsTheEnactedLifetime() {
     String previous = System.getProperty(PROPERTY);
     try {
-      System.clearProperty(PROPERTY); // the shipped default: monitor-only, never applies
+      System.setProperty(PROPERTY, "false"); // the escape hatch (on by default since C5-PP)
 
       GovState gov = GovState.seeded(Map.of(proposalId(), procedure(lifetimeChange())), Map.of());
       // The supplier models a snapshot boot's ORIGINAL wiring: it reads the served pparams, which

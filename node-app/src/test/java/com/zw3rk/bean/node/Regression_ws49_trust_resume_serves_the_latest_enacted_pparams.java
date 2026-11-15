@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import java.util.HashMap;
@@ -92,6 +93,60 @@ final class Regression_ws49_trust_resume_serves_the_latest_enacted_pparams {
     assertArrayEquals(
         EPOCH5_PP, f.served[0], "the freeze's latest enacted pparams, not the one-shot's E+1");
     assertEquals(10, f.mempool.protocolMajor(), "the mempool takes major 10, from the freeze");
+  }
+
+  /**
+   * C5-PP: with {@code -Dcardano.bean.ratify.enact} unset (ON by default now) the resume path
+   * ValidationStage takes ({@link GovernanceBoot#resumeFromFreeze}) hands the freeze's WHOLE array
+   * to the served pparams and the validator, not only its protocol version.
+   */
+  @Test
+  void theShippedDefaultResumeHandsTheFreezesWholeArray() {
+    String previous = System.getProperty("cardano.bean.ratify.enact");
+    System.clearProperty("cardano.bean.ratify.enact");
+    try {
+      Fixture f = new Fixture();
+      assertTrue(f.resumeOneShot(520));
+      byte[] payload =
+          PulserFreezeSidecarCodec.encode(
+              5, GovState.EMPTY, emptyInputs(), EPOCH5_PP, GovRelation.ROOT);
+      Point settled = Point.at(500, new byte[32]);
+      assertTrue(f.monitor.installPulserSidecar(settled, payload));
+      byte[] installed = f.monitor.installedPParams(5).orElseThrow();
+      GovernanceBoot.resumeFromFreeze(
+          com.zw3rk.bean.ledger.conway.Enact.ratifyEnactConfigured(),
+          f.enactor,
+          new LedgerPoint(settled.slotNo(), settled.hash()),
+          5,
+          f.validator,
+          f.mempool,
+          () -> f.served[0],
+          p -> f.served[0] = p,
+          installed);
+      f.enactor.applyBlock(point(521), new byte[0]);
+
+      assertArrayEquals(EPOCH5_PP, f.served[0], "the freeze's array, not only its major");
+      assertEquals(
+          SnapshotLoader.protocolParamsFromArray(EPOCH5_PP),
+          f.validator.protocolParamsForEpoch(5).orElseThrow(),
+          "the validator judges under it");
+    } finally {
+      if (previous != null) {
+        System.setProperty("cardano.bean.ratify.enact", previous);
+      }
+    }
+  }
+
+  /** C5-PP: a resume that installs no sidecar leaves the parameters unknown from its epoch. */
+  @Test
+  void aResumeWithoutASidecarMarksTheParametersUnknown() {
+    Fixture f = new Fixture();
+    f.validator.setEpochOfSlot(EPOCHS::epochOf);
+    assertEquals(null, f.validator.protocolParamsUncertainty(5));
+    GovernanceBoot.markResumeWithoutSidecar(f.validator, 5, 520);
+    assertTrue(f.validator.protocolParamsUncertainty(5).contains("TRUST resume"));
+    assertTrue(f.validator.protocolParamsUncertainty(9).contains("TRUST resume"), "and after");
+    assertEquals(null, f.validator.protocolParamsUncertainty(4), "not before");
   }
 
   @Test

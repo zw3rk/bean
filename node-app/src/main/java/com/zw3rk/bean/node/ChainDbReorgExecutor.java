@@ -667,6 +667,26 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
         rollbackReorg && ancestorBlockNo != Long.MIN_VALUE && tipBlockNo != Long.MIN_VALUE
             ? tipBlockNo - ancestorBlockNo
             : 0;
+    // C5: refuse a fork deeper than k BEFORE fetching or judging it, as upstream refuses it before
+    // validating (ChainSync's ForkTooDeep). The store's own check (switchToFork) would refuse it at
+    // commit anyway — it measures from the highest tip ever adopted, which is at least our tip, so
+    // this never refuses what the store would take — but under the synchronous enforcing gate the
+    // branch is judged first, its ancestor state is not retained that deep, and the outcome was a
+    // HELD_UNJUDGED every round: an untrusted long-range peer was never banned (only
+    // REJECTED_TOO_DEEP bans) and the trusted #183 re-anchor was never reached. The trusted deep
+    // executor (allowDeepRollback) is exempt: crossing k is its purpose.
+    if (rollbackReorg && !allowDeepRollback && rollbackDepth > chainDb.maxRollbackDepth()) {
+      return new ExecReport(
+          ChainSelection.Outcome.REJECTED_TOO_DEEP,
+          tipBlockNo,
+          ancestorBlockNo,
+          true,
+          rollbackDepth,
+          suffixBlocks,
+          0,
+          0,
+          false);
+    }
 
     // #184 / #184b: bound the adopted suffix to a FETCHABLE chunk — by BOTH a block-count cap and a
     // charged-body-BYTE cap (always at least one block). The LF-3 anchor-hold keeps the whole
@@ -720,12 +740,12 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // call resumes from the just-committed tip like any other chunk (see above) and judges the rest
     // against the real state. No block is adopted that this gate has not judged. MONITOR
     // (judgesAfterAdopt) does not cut: it judges after adoption and counts what it cannot judge.
+    // C5: the bootstrap branch (an empty store) is cut too. Its next leg is then a forward
+    // extension of the just-committed tip, judged against the state after the boundary, instead of
+    // being adopted unjudged past it (ZD8) or, for the genesis successor of a snapshot-less boot
+    // (judged as a forward extension of the unapplied origin), held for ever as unjudgeable.
     BranchLedgerValidator cutGate = branchLedgerValidator;
-    if (cutGate != null
-        && !cutGate.judgesAfterAdopt()
-        && !bootstrap
-        && !rollbackReorg
-        && suffix.size() > 1) {
+    if (cutGate != null && !cutGate.judgesAfterAdopt() && !rollbackReorg && suffix.size() > 1) {
       long[] slots = new long[suffix.size()];
       for (int i = 0; i < slots.length; i++) {
         slots[i] = suffix.get(i).slot();
@@ -762,11 +782,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // adopted, the adopting fold obtains the closure, and the next call judges the rest against
     // the state that fold left. Nothing is held (owner ruling of 2026-10-14).
     List<ReorgCoordinator.ForkBlock> chunk = built.get();
-    if (cutGate != null
-        && !cutGate.judgesAfterAdopt()
-        && !bootstrap
-        && !rollbackReorg
-        && chunk.size() > 1) {
+    if (cutGate != null && !cutGate.judgesAfterAdopt() && !rollbackReorg && chunk.size() > 1) {
       int leg = cutGate.judgeablePrefix(chunk);
       if (leg >= 1 && leg < chunk.size()) {
         chunk = chunk.subList(0, leg);
@@ -806,8 +822,11 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // A1: validate the ordered candidate branch BEFORE anything is published. This is the gate the
     // multi-peer path never had — the branch builder checks identity, body commitment and wire
     // strictness, none of which establish transaction authorization or value conservation.
-    // MONITOR does not judge here. It pins the parent state and, after a successful reorg, hands
-    // the chunk to one worker. ENFORCE and every other validator stay on the synchronous call.
+    // C5: ENFORCE, the default, judges here on the follow thread, before the switch, as upstream's
+    // ChainSel validates a candidate through the LedgerDB before switchTo (ouroboros-consensus
+    // Storage/ChainDB/Impl/ChainSel.hs:1287-1347 at release-ouroboros-consensus-4.2.0.0).
+    // MONITOR (explicit opt-in) does not judge here. It pins the parent state and, after a
+    // successful reorg, hands the chunk to one worker.
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
     final byte[] commitGateAncestorHash = ancestorHash;
     Object monitorHandoff = null;
@@ -869,9 +888,12 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       }
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
-        // left exactly as they were. The candidate is simply not adopted.
+        // left exactly as they were. The candidate is simply not adopted. C5: a branch the gate
+        // could not judge is HELD, not rejected — no verdict on the branch, retried next round.
         return new ExecReport(
-            ChainSelection.Outcome.REJECTED_INVALID,
+            verdict.decision() == BranchLedgerValidator.Decision.STATE_UNAVAILABLE
+                ? ChainSelection.Outcome.HELD_UNJUDGED
+                : ChainSelection.Outcome.REJECTED_INVALID,
             tipBlockNo,
             ancestorBlockNo,
             !bootstrap,

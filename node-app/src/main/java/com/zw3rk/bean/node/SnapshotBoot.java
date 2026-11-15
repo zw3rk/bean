@@ -950,8 +950,10 @@ final class SnapshotBoot {
    * branch-gate judge and no anchored-ledger judge. It is built beside the from-genesis mempool,
    * over the same live UTxO view, on the genesis parameters; {@link FromGenesisParamFollower}
    * hands it the network's parameters once B1 exists (after the genesis replay brings them to the
-   * tip's epoch) and at every enactment after. Always MONITOR: it logs and counts, never rejects,
-   * whatever the enforce posture, so it changes no verdict. Mirrors {@link
+   * tip's epoch) and at every enactment after. Its own posture is always MONITOR ({@code check}
+   * logs and counts, never throws, whatever the enforce posture). C5: the multi-peer branch ledger
+   * gate judges with it and, ENFORCE by default, refuses a branch on the phase-1 divergences it
+   * reports. Mirrors {@link
    * #buildSnapshotValidators} minus the snapshot-only parts (the header monitor).
    */
   static BlockValidator buildFromGenesisValidator(

@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -56,14 +55,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * WS76 F2 (owner decision 2026-10-01: "follow the RATIFY monitor"): on a snapshot boot WITHOUT
- * {@code -Dcardano.bean.ratify.enact} (the shipped default), the protocol major the RATIFY monitor
- * enacts at a boundary must reach every consumer the major governs — the served pparams (which the
- * forge stamps its headers from), the block validator and the mempool — exactly as it already
- * reaches the governance tracker ({@code GovernanceBoot.buildRatifyMonitor}'s sink, {@code
- * adoptDelegatedProtocolMajor}). Before, only the one-shot enactor at {@code bootstrapEpoch + 1}
- * wrote the served pparams without the flag, so every later hard fork (mainnet 11 at epoch 644,
- * preprod 294, preview 1291 — Koios {@code epoch_params}) was never followed until a re-seed. Every
- * other deferred parameter stays as it is.
+ * {@code -Dcardano.bean.ratify.enact} (=false, the escape hatch since C5-PP made it the default),
+ * the protocol major the RATIFY monitor enacts at a boundary must reach every consumer the major
+ * governs — the served pparams (which the forge stamps its headers from), the block validator and
+ * the mempool — exactly as it already reaches the governance tracker ({@code
+ * GovernanceBoot.buildRatifyMonitor}'s sink, {@code adoptDelegatedProtocolMajor}). Before, only the
+ * one-shot enactor at {@code bootstrapEpoch + 1} wrote the served pparams without the flag, so
+ * every later hard fork (mainnet 11 at epoch 644, preprod 294, preview 1291 — Koios {@code
+ * epoch_params}) was never followed until a re-seed. Every other deferred parameter stays as it is.
  *
  * <p>Fixture: one HardForkInitiation 10 → 11 with every voting threshold zero and a healthy
  * committee (the {@code Regression_ws41_m1_*} shape). The first monitored boundary, {@link #E},
@@ -86,7 +85,8 @@ final class Regression_ws76_served_major_follows_ratify {
   @BeforeEach
   void unsetTheFlag() {
     previous = System.getProperty(PROPERTY);
-    System.clearProperty(PROPERTY);
+    // C5-PP: ON by default since 2026-11-14; these cases pin the =false escape hatch.
+    System.setProperty(PROPERTY, "false");
   }
 
   @AfterEach
@@ -154,7 +154,7 @@ final class Regression_ws76_served_major_follows_ratify {
   @Test
   void theCrossingBlockIsJudgedUnderTheEnactedMajor(@TempDir Path dir) throws IOException {
     Boot b = boot(dir, hardFork());
-    assertNull(System.getProperty(PROPERTY));
+    assertEquals("false", System.getProperty(PROPERTY));
 
     assertEquals(NEW_MAJOR, b.blocks().rulesForSlot(slot(E + 1)).major());
     assertEquals(OLD_MAJOR, b.blocks().rulesForSlot(slot(E)).major(), "the tip's own epoch");

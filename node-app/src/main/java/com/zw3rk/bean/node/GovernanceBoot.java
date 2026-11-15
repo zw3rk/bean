@@ -154,13 +154,17 @@ final class GovernanceBoot {
     }
     final LedgerStateTracker lst = ledgerStateTracker;
     final RatifySeed seed = ratifySeed;
-    // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
-    // the
-    // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
-    // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
-    // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
-    // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
-    boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
+    // HE-B1 flip: the recurring monitor APPLIES each boundary's candidate enacted pparams to the
+    // served state + phase-1 validation + mempool (the same consumers the one-shot
+    // GovernanceEnactor feeds). C5-PP (2026-11-14, owner "fix and flip everything"): ON by
+    // default. Off, a snapshot boot validated for ever under the snapshot's parameters: the live
+    // preprod producer judged txs under the 16.5M maxTxExUnits.mem that preprod raised to 17.5M at
+    // epoch 305, which the C5 ENFORCE gate would have refused. Upstream every rule reads the
+    // ledger state's curPParams, replaced at each EPOCH (cardano-ledger a8202cd7f3
+    // Conway/Rules/Epoch.hs:327). -Dcardano.bean.ratify.enact=false keeps the snapshot's
+    // parameters (major only follows), and the validator then holds, never refuses, where they may
+    // be stale (markUnappliedEnactment). The RATIFY-enact shadow keeps checking the candidate.
+    boolean ratifyEnact = Enact.ratifyEnactConfigured();
     // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
     // follow path (the served govActionDeposit now tracks the network — carve-out removed).
     if (blockValidatorForEnact != null) {
@@ -238,6 +242,12 @@ final class GovernanceBoot {
     // with its ratification chain (see RatifySeed.adoptCandidatePParams). A no-op on the snapshot
     // arm, so this composition leaves that path byte-identical.
     final java.util.function.BiConsumer<Long, byte[]> consensusSink = ratifyEnactSink;
+    // C5-PP: on a snapshot boot with -Dcardano.bean.ratify.enact=false the validator keeps the
+    // snapshot's parameters. A boundary that enacts other ones (after the one-shot's, which the
+    // GovernanceEnactor applies) makes them unknown from there on.
+    final BlockValidator floorValidator =
+        !ratifyEnact && sqs != null ? blockValidatorForEnact : null;
+    final long firstMonitoredBoundary = seed.bootstrapEpoch() + 1;
     final java.util.function.BiConsumer<Long, byte[]> sink =
         (effectiveEpoch, pp) -> {
           seed.adoptCandidatePParams().accept(pp);
@@ -248,6 +258,9 @@ final class GovernanceBoot {
           // compiled-in major 11). ProtocolVersionEnactor only observes the header signal.
           adoptDelegatedProtocolMajor(governanceTracker, pp);
           consensusSink.accept(effectiveEpoch, pp);
+          if (floorValidator != null && effectiveEpoch > firstMonitoredBoundary) {
+            markUnappliedEnactment(floorValidator, effectiveEpoch, pp);
+          }
         };
     RatifyMonitor ratifyMonitor =
         RatifyMonitor.pointAware(
@@ -313,23 +326,62 @@ final class GovernanceBoot {
       // NDC-B18 fix4: publish the epoch the monitor has entered (after its adopt and prune) so the
       // committee view of a point in a later epoch is BOUNDARY_PENDING, not the old pair.
       ratifyMonitor.setEnteredEpochSink(seed.committee()::enteredEpoch);
-      // NDC fix5 (L2/R4): a boundary that skipped its tally leaves the committee view of its epoch
-      // stale; the seam answers FALLBACK for those points until a tallied boundary or a sidecar.
+    }
+    // NDC fix5 (L2/R4): a boundary that skipped its tally leaves the committee view of its epoch
+    // stale; the seam answers FALLBACK for those points until a tallied boundary or a sidecar.
+    // C5-PP: and it leaves the protocol parameters unknown from that epoch on, since what the
+    // boundary enacted was never applied: the block validator then holds a branch it would refuse
+    // under the parameters it has, instead of refusing it as invalid. A rollback below the epoch
+    // forgets the mark, and the re-crossing decides again.
+    if (blockValidatorForEnact != null) {
+      // C5-PP B2: an enactment the monitor gave up delivering leaves the validator on the
+      // previous parameters for that epoch on.
+      final BlockValidator abandonedJudge = blockValidatorForEnact;
+      ratifyMonitor.setEnactAbandonedSink(epoch -> markAbandonedEnactment(abandonedJudge, epoch));
+      // C5-PP N1: a boundary decided on inputs known to mislead the tally (DRep FALLBACK, empty SPO
+      // stake, a committee with no hot key) where parameters are at stake leaves them unknown;
+      // the crossing block, judged before the tip enters the epoch, asks the same question.
+      ratifyMonitor.setSuspectDecisionSink(
+          (why, epoch) -> abandonedJudge.markProtocolParamsUncertain(epoch, why));
+      abandonedJudge.followDecisionSuspicion(
+          ratifyMonitor::observedTipEpoch, ratifyMonitor::suspectTally);
+      // C5-PP review-4 G2: and a partial σ (the stake the tally reads) makes such a boundary
+      // suspect too.
+      ratifyMonitor.setSigmaReadiness(lst::sigmaDependentStateReady);
+    }
+    if (seed.committee() != null || blockValidatorForEnact != null) {
+      final BlockValidator paramsJudge = blockValidatorForEnact;
       ratifyMonitor.setBoundarySink(
           new RatifyMonitor.BoundarySink() {
             @Override
             public void skipped(long epoch) {
-              seed.committee().skipped(epoch);
+              if (seed.committee() != null) {
+                seed.committee().skipped(epoch);
+              }
+              if (paramsJudge != null) {
+                paramsJudge.markProtocolParamsUncertain(
+                    epoch,
+                    "the RATIFY monitor could not tally the boundary into epoch "
+                        + epoch
+                        + ", so what that boundary enacted is not known");
+              }
             }
 
             @Override
             public void tallied(long epoch) {
-              seed.committee().tallied(epoch);
+              if (seed.committee() != null) {
+                seed.committee().tallied(epoch);
+              }
             }
 
             @Override
             public void rolledBack(long epoch) {
-              seed.committee().rolledBack(epoch);
+              if (seed.committee() != null) {
+                seed.committee().rolledBack(epoch);
+              }
+              if (paramsJudge != null) {
+                paramsJudge.forgetProtocolParamsUncertaintyAfter(epoch);
+              }
             }
           });
     }
@@ -460,12 +512,21 @@ final class GovernanceBoot {
     // that boundary (SinglePeerForkReorg always refuses STATE_UNAVAILABLE, so an unwired fork also
     // means "unavailable", not "the latest known parameters" — see forkForEpoch). With the flag on,
     // both paths follow the monitor.
-    if (blockValidatorForEnact != null && ratifyEnact) {
+    //
+    // C5-PP B1: the monitor's array is the live tip's parameter source only on a snapshot boot
+    // (sqs != null, the enact sink above). On a from-genesis boot its holder starts from the
+    // built-in mainnet Conway baseline plus the conway-genesis keys, not the network's parameters,
+    // and FromGenesisParamFollower feeds the validator instead: there the major-only wiring stays,
+    // and LedgerStage replaces it with the follower's own decided parameters
+    // (BlockValidator#followDecidedParameters).
+    if (blockValidatorForEnact != null && ratifyEnact && sqs != null) {
       blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
     } else if (blockValidatorForEnact != null) {
       // WS76 F2: without the flag the crossing block still takes the major the monitor decided
       // (the parameters stay on the floor, as the live tip's do).
       blockValidatorForEnact.followFrozenPulserMajor(ratifyMonitor);
+      // C5-PP: on a snapshot boot with =false the floor sits beside a monitor deciding others.
+      blockValidatorForEnact.setParamsFloorBesideMonitor(!ratifyEnact && sqs != null);
     }
     // WS80: GetProposals serves the pulser this monitor froze for the tip's epoch, as a stock node
     // serves its DRep pulser's proposals (Api/State/Query.hs:417-432 at a8202cd7f3).
@@ -1092,9 +1153,12 @@ final class GovernanceBoot {
     // K-ENACTSEED: from genesis there is no served pparams, so the authoritative Conway parameters
     // are the genesis ones threaded forward by the monitor's own ratification chain. The holder is
     // seeded with conway-genesis + the shelley-genesis protocol version and advanced by the
-    // monitor's sink below; nothing else reads it (from genesis there is no BlockValidator, no
-    // mempool pparams and no N2C-served state), so this cannot apply a candidate parameter to
-    // anything consensus-visible — it only keeps RATIFY self-consistent across boundaries.
+    // monitor's sink below. It is NOT the network's parameters (it starts from the built-in mainnet
+    // Conway baseline plus the conway-genesis keys), so nothing consensus-visible reads it: the
+    // from-genesis block validator and mempool follow FromGenesisParamFollower, and the validator's
+    // look-ahead applies the monitor's decided updates over the follower's array (C5-PP B1,
+    // LedgerStage.followNetworkDecidedParameters). It keeps RATIFY self-consistent across
+    // boundaries.
     final java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams =
         new java.util.concurrent.atomic.AtomicReference<>(
             snapshotStateBytes == null
@@ -1845,6 +1909,82 @@ final class GovernanceBoot {
             "↻ TRUST resume at slot %d keeps the protocol version the RATIFY monitor enacted"
                 + " (%d.%d, epoch %d); the other parameters stay deferred (WS76)",
             settledPoint.slot(), enacted.major(), enacted.minor(), freezeEpoch));
+  }
+
+  /**
+   * C5-PP: a boot with a block validator but no RATIFY monitor (a snapshot boot whose governance
+   * seed did not decode, or a from-genesis boot without a ratify-capable conway genesis) follows no
+   * enacted parameter change: past the snapshot's epoch, or from genesis, the parameters may not be
+   * the chain's. {@code snapshotEpoch} is null from genesis. Package-visible for the test.
+   */
+  static void markNoRatifyMonitor(BlockValidator validator, Long snapshotEpoch) {
+    if (validator == null) {
+      return;
+    }
+    if (snapshotEpoch != null) {
+      validator.markProtocolParamsUncertain(
+          snapshotEpoch + 1,
+          "this snapshot boot has no RATIFY monitor, so no boundary after the snapshot's epoch "
+              + snapshotEpoch
+              + " is followed");
+    } else {
+      validator.markProtocolParamsUncertain(
+          0L,
+          "this from-genesis boot has no RATIFY monitor, so no enacted parameter change is"
+              + " followed");
+    }
+  }
+
+  /**
+   * C5-PP B2: an enactment {@code RatifyMonitor} gave up delivering ({@code ABANDONED}) leaves
+   * {@code validator} on the previous parameters from {@code epoch} on. Package-visible for the
+   * regression test.
+   */
+  static void markAbandonedEnactment(BlockValidator validator, long epoch) {
+    validator.markProtocolParamsUncertain(
+        epoch, "the RATIFY monitor abandoned delivering the parameters enacted for epoch " + epoch);
+  }
+
+  /**
+   * C5-PP B2: a TRUST resume at {@code settledSlot} (in {@code epoch}) installed no pulser sidecar,
+   * so nothing hands {@code validator} what the boundaries since the snapshot enacted: from that
+   * epoch on its parameters may not be the chain's. Package-visible for the regression test.
+   */
+  static void markResumeWithoutSidecar(BlockValidator validator, long epoch, long settledSlot) {
+    validator.markProtocolParamsUncertain(
+        epoch,
+        "a TRUST resume at slot "
+            + settledSlot
+            + " installed no pulser sidecar, so the enacted parameters since the snapshot are not"
+            + " known");
+  }
+
+  /**
+   * C5-PP: {@code validator} keeps parameters the RATIFY monitor does not hand it ({@code
+   * -Dcardano.bean.ratify.enact=false}); when the array the monitor enacted on entry to {@code
+   * epoch} decodes to other parameters than the validator holds for it (or does not decode), they
+   * are unknown from {@code epoch} on ({@link BlockValidator#markProtocolParamsUncertain}).
+   * Package-visible for the regression test.
+   */
+  static void markUnappliedEnactment(BlockValidator validator, long epoch, byte[] enacted) {
+    ProtocolParams decided;
+    try {
+      decided = SnapshotLoader.protocolParamsFromArray(enacted);
+    } catch (RuntimeException unreadable) {
+      validator.markProtocolParamsUncertain(
+          epoch, "the parameters the RATIFY monitor enacted for epoch " + epoch + " do not decode");
+      return;
+    }
+    Optional<ProtocolParams> held = validator.protocolParamsForEpoch(epoch);
+    if (held.isEmpty() || !held.orElseThrow().equals(decided)) {
+      validator.markProtocolParamsUncertain(
+          epoch,
+          "the RATIFY monitor enacted protocol parameters for epoch "
+              + epoch
+              + " that this validator does not apply (-D"
+              + Enact.RATIFY_ENACT_PROPERTY
+              + "=false)");
+    }
   }
 
   /**

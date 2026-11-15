@@ -91,7 +91,7 @@ final class RatifyEnactShadowTest {
   void clearFlags() {
     previousFlag = System.getProperty(FLAG);
     previousKill = System.getProperty(RatifyEnactShadow.PROPERTY);
-    System.clearProperty(FLAG);
+    System.setProperty(FLAG, "false"); // C5-PP: ON by default; the shadow's own case is =false
     System.clearProperty(RatifyEnactShadow.PROPERTY);
     RatifyEnactShadow.resetForTesting();
   }
@@ -124,7 +124,7 @@ final class RatifyEnactShadowTest {
     System.setProperty(FLAG, "true");
     Boot on = boot(dir.resolve("on"), seeded(depositChange()), inputs(UNBOUNDED), null, true);
     on.monitor().applyBlock(point(E + 1), new byte[0]);
-    System.clearProperty(FLAG);
+    System.setProperty(FLAG, "false");
     Boot off = boot(dir.resolve("off"), seeded(depositChange()), inputs(UNBOUNDED), null, true);
     off.monitor().applyBlock(point(E + 1), new byte[0]);
 

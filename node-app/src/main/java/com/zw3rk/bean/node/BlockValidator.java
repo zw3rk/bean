@@ -575,6 +575,13 @@ public final class BlockValidator {
   /** WS64: the cause bucket for a phase-2 (is_valid disagreement) rejection. */
   public static final String PHASE2_CAUSE = "PHASE2";
 
+  /**
+   * C5-PP B2: the cause bucket for a block {@link #check} holds because the divergences it found
+   * were judged under parameters that may not be the chain's ({@link #protocolParamsUncertainty}).
+   * Not a verdict: the block is not persisted and the follower fetches it again.
+   */
+  public static final String PARAMS_UNKNOWN_CAUSE = "PARAMS_UNKNOWN";
+
   /** The {@code -D} property name for {@link #phase2Enforce}, as named in {@link #check}. */
   public static final String PHASE2_ENFORCE_PROPERTY = "cardano.bean.phase2.enforce";
 
@@ -589,7 +596,10 @@ public final class BlockValidator {
    * also gates phase-2 by default; see {@link EnforcementPosture#resolvePhase2Enforce}).
    */
   public static Optional<String> killSwitchPropertyFor(String cause) {
-    if (cause == null || PHASE1_BASELINE_CAUSE.equals(cause) || PHASE2_CAUSE.equals(cause)) {
+    if (cause == null
+        || PHASE1_BASELINE_CAUSE.equals(cause)
+        || PHASE2_CAUSE.equals(cause)
+        || PARAMS_UNKNOWN_CAUSE.equals(cause)) {
       return Optional.empty();
     }
     if (LedgerValidator.SCRIPT_INTEGRITY_CAUSE.equals(cause)) {
@@ -1014,6 +1024,339 @@ public final class BlockValidator {
   public synchronized void discardProtocolParamsAfter(long epoch) {
     protocolParamsByEpoch.tailMap(epoch, false).clear();
     enactedMajorByEpoch.tailMap(epoch, false).clear();
+    if (paramsUncertainFrom.higherKey(epoch) != null) {
+      paramsUncertainFrom.tailMap(epoch, false).clear(); // C5-PP: the re-crossing decides again
+      writeUncertaintyStore();
+    }
+  }
+
+  /**
+   * C5-PP: epochs from which the parameters this validator holds may not be the chain's, with the
+   * reason, keyed by the first such epoch (a floor lookup answers every later epoch). Upstream
+   * always knows them: they are the ledger state's {@code curPParams}, which EPOCH replaces at each
+   * boundary (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:327}). Bean learns
+   * them from its RATIFY monitor, so a boundary the monitor could not tally, an enactment this
+   * validator does not apply ({@code -Dcardano.bean.ratify.enact=false}), or a from-genesis boot
+   * with no parameter follower leaves them unknown from that epoch on. A divergence judged under
+   * them is then not a verdict ({@link #judgeLeg}): the gate holds the branch (C5's {@code
+   * HELD_UNJUDGED}) instead of refusing it as invalid. A rollback below the epoch forgets the mark
+   * ({@link #discardProtocolParamsAfter}, {@link #forgetProtocolParamsUncertaintyAfter}). Guarded
+   * by this validator's monitor.
+   */
+  private final NavigableMap<Long, String> paramsUncertainFrom = new TreeMap<>();
+
+  /** C5-PP: a {@link #forkForEpoch} fork's uncertainty, fixed when it was forked; null if none. */
+  private String forkParamsUncertainty;
+
+  /** C5-PP: legs whose refusable divergences were left unjudged for unknown parameters. */
+  private final java.util.concurrent.atomic.LongAdder paramsUncertainUnjudged =
+      new java.util.concurrent.atomic.LongAdder();
+
+  /**
+   * C5-PP: the parameters held for {@code epoch} and every later epoch may not be the chain's
+   * ({@link #paramsUncertainFrom}). An earlier mark already covers it and is kept.
+   */
+  public synchronized void markProtocolParamsUncertain(long epoch, String why) {
+    Map.Entry<Long, String> covering = paramsUncertainFrom.floorEntry(epoch);
+    if (covering != null) {
+      return;
+    }
+    paramsUncertainFrom.tailMap(epoch, true).clear();
+    paramsUncertainFrom.put(epoch, why);
+    writeUncertaintyStore();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "⚠ PPARAMS-UNKNOWN from epoch "
+            + epoch
+            + ": "
+            + why
+            + ". A phase-1 divergence judged under the held parameters is NOT a verdict there:"
+            + " the multi-peer gate holds such a branch (unjudged) instead of refusing it (C5-PP)");
+  }
+
+  /**
+   * C5-PP: a rollback lowered the entered epoch to {@code epoch}, or this boot's fold re-derives
+   * every boundary after it; later marks are undone. Returns whether one was.
+   */
+  public synchronized boolean forgetProtocolParamsUncertaintyAfter(long epoch) {
+    if (paramsUncertainFrom.higherKey(epoch) != null) {
+      paramsUncertainFrom.tailMap(epoch, false).clear();
+      writeUncertaintyStore();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * C5-PP B2: where the marks of {@link #paramsUncertainFrom} outlive the process, or {@code null}.
+   * A restart cannot reconstruct every one of them: a TRUST resume installs the freeze's array,
+   * which for a boundary whose tally threw is the array from before it, and nothing re-marks it.
+   */
+  private java.nio.file.Path uncertaintyStore;
+
+  /** C5-PP N4: the first line of the marks file, naming the db the marks belong to. */
+  static final String UNCERTAINTY_STORE_HEADER = "#db ";
+
+  /** C5-PP N4: the db identity the marks file is bound to; null when unbound (tests). */
+  private String uncertaintyStoreIdentity;
+
+  /** As {@link #persistProtocolParamsUncertainty(java.nio.file.Path, String)}, unbound. */
+  public void persistProtocolParamsUncertainty(java.nio.file.Path store) {
+    persistProtocolParamsUncertainty(store, null);
+  }
+
+  /**
+   * C5-PP B2/N4: keep the marks in {@code store} and load the ones a previous run of THIS db left
+   * there. The file is a header {@code #db <identity>} and one {@code <epoch>\t<reason>} line per
+   * mark. {@code identity} names the db (network magic, genesis hash, the boot's anchor): a file
+   * written for another identity (a re-bootstrap into the same directory, a copied db) is moved
+   * aside to {@code <store>.stale} and ignored. A line that does not parse is skipped and reported
+   * ("partly loaded"). A mark is dropped by a rollback below its epoch, or because this boot's fold
+   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage).
+   * Deleting the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
+   */
+  public synchronized void persistProtocolParamsUncertainty(
+      java.nio.file.Path store, String identity) {
+    this.uncertaintyStore = store;
+    this.uncertaintyStoreIdentity = identity;
+    if (store == null || !java.nio.file.Files.exists(store)) {
+      return;
+    }
+    List<String> lines;
+    try {
+      lines = java.nio.file.Files.readAllLines(store);
+    } catch (java.io.IOException | RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PPARAMS-UNKNOWN store " + store + " is unreadable and ignored: " + unreadable);
+      return;
+    }
+    String header = lines.isEmpty() ? "" : lines.get(0).strip();
+    boolean headed = header.startsWith(UNCERTAINTY_STORE_HEADER);
+    String found = headed ? header.substring(UNCERTAINTY_STORE_HEADER.length()) : null;
+    if (identity != null && !identity.equals(found)) {
+      java.nio.file.Path aside = store.resolveSibling(store.getFileName() + ".stale");
+      try {
+        java.nio.file.Files.move(store, aside, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      } catch (java.io.IOException | RuntimeException moveFailed) {
+        // ignored either way; rewritten at the next change
+      }
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PPARAMS-UNKNOWN store "
+              + store
+              + " belongs to another db ("
+              + (found == null ? "no identity" : found)
+              + ", this one is "
+              + identity
+              + "): ignored, moved to "
+              + aside.getFileName());
+      return;
+    }
+    int skipped = 0;
+    for (String line : headed ? lines.subList(1, lines.size()) : lines) {
+      int tab = line.indexOf('\t');
+      long epoch;
+      try {
+        if (tab <= 0) {
+          throw new NumberFormatException("no tab");
+        }
+        epoch = Long.parseLong(line.substring(0, tab).trim());
+      } catch (NumberFormatException bad) {
+        if (!line.isBlank()) {
+          skipped++;
+        }
+        continue;
+      }
+      String why = line.substring(tab + 1) + " (restored from " + store.getFileName() + ")";
+      if (paramsUncertainFrom.floorEntry(epoch) == null) {
+        paramsUncertainFrom.tailMap(epoch, true).clear();
+        paramsUncertainFrom.put(epoch, why);
+      }
+    }
+    if (!paramsUncertainFrom.isEmpty() || skipped > 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ PPARAMS-UNKNOWN restored from "
+              + store
+              + (skipped > 0 ? " (partly loaded: " + skipped + " unreadable line(s) skipped)" : "")
+              + (paramsUncertainFrom.isEmpty()
+                  ? ": no mark"
+                  : ": from epoch "
+                      + paramsUncertainFrom.firstKey()
+                      + ", "
+                      + paramsUncertainFrom.firstEntry().getValue())
+              + " (C5-PP; a divergence there is held, not refused)");
+    }
+  }
+
+  /** Rewrite {@link #uncertaintyStore}. Caller holds this monitor. */
+  private void writeUncertaintyStore() {
+    java.nio.file.Path store = uncertaintyStore;
+    if (store == null) {
+      return;
+    }
+    StringBuilder out = new StringBuilder();
+    if (uncertaintyStoreIdentity != null) {
+      out.append(UNCERTAINTY_STORE_HEADER).append(uncertaintyStoreIdentity).append('\n');
+    }
+    for (Map.Entry<Long, String> e : paramsUncertainFrom.entrySet()) {
+      out.append(e.getKey())
+          .append('\t')
+          .append(e.getValue().replace('\t', ' ').replace('\n', ' '))
+          .append('\n');
+    }
+    try {
+      java.nio.file.Path tmp = store.resolveSibling(store.getFileName() + ".tmp");
+      java.nio.file.Files.writeString(tmp, out);
+      java.nio.file.Files.move(
+          tmp,
+          store,
+          java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+          java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    } catch (java.io.IOException | RuntimeException failed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "PPARAMS-UNKNOWN store " + store + " not written (the marks hold in memory): " + failed);
+    }
+  }
+
+  /** Metric name prefix for the C5-PP uncertainty section. */
+  static final String PPARAMS_UNKNOWN_METRIC = "bean_pparams_unknown";
+
+  /**
+   * C5-PP B2: the {@code /metrics} section: whether the parameters are unknown from some epoch on
+   * (and from which, {@code -1} when known), and how many refusals were held for it.
+   */
+  String protocolParamsUncertaintyMetrics() {
+    long from;
+    int marks;
+    synchronized (this) {
+      from = paramsUncertainFrom.isEmpty() ? -1L : paramsUncertainFrom.firstKey();
+      marks = paramsUncertainFrom.size();
+    }
+    return "# HELP "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_from_epoch First epoch whose protocol parameters may not be the chain's, -1 when"
+        + " known (C5-PP)\n# TYPE "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_from_epoch gauge\n"
+        + PPARAMS_UNKNOWN_METRIC
+        + "_from_epoch "
+        + from
+        + "\n# HELP "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_marks PPARAMS-UNKNOWN marks held\n# TYPE "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_marks gauge\n"
+        + PPARAMS_UNKNOWN_METRIC
+        + "_marks "
+        + marks
+        + "\n# HELP "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_held_total Refusals held (not a verdict) because the parameters may not be the"
+        + " chain's\n# TYPE "
+        + PPARAMS_UNKNOWN_METRIC
+        + "_held_total counter\n"
+        + PPARAMS_UNKNOWN_METRIC
+        + "_held_total "
+        + paramsUncertainUnjudged.sum()
+        + "\n";
+  }
+
+  /** C5-PP: legs whose divergences were left unjudged because the parameters were unknown. */
+  public long protocolParamsUncertainUnjudged() {
+    return paramsUncertainUnjudged.sum();
+  }
+
+  /**
+   * C5-PP: why the parameters this validator judges {@code epoch} under may not be the chain's, or
+   * {@code null} when they are known. Besides a mark ({@link #markProtocolParamsUncertain}): no
+   * parameters are decided for an epoch the tip has not entered (the frozen pulser has no answer,
+   * so {@link #rulesForEpoch} falls back to the live ones), or, with the parameters left on the
+   * floor ({@code -Dcardano.bean.ratify.enact=false}, {@link #followFrozenPulserMajor}), the
+   * monitor decided different ones for it.
+   */
+  String protocolParamsUncertainty(long epoch) {
+    if (forkParamsUncertainty != null) {
+      return forkParamsUncertainty;
+    }
+    synchronized (this) {
+      Map.Entry<Long, String> marked = paramsUncertainFrom.floorEntry(epoch);
+      if (marked != null) {
+        return marked.getValue();
+      }
+    }
+    if (pparams == null) {
+      return null; // nothing parameter-dependent is enforced without parameters
+    }
+    String suspect = suspectedAhead(epoch);
+    if (suspect != null) {
+      return suspect;
+    }
+    Optional<ProtocolParams> held = protocolParamsForEpoch(epoch);
+    if (held.isEmpty()) {
+      return "no protocol parameters are decided for epoch "
+          + epoch
+          + " (the RATIFY monitor's frozen pulser has no answer for it), so the last known ones"
+          + " stand in";
+    }
+    ProtocolParams decided = decidedParamsBesideTheFloor(epoch);
+    if (decided != null && !decided.equals(held.orElseThrow())) {
+      return "the RATIFY monitor decided protocol parameters for epoch "
+          + epoch
+          + " that this validator does not apply (-D"
+          + Enact.RATIFY_ENACT_PROPERTY
+          + "=false)";
+    }
+    return null;
+  }
+
+  /**
+   * C5-PP: the parameters {@link #followFrozenPulserMajor}'s monitor decided for an epoch ahead of
+   * its tip, decoded, or {@code null} when that wiring is absent, the epoch is not ahead, the
+   * snapshot's schedule covers it, or the answer is unavailable (the same filter as {@link
+   * #decidedMajor}).
+   */
+  private ProtocolParams decidedParamsBesideTheFloor(long epoch) {
+    Supplier<OptionalLong> tipSource = this.majorTipEpoch;
+    LongFunction<Optional<byte[]>> source = this.decidedMajorArray;
+    if (!paramsFloorBesideMonitor || tipSource == null || source == null) {
+      return null;
+    }
+    try {
+      OptionalLong tip = tipSource.get();
+      if (tip.isEmpty() || epoch <= tip.getAsLong()) {
+        return null;
+      }
+      synchronized (this) {
+        if (scheduledExact(epoch) != null) {
+          return null;
+        }
+      }
+      Optional<byte[]> raw = source.apply(epoch);
+      return raw == null || raw.isEmpty()
+          ? null
+          : SnapshotLoader.protocolParamsFromArray(raw.orElseThrow());
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /**
+   * C5-PP: the leg starting at {@code firstSlot} is judged under parameters that may not be the
+   * chain's, or {@code null}. A MONITOR hand-off ({@link #capturedRules}) never refuses and keeps
+   * its divergences as they are.
+   */
+  private String legParamsUncertainty(long firstSlot) {
+    if (forkParamsUncertainty != null) {
+      return forkParamsUncertainty;
+    }
+    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    if (capturedRules != null || epochs == null) {
+      return null;
+    }
+    return protocolParamsUncertainty(epochs.applyAsLong(firstSlot));
   }
 
   /**
@@ -1226,6 +1569,8 @@ public final class BlockValidator {
     BlockValidator fork = forkFor(utxo, accounts, govState, certState, params.orElseThrow());
     int major = enactedProtocolMajorForEpoch(epoch);
     fork.enactedProtocolMajor = () -> major;
+    // C5-PP: the fork judges this epoch only, so whether its parameters are known is fixed now.
+    fork.forkParamsUncertainty = protocolParamsUncertainty(epoch);
     // Q10: the candidate's governance state is the caller's, anchored up to k blocks back, and no
     // epoch transition is run on it; the base is the live tip's. An epoch boundary can lie between
     // the two on either side, so the base is marked: the tests that hold across one are kept.
@@ -1280,6 +1625,64 @@ public final class BlockValidator {
     }
     this.tipEpoch = monitor::observedTipEpoch;
     this.decidedRaw = monitor::decidedPParamsForEpoch;
+  }
+
+  /**
+   * C5-PP B1: as {@link #followFrozenPulser}, from an explicit source: {@code decided} answers the
+   * parameter array (with its protocol version) a block in an epoch ahead of {@code tip} is judged
+   * under. The from-genesis boot wires it to {@link FromGenesisParamFollower#decidedArrayFor}: the
+   * network's parameters with the monitor's decided updates, not the monitor's own holder array. It
+   * replaces the major-only wiring ({@link #followFrozenPulserMajor}), which it already carries.
+   */
+  public void followDecidedParameters(
+      Supplier<OptionalLong> tip, LongFunction<Optional<byte[]>> decided) {
+    this.majorTipEpoch = null;
+    this.decidedMajorArray = null;
+    this.tipEpoch = tip;
+    this.decidedRaw = decided;
+  }
+
+  /** C5-PP N1: the monitor's tip and its {@code suspectTally}; null when not wired. */
+  private volatile Supplier<OptionalLong> suspicionTip;
+
+  private volatile LongFunction<String> decisionSuspicion;
+
+  /**
+   * C5-PP N1: for an epoch ahead of {@code tip}, {@code suspect} says why the RATIFY monitor's
+   * decision for it may be wrong (RatifyMonitor#suspectTally), so the crossing block is judged as
+   * under unknown parameters; once the tip enters the epoch the monitor's sink marks it. Null
+   * clears the wiring.
+   */
+  public void followDecisionSuspicion(Supplier<OptionalLong> tip, LongFunction<String> suspect) {
+    this.suspicionTip = tip;
+    this.decisionSuspicion = suspect;
+  }
+
+  /** C5-PP N1: {@link #decisionSuspicion}'s answer for an epoch ahead of the tip, or null. */
+  private String suspectedAhead(long epoch) {
+    Supplier<OptionalLong> tipSource = suspicionTip;
+    LongFunction<String> suspect = decisionSuspicion;
+    if (tipSource == null || suspect == null) {
+      return null;
+    }
+    try {
+      OptionalLong tip = tipSource.get();
+      return tip.isEmpty() || epoch <= tip.getAsLong() ? null : suspect.apply(epoch);
+    } catch (RuntimeException unavailable) {
+      return "the RATIFY monitor's decision for epoch " + epoch + " could not be checked";
+    }
+  }
+
+  /**
+   * C5-PP: set on a snapshot boot with {@code -Dcardano.bean.ratify.enact=false} only: the
+   * parameters stay on the floor beside a monitor that decides others, so {@link
+   * #protocolParamsUncertainty} compares the two for an epoch ahead of the tip.
+   */
+  private volatile boolean paramsFloorBesideMonitor;
+
+  /** C5-PP: see {@link #paramsFloorBesideMonitor}. */
+  public void setParamsFloorBesideMonitor(boolean floor) {
+    this.paramsFloorBesideMonitor = floor;
   }
 
   /** The schedule for exactly {@code epoch}, or {@code null}. Caller holds the monitor. */
@@ -3066,6 +3469,25 @@ public final class BlockValidator {
       return new StaleAwareJudgement(
           new BranchJudgement(phase1, phase2, branch.size(), 0, unjudgeable), 0);
     }
+    // C5-PP: a divergence that would refuse, found under parameters that may not be the chain's,
+    // is not a verdict on the block: the leg is unjudged (the gate holds it), never refused as
+    // invalid. A clean leg passes whatever the parameters: it broke no rule under them.
+    boolean refusable = !phase1.isEmpty() || (phase2Enforce && !phase2.isEmpty());
+    String uncertain =
+        refusable && !branch.isEmpty() ? legParamsUncertainty(branch.get(0).slot()) : null;
+    if (uncertain != null) {
+      paramsUncertainUnjudged.increment();
+      String first = !phase1.isEmpty() ? phase1.get(0) : "phase-2 " + phase2.get(0);
+      String why =
+          "the protocol parameters this leg would be judged under may not be the chain's ("
+              + uncertain
+              + "); "
+              + (phase1.size() + phase2.size())
+              + " divergence(s) under them are not a verdict, the first: "
+              + first;
+      return new StaleAwareJudgement(
+          new BranchJudgement(new ArrayList<>(), new ArrayList<>(), branch.size(), 0, why), 0);
+    }
     return new StaleAwareJudgement(
         new BranchJudgement(phase1, phase2, branch.size() - legLength, abstained, null),
         judgedCount);
@@ -3261,8 +3683,7 @@ public final class BlockValidator {
         boolean enforceBlockExUnits =
             System.getProperty(MonitoredRule.BLOCK_EX_UNITS.property()) != null
                 ? MonitoredRule.BLOCK_EX_UNITS.enforcementConfigured()
-                : (this.enforce
-                    && (this.ratifyEnact || Boolean.getBoolean("cardano.bean.ratify.enact")));
+                : (this.enforce && (this.ratifyEnact || Enact.ratifyEnactConfigured()));
         if (enforceBlockExUnits) {
           out.add(blockExUnits);
           lastMonitoredEnforcedCause = MonitoredRule.BLOCK_EX_UNITS.name();
@@ -4076,6 +4497,7 @@ public final class BlockValidator {
     // flag rejects the block (stop trusting the flag). Default-off (gated on HE-C5); the mempool
     // enforces phase-2 independently.
     if (phase2Enforce && !phase2.isEmpty()) {
+      holdIfParamsUnknown(slot, blockHash, phase2); // C5-PP B2: not a verdict, never "invalid"
       countPhase2BlockRefusal(body, phase2);
       lastRejectionCause = PHASE2_CAUSE; // WS64 — read by the follow loop's catch
       throw new ValidationException(
@@ -4144,6 +4566,7 @@ public final class BlockValidator {
             + "): "
             + String.join("; ", divergences));
     if (rejecting) {
+      holdIfParamsUnknown(slot, blockHash, enforceable); // C5-PP B2: not a verdict
       // WS64 item 1: this used to be a bare "adopted block fails phase-1 at slot N" — every tx id,
       // declared/computed value and rule name computed just above (into `enforceable`, already in
       // the WARNING log) was discarded before it reached the follow loop's catch, which is the only
@@ -4168,6 +4591,41 @@ public final class BlockValidator {
               + String.join("; ", enforceable));
     }
     return false;
+  }
+
+  /**
+   * C5-PP B2: the linear follow path's twin of {@link #judgeLeg}'s rule. {@link #check} is about to
+   * refuse the block at {@code slot} for {@code divergences}; when the parameters of its epoch may
+   * not be the chain's, that is not a verdict. The block is HELD: this throws with cause {@link
+   * #PARAMS_UNKNOWN_CAUSE}, so it is not persisted and the follower fetches it again (as for any
+   * refusal), but it is counted and reported as unjudged, never as invalid. Returns when the
+   * parameters are known.
+   */
+  private void holdIfParamsUnknown(long slot, byte[] blockHash, List<String> divergences) {
+    String uncertain = legParamsUncertainty(slot);
+    if (uncertain == null) {
+      return;
+    }
+    paramsUncertainUnjudged.increment();
+    lastRejectionCause = PARAMS_UNKNOWN_CAUSE;
+    throw new ValidationException(
+        "[rejection] cause="
+            + PARAMS_UNKNOWN_CAUSE
+            + " "
+            + rejectionContext(slot, blockHash)
+            + " HELD, not a verdict: the protocol parameters this block is judged under may not be"
+            + " the chain's ("
+            + uncertain
+            + "); the block is fetched again and stays held while the mark stands. A mark clears"
+            + " on a rollback below its epoch. To adopt anyway: "
+            + GENERAL_KILL_SWITCH
+            + " (this path), -Dcardano.bean.multipeer.ledgerGate=monitor (the multi-peer gate)."
+            + " Deleting "
+            + StorageStage.PPARAMS_UNKNOWN_FILE
+            + " does NOT adopt it: the same parameters then refuse it. "
+            + divergences.size()
+            + " divergence(s) under them, the first: "
+            + divergences.get(0));
   }
 
   /** Blocks passed to {@link #check}. */

@@ -361,7 +361,7 @@ public enum MonitoredRule {
       return Boolean.parseBoolean(value);
     }
     if (this == BLOCK_EX_UNITS) {
-      return Boolean.parseBoolean(System.getProperty("cardano.bean.ratify.enact", "false"));
+      return Enact.ratifyEnactConfigured(); // C5-PP: on unless =false
     }
     return DEFAULT_ENFORCED.contains(this);
   }

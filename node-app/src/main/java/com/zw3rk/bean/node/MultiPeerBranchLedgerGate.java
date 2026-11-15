@@ -69,21 +69,32 @@ import java.util.function.Consumer;
  * rather than waved through as "no divergences found".
  *
  * <p><b>Posture.</b> {@code -Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce}, default
- * {@code monitor}. Monitor logs the verdict and adopts anyway; that is persist-only, and is
- * explicitly <em>not</em> the same claim as having validated the branch. Under enforce a phase-1
+ * {@code enforce} (C5, owner decision of 2026-11-14: "fix and flip everything"). Under enforce the
+ * branch is judged on the follow thread <em>before</em> {@code ReorgCoordinator} publishes it, as
+ * upstream's chain selection validates a candidate through the LedgerDB before it switches to it
+ * (ouroboros-consensus {@code Storage/ChainDB/Impl/ChainSel.hs} at {@code
+ * release-ouroboros-consensus-4.2.0.0}: {@code validateCandidate}, lines 1287-1347, runs {@code
+ * LedgerDB.validateFork} and {@code switchTo} is its success action, line 898). A phase-1
  * divergence refuses; a phase-2 divergence refuses only when the phase-2 posture ({@code
  * -Dcardano.bean.phase2.enforce}, resolved into {@link BlockValidator#phase2Enforce}) enforces too.
- * Every live bean follower runs the multi-peer path, so enforcing by default would change consensus
- * admission on every deployment at once; the soak-then-flip discipline used for the header and
- * phase-2 gates applies here too.
+ * A branch the gate cannot judge ({@link Decision#STATE_UNAVAILABLE}) is <em>held</em>, not
+ * adopted; it is not a verdict on the branch: the executor reports it as {@link
+ * ChainSelection.Outcome#HELD_UNJUDGED}, no peer is banned for it, nothing records it as invalid,
+ * and the same branch is judged again when it is next a candidate. {@code monitor} (an explicit
+ * opt-in now) logs the verdict and adopts anyway; that is persist-only, and is explicitly
+ * <em>not</em> the same claim as having validated the branch. Before C5 monitor was the default,
+ * so any peer could make a header-bound block that fails phase-1 canonical (it was judged only
+ * after adoption, by the async worker below).
  *
  * <p><b>Why the default is NOT tied to {@code --enforce-validation}.</b> That flag is
  * <em>default-ON</em> ({@code NodeConfig}: {@code enforceValidation =
- * !isEnvFalse(BEAN_ENFORCE_VALIDATION)}; {@code --monitor} is the kill-switch). Resolving this gate
- * from it would not be "enforce when the operator asks for enforce" — it would be an unconditional
- * default flip on every deployment, with no soak evidence behind it. What is fail-closed here is
- * the narrower promise: an operator who explicitly asks for {@code enforce} must never have that
- * request silently dropped — see {@link #requireValidatorUnderEnforce}.
+ * !isEnvFalse(BEAN_ENFORCE_VALIDATION)}; {@code --monitor} is the kill-switch). The gate mode is
+ * its own property, so its escape hatch stays the one it always had ({@code =monitor}). An
+ * operator who explicitly asks for {@code enforce} on a node with no {@link BlockValidator} never
+ * has that request silently dropped — see {@link #requireValidatorUnderEnforce} and {@link
+ * #requestedMode()}; the shipped default on such a node degrades with the loud "NOT INSTALLED"
+ * line instead of refusing to boot, because there is then no ledger stage to enforce with in any
+ * mode.
  *
  * <p><b>Adoption-latency samples.</b> {@code -Dcardano.bean.multipeer.ledgerGate.timing=true}
  * records gate total, phase-1, phase-2, and ancestor-state reconstruction. The property is
@@ -122,20 +133,26 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   public enum Mode {
     /** Not consulted at all — the pre-A1 behaviour, for a path that deliberately wants it. */
     OFF,
-    /** Judge and log; adopt regardless. Persist-only, not "validated". */
+    /** Judge and log; adopt regardless. Persist-only, not "validated". An explicit opt-in. */
     MONITOR,
-    /** Judge and refuse: a divergent OR unjudgeable candidate is not adopted. */
+    /**
+     * The default (C5). Judge before adopting: a divergent candidate is refused, and one the gate
+     * cannot judge is held (not adopted now, not a verdict, judged again when next a candidate).
+     */
     ENFORCE;
 
-    /** Parse the {@code -D} property; anything unrecognised falls back to the safe default. */
+    /**
+     * Parse the {@code -D} property; unset, blank or unrecognised falls back to the safe default,
+     * {@link #ENFORCE} (C5). Only {@code monitor} and {@code off} (or {@code false}) relax it.
+     */
     public static Mode parse(String raw) {
       if (raw == null || raw.isBlank()) {
-        return MONITOR;
+        return ENFORCE;
       }
       return switch (raw.trim().toLowerCase(Locale.ROOT)) {
         case "off", "false" -> OFF;
-        case "enforce", "true" -> ENFORCE;
-        default -> MONITOR;
+        case "monitor" -> MONITOR;
+        default -> ENFORCE;
       };
     }
   }
@@ -317,6 +334,22 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   /**
+   * The mode the operator asked for by name, or null when {@link #MODE_PROPERTY} is unset or blank
+   * (the shipped default applies). Only an explicit request is held to {@link
+   * #requireValidatorUnderEnforce}: with the default now {@link Mode#ENFORCE}, a node that wires no
+   * {@link BlockValidator} at all (a pure relay with no UTxO view) degrades with the "NOT INSTALLED"
+   * line as it did under the old default, instead of refusing to boot.
+   */
+  public static Mode requestedMode() {
+    return requestedMode(System.getProperty(MODE_PROPERTY));
+  }
+
+  /** {@link #requestedMode()} over an explicit raw value (the test seam). */
+  static Mode requestedMode(String raw) {
+    return raw == null || raw.isBlank() ? null : Mode.parse(raw);
+  }
+
+  /**
    * The fatal-boot message for an {@code enforce} request that cannot be installed. Mirrors {@link
    * EnforcementPosture#unwiredUnderEnforceMessage}: a safety gate that is silently not installed is
    * the same class of defect as a monitor that reads as enforce.
@@ -335,9 +368,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /**
    * Fail closed on an {@code enforce} request the wiring cannot honour. {@link Mode#MONITOR} and
    * {@link Mode#OFF} degrade quietly (the boot log and the posture banner both report it); only an
-   * explicit {@code enforce} — which is never the default — aborts the boot.
+   * explicit {@code enforce} aborts the boot. The boot passes {@link #requestedMode()}, not {@link
+   * #configuredMode()}: since C5 enforce is also the default, and the default degrades like the old
+   * one did (no validator means no ledger stage in any mode).
    *
-   * @param mode the resolved gate mode
+   * @param mode the gate mode the operator asked for by name (null when none was)
    * @param validatorWired whether a {@link BlockValidator} exists to judge branches with
    */
   public static void requireValidatorUnderEnforce(Mode mode, boolean validatorWired) {
@@ -349,9 +384,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /**
    * The production install decision, factored out of {@code FullNodeMain} so that a test drives the
    * same code the node boots with rather than a re-implementation of it. Returns the gate to
-   * install, or {@code null} when none is installed (no validator, or {@link Mode#OFF}).
-   *
-   * @throws IllegalStateException under an explicit {@code enforce} request with no validator
+   * install, or {@code null} when none is installed (no validator, or {@link Mode#OFF}). It does
+   * not decide whether a missing validator aborts the boot: an explicit {@code enforce} request is
+   * held to {@link #requireValidatorUnderEnforce} at the boot site ({@code
+   * MultiPeerFollowBoot#configuredGate}, {@code BootServices#printEnforcementPosture}), because the
+   * mode passed here is the resolved one and, since C5, the default resolves to enforce too.
    */
   public static MultiPeerBranchLedgerGate configure(
       BlockValidator validator, Mode mode, boolean strictWireEnforce) {
@@ -394,7 +431,6 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       boolean strictWireEnforce,
       AnchoredBranchLedger ancestors,
       int securityParamK) {
-    requireValidatorUnderEnforce(mode, validator != null);
     if (validator == null || mode == Mode.OFF) {
       return null;
     }
@@ -425,16 +461,21 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + MODE_PROPERTY
               + "=off (A1): candidate branches are adopted with no ledger stage.";
       case MONITOR ->
-          "🔒 multi-peer branch ledger gate: MONITOR (A1) — judges each branch it holds the state"
+          "⚠ multi-peer branch ledger gate: MONITOR (A1) by -D"
+              + MODE_PROPERTY
+              + "=monitor — judges each branch it holds the state"
               + " for (phase-1 + phase-2) and LOGS divergences, then ADOPTS it anyway."
               + " Persist-only; this is not a claim"
-              + " that the branch was validated. Arm with -D"
-              + MODE_PROPERTY
-              + "=enforce.";
+              + " that the branch was validated. Unset it (or =enforce) to judge before adopting.";
       case ENFORCE ->
-          "🔒 multi-peer branch ledger gate: ENFORCE (A1) — refuses a divergent branch, and also"
-              + " refuses every branch it cannot judge (a fork or bootstrap branch whose exact"
-              + " ancestor ledger state is not retained).";
+          "🔒 multi-peer branch ledger gate: ENFORCE (A1, the default since C5) — judges each"
+              + " branch before adopting it and refuses a divergent one; a branch it cannot judge"
+              + " (a fork or bootstrap branch whose exact ancestor ledger state is not retained, an"
+              + " Endorser Block closure not held) is HELD — not adopted, not marked invalid, no"
+              + " peer banned — and judged again when it is next a candidate."
+              + " -D"
+              + MODE_PROPERTY
+              + "=monitor restores adopt-then-judge.";
     };
   }
 
@@ -1025,6 +1066,15 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (mode == Mode.OFF || use == null || branch == null || branch.isEmpty()) {
       return Verdict.valid();
     }
+    if (!forwardExtend && ancestor == null && extendsUnappliedOrigin(branch)) {
+      // C5: the bootstrap branch of a snapshot-less boot (an empty chain store whose ledger has
+      // applied nothing) starts at the genesis successor, whose parent is the origin (an empty
+      // prev_hash). The ledger's applied point is then bean's GENESIS_POINT, a 32-zero-byte
+      // stand-in that no header names, so the anchored judge below would never match it and an
+      // enforcing gate would hold the first block of the chain for ever. Nothing has been applied,
+      // so the live view IS the state the branch extends — the forward-extension case exactly.
+      forwardExtend = true;
+    }
     if (!forwardExtend && ancestors == null) {
       return unavailableVerdict(
           "candidate forks below our tip (or is the bootstrap branch) and no ancestor-state "
@@ -1099,6 +1149,20 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return verdictOf(judgement, use, async, true);
     }
     return verdictOf(judgement, use, async, false);
+  }
+
+  /**
+   * True when {@code branch} starts at the genesis successor (its first block names the origin as
+   * parent: an empty prev_hash, {@code BlockHeader}'s convention) and the ledger this gate judges
+   * against has applied nothing yet (its applied point is {@link FullNodeMain#GENESIS_POINT}, the
+   * point a snapshot-less live UTxO reports before its first block). Needs the reconstruction to
+   * read the applied point; without it the branch stays unjudgeable, as before.
+   */
+  private boolean extendsUnappliedOrigin(List<ReorgCoordinator.ForkBlock> branch) {
+    if (ancestors == null || branch.get(0).stored().prevHash().length != 0) {
+      return false;
+    }
+    return ancestors.appliedPoint().map(FullNodeMain.GENESIS_POINT::equals).orElse(false);
   }
 
   /**
@@ -1204,6 +1268,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
+    // C5-PP: why a block of the branch could not be judged (its epoch's parameters may not be the
+    // chain's, BlockValidator#protocolParamsUncertainty); the walk stops there.
+    String[] unjudged = new String[1];
     AnchoredBranchLedger.Outcome outcome;
     try {
       AnchoredBranchLedger.BlockJudge perBlock =
@@ -1212,6 +1279,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
                 timing == null
                     ? fork.judgeBranchFromLiveTip(List.of(block))
                     : fork.judgeBranchFromLiveTip(List.of(block), timing);
+            if (j.unjudgeable() != null) {
+              unjudged[0] = j.unjudgeable(); // not a verdict, and never "no divergences found"
+              return false;
+            }
             phase1.addAll(j.phase1());
             phase2.addAll(j.phase2());
             return true; // record every block, as the forward path does
@@ -1222,6 +1293,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
+    }
+    if (unjudged[0] != null) {
+      return unavailableVerdict(unjudged[0], async); // C5-PP: held, judged again next round
     }
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       // P10, owner ruling of 2026-10-13: hold the switch. The branch was not judged, so nothing

@@ -522,6 +522,33 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
         System.clearProperty(exUnitsProperty);
       }
 
+      // C5-PP: with -Dcardano.bean.ratify.enact on by default, the BBODY TooManyExUnits rule
+      // (BLOCK_EX_UNITS, an overflowing total here) enforces on an enforcing validator and refuses
+      // these blocks first, also before any CEK step. That rule is pinned by
+      // Regression_z_blockexu_max_block_ex_units; this test pins the transaction-level rule, so the
+      // block-level one is count-only for the rest of it, as it was by default before C5-PP.
+      Future<ValidationException> blockLevel =
+          exec.submit(
+              () ->
+                  assertThrows(
+                      ValidationException.class,
+                      () -> w42Validator(new HashMap<>(view)).check(10L, block)));
+      ValidationException blockLevelRejected;
+      try {
+        blockLevelRejected = blockLevel.get(3, TimeUnit.SECONDS);
+      } catch (TimeoutException spunInCek) {
+        blockLevel.cancel(true);
+        throw new AssertionError(
+            "BlockValidator.check spun in CEK under the BLOCK_EX_UNITS default", spunInCek);
+      } catch (ExecutionException e) {
+        throw new AssertionError("Unexpected exception from BlockValidator.check", e.getCause());
+      }
+      assertTrue(
+          blockLevelRejected.getMessage().contains("TooManyExUnits"),
+          "the default refuses the overflowing block at the block level: "
+              + blockLevelRejected.getMessage());
+      System.setProperty(MonitoredRule.BLOCK_EX_UNITS.property(), "false");
+
       Future<ValidationException> future =
           exec.submit(
               () -> assertThrows(ValidationException.class, () -> enforcing.check(10L, block)));
@@ -563,6 +590,7 @@ final class Regression_z_p2decl_exunits_cap_and_spent_inputs_before_cek {
               + singleRejected.getMessage());
     } finally {
       System.clearProperty(MonitoredRule.LEIOS_SUBTX_EXUNITS.property());
+      System.clearProperty(MonitoredRule.BLOCK_EX_UNITS.property());
       exec.shutdownNow();
     }
   }

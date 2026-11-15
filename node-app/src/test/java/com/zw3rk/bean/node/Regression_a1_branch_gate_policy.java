@@ -120,17 +120,19 @@ final class Regression_a1_branch_gate_policy {
   // ── Mode parsing ─────────────────────────────────────────────────────────────────────────────
 
   @Test
-  void modeDefaultsToMonitorAndParsesTheThreeSettings() {
-    // Default MONITOR is deliberate: every live bean follower runs the multi-peer path, so an
-    // enforcing default would change consensus admission on every deployment simultaneously.
-    assertEquals(MultiPeerBranchLedgerGate.Mode.MONITOR, MultiPeerBranchLedgerGate.Mode.parse(null));
-    assertEquals(MultiPeerBranchLedgerGate.Mode.MONITOR, MultiPeerBranchLedgerGate.Mode.parse(""));
+  void modeDefaultsToEnforceAndParsesTheThreeSettings() {
+    // C5 (owner decision 2026-11-14): the default is ENFORCE — judge before adopting. It was MONITOR
+    // until then, which adopted a branch that fails phase-1 and judged it afterwards.
+    assertEquals(MultiPeerBranchLedgerGate.Mode.ENFORCE, MultiPeerBranchLedgerGate.Mode.parse(null));
+    assertEquals(MultiPeerBranchLedgerGate.Mode.ENFORCE, MultiPeerBranchLedgerGate.Mode.parse(""));
     assertEquals(MultiPeerBranchLedgerGate.Mode.OFF, MultiPeerBranchLedgerGate.Mode.parse("off"));
+    assertEquals(
+        MultiPeerBranchLedgerGate.Mode.MONITOR, MultiPeerBranchLedgerGate.Mode.parse(" MONITOR "));
     assertEquals(
         MultiPeerBranchLedgerGate.Mode.ENFORCE, MultiPeerBranchLedgerGate.Mode.parse(" ENFORCE "));
     assertEquals(
-        MultiPeerBranchLedgerGate.Mode.MONITOR,
+        MultiPeerBranchLedgerGate.Mode.ENFORCE,
         MultiPeerBranchLedgerGate.Mode.parse("nonsense"),
-        "an unrecognised setting falls back to the safe default, never to enforce");
+        "an unrecognised setting falls back to the safe default, which is now enforce");
   }
 }

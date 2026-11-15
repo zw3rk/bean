@@ -133,9 +133,12 @@ final class Regression_ws41_m1_fork_path_follows_ratify_enact_flag {
                 /* adoptOutcome: nothing else consumes it in this fixture */
               });
 
+      // C5-PP B1: a snapshot boot has served pparams; the monitor's array is the live tip's
+      // parameter source only there (from genesis the follower is, and the fork path keeps the
+      // major-only wiring: Regression_c5pp_from_genesis_crossing_block_network_params).
       RatifyMonitor monitor =
           GovernanceBoot.buildRatifyMonitor(
-              seed, governanceTracker, ledgerStateTracker, null, blockValidator, null);
+              seed, governanceTracker, ledgerStateTracker, servedSnapshot(), blockValidator, null);
       monitor.applyBlock(point(E), new byte[0]);
       return blockValidator;
     } finally {
@@ -144,6 +147,22 @@ final class Regression_ws41_m1_fork_path_follows_ratify_enact_flag {
       } else {
         System.setProperty(PROPERTY, previous);
       }
+    }
+  }
+
+  /** A snapshot boot's served state carrying the fixture's pparams (SnapshotBootFixture's shape). */
+  private static com.zw3rk.bean.node.localclient.SnapshotNodeQueryState servedSnapshot() {
+    try {
+      java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("ws41-served");
+      java.nio.file.Path state = dir.resolve("state");
+      SnapshotBootFixture.writeState(state);
+      var served =
+          new com.zw3rk.bean.node.localclient.SnapshotNodeQueryState(
+              java.nio.file.Files.readAllBytes(state), null);
+      served.enact(pparams(MAJOR, OLD_DEPOSIT));
+      return served;
+    } catch (java.io.IOException e) {
+      throw new java.io.UncheckedIOException(e);
     }
   }
 

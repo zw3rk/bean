@@ -869,6 +869,12 @@ final class LedgerStage {
             "from-genesis block validator stays on the genesis scalars (no network parameter"
                 + " state, see the PPARAMS-SOURCE line): an enacted change is NOT followed, so"
                 + " its divergence counts are unreliable");
+        // C5-PP: and the multi-peer gate, which judges with it and enforces by default, must not
+        // refuse a branch for a rule those scalars may get wrong: such a branch is held instead.
+        blockValidator.markProtocolParamsUncertain(
+            0L,
+            "this from-genesis boot follows no enacted parameter change (no network parameter"
+                + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
@@ -907,6 +913,7 @@ final class LedgerStage {
       if (shadow != null) {
         shadow.endRefold();
       }
+      followNetworkDecidedParameters(blockValidator, follower, fromGenesisRatifyMonitor);
       if (fromGenesisRatifyMonitor != null) {
         // PARAM-RESTORE: a rollback past an enacting boundary drops that boundary's entries.
         final java.util.function.LongConsumer scheduleRollback =
@@ -920,6 +927,7 @@ final class LedgerStage {
       // folded, so the schedules hold genesis values only.
       refoldComplete =
           refoldRan(fromGenesisRatifyMonitor != null, refoldedBlocks, replayFolded.get());
+      markIncompleteRefold(blockValidator, refoldComplete);
     } else if (bootStorage.fromGenesisMempoolBase() != null) {
       // A mempool armed from genesis with no ledger tracker to fold enactments: say it is frozen.
       FromGenesisParamFollower.arm(
@@ -972,6 +980,39 @@ final class LedgerStage {
         paramSeed,
         genesisParams,
         paramFollower);
+  }
+
+  /**
+   * C5-PP B1: on a from-genesis boot a block in an epoch the tip has not entered is judged under
+   * the network's parameters with the boundary's decided updates ({@link
+   * FromGenesisParamFollower#decidedArrayFor}; upstream ticks across the boundary first), not under
+   * the RATIFY monitor's holder array, whose base is the built-in mainnet Conway baseline plus the
+   * conway-genesis keys, not the network's. A no-op when any of the three is missing.
+   */
+  static void followNetworkDecidedParameters(
+      BlockValidator validator, FromGenesisParamFollower follower, RatifyMonitor monitor) {
+    if (validator == null || follower == null || monitor == null) {
+      return;
+    }
+    validator.followDecidedParameters(
+        monitor::observedTipEpoch, epoch -> follower.decidedArrayFor(epoch, monitor));
+  }
+
+  /**
+   * C5-PP review-3 F1: a from-genesis re-fold that did not fold the stored chain from block 0 (a
+   * front-pruned store under --history-retention, STO25-1, folds nothing; or no monitor armed)
+   * follows no enacted parameter change since genesis, so the validator's parameters are unknown
+   * from epoch 0. A no-op for a complete re-fold or without a validator. Package-visible for the
+   * regression test.
+   */
+  static void markIncompleteRefold(BlockValidator validator, boolean refoldComplete) {
+    if (validator == null || refoldComplete) {
+      return;
+    }
+    validator.markProtocolParamsUncertain(
+        0L,
+        "the from-genesis re-fold did not fold the stored chain from block 0 (a front-pruned"
+            + " store?), so the parameter changes enacted since genesis are not known");
   }
 
   /**

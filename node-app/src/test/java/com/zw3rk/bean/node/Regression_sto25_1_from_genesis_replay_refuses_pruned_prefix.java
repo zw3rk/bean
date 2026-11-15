@@ -268,6 +268,61 @@ final class Regression_sto25_1_from_genesis_replay_refuses_pruned_prefix {
     }
   }
 
+  /**
+   * C5-PP review-3 F1: on a front-pruned store the from-genesis re-fold folds nothing, so it
+   * re-derives no boundary. (−) The boot must not forget a restored PPARAMS-UNKNOWN mark, and it
+   * marks the parameters unknown from epoch 0 (they never followed an enactment since genesis).
+   * (+) A store that holds block 0 is re-folded completely: the marks are forgotten, none is set.
+   */
+  @Test
+  void minus_aFrontPrunedStoreKeepsTheMarksAndIsMarkedFromEpochZero(@TempDir Path dir) {
+    try (ChainDb db = open(dir)) {
+      addStored(db, 5, dijkstraBlock(600L, filled(32, 0xC0), plainBody()));
+      addStored(db, 6, dijkstraBlock(700L, filled(32, 0xC0), plainBody()));
+      long folded = FromGenesisCertStateReplay.rebuild(db, new LedgerStateTracker());
+      assertEquals(0L, folded, "fixture: the pruned store is refused");
+
+      BlockValidator v =
+          new BlockValidator(
+              new java.util.HashMap<>(),
+              new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0),
+              0,
+              true);
+      v.markProtocolParamsUncertain(7, "restored: a skip on an earlier run");
+      StorageStage.forgetRederivedPparamsMarks(
+          v, null, null, null, FromGenesisCertStateReplay.holdsFromGenesis(db));
+      assertTrue(
+          v.protocolParamsUncertainty(7).contains("restored"), "nothing re-derived: kept");
+
+      LedgerStage.markIncompleteRefold(v, LedgerStage.refoldRan(true, 2, folded));
+      assertTrue(
+          v.protocolParamsUncertainty(0).contains("did not fold the stored chain from block 0"),
+          "unknown from epoch 0");
+    }
+  }
+
+  @Test
+  void plus_aGenesisHoldingStoreIsRefoldedAndItsMarksForgotten(@TempDir Path dir) {
+    try (ChainDb db = open(dir)) {
+      addStored(db, 0, dijkstraBlock(100L, filled(32, 0xC0), plainBody()));
+      addStored(db, 1, dijkstraBlock(200L, filled(32, 0xC0), plainBody()));
+      long folded = FromGenesisCertStateReplay.rebuild(db, new LedgerStateTracker());
+
+      BlockValidator v =
+          new BlockValidator(
+              new java.util.HashMap<>(),
+              new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0),
+              0,
+              true);
+      v.markProtocolParamsUncertain(7, "restored: a skip on an earlier run");
+      StorageStage.forgetRederivedPparamsMarks(
+          v, null, null, null, FromGenesisCertStateReplay.holdsFromGenesis(db));
+      LedgerStage.markIncompleteRefold(v, LedgerStage.refoldRan(true, 2, folded));
+      assertEquals(null, v.protocolParamsUncertainty(7), "re-derived by the complete re-fold");
+      assertEquals(null, v.protocolParamsUncertainty(0));
+    }
+  }
+
   @Test
   void plus_genesisHoldingStoreFoldsFromBlockZero(@TempDir Path dir) {
     // (+) The store holds genesis from block 0: the replay folds from block 0 through the tip

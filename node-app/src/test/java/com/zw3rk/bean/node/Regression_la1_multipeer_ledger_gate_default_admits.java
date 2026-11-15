@@ -49,13 +49,14 @@ import org.junit.jupiter.api.io.TempDir;
  * gate exists and works, but its shipped posture is MONITOR, so an invalid branch still becomes
  * canonical on every {@code --peers} follower.
  *
- * <p><b>These are characterization tests first.</b> The negative cases below pin what today's
+ * <p><b>These are characterization tests first.</b> The negative cases below pin what the shipped
  * default actually does — a real {@link ChainDbReorgExecutor}, over a real {@link ChainDb}, judged
  * by a gate built through the <em>production</em> decision ({@link
  * MultiPeerBranchLedgerGate#configure}), fed real era-tagged Conway blocks whose transactions break
- * a ledger rule, <b>adopts them</b>. They are expected to pass on unchanged code and to keep
- * passing; the day one of them goes red is the day the shipped admission policy changed, and that
- * must be a deliberate act with its own evidence.
+ * a ledger rule. Until C5 that default (MONITOR) <b>adopted them</b>. C5 (DEFECTS.md, owner
+ * decision of 2026-11-14 "fix and flip everything") was the deliberate act these tests were
+ * waiting for: the default is ENFORCE, and the same branches are now refused before adoption.
+ * The adoption characterization is kept, under an explicit {@code monitor}, the escape hatch.
  *
  * <p>Each negative fixture is first shown to be <em>genuinely</em> invalid (the validator reports
  * divergences for it) so that "adopted" can never pass for the vacuous reason that nothing was
@@ -78,7 +79,7 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
   /**
    * The shipped default, without touching the JVM's system properties (another test in the same
    * JVM must not be able to make this one lie). {@link
-   * Regression_a1_branch_gate_policy#modeDefaultsToMonitorAndParsesTheThreeSettings} pins that this
+   * Regression_a1_branch_gate_policy#modeDefaultsToEnforceAndParsesTheThreeSettings} pins that this
    * IS what an unset {@code -Dcardano.bean.multipeer.ledgerGate} resolves to.
    */
   private static final MultiPeerBranchLedgerGate.Mode SHIPPED_DEFAULT =
@@ -350,13 +351,16 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
 
   // ── (−) Characterization: the shipped default ADOPTS an invalid forward branch ────────────────
 
-  private void invalidBranchIsAdoptedAtTheShippedDefault(
+  private void invalidBranchIsAdoptedUnderAnExplicitMonitor(
       java.nio.file.Path dir, Credential seedCredential, List<byte[]> rawBranch, String rule) {
     try (Harness h = new Harness(dir)) {
       List<BlockHeader> candidate = h.forwardExtensionCarrying(rawBranch);
       MultiPeerBranchLedgerGate gate =
           productionGate(
-              liveView(SEED, seedCredential, 2_000_000), SHIPPED_DEFAULT, rawBranch, rule);
+              liveView(SEED, seedCredential, 2_000_000),
+              MultiPeerBranchLedgerGate.Mode.parse("monitor"),
+              rawBranch,
+              rule);
 
       ChainDbReorgExecutor.ExecReport report =
           h.executorWith(gate).executeReport(h.chain.get(0).headerHash(), candidate);
@@ -364,7 +368,7 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       assertEquals(
           ChainSelection.Outcome.SWITCHED,
           report.outcome(),
-          "THE SHIPPED DEFAULT: the gate judged the branch, found it divergent, and adopted it");
+          "-D…ledgerGate=monitor: the gate judged the branch, found it divergent, and adopted it");
       assertEquals(2 + rawBranch.size(), h.tipBlockNo(), "the invalid branch is now canonical");
       assertEquals(
           MultiPeerBranchLedgerGate.Mode.MONITOR,
@@ -380,41 +384,42 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
   }
 
   @Test
-  void defaultMonitorAdoptsABranchWithAMissingVkeyWitness(@TempDir java.nio.file.Path dir) {
-    invalidBranchIsAdoptedAtTheShippedDefault(dir, KEY_CRED, missingWitnessBranch(), MISSING_VKEY);
+  void explicitMonitorAdoptsABranchWithAMissingVkeyWitness(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsAdoptedUnderAnExplicitMonitor(
+        dir, KEY_CRED, missingWitnessBranch(), MISSING_VKEY);
   }
 
   @Test
-  void defaultMonitorAdoptsABranchThatDoesNotConserveValue(@TempDir java.nio.file.Path dir) {
-    invalidBranchIsAdoptedAtTheShippedDefault(dir, null, unconservedValueBranch(), UNCONSERVED);
+  void explicitMonitorAdoptsABranchThatDoesNotConserveValue(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsAdoptedUnderAnExplicitMonitor(dir, null, unconservedValueBranch(), UNCONSERVED);
   }
 
   @Test
-  void defaultMonitorAdoptsABranchWithAMissingScriptWitness(@TempDir java.nio.file.Path dir) {
-    invalidBranchIsAdoptedAtTheShippedDefault(
+  void explicitMonitorAdoptsABranchWithAMissingScriptWitness(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsAdoptedUnderAnExplicitMonitor(
         dir, SCRIPT_CRED, missingScriptWitnessBranch(), MISSING_SCRIPT);
   }
 
   @Test
-  void defaultMonitorAdoptsAValidPrefixWithAnInvalidSuffix(@TempDir java.nio.file.Path dir) {
-    invalidBranchIsAdoptedAtTheShippedDefault(
+  void explicitMonitorAdoptsAValidPrefixWithAnInvalidSuffix(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsAdoptedUnderAnExplicitMonitor(
         dir, null, validPrefixInvalidSuffixBranch(), SUFFIX_ONLY);
   }
 
-  // ── (−) The same branches with ledgerGate=enforce leave ChainDb untouched ─────────────────────
+  // ── (−) C5: the SHIPPED DEFAULT, and an explicit enforce, leave ChainDb untouched ─────────────
 
-  private void invalidBranchIsRefusedUnderEnforce(
-      java.nio.file.Path dir, Credential seedCredential, List<byte[]> rawBranch, String rule) {
+  private void invalidBranchIsRefusedUnder(
+      MultiPeerBranchLedgerGate.Mode mode,
+      java.nio.file.Path dir,
+      Credential seedCredential,
+      List<byte[]> rawBranch,
+      String rule) {
     try (Harness h = new Harness(dir)) {
       List<BlockHeader> candidate = h.forwardExtensionCarrying(rawBranch);
       long tipBefore = h.tipBlockNo();
       int appliedBefore = h.sink.applied.size();
       MultiPeerBranchLedgerGate gate =
-          productionGate(
-              liveView(SEED, seedCredential, 2_000_000),
-              MultiPeerBranchLedgerGate.Mode.ENFORCE,
-              rawBranch,
-              rule);
+          productionGate(liveView(SEED, seedCredential, 2_000_000), mode, rawBranch, rule);
 
       ChainDbReorgExecutor.ExecReport report =
           h.executorWith(gate).executeReport(h.chain.get(0).headerHash(), candidate);
@@ -422,8 +427,48 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       assertEquals(ChainSelection.Outcome.REJECTED_INVALID, report.outcome());
       assertEquals(tipBefore, h.tipBlockNo(), "ChainDb is exactly where it was");
       assertEquals(appliedBefore, h.sink.applied.size(), "and no derived sink saw the branch");
+      assertEquals(MultiPeerBranchLedgerGate.Mode.ENFORCE, gate.mode());
+      assertEquals(1, gate.divergentBranches(), "judged before adoption, on this thread");
       assertEquals(1, gate.refusedBranches());
     }
+  }
+
+  private void invalidBranchIsRefusedUnderEnforce(
+      java.nio.file.Path dir, Credential seedCredential, List<byte[]> rawBranch, String rule) {
+    invalidBranchIsRefusedUnder(
+        MultiPeerBranchLedgerGate.Mode.ENFORCE, dir, seedCredential, rawBranch, rule);
+  }
+
+  /**
+   * C5: before the flip each of these was SWITCHED by {@code Mode.parse(null)} (the {@code
+   * defaultMonitorAdopts…} characterizations); now the shipped default refuses them.
+   */
+  private void invalidBranchIsRefusedAtTheShippedDefault(
+      java.nio.file.Path dir, Credential seedCredential, List<byte[]> rawBranch, String rule) {
+    invalidBranchIsRefusedUnder(SHIPPED_DEFAULT, dir, seedCredential, rawBranch, rule);
+  }
+
+  @Test
+  void theShippedDefaultRefusesABranchWithAMissingVkeyWitness(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsRefusedAtTheShippedDefault(
+        dir, KEY_CRED, missingWitnessBranch(), MISSING_VKEY);
+  }
+
+  @Test
+  void theShippedDefaultRefusesABranchThatDoesNotConserveValue(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsRefusedAtTheShippedDefault(dir, null, unconservedValueBranch(), UNCONSERVED);
+  }
+
+  @Test
+  void theShippedDefaultRefusesABranchWithAMissingScriptWitness(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsRefusedAtTheShippedDefault(
+        dir, SCRIPT_CRED, missingScriptWitnessBranch(), MISSING_SCRIPT);
+  }
+
+  @Test
+  void theShippedDefaultRefusesAValidPrefixWithAnInvalidSuffix(@TempDir java.nio.file.Path dir) {
+    invalidBranchIsRefusedAtTheShippedDefault(
+        dir, null, validPrefixInvalidSuffixBranch(), SUFFIX_ONLY);
   }
 
   @Test
@@ -488,16 +533,21 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
     validBranchAdopts(dir, MultiPeerBranchLedgerGate.Mode.ENFORCE);
   }
 
-  // ── Why ENFORCE is not a default this change may flip ────────────────────────────────────────
+  // ── Without ancestor reconstruction, ENFORCE holds what it cannot judge ──────────────────────
+  //
+  // These two pin the gate WITHOUT the L-A1 reconstruction (the 3-arg configure). They were the
+  // reason the default could not be flipped before L-A1. Production wires the reconstruction
+  // whenever a BlockValidator exists (FollowStage: the LSM is the only live UTxO, so the
+  // multi-fork sink and AnchoredBranchLedger exist with it), and C5 judges the origin bootstrap as
+  // a forward extension: Regression_la1_gate_reconstructs_ancestor_state and
+  // Regression_c5_default_gate_judges_before_adopt pin that the production shape adopts both.
+  // Since C5 the outcome is HELD_UNJUDGED (a hold, retried next round), not REJECTED_INVALID.
 
   @Test
   void enforceRefusesTheVeryFirstBranchOnAnEmptyChainStore(@TempDir java.nio.file.Path dir) {
-    // The decisive constraint. ChainDbReorgExecutor asks validate(!bootstrap && rollbackDepth == 0,
-    // …), so a fresh chain store — every snapshot boot — presents its FIRST branch as a
-    // non-forward-extension. That is STATE_UNAVAILABLE, and enforce refuses what it cannot judge.
-    // An enforcing multi-peer node therefore never adopts anything and never syncs. This is why
-    // L-A1 step 2 cannot be discharged by defaulting the gate to ENFORCE under --enforce-validation
-    // (which is itself default-ON): it is a wedge, not a soak-then-flip.
+    // ChainDbReorgExecutor asks validate(!bootstrap && rollbackDepth == 0, …), so a fresh chain
+    // store presents its FIRST branch as a non-forward-extension. With no reconstruction wired
+    // that is STATE_UNAVAILABLE, and enforce does not adopt what it cannot judge.
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
       RecordingSink sink = new RecordingSink();
       List<byte[]> raw = validBranch();
@@ -532,9 +582,9 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       ChainDbReorgExecutor.ExecReport report = executor.executeReport(new byte[32], first);
 
       assertEquals(
-          ChainSelection.Outcome.REJECTED_INVALID,
+          ChainSelection.Outcome.HELD_UNJUDGED,
           report.outcome(),
-          "an enforcing gate refuses the bootstrap branch — the node would never start following");
+          "without reconstruction an enforcing gate holds the bootstrap branch, unjudged");
       assertTrue(db.tip().isEmpty(), "and the chain store stays empty");
       assertEquals(1, gate.unavailableBranches(), "refused as UNJUDGEABLE, not as invalid");
     }
@@ -543,9 +593,9 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
   @Test
   void enforceRefusesEveryGenuineReorgBecauseItCannotReconstructTheAncestorState(
       @TempDir java.nio.file.Path dir) {
-    // The second half of the same constraint: a branch forking BELOW our tip is also
-    // STATE_UNAVAILABLE, so an enforcing node can never switch forks either. Pinned here on the
-    // real executor (the policy test pins the gate's verdict in isolation).
+    // The second half: with no reconstruction a branch forking BELOW our tip is also
+    // STATE_UNAVAILABLE, so it is held too. Pinned here on the real executor (the policy test pins
+    // the gate's verdict in isolation).
     try (Harness h = new Harness(dir)) {
       List<BlockHeader> competing = new ArrayList<>(h.chain.subList(0, 2));
       byte[] prev = h.chain.get(1).headerHash();
@@ -570,8 +620,8 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
       ChainDbReorgExecutor.ExecReport report =
           h.executorWith(gate).executeReport(h.chain.get(0).headerHash(), competing);
 
-      assertEquals(ChainSelection.Outcome.REJECTED_INVALID, report.outcome());
-      assertEquals(tipBefore, h.tipBlockNo(), "the node stays on its own branch, forever");
+      assertEquals(ChainSelection.Outcome.HELD_UNJUDGED, report.outcome());
+      assertEquals(tipBefore, h.tipBlockNo(), "the node stays on its own branch while held");
       assertEquals(1, gate.unavailableBranches());
     }
   }
@@ -624,14 +674,15 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
   void anExplicitEnforceRequestThatCannotBeInstalledRefusesToBoot() {
     // (−) THE DEFECT, other half: `-Dcardano.bean.multipeer.ledgerGate=enforce` on a node whose
     // BlockValidator is null (the magic-164 posture) was silently ignored — the operator asked for
-    // enforcement and got no gate at all, with nothing in the log. Enforce is never the default, so
-    // this can only ever fire on an explicit request.
+    // enforcement and got no gate at all, with nothing in the log. C5: enforce is now also the
+    // default, so the boot sites hold the operator's REQUEST (requestedMode) to this, not the
+    // resolved mode; configure itself just installs nothing without a validator.
     IllegalStateException fatal =
         assertThrows(
             IllegalStateException.class,
             () ->
-                MultiPeerBranchLedgerGate.configure(
-                    null, MultiPeerBranchLedgerGate.Mode.ENFORCE, false));
+                MultiPeerBranchLedgerGate.requireValidatorUnderEnforce(
+                    MultiPeerBranchLedgerGate.requestedMode("enforce"), false));
     assertTrue(fatal.getMessage().contains("refusing to boot"), fatal.getMessage());
     assertTrue(fatal.getMessage().contains("cardano.bean.multipeer.ledgerGate"), fatal.getMessage());
   }

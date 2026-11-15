@@ -2553,10 +2553,13 @@ public final class RatifyMonitor implements BlockSink {
     }
     RatifyLoop.Outcome computed;
     RatifyLoop.Outcome outcome = null;
+    String suspect = null;
     try {
       outcome = candidateForEpoch(epoch);
       // Which DRep tally that was, before the prune below rewrites this epoch's own capture.
       nameDRepTally(epoch);
+      suspect = suspectTallyOrUncheckable(epoch); // C5-PP N1: same pulser, before the prune
+
       // thread the monitor's own enacted chain forward (and the constitution with it)
       PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
       guardrails = guardrailsAfter(guardrails, tallied == null ? null : tallied.gov(), outcome);
@@ -2599,6 +2602,15 @@ public final class RatifyMonitor implements BlockSink {
       enterEpoch(epoch, Entry.SKIPPED);
       tapSkipped(epoch, point);
       return;
+    }
+    if (suspect != null) {
+      try {
+        suspectDecisionSink.accept(suspect, epoch); // C5-PP N1: before the epoch is entered
+      } catch (RuntimeException sinkFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-monitor: suspect-decision sink for epoch " + epoch + " failed: " + sinkFailed);
+      }
     }
     enterEpoch(epoch, Entry.TALLIED);
     // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
@@ -2663,7 +2675,152 @@ public final class RatifyMonitor implements BlockSink {
               "RATIFY-monitor enact for epoch %d ABANDONED after %d attempts — the served pparams,"
                   + " validator and mempool may now DISAGREE: %s",
               p.epoch(), attempts, e));
+      try {
+        enactAbandonedSink.accept(p.epoch()); // C5-PP B2: those parameters are now unknown
+      } catch (RuntimeException sinkFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-monitor: abandoned-enact sink for epoch "
+                + p.epoch()
+                + " failed: "
+                + sinkFailed);
+      }
     }
+  }
+
+  /**
+   * C5-PP N1: why the tally of the boundary into {@code epoch} may decide the protocol parameters
+   * wrongly, or {@code null}. Only a boundary whose pulser tables a {@code ParameterChange} or a
+   * {@code HardForkInitiation} can change them; for one that does, the inputs known to mislead the
+   * tally are: a DRep tally FALLBACK (no DRep expiry tracked, so expired DReps count and a Yes
+   * needs its proof — recorded under-ratifying on mainnet epoch 645, and an under-ratified action
+   * can free a sibling or stop delaying another), an empty SPO stake distribution (every SPO
+   * threshold then fails), a committee none of whose members has a hot key (no committee vote
+   * can pass), and a partial σ (review-4 G2: the SPO and DRep stake are read from it).
+   * The snapshot's own outcome is the ledger's and is never suspect. Reads the stored pulsers only;
+   * computes no tally. Package-visible for the regression test.
+   */
+  synchronized String suspectTally(long epoch) {
+    java.util.function.LongFunction<String> override = suspectDetectorForTesting;
+    if (override != null) {
+      return override.apply(epoch);
+    }
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      return null;
+    }
+    PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
+    if (tallied == null || tallied.gov() == null) {
+      return null;
+    }
+    boolean parametersAtStake = false;
+    for (Governance.ProposalProcedure p : tallied.gov().tabledProposals().values()) {
+      if (p.action() instanceof Governance.GovAction.ParameterChange
+          || p.action() instanceof Governance.GovAction.HardForkInitiation) {
+        parametersAtStake = true;
+        break;
+      }
+    }
+    if (!parametersAtStake) {
+      return null;
+    }
+    List<String> why = new ArrayList<>();
+    if (!sigmaReady()) {
+      why.add("the σ stake state is partial (the σ-fold census is not clean), and the SPO and DRep"
+          + " stake are read from it");
+    }
+    if (!tallied.gov().drepActivity().tracked()) {
+      why.add("the DRep tally is a FALLBACK (no DRep expiry tracked)");
+    }
+    Inputs in = tallied.inputs();
+    if (in != null) {
+      if (in.spoStakes() == null || in.spoStakes().isEmpty()) {
+        why.add("the SPO stake distribution is empty");
+      }
+      CommitteeState c = in.committee();
+      if (c != null
+          && !c.members().isEmpty()
+          && c.members().stream().noneMatch(m -> m.hotCredential().isPresent())) {
+        why.add("no committee member has a hot key");
+      }
+    }
+    return why.isEmpty()
+        ? null
+        : "the RATIFY monitor decided the boundary into epoch "
+            + epoch
+            + " (which tables a parameter change or hard fork) on inputs that can mislead it: "
+            + String.join(", ", why);
+  }
+
+  /**
+   * C5-PP review-3 F2: {@link #suspectTally} for the boundary path, never throwing: a diagnostic
+   * must not turn a tallied boundary into a skip (which would discard its enactment). A detector
+   * that throws leaves the decision unchecked, so the epoch is marked unknown instead.
+   */
+  private String suspectTallyOrUncheckable(long epoch) {
+    try {
+      return suspectTally(epoch);
+    } catch (VirtualMachineError fatal) {
+      throw fatal;
+    } catch (RuntimeException detectorFailed) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: suspect-input check for epoch " + epoch + " failed: " + detectorFailed);
+      return "the RATIFY monitor's inputs for the boundary into epoch "
+          + epoch
+          + " could not be checked ("
+          + detectorFailed
+          + ")";
+    }
+  }
+
+  /**
+   * C5-PP review-4 G2: whether σ, which the SPO and DRep stake of the tally are read from, is whole
+   * (LedgerStateTracker#sigmaDependentStateReady: a clean σ-fold census). Wired by GovernanceBoot;
+   * true when unwired.
+   */
+  private java.util.function.BooleanSupplier sigmaReadiness = () -> true;
+
+  /** C5-PP review-4 G2: install {@link #sigmaReadiness}; {@code null} restores "ready". */
+  synchronized void setSigmaReadiness(java.util.function.BooleanSupplier ready) {
+    this.sigmaReadiness = ready == null ? () -> true : ready;
+  }
+
+  private boolean sigmaReady() {
+    try {
+      return sigmaReadiness.getAsBoolean();
+    } catch (RuntimeException unreadable) {
+      return false;
+    }
+  }
+
+  /** C5-PP review-3 F2: a test hook replacing {@link #suspectTally}; null restores it. */
+  private java.util.function.LongFunction<String> suspectDetectorForTesting;
+
+  synchronized void setSuspectDetectorForTesting(java.util.function.LongFunction<String> d) {
+    this.suspectDetectorForTesting = d;
+  }
+
+  /**
+   * C5-PP N1: told (why, entering epoch) when {@link #suspectTally} names a tallied boundary.
+   * Called under this monitor's lock. Default no-op.
+   */
+  private java.util.function.ObjLongConsumer<String> suspectDecisionSink = (why, epoch) -> {};
+
+  /** C5-PP N1: install {@link #suspectDecisionSink}; {@code null} restores the no-op. */
+  synchronized void setSuspectDecisionSink(java.util.function.ObjLongConsumer<String> sink) {
+    this.suspectDecisionSink = sink == null ? (why, epoch) -> {} : sink;
+  }
+
+  /**
+   * C5-PP B2: told the entering epoch of an enactment {@link #retryPendingEnact} gave up on, so a
+   * consumer that judges under those parameters knows they may not be the chain's. Called under
+   * this monitor's lock. Default no-op.
+   */
+  private java.util.function.LongConsumer enactAbandonedSink = epoch -> {};
+
+  /** C5-PP B2: install {@link #enactAbandonedSink}; {@code null} restores the no-op. */
+  synchronized void setEnactAbandonedSink(java.util.function.LongConsumer sink) {
+    this.enactAbandonedSink = sink == null ? epoch -> {} : sink;
   }
 
   @Override
