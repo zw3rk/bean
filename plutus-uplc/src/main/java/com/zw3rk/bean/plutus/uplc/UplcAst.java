@@ -344,7 +344,7 @@ public final class UplcAst {
      * <p>{@link #cbor()} is the byte seam out: for a node it encodes the value in one pass into one
      * buffer (not memoized), exactly as the builder used to when it encoded eagerly. Evaluation
      * never calls it on a node except on a small one ({@link
-     * DataNodes#COMPARE_BY_ENCODING_MAX_SIZE}): {@code serialiseData} writes a node's canonical
+     * DataNodes#COMPARE_BY_ENCODING_MAX_BYTES}): {@code serialiseData} writes a node's canonical
      * encoding straight from the tree after its size charge, and {@code unValueData} reads the tree
      * (F1). A diagnostic that calls it on a large shared node pays for the whole expansion.
      *
@@ -440,8 +440,9 @@ public final class UplcAst {
       }
 
       /**
-       * The value's CBOR encoding — the byte seam. For a node it is encoded on first use and
-       * memoized. The returned array is the value's own: callers must not modify it.
+       * The value's CBOR encoding — the byte seam. For a node it is encoded on each call, in one
+       * pass and not memoized (see the class comment). The returned array of a byte-backed value is
+       * the value's own: callers must not modify it.
        */
       public byte[] cbor() {
         if (bytes != null) {

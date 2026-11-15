@@ -471,6 +471,11 @@ final class BuiltinCbor {
     return out;
   }
 
+  /** The length of {@link #encodeNode}'s output for {@code node}, measured without encoding. */
+  static long encodedLength(UplcAst.Const.DataValue node) {
+    return nodeEncodedLength(node, 0);
+  }
+
   /** The length of a byte-backed child's first item, as the eager builders copied it. */
   private static int childItemLength(byte[] cbor) {
     return isKnownExactItem(cbor) ? cbor.length : firstItemLength(cbor, new int[1]);

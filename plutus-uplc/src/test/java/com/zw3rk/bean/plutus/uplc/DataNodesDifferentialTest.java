@@ -239,7 +239,11 @@ final class DataNodesDifferentialTest {
     // small-value encode-and-compare one.
     long large =
         all.stream()
-            .filter(g -> DataNodes.size(g.node()) > DataNodes.COMPARE_BY_ENCODING_MAX_SIZE)
+            .filter(
+                g ->
+                    g.node().isNode()
+                        && BuiltinCbor.encodedLength(g.node())
+                            > DataNodes.COMPARE_BY_ENCODING_MAX_BYTES)
             .count();
     assertTrue(large >= 20, "only " + large + " samples above the encode-and-compare bound");
     // Cross pairs, including structurally equal values built independently and near misses.

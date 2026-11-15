@@ -41,11 +41,11 @@ final class DataNodes {
   private DataNodes() {}
 
   /**
-   * At or below this memory usage, and no larger than the value it is compared with, a node is
-   * compared by encoding it and running the one-pass byte comparison; otherwise equality walks the
-   * structure, bounded by the smaller side.
+   * At the top of an {@code equalsData}, a node whose encoding is at most this many bytes is
+   * compared by encoding it once and running the one-pass byte comparison; otherwise equality walks
+   * the structure, bounded by the smaller side.
    */
-  static final long COMPARE_BY_ENCODING_MAX_SIZE = 1L << 12;
+  static final long COMPARE_BY_ENCODING_MAX_BYTES = 1L << 12;
 
   /** 1 = Constr, 2 = Map, 3 = List, 4 = Integer, 5 = ByteString (see {@link BuiltinCbor}). */
   static int classify(UplcAst.Const.DataValue d) {
@@ -198,7 +198,7 @@ final class DataNodes {
       throw new CekMachine.CekException(
           "equalsData: Data nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
     }
-    if (encodeOk(a, b, depth) && encodeOk(b, a, depth)) {
+    if (encodeOk(a, depth) && encodeOk(b, depth)) {
       return BuiltinCbor.dataEqualsOnePass(a.cbor(), b.cbor());
     }
     int ka = classify(a);
@@ -314,26 +314,16 @@ final class DataNodes {
   }
 
   /**
-   * Whether {@code d} may be encoded to compare it with {@code other}: bytes need no encoding. At
-   * the top, a node only when it is small and no larger than {@code other}, so the encoding is
-   * within what {@code equalsData} was charged ({@code min_size}; both sizes were measured for the
-   * charge). Below the top, only a tiny node ({@link #COMPARE_BY_ENCODING_NESTED_MAX_SIZE}): each
-   * visited pair then encodes a bounded amount, and the walk visits no more pairs than the smaller
-   * side has (F1 audit).
+   * Whether {@code d} may be encoded to compare it: bytes need no encoding; a node only at the top
+   * of the comparison and only when its encoding is at most {@link #COMPARE_BY_ENCODING_MAX_BYTES}
+   * long (N1: the bound is in encoded bytes — a node's memory usage does not bound its encoding —
+   * and a nested node is never encoded, so no visit of a shared sub-term re-encodes it). The length
+   * is measured without encoding (memoized per node).
    */
-  private static boolean encodeOk(
-      UplcAst.Const.DataValue d, UplcAst.Const.DataValue other, int depth) {
-    if (!d.isNode()) {
-      return true;
-    }
-    long s = nodeSize(d, 0);
-    return depth == 0
-        ? s <= COMPARE_BY_ENCODING_MAX_SIZE && s <= size(other)
-        : s <= COMPARE_BY_ENCODING_NESTED_MAX_SIZE;
+  private static boolean encodeOk(UplcAst.Const.DataValue d, int depth) {
+    return !d.isNode()
+        || (depth == 0 && BuiltinCbor.encodedLength(d) <= COMPARE_BY_ENCODING_MAX_BYTES);
   }
-
-  /** The largest node a nested comparison encodes (see {@link #encodeOk}). */
-  static final long COMPARE_BY_ENCODING_NESTED_MAX_SIZE = 64;
 
   private static boolean listsEqual(List<UplcAst.Const> xs, List<UplcAst.Const> ys, int depth) {
     if (xs.size() != ys.size()) {
