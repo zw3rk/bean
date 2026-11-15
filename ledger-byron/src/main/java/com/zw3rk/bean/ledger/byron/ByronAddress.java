@@ -66,6 +66,24 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
    * @throws IllegalArgumentException if the bytes are not a CRC-valid Byron address
    */
   public static ByronAddress decode(byte[] cbor) {
+    return decode(cbor, true);
+  }
+
+  /**
+   * As {@link #decode(byte[])} without HC49's canonicity rules: the CRC and the {@code [root,
+   * attributes, addrType]} structure are checked, the attributes need only be a map from a Word8
+   * key to a byte string (any length form, any key order) and the address type any unsigned
+   * integer up to 255. For {@link ByronTxRules#addressFacts} only, so that the network-magic and
+   * unknown-attribute rules still judge an address whose sole fault is its canonicity (HC12 × HC49);
+   * such an address is still refused by {@link #decode(byte[])}.
+   *
+   * @throws IllegalArgumentException if the bytes are not a CRC-valid Byron address structure
+   */
+  static ByronAddress decodeStructure(byte[] cbor) {
+    return decode(cbor, false);
+  }
+
+  private static ByronAddress decode(byte[] cbor, boolean canonical) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(cbor));
       if (r.readArrayHeader() != 2) {
@@ -99,8 +117,18 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
             "Byron address root must be 28 bytes, got " + root.length);
       }
       byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      requireAttributesShape(attributes);
-      int addrType = readCanonicalWord8(p);
+      final int addrType;
+      if (canonical) {
+        requireAttributesShape(attributes);
+        addrType = readCanonicalWord8(p);
+      } else {
+        requireAttributesStructure(attributes);
+        long type = p.readUInt();
+        if (type < 0 || type > 255) {
+          throw new IllegalArgumentException("Byron address type must be a Word8");
+        }
+        addrType = (int) type;
+      }
       if (p.hasRemaining()) {
         // Same reason inside the tag-24 payload: junk after `[root, attributes, addrType]` would be
         // covered by the CRC yet dropped by any re-encode.
@@ -202,6 +230,27 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
         throw new IllegalArgumentException(
             "Byron address network magic must be a canonical Word32");
       }
+    }
+    if (a.hasRemaining()) {
+      throw new IllegalArgumentException("trailing bytes after the Byron address attributes");
+    }
+  }
+
+  /**
+   * The ZD120 structure of the attributes without HC49's canonicity rules: a map (definite or
+   * indefinite, keys in any order) from a Word8 key to a byte string, with nothing after it. Only
+   * for {@link #decodeStructure}.
+   */
+  private static void requireAttributesStructure(byte[] attributes) {
+    CborReader a = new CborReader(MemorySegment.ofArray(attributes));
+    long pairs = a.readMapHeader();
+    for (long i = 0; pairs < 0 ? !a.tryReadBreak() : i < pairs; i++) {
+      long key = a.readUInt();
+      if (key < 0 || key > 255) {
+        throw new IllegalArgumentException(
+            "Byron address attribute key must be a Word8, was " + Long.toUnsignedString(key));
+      }
+      a.readByteString();
     }
     if (a.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes after the Byron address attributes");

@@ -401,16 +401,20 @@ public final class ByronTxRules {
    * unknown ({@code Chain/Common/AddrAttributes.hs:121-146}).
    */
   public static AddressFacts addressFacts(byte[] addressCbor) {
+    // HC12 x HC49: the facts come from the address's structure, not from its canonicity. An
+    // address whose only fault is HC49's (a non-canonical magic, an unsorted or indefinite
+    // attribute map, a non-canonical type) is still judged here, so a wrong or non-canonical magic
+    // FAILs and long unknown attributes FAIL. Its decode failure is ByronTx's to refuse.
     final ByronAddress address;
     try {
-      address = ByronAddress.decode(addressCbor);
+      address = ByronAddress.decodeStructure(addressCbor);
     } catch (IllegalArgumentException malformed) {
       return null;
     }
     MemorySegment attributes = MemorySegment.ofArray(address.attributesCbor());
     int unknown = unknownAttributesLength(attributes, true);
     if (unknown < 0) {
-      return null; // ByronAddress.decode reads the same shape; not reached
+      return null; // ByronAddress.decodeStructure reads the same shape; not reached
     }
     long magic = AddressFacts.NO_MAGIC;
     CborReader a = new CborReader(attributes);
