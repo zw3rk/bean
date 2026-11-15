@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.plutus.uplc.CostModel;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
@@ -86,7 +87,10 @@ final class Regression_v2_costmodel_maxbound_false_exhaust {
     Arrays.fill(v2, 1000L);
     CostModel maxBoundModel =
         new CostModel(
-            CostModel.fromFlatList(CostModelParamOrder.PlutusLanguage.PLUTUS_V2, v2), CEILING);
+            CostModel.fromFlatList(
+                CostModelParamOrder.PlutusLanguage.PLUTUS_V2, v2, CostModelTemplate.VARIANT_E),
+            CEILING,
+            CostModelTemplate.VARIANT_E);
     assertThrows(
         CostModel.BudgetExhausted.class,
         () -> CekMachine.evaluateWithBudget(divTerm(), maxBoundModel),

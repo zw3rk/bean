@@ -437,8 +437,8 @@ public final class BuiltinCostModel {
         }
       }
       case UN_VALUE_DATA -> {
-        if (i == 0 && a instanceof UplcAst.Const.DataValue(var cbor)) {
-          return ExMemory.dataNodeCount(cbor);
+        if (i == 0 && a instanceof UplcAst.Const.DataValue dv) {
+          return DataNodes.nodeCount(dv);
         }
       }
       case DROP_LIST -> {

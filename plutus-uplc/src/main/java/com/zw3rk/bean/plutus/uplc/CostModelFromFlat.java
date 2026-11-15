@@ -497,31 +497,18 @@ public final class CostModelFromFlat {
   public record CostModelParts(CostModel.CekMachineCosts machine, BuiltinCostModel builtins) {}
 
   /**
-   * Build a cost model from an on-chain flat vector for {@code language}.
-   *
-   * <p>The {@code flatValues} array is the on-chain {@code cost_models[language_id]} list. It is
-   * paired positionally with {@link CostModelParamOrder#names(PlutusLanguage)}; missing entries
-   * default to {@link #MAX_BOUND}; surplus entries are ignored. The defensive copy of the (possibly
-   * caller-owned) array is taken before use.
-   *
-   * @param language the on-chain Plutus language (selects the param order + the structural
-   *     template)
-   * @param flatValues the on-chain ordered parameter values (defensively copied)
-   * @return the reconstructed CEK machine costs + per-builtin cost functions
-   */
-  public static CostModelParts fromFlatList(PlutusLanguage language, long[] flatValues) {
-    // The variant-E default (PlutusV3 shape) — byte-identical to bean's pre-G4 behaviour, so
-    // conformance + the V3 deployed path are unchanged. Callers that know the protocol-major
-    // version (the consensus-correct V1/V2 path) use the overload below.
-    return fromFlatList(language, flatValues, CostModelTemplate.VARIANT_E);
-  }
-
-  /**
    * Build a cost model from an on-chain flat vector, folding it onto the explicit {@code template}
    * shape (G4). For PlutusV1/V2 the structural shape is protocol-version dependent (variant A/B/D);
    * the caller selects the template via {@link CostModelTemplate#forLanguageAndProtocol}. The flat
    * vector supplies only coefficients — the {@code type} tags + leaf structure are the template's —
    * so the same vector folds correctly onto whichever variant the deployed protocol version uses.
+   *
+   * <p>The {@code flatValues} array is the on-chain {@code cost_models[language_id]} list. It is
+   * paired positionally with {@link CostModelParamOrder#names(PlutusLanguage)}; missing entries
+   * default to {@link #MAX_BOUND}; surplus entries are ignored. The defensive copy of the (possibly
+   * caller-owned) array is taken before use. There is no overload that defaults {@code template}
+   * (HC34): the template also names the builtin-semantics variant the parts must be evaluated
+   * under, and no default is right for every language and protocol version.
    */
   public static CostModelParts fromFlatList(
       PlutusLanguage language, long[] flatValues, CostModelTemplate template) {

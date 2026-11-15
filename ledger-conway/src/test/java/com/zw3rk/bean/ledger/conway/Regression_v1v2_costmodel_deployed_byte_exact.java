@@ -78,7 +78,8 @@ final class Regression_v1v2_costmodel_deployed_byte_exact {
   private static ExBudget deployedBudget(
       PlutusLanguage language, CostModelTemplate template, String prog) {
     long[] deployed = CostModelFromFlat.flatten(language, template);
-    CostModel cost = new CostModel(CostModel.fromFlatList(language, deployed, template), CEILING);
+    CostModel cost =
+        new CostModel(CostModel.fromFlatList(language, deployed, template), CEILING, template);
     return CekMachine.evaluateWithBudget(term(prog), cost).budget();
   }
 
@@ -130,11 +131,14 @@ final class Regression_v1v2_costmodel_deployed_byte_exact {
   @Test
   void variantEFallbackFalseExhaustsOnTheSameVector() {
     // The minus case (the pre-G4 bug): folding the SAME deployed V2 vector onto the variant-E
-    // template (the default fromFlatList overload) leaves the division cpu leaves at maxBound, so
+    // template leaves the division cpu leaves at maxBound, so
     // the script false-exhausts — never the byte-exact 308687 the deployed model gives.
     long[] deployed = CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V2, CostModelTemplate.VARIANT_D);
     CostModel variantE =
-        new CostModel(CostModel.fromFlatList(PlutusLanguage.PLUTUS_V2, deployed), CEILING);
+        new CostModel(
+            CostModel.fromFlatList(PlutusLanguage.PLUTUS_V2, deployed, CostModelTemplate.VARIANT_E),
+            CEILING,
+            CostModelTemplate.VARIANT_E);
     assertThrows(
         CostModel.BudgetExhausted.class,
         () -> CekMachine.evaluateWithBudget(term(DIV), variantE),

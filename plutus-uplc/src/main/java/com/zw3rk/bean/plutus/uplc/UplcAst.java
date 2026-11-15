@@ -327,33 +327,214 @@ public final class UplcAst {
       }
     }
 
-    record DataValue(byte[] cbor) implements Const {
-      /**
-       * Fast identity-checked adoption slot for {@link #fromOwnedBytes(byte[])}. Claimed by exact
-       * reference identity ({@code ==}) in the canonical constructor without {@code ThreadLocal}
-       * lookup; if contended across threads, the losing thread falls back to {@code cbor.clone()},
-       * which is semantically identical for an unshared owned array.
-       */
-      private static byte[] adoptedFast;
+    /**
+     * A Plutus {@code Data} value, in one of two representations.
+     *
+     * <ul>
+     *   <li><b>Bytes</b> — its CBOR encoding. Every value that crosses the ledger boundary (datums,
+     *       redeemers, the script context, a {@code con data} constant) enters this way through
+     *       {@link #DataValue(byte[])}; the leaf builtins {@code iData}/{@code bData} and the
+     *       destructors' children produce it too.
+     *   <li><b>Node</b> (HC9) — a {@code Constr}, {@code Map} or {@code List} built by {@code
+     *       constrData}/{@code mapData}/{@code listData}, holding the very argument list it was
+     *       built from. Like upstream's {@code Data} tree it shares its sub-terms, so building one
+     *       is O(1) whatever the children's size; it is read structurally by {@link DataNodes}.
+     * </ul>
+     *
+     * <p>{@link #cbor()} is the byte seam out: for a node it encodes the value in one pass into one
+     * buffer (not memoized), exactly as the builder used to when it encoded eagerly. Evaluation
+     * never calls it on a node except on a small one ({@link
+     * DataNodes#COMPARE_BY_ENCODING_MAX_BYTES}): {@code serialiseData} writes a node's canonical
+     * encoding straight from the tree after its size charge, and {@code unValueData} reads the tree
+     * (F1). A diagnostic that calls it on a large shared node pays for the whole expansion.
+     *
+     * <p>Not a record: equality is identity (a record compared its array by reference), which is
+     * all any caller relied on; {@code Data} equality is {@link DataNodes#equal}.
+     */
+    final class DataValue implements Const {
+      /** {@link #kind()}: the value is its CBOR bytes. */
+      static final byte BYTES = 0;
 
-      public DataValue {
-        Objects.requireNonNull(cbor, "cbor");
-        if (adoptedFast == cbor) {
-          adoptedFast = null;
-        } else {
-          cbor = cbor.clone();
-        }
+      /** {@link #kind()}: a {@code Constr} node. */
+      static final byte CONSTR = 1;
+
+      /** {@link #kind()}: a {@code Map} node. */
+      static final byte MAP = 2;
+
+      /** {@link #kind()}: a {@code List} node. */
+      static final byte LIST = 3;
+
+      private final byte kind;
+
+      /** The encoding of a {@link #BYTES} value; {@code null} for a node. */
+      private final byte[] bytes;
+
+      /** A {@code Constr} node's index; {@code null} otherwise. */
+      private final java.math.BigInteger tag;
+
+      /**
+       * A node's children: the fields ({@code [Data]}), the pairs ({@code [(Data, Data)]}) or the
+       * elements ({@code [Data]}) it was built from.
+       */
+      private final ProtoList children;
+
+      // Memos of a node, published racily but safely (volatile; idempotent values).
+      private volatile long encodedLength = -1;
+      private volatile long size = -1;
+      private volatile long nodeCount = -1;
+      private volatile ProtoPair constrPair;
+
+      /**
+       * A {@code Data} value from its CBOR encoding — the seam where a value enters (ledger datums,
+       * redeemers, the script context; parsed constants). The bytes are copied, and a byte string
+       * with redundant chunking is rewritten once into its canonical chunking (P1, {@link
+       * DataChunkNormalizer}): the value, its measures and every charge are unchanged, but no later
+       * operation re-walks thousands of chunks of an empty string.
+       *
+       * <p>{@code cbor} MUST already have passed the {@code Data} validators (the ledger's {@code
+       * PlutusDataGrammar} for transaction data and the script context it builds from it): the
+       * rewrite is verdict-preserving only on accepted input and can turn a refused encoding into
+       * an accepted one (L5, see {@link DataChunkNormalizer}).
+       */
+      public DataValue(byte[] cbor) {
+        this(DataChunkNormalizer.normalize(Objects.requireNonNull(cbor, "cbor").clone()), true);
+      }
+
+      /** Adopt {@code owned} as the encoding, without a copy or a rewrite. */
+      private DataValue(byte[] owned, boolean adopt) {
+        this.bytes = owned;
+        this.kind = BYTES;
+        this.tag = null;
+        this.children = null;
+      }
+
+      private DataValue(byte kind, java.math.BigInteger tag, ProtoList children) {
+        this.kind = kind;
+        this.bytes = null;
+        this.tag = tag;
+        this.children = children;
       }
 
       /**
        * Wrap an already-unshared {@code byte[]} (e.g. freshly allocated by {@code
-       * Arrays.copyOfRange}) without copying it again. The adoption applies to this call only; a
-       * {@code null} argument is rejected.
+       * Arrays.copyOfRange}) without copying it again: a slice of a value that already entered
+       * through a seam, or an encoding a builtin just produced. A {@code null} argument is
+       * rejected.
        */
       static DataValue fromOwnedBytes(byte[] owned) {
-        Objects.requireNonNull(owned, "owned");
-        adoptedFast = owned;
-        return new DataValue(owned);
+        return new DataValue(Objects.requireNonNull(owned, "owned"), true);
+      }
+
+      /**
+       * As {@link #fromOwnedBytes}, for an encoding entering at a seam (a flat-decoded {@code con
+       * data} constant): its redundantly chunked byte strings are rewritten once (P1). The caller
+       * MUST have validated {@code owned} first ({@code PlutusDataValidator.validateFlatConstant}):
+       * the rewrite is verdict-preserving only on accepted input (L5, see {@link
+       * DataChunkNormalizer}).
+       */
+      static DataValue fromOwnedEncoded(byte[] owned) {
+        return new DataValue(
+            DataChunkNormalizer.normalize(Objects.requireNonNull(owned, "owned")), true);
+      }
+
+      /** A {@code Constr} node over validated {@code [Data]} fields. */
+      static DataValue constrNode(java.math.BigInteger tag, ProtoList fields) {
+        return new DataValue(CONSTR, Objects.requireNonNull(tag, "tag"), fields);
+      }
+
+      /** A {@code Map} node over validated {@code [(Data, Data)]} pairs. */
+      static DataValue mapNode(ProtoList pairs) {
+        return new DataValue(MAP, null, pairs);
+      }
+
+      /** A {@code List} node over validated {@code [Data]} elements. */
+      static DataValue listNode(ProtoList elements) {
+        return new DataValue(LIST, null, elements);
+      }
+
+      /**
+       * The value's CBOR encoding — the byte seam. For a node it is encoded on each call, in one
+       * pass and not memoized (see the class comment). The returned array of a byte-backed value is
+       * the value's own: callers must not modify it.
+       */
+      public byte[] cbor() {
+        if (bytes != null) {
+          return bytes;
+        }
+        // Encoded afresh on each call, never memoized (F1): a memo per level kept every
+        // intermediate expansion of a shared tree reachable.
+        return BuiltinCbor.encodeNode(this);
+      }
+
+      /** {@link #BYTES}, {@link #CONSTR}, {@link #MAP} or {@link #LIST}. */
+      byte kind() {
+        return kind;
+      }
+
+      /** Whether this is a node (built by a container builtin) rather than bytes. */
+      boolean isNode() {
+        return bytes == null;
+      }
+
+      /** A {@code Constr} node's index. */
+      java.math.BigInteger tag() {
+        return tag;
+      }
+
+      /** A node's children (see the field). */
+      ProtoList children() {
+        return children;
+      }
+
+      /** A {@code Constr} node's {@code unConstrData} result, built once. */
+      ProtoPair constrPair() {
+        ProtoPair p = constrPair;
+        if (p == null) {
+          p = new ProtoPair(IntegerValue.of(tag), children);
+          constrPair = p;
+        }
+        return p;
+      }
+
+      long encodedLengthMemo() {
+        return encodedLength;
+      }
+
+      void setEncodedLengthMemo(long len) {
+        encodedLength = len;
+      }
+
+      long sizeMemo() {
+        return size;
+      }
+
+      void setSizeMemo(long s) {
+        size = s;
+      }
+
+      long nodeCountMemo() {
+        return nodeCount;
+      }
+
+      void setNodeCountMemo(long n) {
+        nodeCount = n;
+      }
+
+      @Override
+      public boolean equals(Object o) {
+        return this == o || (bytes != null && o instanceof DataValue d && d.bytes == bytes);
+      }
+
+      @Override
+      public int hashCode() {
+        return bytes != null ? System.identityHashCode(bytes) : System.identityHashCode(this);
+      }
+
+      @Override
+      public String toString() {
+        return bytes != null
+            ? "DataValue[cbor=" + bytes + "]"
+            : "DataValue[node " + kind + ", " + children.elements().size() + " children]";
       }
     }
 

@@ -112,7 +112,7 @@ final class Phase2DiagnosticsTest {
 
     assertThrows(
         IllegalArgumentException.class,
-        () -> Phase2Diagnostics.evaluateV3(new byte[] {1}, new byte[] {2}, v1));
+        () -> Phase2Diagnostics.evaluateV3(new byte[] {1}, new byte[] {2}, v1, 11));
     assertThrows(
         IllegalArgumentException.class,
         () ->

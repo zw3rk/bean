@@ -135,7 +135,8 @@ final class Regression_preconway_v1v2_budget_node_byte_exact {
     long[] deployedV1 = readVector("v1-e13-babbage.csv");
     var parts =
         CostModel.fromFlatList(PlutusLanguage.PLUTUS_V1, deployedV1, CostModelTemplate.VARIANT_A);
-    CostModel cost = new CostModel(parts, null); // counting mode (no ceiling) — the full budget
+    // Counting mode (no ceiling) — the full budget — under the template's own semantics (HC34).
+    CostModel cost = new CostModel(parts, null, CostModelTemplate.VARIANT_A);
 
     ExBudget budget = CekMachine.evaluateWithBudget(applied, cost).budget();
 

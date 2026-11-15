@@ -677,6 +677,10 @@ public record NodeConfig(
         case "--metrics-port" -> metricsPort = parsePortFlag("--metrics-port", args[++i]);
         case "--metrics-bind" -> metricsBind = trimToNull(args[++i]);
         case "--peers-expose" -> peersExpose = true;
+        // HC31: the debug trace log on phase-2 failure explanations (read per failure).
+        case "--plutus-trace-failures" ->
+            setPropertyOnce(
+                com.zw3rk.bean.ledger.conway.Phase2Validator.TRACE_FAILURES_PROPERTY, "true");
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);

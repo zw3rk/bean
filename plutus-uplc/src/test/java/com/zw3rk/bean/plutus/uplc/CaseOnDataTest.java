@@ -283,7 +283,8 @@ final class CaseOnDataTest {
    */
   private static void assertSameConst(UplcAst.Const expected, UplcAst.Const actual, String what) {
     switch (expected) {
-      case UplcAst.Const.DataValue(var e) -> {
+      case UplcAst.Const.DataValue ev -> {
+        byte[] e = ev.cbor();
         UplcAst.Const.DataValue a = assertInstanceOf(UplcAst.Const.DataValue.class, actual, what);
         assertTrue(
             BuiltinData.dataStructEquals(e, a.cbor()),

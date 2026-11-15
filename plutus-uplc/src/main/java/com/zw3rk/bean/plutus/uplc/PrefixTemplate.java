@@ -284,13 +284,13 @@ public final class PrefixTemplate {
   static final class ChargeLog {
     /**
      * Fold one delta into a {@code [total, peak, overflow]} simulation triple: flags both the
-     * positive ({@code +MAX}) and negative ({@code -MAX}) saturation clamps of {@link
-     * CostingFun#satAdd}, so any flagged prefix takes the exact replay path.
+     * positive ({@code Long.MAX_VALUE}) and negative ({@code Long.MIN_VALUE}) saturation clamps of
+     * {@link CostingFun#satAdd}, so any flagged prefix takes the exact replay path.
      */
     static void fold(long[] state, long delta) {
       if (delta > 0 && state[0] > Long.MAX_VALUE - delta) {
         state[2] = 1;
-      } else if (delta < 0 && state[0] < -Long.MAX_VALUE - delta) {
+      } else if (delta < 0 && state[0] < Long.MIN_VALUE - delta) {
         state[2] = 1;
       }
       state[0] = CostingFun.satAdd(state[0], delta);

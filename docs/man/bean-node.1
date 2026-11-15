@@ -349,6 +349,11 @@ Default: off.
 .br
 Environment: \fBBEAN_PEERS_EXPOSE\fR.
 .TP
+\fB\-\-plutus\-trace\-failures\fR
+Debug: append a failed Plutus script's trace messages to its phase\-2 failure explanation (mempool rejection detail, diagnostics). The script is re\-run once with a trace log; the verdict is unchanged. Sets the system property cardano.bean.plutus.traceFailures=true.
+.br
+Default: off.
+.TP
 \fB\-\-tip\-sink\-api\-key\fR \fIKEY\fR
 Credential handed to an optional, separately distributed tip\-event sink. Absent means reporting stays fully off. Prefer the environment variable: argv is visible to every local user. Takes effect together with \-\-producer.
 .br
@@ -1025,6 +1030,9 @@ See the audit document.
 See the audit document.
 .TP
 \fBcardano.bean.mempool.shedRootProbeBudget\fR
+See the audit document.
+.TP
+\fBcardano.bean.plutus.traceFailures\fR
 See the audit document.
 .TP
 \fBcardano.bean.plutus.shadow\fR

@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.plutus.uplc.CostModel;
+import com.zw3rk.bean.plutus.uplc.CostModelFromFlat.CostModelTemplate;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.plutus.uplc.ExBudget;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
@@ -65,7 +66,7 @@ final class DeployedCostModelCrossCheckTest {
     assertTrue(v3.length > 100, "deployed V3 vector implausibly short: " + v3.length);
 
     // Build the consensus-correct model from the on-chain vector (the A4 entry point).
-    CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3); // sanity: it builds
+    CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3, CostModelTemplate.VARIANT_E); // builds
 
     // Over the sweep, every machine step and every builtin must charge byte-exactly what the
     // variant-E default charges — the deployed model and variant-E are the same PV11 PlutusV3
@@ -87,7 +88,10 @@ final class DeployedCostModelCrossCheckTest {
   // ── sweep drivers ──────────────────────────────────────────────────────────
 
   private static CostModel deployed(long[] v3) {
-    return new CostModel(CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3), HUGE);
+    return new CostModel(
+        CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3, CostModelTemplate.VARIANT_E),
+        HUGE,
+        CostModelTemplate.VARIANT_E);
   }
 
   private static CostModel defaultModel() {

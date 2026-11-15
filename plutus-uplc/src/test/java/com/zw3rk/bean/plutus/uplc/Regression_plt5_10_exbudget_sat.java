@@ -21,28 +21,29 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression PLT5-10: {@code ExBudget.addSaturating} must saturate a negative overflow at {@code
- * -Long.MAX_VALUE} (Plutus {@code CostingInteger = SatInt}, {@code SAT_INT_MIN}), not flip the sign
- * to {@code +Long.MAX_VALUE}.
+ * Regression PLT5-10: {@code ExBudget.addSaturating} must saturate a negative overflow at the
+ * Plutus {@code CostingInteger = SatInt} floor, not flip the sign to {@code +Long.MAX_VALUE}. The
+ * floor is {@code Long.MIN_VALUE} ({@code SatInt} derives {@code Bounded} from {@code Int64}); HC33
+ * corrected the expected floor from {@code -Long.MAX_VALUE}, the sign-flip property is unchanged.
  */
 class Regression_plt5_10_exbudget_sat {
 
-  /** Two large negative budgets clamp at {@code -Long.MAX_VALUE} (adversarial). */
+  /** Two large negative budgets clamp at {@code Long.MIN_VALUE} (adversarial). */
   @Test
   void negativeOverflowSaturatesAtMin() {
     ExBudget result = new ExBudget(-Long.MAX_VALUE, -Long.MAX_VALUE).add(new ExBudget(-10L, -5L));
     assertEquals(
-        -Long.MAX_VALUE, result.cpu(), "negative cpu overflow must saturate at -Long.MAX_VALUE");
+        Long.MIN_VALUE, result.cpu(), "negative cpu overflow must saturate at Long.MIN_VALUE");
     assertEquals(
-        -Long.MAX_VALUE,
+        Long.MIN_VALUE,
         result.memory(),
-        "negative memory overflow must saturate at -Long.MAX_VALUE");
+        "negative memory overflow must saturate at Long.MIN_VALUE");
   }
 
   /** The shared saturating helper agrees (adversarial, via the public {@code add} path). */
   @Test
   void satAddHelperSaturatesNegative() {
-    assertEquals(-Long.MAX_VALUE, CostingFun.satAdd(-Long.MAX_VALUE, -10L));
+    assertEquals(Long.MIN_VALUE, CostingFun.satAdd(-Long.MAX_VALUE, -10L));
     assertEquals(Long.MAX_VALUE, CostingFun.satAdd(Long.MAX_VALUE, 10L));
   }
 

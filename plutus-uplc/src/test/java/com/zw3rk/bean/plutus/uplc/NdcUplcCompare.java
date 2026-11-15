@@ -221,8 +221,8 @@ final class NdcUplcCompare {
           b instanceof UplcAst.Const.StringValue(var y) && x.equals(y);
       case UplcAst.Const.UnitValue u -> b instanceof UplcAst.Const.UnitValue;
       case UplcAst.Const.BoolValue(var x) -> b instanceof UplcAst.Const.BoolValue(var y) && x == y;
-      case UplcAst.Const.DataValue(var x) ->
-          b instanceof UplcAst.Const.DataValue(var y) && dataEqual(x, y);
+      case UplcAst.Const.DataValue x ->
+          b instanceof UplcAst.Const.DataValue y && dataEqual(x.cbor(), y.cbor());
       case UplcAst.Const.Bls12_381_G1_Element(var x) ->
           b instanceof UplcAst.Const.Bls12_381_G1_Element(var y) && Arrays.equals(x, y);
       case UplcAst.Const.Bls12_381_G2_Element(var x) ->
@@ -444,7 +444,8 @@ final class NdcUplcCompare {
       }
       case UplcAst.Const.UnitValue() -> sb.append("()");
       case UplcAst.Const.BoolValue(var v) -> sb.append(v ? "True" : "False");
-      case UplcAst.Const.DataValue(var cbor) -> {
+      case UplcAst.Const.DataValue dv -> {
+        byte[] cbor = dv.cbor();
         if (topLevel) {
           sb.append('(');
         }

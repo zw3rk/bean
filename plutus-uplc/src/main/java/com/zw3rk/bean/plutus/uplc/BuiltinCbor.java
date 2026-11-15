@@ -57,28 +57,16 @@ final class BuiltinCbor {
   private static final BigInteger SEVEN = BigInteger.valueOf(7);
   private static final BigInteger ONE_TWENTY_EIGHT = BigInteger.valueOf(128);
 
-  /**
-   * Hard per-{@code DataValue} ceiling on the serialized CBOR produced by {@code constrData},
-   * {@code mapData} and {@code listData}. Those builtins cost a constant ~32 {@code ExMemory} words
-   * upstream, so without a bound each call doubles the heap: 24 doublings allocate &gt;512&nbsp;MiB
-   * for ~0.27% of the memory budget ({@code OutOfMemoryError}), and 31 doublings overflow the
-   * unchecked {@code int} total ({@code NegativeArraySizeException}). Exceeding the ceiling fails
-   * the script with {@link CekMachine.CekException} instead.
-   */
-  static final int MAX_ENCODED_DATA_BYTES = 2 * 1024 * 1024;
+  // HC9: no encoded-size ceiling. Container builtins build structure-sharing nodes (DataNodes) and
+  // never encode; an encoding is produced only where bytes are the result, after a
+  // size-proportional charge, so the budget bounds it exactly as upstream's does. The former
+  // 2 MiB ceiling rejected budget-legal scripts upstream runs.
 
   private static int addExactCek(int a, int b, String what) {
     try {
       return Math.addExact(a, b);
     } catch (ArithmeticException e) {
       throw new CekMachine.CekException(what + ": encoded Data size overflows a 32-bit length");
-    }
-  }
-
-  private static void requireFits(int totalLen, String what) {
-    if (totalLen > MAX_ENCODED_DATA_BYTES) {
-      throw new CekMachine.CekException(
-          what + ": encoded Data exceeds " + MAX_ENCODED_DATA_BYTES + " bytes, got " + totalLen);
     }
   }
 
@@ -110,6 +98,74 @@ final class BuiltinCbor {
   private static final SizeEntry[] SIZE_CACHE = new SizeEntry[CACHE_MASK + 1];
   private static final DecodeEntry[] DECODE_CACHE = new DecodeEntry[CACHE_MASK + 1];
   private static final DecodeEntry[] LEAF_CACHE = new DecodeEntry[CACHE_MASK + 1];
+
+  /**
+   * HC26: the caches above are static and keyed by the {@code Data}'s own array, so an entry keeps
+   * that array and its decoded value reachable after the evaluation ends (upstream's {@code Data}
+   * dies with it). The decoding builtins are constant-cost and a script can produce large encodings
+   * to decode, so unbounded admission let one script pin 4,096 megabyte arrays per cache. Every
+   * admitted entry is therefore charged its approximate retained weight (twice the key's encoding,
+   * for the key and the decoded copy, plus {@link #CACHED_ELEMENT_BYTES} per decoded container
+   * element); once the weight admitted since the last clear exceeds {@link #CACHED_WEIGHT_BUDGET}
+   * all three caches are cleared, so together they never keep more than about that much reachable.
+   * A single entry above {@link #MAX_CACHED_ENTRY_WEIGHT} is not cached. The caches are transparent
+   * (a miss decodes or measures the identical value), so clearing changes no result. A per-entry
+   * size cap alone was measured to cost 4-5x on real scripts that re-destructure a large {@code
+   * ScriptContext}; the budget keeps their hits.
+   */
+  static final long CACHED_WEIGHT_BUDGET = 64L << 20;
+
+  /** The largest single cache entry admitted, in the same approximate retained bytes. */
+  static final long MAX_CACHED_ENTRY_WEIGHT = 4L << 20;
+
+  /** Approximate retained bytes per decoded container element (wrapper, array, list slot). */
+  private static final int CACHED_ELEMENT_BYTES = 48;
+
+  /**
+   * Weight admitted since the caches were last cleared (approximate under races; reset on clear).
+   */
+  private static final java.util.concurrent.atomic.AtomicLong CACHED_WEIGHT =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * Charge an entry keyed by {@code cbor} with {@code elements} decoded children against the cache
+   * budget, clearing the caches first when the budget is spent; false when the entry is too large
+   * to cache at all.
+   */
+  private static boolean admits(byte[] cbor, int elements) {
+    long weight = 2L * cbor.length + (long) elements * CACHED_ELEMENT_BYTES;
+    if (weight > MAX_CACHED_ENTRY_WEIGHT) {
+      return false;
+    }
+    if (CACHED_WEIGHT.addAndGet(weight) > CACHED_WEIGHT_BUDGET) {
+      clearCaches(weight);
+    }
+    return true;
+  }
+
+  /** Drop every entry of the three caches; {@code pending} is the entry about to be stored. */
+  private static void clearCaches(long pending) {
+    java.util.Arrays.fill(DECODE_CACHE, null);
+    java.util.Arrays.fill(LEAF_CACHE, null);
+    java.util.Arrays.fill(SIZE_CACHE, null);
+    CACHED_WEIGHT.set(pending);
+  }
+
+  /** Test hook: the weight admitted since the last clear. */
+  static long cachedWeight() {
+    return CACHED_WEIGHT.get();
+  }
+
+  /** The decoded children a container cache entry keeps: a list's, or a constr's field list. */
+  private static int decodedElements(UplcAst.Const decoded) {
+    if (decoded instanceof UplcAst.Const.ProtoList list) {
+      return list.elements().size();
+    }
+    if (decoded instanceof UplcAst.Const.ProtoPair(var tag, UplcAst.Const.ProtoList fields)) {
+      return fields.elements().size();
+    }
+    return 0;
+  }
 
   private static int cacheSlot(byte[] cbor) {
     int h = System.identityHashCode(cbor);
@@ -143,6 +199,9 @@ final class BuiltinCbor {
 
   private static void storeContainerCache(
       byte[] cbor, int slot, UplcAst.Const decoded, boolean exact) {
+    if (!admits(cbor, decodedElements(decoded))) {
+      return;
+    }
     DecodeEntry e0 = DECODE_CACHE[slot];
     if (PROFILE) {
       UplcProfile.containerStored(e0 != null && e0.key != cbor);
@@ -154,7 +213,7 @@ final class BuiltinCbor {
   }
 
   static void seedLeafCache(byte[] cbor, UplcAst.Const leaf, long sizeWords) {
-    if (walkNodes == null && cbor.length > 0) {
+    if (walkNodes == null && cbor.length > 0 && admits(cbor, 0)) {
       int slot = cacheSlot(cbor);
       LEAF_CACHE[slot] = new DecodeEntry(cbor, leaf, (cbor[0] & 0xFF) != 0xFF);
       SIZE_CACHE[slot] = new SizeEntry(cbor, sizeWords);
@@ -392,6 +451,188 @@ final class BuiltinCbor {
     return 9;
   }
 
+  /**
+   * The encoding of a {@code Data} node (HC9): exactly the bytes the container builtin produced
+   * when it encoded eagerly, over the children's own encodings.
+   */
+  static byte[] encodeNode(UplcAst.Const.DataValue node) {
+    // One pass into one exactly-sized buffer (F1): the length of every node is measured once
+    // (memoized as a long, so a shared sub-term is measured once), then the tree is written
+    // straight into the buffer; no intermediate level's encoding is allocated or retained.
+    long len = nodeEncodedLength(node, 0);
+    if (len > Integer.MAX_VALUE - 8) {
+      throw new CekMachine.CekException("encoded Data size overflows a 32-bit length");
+    }
+    byte[] out = new byte[(int) len];
+    int end = writeNode(node, out, 0, 0);
+    if (end != out.length) {
+      throw new IllegalStateException("Data node encoding length mismatch: " + end + " != " + len);
+    }
+    return out;
+  }
+
+  /** The length of {@link #encodeNode}'s output for {@code node}, measured without encoding. */
+  static long encodedLength(UplcAst.Const.DataValue node) {
+    return nodeEncodedLength(node, 0);
+  }
+
+  /** The length of a byte-backed child's first item, as the eager builders copied it. */
+  private static int childItemLength(byte[] cbor) {
+    return isKnownExactItem(cbor) ? cbor.length : firstItemLength(cbor, new int[1]);
+  }
+
+  private static long nodeEncodedLength(UplcAst.Const.DataValue node, int depth) {
+    long memo = node.encodedLengthMemo();
+    if (memo >= 0) {
+      return memo;
+    }
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
+    int n = kids.size();
+    long len =
+        switch (node.kind()) {
+          case UplcAst.Const.DataValue.CONSTR -> constrHeadLength(node.tag()) + headerSize(n);
+          case UplcAst.Const.DataValue.MAP -> headerSize(n);
+          default -> 2; // 0x9f ... 0xff
+        };
+    for (UplcAst.Const c : kids) {
+      if (c instanceof UplcAst.Const.ProtoPair(var k, var v)) {
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) k, depth));
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) v, depth));
+      } else {
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) c, depth));
+      }
+    }
+    node.setEncodedLengthMemo(len);
+    return len;
+  }
+
+  private static long itemLength(UplcAst.Const.DataValue d, int depth) {
+    return d.isNode() ? nodeEncodedLength(d, depth + 1) : childItemLength(d.cbor());
+  }
+
+  private static long satAddLength(long a, long b) {
+    long r = a + b;
+    return r < 0 ? Long.MAX_VALUE : r;
+  }
+
+  /** The bytes before a Constr's field array header, as {@link #encodeCborConstr} writes them. */
+  private static int constrHeadLength(BigInteger tag) {
+    if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+      return 2;
+    }
+    if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+      return 3;
+    }
+    return 3 + encodeCborInteger(tag).length;
+  }
+
+  private static int writeNode(UplcAst.Const.DataValue node, byte[] out, int pos, int depth) {
+    List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
+    int n = kids.size();
+    switch (node.kind()) {
+      case UplcAst.Const.DataValue.CONSTR -> {
+        BigInteger tag = node.tag();
+        if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+          out[pos++] = (byte) 0xD8;
+          out[pos++] = (byte) (121 + tag.intValueExact());
+        } else if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+          int ct = 1280 + (tag.intValueExact() - 7);
+          out[pos++] = (byte) 0xD9;
+          out[pos++] = (byte) (ct >> 8);
+          out[pos++] = (byte) ct;
+        } else {
+          out[pos++] = (byte) 0xD8;
+          out[pos++] = (byte) 102;
+          out[pos++] = (byte) 0x82;
+          byte[] t = encodeCborInteger(tag);
+          System.arraycopy(t, 0, out, pos, t.length);
+          pos += t.length;
+        }
+        pos = encodeCborHeader(out, pos, 4, n);
+      }
+      case UplcAst.Const.DataValue.MAP -> pos = encodeCborHeader(out, pos, 5, n);
+      default -> out[pos++] = (byte) 0x9f;
+    }
+    for (UplcAst.Const c : kids) {
+      if (c instanceof UplcAst.Const.ProtoPair(var k, var v)) {
+        pos = writeItem((UplcAst.Const.DataValue) k, out, pos, depth);
+        pos = writeItem((UplcAst.Const.DataValue) v, out, pos, depth);
+      } else {
+        pos = writeItem((UplcAst.Const.DataValue) c, out, pos, depth);
+      }
+    }
+    if (node.kind() == UplcAst.Const.DataValue.LIST) {
+      out[pos++] = (byte) 0xff;
+    }
+    return pos;
+  }
+
+  private static int writeItem(UplcAst.Const.DataValue d, byte[] out, int pos, int depth) {
+    if (d.isNode()) {
+      return writeNode(d, out, pos, depth + 1);
+    }
+    byte[] b = d.cbor();
+    int len = childItemLength(b);
+    System.arraycopy(b, 0, out, pos, len);
+    return pos + len;
+  }
+
+  /**
+   * {@code serialiseData} of a node (F1): the canonical encoding written straight from the tree in
+   * one pass, byte-identical to {@code canonicalizeData(encodeNode(node))} — a byte-backed child is
+   * canonicalized from its first item exactly as the walk over the encoding would — without the
+   * intermediate encoding.
+   */
+  static byte[] serialiseNode(UplcAst.Const.DataValue node) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+    serialiseNodeInto(node, 0, out);
+    return out.toByteArray();
+  }
+
+  private static void serialiseNodeInto(
+      UplcAst.Const.DataValue d, int depth, ByteArrayOutputStream out) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    if (!d.isNode()) {
+      int[] p = {0, 0};
+      canonicalizeAt(d.cbor(), p, depth, out);
+      return;
+    }
+    List<UplcAst.Const> kids = DataNodes.spine(d.children().elements());
+    switch (d.kind()) {
+      case UplcAst.Const.DataValue.MAP -> {
+        writeMapHead(out, kids.size());
+        for (UplcAst.Const c : kids) {
+          var pair = (UplcAst.Const.ProtoPair) c;
+          serialiseNodeInto((UplcAst.Const.DataValue) pair.fst(), depth + 1, out);
+          serialiseNodeInto((UplcAst.Const.DataValue) pair.snd(), depth + 1, out);
+        }
+      }
+      case UplcAst.Const.DataValue.CONSTR -> {
+        writeConstrHead(d.tag(), out);
+        serialiseNodeItems(kids, depth, out);
+      }
+      default -> serialiseNodeItems(kids, depth, out);
+    }
+  }
+
+  private static void serialiseNodeItems(
+      List<UplcAst.Const> kids, int depth, ByteArrayOutputStream out) {
+    if (kids.isEmpty()) {
+      out.write(0x80);
+      return;
+    }
+    out.write(0x9f);
+    for (UplcAst.Const c : kids) {
+      serialiseNodeInto((UplcAst.Const.DataValue) c, depth + 1, out);
+    }
+    out.write(0xff);
+  }
+
   static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {
     // The Constr index is an arbitrary-precision Integer; dispatch on the BigInteger directly so a
     // large index (e.g. 2^64-1) reaches the general (tag-102) branch instead of overflowing a
@@ -471,7 +712,6 @@ final class BuiltinCbor {
       int t = tag.intValueExact();
       int arrayHeaderSize = headerSize(args.elements().size());
       int totalLen = addExactCek(2 + arrayHeaderSize, argsCborLen, "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag (1-byte argument)
@@ -488,7 +728,6 @@ final class BuiltinCbor {
       int cborTag = 1280 + (t - 7);
       int arrayHeaderSize = headerSize(args.elements().size());
       int totalLen = addExactCek(3 + arrayHeaderSize, argsCborLen, "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD9; // CBOR tag (2-byte argument)
@@ -513,7 +752,6 @@ final class BuiltinCbor {
                   "constrData"),
               argsCborLen,
               "constrData");
-      requireFits(totalLen, "constrData");
       byte[] cbor = new byte[totalLen];
       int pos = 0;
       cbor[pos++] = (byte) 0xD8; // CBOR tag
@@ -689,7 +927,6 @@ final class BuiltinCbor {
     }
     int headerSz = headerSize(pairs.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
-    requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
     int dst = encodeCborHeader(cbor, 0, 5, pairs.size());
     int copyIdx = 0;
@@ -744,7 +981,6 @@ final class BuiltinCbor {
     }
     int headerSz = headerSize(elements.size());
     totalLen = addExactCek(headerSz, totalLen, "mapData");
-    requireFits(totalLen, "mapData");
     byte[] cbor = new byte[totalLen];
     int dst = encodeCborHeader(cbor, 0, 5, elements.size());
     int copyIdx = 0;
@@ -831,7 +1067,6 @@ final class BuiltinCbor {
       totalLen = addExactCek(totalLen, len, "listData");
     }
     totalLen = addExactCek(totalLen, 2, "listData"); // 0x9f + items + 0xff
-    requireFits(totalLen, "listData");
     byte[] cbor = new byte[totalLen];
     int dst = 0;
     cbor[dst++] = (byte) 0x9f; // indefinite array
@@ -1028,7 +1263,9 @@ final class BuiltinCbor {
         UplcProfile.leafMiss(0);
       }
       UplcAst.Const.IntegerValue v = UplcAst.Const.IntegerValue.of(decodeCborInteger(cbor));
-      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (admits(cbor, 0)) {
+        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      }
       if (PROFILE) {
         UplcProfile.leafStore(0);
       }
@@ -1060,7 +1297,9 @@ final class BuiltinCbor {
       }
       UplcAst.Const.ByteStringValue v =
           UplcAst.Const.ByteStringValue.fromOwnedBytes(decodeCborByteString(cbor));
-      LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      if (admits(cbor, 0)) {
+        LEAF_CACHE[slot] = new DecodeEntry(cbor, v);
+      }
       if (PROFILE) {
         UplcProfile.leafStore(1);
       }
@@ -2454,7 +2693,9 @@ final class BuiltinCbor {
         UplcProfile.sizeMiss();
       }
       long size = sizeAt(cbor, new int[2], 0);
-      SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      if (admits(cbor, 0)) {
+        SIZE_CACHE[slot] = new SizeEntry(cbor, size);
+      }
       if (PROFILE) {
         UplcProfile.sizeStore();
       }
@@ -2905,7 +3146,7 @@ final class BuiltinCbor {
   }
 
   /** A byte string: single CBOR bytes ≤64, else 64-byte indefinite chunks ({@code 0x5f … 0xff}). */
-  private static byte[] canonicalBytes(byte[] b) {
+  static byte[] canonicalBytes(byte[] b) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     canonicalBytesInto(b, out);
     return out.toByteArray();

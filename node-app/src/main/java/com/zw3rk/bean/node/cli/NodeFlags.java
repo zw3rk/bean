@@ -286,6 +286,11 @@ public final class NodeFlags {
               "Also publish the /peers topology JSON on an off-box metrics bind. Separate from"
                   + " --metrics-bind so moving /metrics does not publish the peer graph.")
               .env("BEAN_PEERS_EXPOSE"),
+          of(OBSERVABILITY, "--plutus-trace-failures", null, "off",
+              "Debug: append a failed Plutus script's trace messages to its phase-2 failure"
+                  + " explanation (mempool rejection detail, diagnostics). The script is re-run"
+                  + " once with a trace log; the verdict is unchanged. Sets the system property"
+                  + " cardano.bean.plutus.traceFailures=true."),
           of(OBSERVABILITY, "--tip-sink-api-key", "KEY", null,
               "Credential handed to an optional, separately distributed tip-event sink. Absent"
                   + " means reporting stays fully off. Prefer the environment variable: argv is"

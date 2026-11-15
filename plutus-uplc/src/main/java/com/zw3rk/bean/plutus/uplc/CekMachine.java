@@ -292,16 +292,13 @@ public final class CekMachine {
         return new Con(value);
       }
 
-      private static boolean isCacheableConst(UplcAst.Const value) {
+      static boolean isCacheableConst(UplcAst.Const value) {
         if (value instanceof UplcAst.Const.DataValue dv) {
-          return dv.cbor().length <= 4096;
+          // A node keeps a whole shared sub-tree reachable: never cached (HC26/HC9).
+          return !dv.isNode() && dv.cbor().length <= 4096;
         }
-        if (value instanceof UplcAst.Const.ProtoList pl) {
-          return !(pl.elements() instanceof Builtins.ConsList) && pl.elements().size() <= 64;
-        }
-        if (value instanceof UplcAst.Const.ProtoPair pp) {
-          return !(pp.snd() instanceof UplcAst.Const.ProtoList pl
-              && (pl.elements() instanceof Builtins.ConsList || pl.elements().size() > 64));
+        if (value instanceof UplcAst.Const.ProtoList || value instanceof UplcAst.Const.ProtoPair) {
+          return retainedWithin(value, CACHED_RETAINED_BUDGET) >= 0;
         }
         if (value instanceof UplcAst.Const.ByteStringValue bsv) {
           return bsv.bytes().length <= 256;
@@ -310,6 +307,82 @@ public final class CekMachine {
           return sv.value().length() <= 256;
         }
         return false;
+      }
+
+      // HC26: CON_CACHE is static and outlives the evaluation (upstream's VCon dies with it), so a
+      // list or pair enters it only when everything it keeps reachable is small. The visible size
+      // of a list is not that: a dropList/tailList view keeps its whole root, and a short list or
+      // a pair keeps its elements. The walk below charges the retained graph against a fixed
+      // budget, so 4,096 slots pin at most ~32 MiB of lists and pairs (Data/bytes/text entries are
+      // bounded separately above). It runs only on a cache miss and stops at the budget.
+
+      /** Approximate bytes one cached list or pair may keep reachable. */
+      private static final int CACHED_RETAINED_BUDGET = 8192;
+
+      /** Approximate per-node (object header plus reference) charge of the retained walk. */
+      private static final int RETAINED_NODE_BYTES = 16;
+
+      /** The most elements a cached list's backing store may hold. */
+      private static final int CACHED_LIST_MAX_ELEMENTS = 64;
+
+      private static final Class<?> LIST_12 = List.of(0).getClass();
+      private static final Class<?> LIST_N = List.of(0, 1, 2).getClass();
+      private static final Class<?> ARRAYS_AS_LIST = java.util.Arrays.asList(0).getClass();
+
+      /**
+       * The budget left after charging what {@code c} keeps reachable, or a negative value once it
+       * is exhausted or {@code c} holds something whose retained size is not known (a cons spine, a
+       * JDK sub-list view, a deferred integer, an array or a Value).
+       */
+      private static int retainedWithin(UplcAst.Const c, int budget) {
+        int left = budget - RETAINED_NODE_BYTES;
+        if (left < 0) {
+          return -1;
+        }
+        return switch (c) {
+          case UplcAst.Const.DataValue dv -> dv.isNode() ? -1 : left - dv.cbor().length;
+          case UplcAst.Const.ByteStringValue bs -> left - bs.bytes().length;
+          case UplcAst.Const.StringValue sv -> left - 2 * sv.value().length();
+          case UplcAst.Const.IntegerValue iv ->
+              DeferredBigInteger.find(iv.rawValue()) != null
+                  ? -1
+                  : left - (iv.rawValue().bitLength() >>> 3);
+          case UplcAst.Const.BoolValue b -> left;
+          case UplcAst.Const.UnitValue u -> left;
+          case UplcAst.Const.Bls12_381_G1_Element g -> left - g.compressed().length;
+          case UplcAst.Const.Bls12_381_G2_Element g -> left - g.compressed().length;
+          case UplcAst.Const.Bls12_381_MlResult m -> left - m.bytes().length;
+          case UplcAst.Const.ProtoPair(var fst, var snd) -> {
+            int afterFst = retainedWithin(fst, left);
+            yield afterFst < 0 ? -1 : retainedWithin(snd, afterFst);
+          }
+          case UplcAst.Const.ProtoList pl -> retainedListWithin(pl.elements(), left);
+          default -> -1;
+        };
+      }
+
+      /** {@link #retainedWithin} for a list: its whole backing store, element by element. */
+      private static int retainedListWithin(List<UplcAst.Const> elements, int budget) {
+        List<UplcAst.Const> backing = elements;
+        if (elements instanceof Builtins.DroppedHeadList view) {
+          if (!view.spansRoot()) {
+            return -1; // the view hides retained head elements
+          }
+          backing = view.root();
+        }
+        Class<?> k = backing.getClass();
+        if (k != java.util.ArrayList.class && k != LIST_12 && k != LIST_N && k != ARRAYS_AS_LIST) {
+          return -1; // a cons spine or a sub-list view: the retained span is not the visible one
+        }
+        int n = backing.size();
+        if (n > CACHED_LIST_MAX_ELEMENTS) {
+          return -1;
+        }
+        int left = budget - n * RETAINED_NODE_BYTES;
+        for (int i = 0; i < n && left >= 0; i++) {
+          left = retainedWithin(backing.get(i), left);
+        }
+        return left;
       }
     }
 
@@ -4165,6 +4238,11 @@ public final class CekMachine {
           // as a per-step overrun in addTermCost does — never masked as a generic "Builtin
           // failed".
           throw e;
+        } catch (PrefixTemplate.LogCapExceeded e) {
+          // A recording abort, not a script verdict (HC35): rethrowBuiltin passes it through so the
+          // recording caller falls back; masking it as a builtin failure here would break that
+          // contract on this stepper.
+          throw e;
         } catch (CekException e) {
           // Already mapped by evalSaturated's builtin-failure mapping: carry the message as-is
           // instead of wrapping it a second time.
@@ -4221,7 +4299,10 @@ public final class CekMachine {
         case UplcAst.Const.BoolValue(var b) -> "Bool " + b;
         case UplcAst.Const.IntegerValue(var n) -> "Int " + n;
         case UplcAst.Const.ByteStringValue(var bs) -> "Bytes[" + bs.length + "] " + hexPrefix(bs);
-        case UplcAst.Const.DataValue(var d) -> "Data[" + d.length + "] " + hexPrefix(d);
+        case UplcAst.Const.DataValue dv ->
+            dv.isNode()
+                ? "Data[node " + dv.kind() + "]"
+                : "Data[" + dv.cbor().length + "] " + hexPrefix(dv.cbor());
         case UplcAst.Const.StringValue(var s) -> "String \"" + s + "\"";
         default -> c.getClass().getSimpleName();
       };
@@ -4623,13 +4704,17 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the
-          // second is returned as-is (may be non-constant)
+          // the second is returned as-is (may be non-constant). The message goes to the model's
+          // trace log when one is collected (HC31, CostModel#collectTraces: upstream Verbose); by
+          // default nothing is recorded (Quiet, the mode that decides validity).
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
-            if (!(msg instanceof UplcAst.Const.StringValue))
+            if (!(msg instanceof UplcAst.Const.StringValue text))
               throw new CekException("trace first arg must be string");
+            if (costModel != null) {
+              costModel.emitTrace(text.value()); // HC31: after the charge, as upstream emits
+            }
             return satArg(prefix, last, 1);
           }
           // chooseList: may have non-constant arguments
@@ -4676,7 +4761,7 @@ public final class CekMachine {
             // lode/research/plutus/choosedata-bignum-misclassify.md. classifyData itself now throws
             // (rather than defaulting) on a CBOR shape that isn't one of the five real Data
             // constructors — see BuiltinCbor.classifyData.
-            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+            return satArg(prefix, last, DataNodes.classify(dv));
           }
           default -> {
             // not special — fall through to the generic const-argument path below
@@ -4699,6 +4784,13 @@ public final class CekMachine {
       // charge-then-execute order. (lode/research/fuzzing/uplc-attack-surface.md U-5.) The total
       // spend
       // for a successful evaluation is unchanged.
+      //
+      // Known failure-class divergence (HC32, kept): this charge, and the special builtins'
+      // constant charge above, precede argument unlifting. Upstream unlifts first and charges
+      // mempty when unlifting fails (Builtin/Meaning.hs toMonoF, plutus d42f3e6897:234-248), so
+      // with a nearly spent budget and an ill-typed argument bean reports BudgetExhausted where
+      // upstream reports the unlifting error. Both are a phase-2 failure; a success is charged
+      // identically. See CostModel's class note (HC30) for the same class of difference.
       if (costModel != null) {
         costModel.addBuiltinCost(builtin, constArgs);
       }
@@ -4833,12 +4925,17 @@ public final class CekMachine {
             return satArg(prefix, last, 1);
           }
           // trace: Text -> a -> a (Builtins.hs:1623). The first argument is unlifted as a string;
-          // the second is returned as-is (may be non-constant)
+          // the second is returned as-is (may be non-constant). The message goes to the model's
+          // trace log when one is collected (HC31, CostModel#collectTraces: upstream Verbose); by
+          // default nothing is recorded (Quiet, the mode that decides validity).
           case TRACE -> {
             if (total != 2) throw new CekException("trace expects 2 args");
             UplcAst.Const msg = forceToConst(satArg(prefix, last, 0));
-            if (!(msg instanceof UplcAst.Const.StringValue))
+            if (!(msg instanceof UplcAst.Const.StringValue text))
               throw new CekException("trace first arg must be string");
+            if (costModel != null) {
+              costModel.emitTrace(text.value()); // HC31: after the charge, as upstream emits
+            }
             return satArg(prefix, last, 1);
           }
           // chooseList: may have non-constant arguments
@@ -4861,7 +4958,7 @@ public final class CekMachine {
             // Builtins.classifyData (see lode/research/plutus/choosedata-bignum-misclassify.md).
             if (!(data instanceof UplcAst.Const.DataValue dv))
               throw new CekException("chooseData first arg must be Data");
-            return satArg(prefix, last, Builtins.classifyData(dv.cbor()));
+            return satArg(prefix, last, DataNodes.classify(dv));
           }
           default -> {
             // not special — fall through to the generic const-argument path below
@@ -5269,7 +5366,7 @@ public final class CekMachine {
           switch (builtin) {
             case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
             case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
-            case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+            case CHOOSE_DATA -> DataNodes.classify((UplcAst.Const.DataValue) c);
             default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
           };
       winTerm = (UplcAst.Term) fb[top - winIdx];
@@ -5398,7 +5495,7 @@ public final class CekMachine {
             switch (builtin) {
               case IF_THEN_ELSE -> ((UplcAst.Const.BoolValue) c).value() ? 1 : 2;
               case CHOOSE_LIST -> ((UplcAst.Const.ProtoList) c).elements().isEmpty() ? 1 : 2;
-              case CHOOSE_DATA -> Builtins.classifyData(((UplcAst.Const.DataValue) c).cbor());
+              case CHOOSE_DATA -> DataNodes.classify((UplcAst.Const.DataValue) c);
               default -> throw new IllegalStateException("Unexpected choice builtin: " + builtin);
             };
         winTerm = (UplcAst.Term) fb[top - winIdx];

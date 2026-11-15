@@ -170,8 +170,24 @@ public final class CekValueComparator {
     return switch (a) {
       case UplcAst.Const.ByteStringValue x ->
           Arrays.equals(x.bytes(), ((UplcAst.Const.ByteStringValue) b).bytes());
-      case UplcAst.Const.DataValue x ->
-          Arrays.equals(x.cbor(), ((UplcAst.Const.DataValue) b).cbor());
+      // Bytes against bytes stay byte-exact (a tier must reproduce the very encoding); a node is
+      // compared structurally, never encoded (HC9).
+      case UplcAst.Const.DataValue x -> {
+        var y = (UplcAst.Const.DataValue) b;
+        if (!x.isNode() && !y.isNode()) {
+          yield Arrays.equals(x.cbor(), y.cbor());
+        }
+        // F2: two independently built shared trees are equal by structure only, which can take
+        // time exponential in their depth; walk at most the comparator's remaining pair budget.
+        long[] budget = {Math.max(0L, (long) maxPairs - pairs)};
+        Boolean eq = DataNodes.equalWithin(x, y, budget);
+        pairs = (int) Math.min(maxPairs + 1L, maxPairs - budget[0]); // the walk's visits count
+        if (eq == null) {
+          undecided = true;
+          yield true;
+        }
+        yield eq;
+      }
       case UplcAst.Const.Bls12_381_G1_Element x ->
           Arrays.equals(x.compressed(), ((UplcAst.Const.Bls12_381_G1_Element) b).compressed());
       case UplcAst.Const.Bls12_381_G2_Element x ->

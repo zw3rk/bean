@@ -123,7 +123,8 @@ final class Regression_v3_pre_vanrossem_divide_variant_c {
     CostModel cost =
         new CostModel(
             CostModel.fromFlatList(PlutusLanguage.PLUTUS_V3, v3Vector, template),
-            new ExBudget(Long.MAX_VALUE, Long.MAX_VALUE)); // huge ceiling — never exhaust
+            new ExBudget(Long.MAX_VALUE, Long.MAX_VALUE), // huge ceiling — never exhaust
+            template);
     UplcAst.Program program = UplcParser.parse(DIVIDE_BELOW_DIAGONAL);
     CekMachine.EvalResult r = CekMachine.evaluateWithinBudget(program.term(), cost);
     return r.budget();

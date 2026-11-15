@@ -53,7 +53,7 @@ public record ExBudget(long cpu, long memory) {
 
   /**
    * Saturating addition, delegating to {@link CostingFun#satAdd} (Plutus {@code SatInt}): a
-   * negative overflow clamps at {@code -Long.MAX_VALUE}, not {@code +Long.MAX_VALUE}.
+   * negative overflow clamps at {@code Long.MIN_VALUE}, not {@code Long.MAX_VALUE}.
    */
   private static long addSaturating(long a, long b) {
     return CostingFun.satAdd(a, b);
