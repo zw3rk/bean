@@ -163,6 +163,31 @@ final class Regression_hc2r_output_address_decodes_with_the_gate_off {
   }
 
   /**
+   * (-) F2: key 1 (the derivation path) read as an indefinite outer byte string, and an address
+   * type that is not a canonical Word8 ({@code 18 00}), are refused by both pins (decodeBytes is
+   * definite-only below v12; decodeWord8Canonical).
+   */
+  @Test
+  void anIndefiniteDerivationPathAndANonCanonicalAddressTypeAreRefused() {
+    assertRefused("indefinite key 1", byron(HEX.parseHex("a1015f4140ff")));
+    assertRefused("type 18 00", byron(new byte[] {(byte) 0xa0}, new byte[] {0x18, 0x00}));
+    assertRefused("type 18 02", byron(new byte[] {(byte) 0xa0}, new byte[] {0x18, 0x02}));
+  }
+
+  /** (+) The definite forms of the same key and type stay admitted. */
+  @Test
+  void aDefiniteDerivationPathAndTypeStayAdmitted() {
+    for (byte[] address :
+        List.of(
+            byron(HEX.parseHex("a1014140")),
+            byron(HEX.parseHex("a10142410a")),
+            byron(new byte[] {(byte) 0xa0}, new byte[] {0x02}))) {
+      Mempool mempool = Mempool.witnessesValid(1 << 20);
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(address))));
+    }
+  }
+
+  /**
    * (+) A header with an unused bit is not the output decoder's to judge: the ledger's output
    * address rule does, with the era's major (enforced on the mempool path, monitored on the block
    * path, #156), so the relaxed mempool, which runs no rule, still admits it.
