@@ -1522,7 +1522,7 @@ public final class UplcFlatDecoder {
         byte[] d = readChunkedBytes(r);
         PlutusDataValidator.validateFlatConstant(d);
         // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
-        yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
+        yield UplcAst.Const.DataValue.fromOwnedEncoded(d); // CBOR bytes (P1: chunking normalized)
       }
       // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
       // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
@@ -1572,7 +1572,7 @@ public final class UplcFlatDecoder {
           PlutusDataValidator.validateFlatConstant(d);
         }
         // d is freshly allocated by readChunkedBytes: adopt it instead of cloning again.
-        yield UplcAst.Const.DataValue.fromOwnedBytes(d); // CBOR bytes
+        yield UplcAst.Const.DataValue.fromOwnedEncoded(d); // CBOR bytes (P1: chunking normalized)
       }
       case BLS12_381_G1_ELEMENT ->
           throw new IllegalArgumentException(

@@ -364,14 +364,6 @@ public final class UplcAst {
       /** {@link #kind()}: a {@code List} node. */
       static final byte LIST = 3;
 
-      /**
-       * Fast identity-checked adoption slot for {@link #fromOwnedBytes(byte[])}. Claimed by exact
-       * reference identity ({@code ==}) in the canonical constructor without {@code ThreadLocal}
-       * lookup; if contended across threads, the losing thread falls back to {@code cbor.clone()},
-       * which is semantically identical for an unshared owned array.
-       */
-      private static byte[] adoptedFast;
-
       private final byte kind;
 
       /** The encoding of a {@link #BYTES} value; {@code null} for a node. */
@@ -392,15 +384,20 @@ public final class UplcAst {
       private volatile long nodeCount = -1;
       private volatile ProtoPair constrPair;
 
-      /** A {@code Data} value from its CBOR encoding (defensively copied). */
+      /**
+       * A {@code Data} value from its CBOR encoding — the seam where a value enters (ledger datums,
+       * redeemers, the script context; parsed constants). The bytes are copied, and a byte string
+       * with redundant chunking is rewritten once into its canonical chunking (P1, {@link
+       * DataChunkNormalizer}): the value, its measures and every charge are unchanged, but no later
+       * operation re-walks thousands of chunks of an empty string.
+       */
       public DataValue(byte[] cbor) {
-        Objects.requireNonNull(cbor, "cbor");
-        if (adoptedFast == cbor) {
-          adoptedFast = null;
-          this.bytes = cbor;
-        } else {
-          this.bytes = cbor.clone();
-        }
+        this(DataChunkNormalizer.normalize(Objects.requireNonNull(cbor, "cbor").clone()), true);
+      }
+
+      /** Adopt {@code owned} as the encoding, without a copy or a rewrite. */
+      private DataValue(byte[] owned, boolean adopt) {
+        this.bytes = owned;
         this.kind = BYTES;
         this.tag = null;
         this.children = null;
@@ -415,13 +412,21 @@ public final class UplcAst {
 
       /**
        * Wrap an already-unshared {@code byte[]} (e.g. freshly allocated by {@code
-       * Arrays.copyOfRange}) without copying it again. The adoption applies to this call only; a
-       * {@code null} argument is rejected.
+       * Arrays.copyOfRange}) without copying it again: a slice of a value that already entered
+       * through a seam, or an encoding a builtin just produced. A {@code null} argument is
+       * rejected.
        */
       static DataValue fromOwnedBytes(byte[] owned) {
-        Objects.requireNonNull(owned, "owned");
-        adoptedFast = owned;
-        return new DataValue(owned);
+        return new DataValue(Objects.requireNonNull(owned, "owned"), true);
+      }
+
+      /**
+       * As {@link #fromOwnedBytes}, for an encoding entering at a seam (a flat-decoded {@code con
+       * data} constant): its redundantly chunked byte strings are rewritten once (P1).
+       */
+      static DataValue fromOwnedEncoded(byte[] owned) {
+        return new DataValue(
+            DataChunkNormalizer.normalize(Objects.requireNonNull(owned, "owned")), true);
       }
 
       /** A {@code Constr} node over validated {@code [Data]} fields. */

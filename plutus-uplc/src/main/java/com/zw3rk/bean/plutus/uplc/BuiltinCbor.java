@@ -3128,7 +3128,7 @@ final class BuiltinCbor {
   }
 
   /** A byte string: single CBOR bytes ≤64, else 64-byte indefinite chunks ({@code 0x5f … 0xff}). */
-  private static byte[] canonicalBytes(byte[] b) {
+  static byte[] canonicalBytes(byte[] b) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     canonicalBytesInto(b, out);
     return out.toByteArray();
