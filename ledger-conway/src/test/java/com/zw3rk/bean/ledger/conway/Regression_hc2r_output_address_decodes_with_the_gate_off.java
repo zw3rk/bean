@@ -45,12 +45,16 @@ final class Regression_hc2r_output_address_decodes_with_the_gate_off {
   private static final HexFormat HEX = HexFormat.of();
 
   private static byte[] byron(byte[] attributes) {
+    return byron(attributes, new byte[] {0x00});
+  }
+
+  private static byte[] byron(byte[] attributes, byte[] type) {
     byte[] payload =
         new CborWriter()
             .writeArrayHeader(3)
             .writeBytes(new byte[28])
             .writeEncoded(attributes)
-            .writeUInt(0)
+            .writeEncoded(type)
             .toByteArray();
     CRC32 crc = new CRC32();
     crc.update(payload);

@@ -83,6 +83,10 @@ final class Regression_hc49b_byron_extra_and_address_attributes {
   }
 
   private static byte[] address(String attributesHex) {
+    return address(attributesHex, "00");
+  }
+
+  private static byte[] address(String attributesHex, String typeHex) {
     byte[] root = new byte[28];
     Arrays.fill(root, (byte) 0x42);
     byte[] payload =
@@ -90,7 +94,7 @@ final class Regression_hc49b_byron_extra_and_address_attributes {
             .writeArrayHeader(3)
             .writeBytes(root)
             .writeEncoded(HEX.parseHex(attributesHex))
-            .writeUInt(0)
+            .writeEncoded(HEX.parseHex(typeHex))
             .toByteArray();
     CRC32 crc = new CRC32();
     crc.update(payload);
@@ -146,5 +150,38 @@ final class Regression_hc49b_byron_extra_and_address_attributes {
     assertAccepted("a102451a2d964a09");
     assertAccepted("a2014140024105"); // key 1 an empty byte string, key 2 the magic
     assertAccepted("a203410018ff4100"); // unknown keys 3 and 255 are kept unparsed
+  }
+
+  /** (-) F5: key 1 is one canonical byte string read whole (decodeBytesCanonical). */
+  @Test
+  void aNonCanonicalDerivationPathIsRefused() {
+    assertRefused("a101410a"); // the inner item is a uint, no byte string
+    assertRefused("a101425800"); // an empty byte string in a one-byte-length head
+    assertRefused("a101425fff"); // an indefinite inner string
+    assertRefused("a101424000"); // a byte after the inner string
+  }
+
+  /** (-) F2: the address type is a canonical Word8 (decodeWord8Canonical): {@code 18 00} is not 0. */
+  @Test
+  void aNonCanonicalAddressTypeIsRefused() {
+    for (String type : new String[] {"1800", "190000", "1801"}) {
+      byte[] address = address("a0", type);
+      assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(address), type);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> ByronAddress.decodeRootInto(address, new byte[28], 0),
+          type + " (decodeRootInto)");
+    }
+  }
+
+  /** (+) Canonical derivation paths and address types decode; the count-only path judges no type set. */
+  @Test
+  void canonicalDerivationPathsAndAddressTypesDecode() {
+    assertAccepted("a1014140"); // empty path
+    assertAccepted("a10142410a"); // a one-byte path
+    for (String type : new String[] {"00", "02", "1818", "18ff"}) {
+      byte[] address = address("a0", type);
+      assertDoesNotThrow(() -> ByronAddress.decode(address), type);
+    }
   }
 }

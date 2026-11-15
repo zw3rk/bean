@@ -320,8 +320,11 @@ public final class Addresses {
         throw new IllegalStateException("bootstrap address root must be 28 bytes");
       }
       BootstrapAttributes attributes = readBootstrapAttributes(inner);
+      // The type is decodeWord8Canonical (Chain/Common/AddrSpendingData.hs:108-113): the shortest
+      // head, so `18 00` for 0 is refused.
+      int typeHead = inner.peekHeadByte();
       long addressType = inner.readUInt();
-      if ((addressType != 0 && addressType != 2) || inner.hasRemaining()) {
+      if (typeHead >= 0x18 || (addressType != 0 && addressType != 2) || inner.hasRemaining()) {
         throw new IllegalStateException("invalid bootstrap address type or trailing bytes");
       }
       return new PaymentAddress.Bootstrap(
@@ -368,7 +371,9 @@ public final class Addresses {
         // item, a non-bytestring, a non-canonical header or trailing bytes is one upstream never
         // decodes, so an address carrying one is malformed. This dedicated check also rejects the
         // indefinite-length form, so the definite-only read below only guards the other keys.
-        byte[] value = CborSegments.bytes(inner.readByteString());
+        // decodeBytes below version 12 takes a definite outer string only (Decoder.hs:358-363 at
+        // a8202cd7f3, :1261-1262 at the relays' tag), so the indefinite form is refused here.
+        byte[] value = CborSegments.bytes(inner.readByteStringDefinite());
         if (value.length == 0 || (value[0] & 0xff) == 0x5f) {
           throw new IllegalStateException("invalid bootstrap derivation-path attribute");
         }

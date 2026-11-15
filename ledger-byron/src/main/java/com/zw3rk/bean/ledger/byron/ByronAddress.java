@@ -100,7 +100,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       }
       byte[] attributes = p.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       requireAttributesShape(attributes);
-      int addrType = Math.toIntExact(p.readUInt());
+      int addrType = readCanonicalWord8(p);
       if (p.hasRemaining()) {
         // Same reason inside the tag-24 payload: junk after `[root, attributes, addrType]` would be
         // covered by the CRC yet dropped by any re-encode.
@@ -151,7 +151,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
             "Byron address root must be 28 bytes, got " + root.byteSize());
       }
       requireAttributesShape(p.readRawItem().toArray(ValueLayout.JAVA_BYTE));
-      Math.toIntExact(p.readUInt());
+      readCanonicalWord8(p);
       if (p.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after a Byron address payload");
       }
@@ -206,6 +206,21 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
     if (a.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes after the Byron address attributes");
     }
+  }
+
+  /**
+   * The address type, read as upstream's {@code decodeWord8Canonical} (Chain/Common/
+   * AddrSpendingData.hs:108-113, identical at {@code a8202cd7f3} and {@code
+   * cardano-ledger-conway-1.22.1.0}): the shortest head, at most 255. {@code 18 00} for 0 is refused.
+   * Which types exist is not judged here (this path only counts addresses).
+   */
+  private static int readCanonicalWord8(CborReader p) {
+    int head = p.peekHeadByte();
+    long value = p.readUInt();
+    if (value > 255 || head > 0x18 || (head == 0x18 && value < 24)) {
+      throw new IllegalArgumentException("Byron address type must be a canonical Word8");
+    }
+    return (int) value;
   }
 
   /** {@code decodeFull byronProtVer} of {@code decodeBytesCanonical}: one shortest-head bstr. */
