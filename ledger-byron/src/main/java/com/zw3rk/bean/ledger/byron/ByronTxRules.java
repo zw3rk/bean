@@ -242,6 +242,11 @@ public final class ByronTxRules {
       return updates == null ? genesisParams : updates.adopted();
     }
 
+    /** The update system's events, in order ({@link ByronUpdates#events}; empty without it). */
+    public List<String> events() {
+      return updates == null ? List.of() : updates.events();
+    }
+
     /** Every adoption since genesis, in order (empty without the update system's facts). */
     public List<ByronUpdates.Adoption> adoptions() {
       return updates == null ? List.of() : updates.history();

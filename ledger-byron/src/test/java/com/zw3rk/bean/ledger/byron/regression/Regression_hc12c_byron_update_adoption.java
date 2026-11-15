@@ -566,5 +566,14 @@ final class Regression_hc12c_byron_update_adoption {
     String d = c.describe();
     assertTrue(d.contains("adopted at epoch 1 (slot 20): 0.1.0 maxTxSize=8192"), d);
     assertNotNull(c.adoptions().get(0).params());
+    List<String> events = c.events();
+    assertEquals(4, events.size(), events.toString());
+    assertTrue(events.get(0).startsWith("slot 1 (epoch 0): proposal "), events.get(0));
+    assertTrue(events.get(0).contains("registers protocol update 0.1.0"), events.get(0));
+    assertTrue(events.get(1).startsWith("slot 2 (epoch 0): proposal "), events.get(1));
+    assertTrue(events.get(1).endsWith("confirmed with 4 votes"), events.get(1));
+    assertEquals(
+        "slot 9 (epoch 0): version 0.1.0 is a candidate with 4 endorsements", events.get(2));
+    assertTrue(events.get(3).startsWith("slot 20 (epoch 1): adopted 0.1.0"), events.get(3));
   }
 }

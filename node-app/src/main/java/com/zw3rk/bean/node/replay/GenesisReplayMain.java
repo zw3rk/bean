@@ -635,6 +635,9 @@ public final class GenesisReplayMain {
         replay.byronRuleViolations(),
         replay.byronRuleViolations() == 0 ? "" : " first=" + replay.firstByronRuleViolation(),
         replay.byronRuleParameters());
+    for (String event : replay.byronUpdateEvents()) {
+      System.out.println("[genesis-replay] byron update: " + event);
+    }
     // ADR-0027 Incr 1: the phase-2 summary. A DANGEROUS divergence (bean VALID, chain rejected)
     // fails the run — it violates the enforce-safety property the from-genesis soak gates.
     // Unjudged outcomes are a separate count. They fail the run only when they exceed

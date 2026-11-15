@@ -1231,6 +1231,11 @@ public final class MultiEraReplay {
     return firstByronRuleViolation;
   }
 
+  /** The Byron update system's events, for a report ({@link ByronTxRules.Context#events}). */
+  public List<String> byronUpdateEvents() {
+    return byronRules == null ? List.of() : byronRules.events();
+  }
+
   /** What the Byron rules judge with, for a report line ({@code none} when not installed). */
   public String byronRuleParameters() {
     return byronRules == null ? "none" : byronRules.describe();

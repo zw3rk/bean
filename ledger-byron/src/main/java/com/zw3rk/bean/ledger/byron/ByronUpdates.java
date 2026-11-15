@@ -497,6 +497,9 @@ public final class ByronUpdates {
   private long proposalsSeen;
   private long votesSeen;
   private long confirmations;
+  // The update events in order (registrations, confirmations, candidates, adoptions), for a report.
+  private ArrayList<String> events = new ArrayList<>();
+  private static final int MAX_EVENTS = 1000;
 
   /** The state at the chain's start ({@code initialState}, both update and delegation). */
   public ByronUpdates(Genesis genesis) {
@@ -545,6 +548,7 @@ public final class ByronUpdates {
     this.proposalsSeen = o.proposalsSeen;
     this.votesSeen = o.votesSeen;
     this.confirmations = o.confirmations;
+    this.events = new ArrayList<>(o.events);
   }
 
   /** An independent copy of this state (a rollback point). */
@@ -565,6 +569,21 @@ public final class ByronUpdates {
   /** The adopted protocol version. */
   public ProtocolVersion adoptedVersion() {
     return adoptedVersion;
+  }
+
+  /**
+   * The update events since genesis, in order, for a report: each protocol update registered (with
+   * the followed parameters it names), each confirmation, each candidate, each adoption. At most
+   * the first 1000.
+   */
+  public List<String> events() {
+    return List.copyOf(events);
+  }
+
+  private void event(long slot, String what) {
+    if (events.size() < MAX_EVENTS) {
+      events.add("slot " + slot + " (epoch " + slot / genesis.epochSlots() + "): " + what);
+    }
   }
 
   /** Every adoption since genesis, in order. */
@@ -675,6 +694,18 @@ public final class ByronUpdates {
         return;
       }
       protocolUpdates.put(p.upId(), new ProtocolUpdate(p.version(), proposed));
+      event(
+          slot,
+          "proposal "
+              + p.upId()
+              + " registers protocol update "
+              + p.version()
+              + " naming "
+              + p.update()
+              + " -> "
+              + proposed);
+    } else {
+      event(slot, "proposal " + p.upId() + " registers no protocol update (software only)");
     }
     registrationSlot.put(p.upId(), slot);
   }
@@ -715,6 +746,7 @@ public final class ByronUpdates {
     if (keys.size() >= threshold && !confirmed.containsKey(v.upId())) {
       confirmed.put(v.upId(), slot);
       confirmations++;
+      event(slot, "proposal " + v.upId() + " confirmed with " + keys.size() + " votes");
     }
   }
 
@@ -746,6 +778,7 @@ public final class ByronUpdates {
       if (count >= threshold
           && (candidates.isEmpty() || candidates.get(0).version().compareTo(version) < 0)) {
         candidates.add(0, new Candidate(slot, version, update.params()));
+        event(slot, "version " + version + " is a candidate with " + count + " endorsements");
       }
     }
     // Keep a proposal while its registration is within ppUpdateProposalTTL, or once confirmed.
@@ -777,6 +810,7 @@ public final class ByronUpdates {
           adoptedVersion = c.version();
           adopted = c.params();
           history.add(new Adoption(epoch, firstSlot, c.version(), c.params()));
+          event(firstSlot, "adopted " + c.version() + " " + c.params());
           candidates.clear();
           protocolUpdates.clear();
           confirmed.clear();
