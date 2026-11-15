@@ -61,15 +61,24 @@ final class DijkstraGenesisW41Test {
 
   /**
    * Root of the upstream checkouts the w41 delta read ({@code reports/leios-w41-delta.md}, "Pins
-   * read"); {@code BEAN_LEIOS_W41_UPSTREAM} points elsewhere. Absent on a build host, where the
-   * hand-built cases carry the proof.
+   * read"): {@code -Dbean.leios.w41.upstream}, else {@code BEAN_LEIOS_W41_UPSTREAM}, else {@code
+   * ~/Projects/iohk/bean-agent-work/leios-w41-upstream/_wt}. Absent on a build host, where the
+   * hand-built cases carry the proof. The ouroboros-leios checkout has no licence, so its files are
+   * read in place and never vendored.
    */
-  private static final Path UPSTREAM =
-      Path.of(
-          System.getenv()
-              .getOrDefault(
-                  "BEAN_LEIOS_W41_UPSTREAM",
-                  "/Users/angerman/Projects/iohk/bean-agent-work/leios-w41-upstream/_wt"));
+  static final Path UPSTREAM = upstreamRoot();
+
+  static Path upstreamRoot() {
+    String dir = System.getProperty("bean.leios.w41.upstream");
+    if (dir == null || dir.isBlank()) {
+      dir = System.getenv("BEAN_LEIOS_W41_UPSTREAM");
+    }
+    if (dir == null || dir.isBlank()) {
+      return Path.of(
+          System.getProperty("user.home"), "Projects/iohk/bean-agent-work/leios-w41-upstream/_wt");
+    }
+    return Path.of(dir);
+  }
 
   private static String fixture(String name) throws IOException {
     try (InputStream in = DijkstraGenesisW41Test.class.getResourceAsStream("/genesis/" + name)) {

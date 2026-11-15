@@ -40,6 +40,14 @@ com.zw3rk.bean.node.mithril.MithrilAggregatorClientTest
 com.zw3rk.bean.plutus.uplc.OnChainScriptDifferentialTest
 com.zw3rk.bean.plutus.uplc.PluCDifferentialTest
 com.zw3rk.bean.plutus.uplc.UplcDifferentialProperties
+#
+# -- Gated on an ouroboros-leios checkout (rc-2026w41 proto-devnet and w40a testnet
+# -- dijkstra-genesis.json; -Dbean.leios.w41.upstream / BEAN_LEIOS_W41_UPSTREAM, default under
+# -- ~/Projects/iohk/bean-agent-work). That repository has no licence, so, like the cbor-dataset
+# -- corpus, it is never vendored. Each suite runs its hand-built genesis cases and skips only the
+# -- upstream-file cases: "no upstream checkout at ...", "upstream checkout not present".
+com.zw3rk.bean.node.genesis.DijkstraGenesisW41PlutusV4CostModelTest
+com.zw3rk.bean.node.genesis.DijkstraGenesisW41Test
 
 # -- Gated on optional native/soak inputs.
 com.zw3rk.bean.node.NetworkReadTimeoutSoak

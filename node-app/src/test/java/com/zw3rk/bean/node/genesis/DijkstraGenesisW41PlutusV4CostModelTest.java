@@ -236,11 +236,7 @@ final class DijkstraGenesisW41PlutusV4CostModelTest {
   @Test
   void theUpstreamProtoDevnetGenesisSeedsTwoHundredFiftyOneValues() throws IOException {
     Path file =
-        Path.of(
-            System.getenv()
-                .getOrDefault(
-                    "BEAN_LEIOS_W41_UPSTREAM",
-                    "/Users/angerman/Projects/iohk/bean-agent-work/leios-w41-upstream/_wt"),
+        DijkstraGenesisW41Test.UPSTREAM.resolve(
             "ouroboros-leios-rc-2026w41/demo/proto-devnet/config/genesis/dijkstra-genesis.json");
     assumeTrue(Files.isReadable(file), "upstream checkout not present");
     DijkstraGenesis.W41GenesisParams p =
