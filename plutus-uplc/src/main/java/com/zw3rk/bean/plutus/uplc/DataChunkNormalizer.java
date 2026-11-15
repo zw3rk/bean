@@ -38,6 +38,13 @@ import java.io.ByteArrayOutputStream;
  * item — is copied unchanged, so validity, the decoded value, every measure and every charge are
  * exactly those of the original. Anything the scan cannot parse is left untouched (the original
  * bytes fail later exactly as before).
+ *
+ * <p>P1b: likewise a tag-2/3 bignum whose payload is an indefinite byte string of valid chunks but
+ * longer than its canonical form (leading zero bytes are free upstream, so {@code c2 5f (58 40
+ * 00x64)x230 41 01 ff}, 15 KB, is the integer 1, charged as a small integer) is replaced by the
+ * canonical encoding of the same integer ({@link BuiltinCbor#encodeCborInteger}, upstream's {@code
+ * encodeInteger}: a plain head inside Word64, else tag 2/3 over the minimal magnitude in 64-byte
+ * chunks). The integer is read with bean's own decoder, so every consumer reads the same value.
  */
 final class DataChunkNormalizer {
 
@@ -62,13 +69,18 @@ final class DataChunkNormalizer {
     int at = 0;
     for (int i = 0; i + 1 < found.length; i += 2) {
       out.write(cbor, at, found[i] - at);
-      int[] p = {found[i] + 1};
-      int[] spans = chunks(cbor, p);
-      ByteArrayOutputStream payload = new ByteArrayOutputStream();
-      for (int j = 0; j < spans.length; j += 2) {
-        payload.write(cbor, spans[j], spans[j + 1]);
+      if ((cbor[found[i]] & 0xFF) >> 5 == 6) {
+        // P1b: a tag-2/3 bignum, rewritten to the canonical encoding of the same integer.
+        out.writeBytes(canonicalBignum(cbor, found[i], found[i + 1]));
+      } else {
+        int[] p = {found[i] + 1};
+        int[] spans = chunks(cbor, p);
+        ByteArrayOutputStream payload = new ByteArrayOutputStream();
+        for (int j = 0; j < spans.length; j += 2) {
+          payload.write(cbor, spans[j], spans[j + 1]);
+        }
+        out.writeBytes(BuiltinCbor.canonicalBytes(payload.toByteArray()));
       }
-      out.writeBytes(BuiltinCbor.canonicalBytes(payload.toByteArray()));
       at = found[i + 1];
     }
     out.write(cbor, at, cbor.length - at); // the rest of the item and any trailing bytes, verbatim
@@ -131,8 +143,27 @@ final class DataChunkNormalizer {
           }
         }
         case 6 -> {
+          long tag = length(b, p[0], add);
           p[0] += extra(add);
           open = 1;
+          // P1b: a tag-2/3 bignum whose payload is an indefinite byte string of valid chunks
+          // (each definite, at most 64 bytes) may carry any number of leading zero bytes; when
+          // its canonical encoding is shorter, record it for rewriting. A payload that is not of
+          // that shape is walked as usual and left untouched.
+          if ((tag == 2 || tag == 3) && (b[p[0]] & 0xFF) == 0x5f) {
+            int end = boundedChunksEnd(b, p[0] + 1);
+            if (end > 0) {
+              if (canonicalBignum(b, start, end).length < end - start) {
+                if (n + 3 > found.length) {
+                  found = java.util.Arrays.copyOf(found, found.length * 2);
+                }
+                found[n++] = start;
+                found[n++] = end;
+              }
+              p[0] = end;
+              open = 0;
+            }
+          }
         }
         default -> throw new IllegalArgumentException("not a Data shape");
       }
@@ -152,6 +183,38 @@ final class DataChunkNormalizer {
     found = java.util.Arrays.copyOf(found, n + 1);
     found[n] = p[0];
     return found;
+  }
+
+  /**
+   * The end offset of the indefinite byte string whose chunks start at {@code pos} when every chunk
+   * is a definite byte string of at most 64 bytes (upstream's {@code decodeBoundedBytesIndef},
+   * {@code Data.hs@d42f3e6897:258-266}), else {@code -1}.
+   */
+  private static int boundedChunksEnd(byte[] b, int pos) {
+    while ((b[pos] & 0xFF) != 0xFF) {
+      int cb = b[pos++] & 0xFF;
+      if ((cb >> 5) != 2 || (cb & 0x1F) == 31) {
+        return -1;
+      }
+      long len = length(b, pos, cb & 0x1F);
+      if (len > 64) {
+        return -1;
+      }
+      pos = Math.addExact(pos + extra(cb & 0x1F), (int) len);
+      if (pos > b.length) {
+        throw new IllegalArgumentException("truncated chunk");
+      }
+    }
+    return pos + 1;
+  }
+
+  /**
+   * The canonical (upstream {@code encodeData}) encoding of the bignum item spanning {@code [start,
+   * end)}, decoded with bean's own integer decoder: the same integer every consumer reads.
+   */
+  private static byte[] canonicalBignum(byte[] b, int start, int end) {
+    return BuiltinCbor.encodeCborInteger(
+        BuiltinCbor.decodeCborInteger(java.util.Arrays.copyOfRange(b, start, end)));
   }
 
   /**
