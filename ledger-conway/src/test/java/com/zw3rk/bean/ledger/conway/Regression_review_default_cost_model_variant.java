@@ -91,4 +91,63 @@ final class Regression_review_default_cost_model_variant {
     String postBudget = post.lines().filter(l -> l.startsWith("budget")).findFirst().orElseThrow();
     assertTrue(!preBudget.equals(postBudget), pre + " vs " + post);
   }
+
+  /**
+   * The production shape that reaches the fallback: a shelley-genesis-only net ({@code
+   * ShelleyGenesis.toParams} carries {@code CostModels.EMPTY}) and a pre-Conway snapshot (field
+   * count <= 30) hold ProtocolParams with an empty cost-model map, not a null reference. The
+   * fallback is the language's own variant for the protocol version, identical to the null case.
+   */
+  @Test
+  void emptyCostModelsReachTheSameFallbackAsNull() {
+    ProtocolParams empty = new ProtocolParams(44, 155_381);
+    assertTrue(empty.costModels().isEmpty());
+    for (Language l : new Language[] {Language.V1, Language.V2, Language.V3}) {
+      for (int pv : new int[] {7, 8, 9, 10, 11}) {
+        assertEquals(
+            variant(l, pv),
+            Phase2Validator.costModelFor(l, empty, HUGE, pv, CostModel.TextMeasureMode.ENFORCE)
+                .semanticsVariant(),
+            l + " PV" + pv);
+      }
+    }
+  }
+
+  /**
+   * Once ANY cost model is deployed the fallback is closed: a language without one is a NoCostModel
+   * failure (upstream's {@code NoCostModel}), never silently judged on defaults.
+   */
+  @Test
+  void aDeployedMapMissingTheLanguageIsNotJudgedOnDefaults() {
+    long[] v3 = CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V3, CostModelTemplate.VARIANT_E);
+    ProtocolParams onlyV3 =
+        new ProtocolParams(
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            Ratio.ZERO,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            new CostModels(java.util.Map.of(CostModels.PLUTUS_V3, v3)));
+    IllegalStateException e =
+        org.junit.jupiter.api.Assertions.assertThrows(
+            IllegalStateException.class,
+            () ->
+                Phase2Validator.costModelFor(
+                    Language.V1, onlyV3, HUGE, 10, CostModel.TextMeasureMode.ENFORCE));
+    assertTrue(e.getMessage().startsWith("NoCostModel"), e.getMessage());
+    // The language that IS deployed uses the vector, with its own variant (V3 PV10 -> C).
+    assertEquals(
+        CostModelTemplate.VARIANT_C,
+        Phase2Validator.costModelFor(
+                Language.V3, onlyV3, HUGE, 10, CostModel.TextMeasureMode.ENFORCE)
+            .semanticsVariant());
+  }
 }
