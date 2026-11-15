@@ -493,13 +493,15 @@ final class ConwayOutputCodec {
    * pointer, a Byron address {@code decodeFull'} refuses (a bad CRC, an attribute map that is not
    * canonical, a network magic that is not a canonical Word32).
    *
-   * <p>Only what is decidable without the era is judged here, {@link
-   * Addresses#outputAddressViolation} at a major below Babbage, which is the lenient reading
-   * (trailing bytes and an unbounded pointer pass). The era's trailing-byte and pointer-width rules,
-   * and a Shelley header with an unused bit, stay with the ledger rule that knows the enacted major
-   * ({@code LedgerValidator#requireOutputAddress}: enforced on the mempool path, counted as {@code
-   * MonitoredRule.OUTPUT_ADDRESS} on the block path, #156). A stored output ({@code atRest}) was
-   * judged when admitted and is read as it stands.
+   * <p>Only the era-independent lenient reading is judged here, {@link
+   * Addresses#outputAddressViolation} at a major below Babbage. Upstream also refuses, at decode, a
+   * Shelley header with an unused bit (every version), trailing bytes (from v7) and a wide pointer
+   * (from v9); bean does not refuse those here yet (owner decision pending). They are not unjudged
+   * meanwhile: the mempool path enforces the trailing-byte and pointer rules in {@code
+   * LedgerValidator#requireOutputAddress}; on the block path an unused-bit header fails the shape
+   * check or the network check (enforced), while trailing bytes and a wide pointer are only counted
+   * as {@code MonitoredRule.OUTPUT_ADDRESS} (#156). A stored output ({@code atRest}) was judged when
+   * admitted and is read as it stands.
    */
   private static void requireDecodableAddress(byte[] address, boolean atRest) {
     if (atRest) {
@@ -508,7 +510,7 @@ final class ConwayOutputCodec {
     if (address.length > 0) {
       int header = address[0] & 0xff;
       if (header != 0x82 && (header & 0x8e) != 0) {
-        return; // unused header bits: the ledger's output address rule
+        return; // unused header bits: kept off decode for now, see above
       }
     }
     String violation = Addresses.outputAddressViolation(address, 6);
