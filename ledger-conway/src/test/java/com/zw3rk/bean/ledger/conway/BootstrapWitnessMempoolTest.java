@@ -401,7 +401,7 @@ final class BootstrapWitnessMempoolTest {
   }
 
   private static DecodedSpend spend(Transaction.Input collateralInput) {
-    byte[] outputAddress = filled(29, 0);
+    byte[] outputAddress = com.zw3rk.bean.testkit.TestAddresses.enterprise(0);
     outputAddress[0] = 0x61; // enterprise key address, mainnet
     CborWriter writer =
         new CborWriter()

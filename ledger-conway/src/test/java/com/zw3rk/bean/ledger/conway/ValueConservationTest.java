@@ -43,14 +43,14 @@ final class ValueConservationTest {
   private static final String PAYMENT =
       "a3"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0";
 
   // {…, 4:[[0,[0,h28]]]} — payment plus a stake_registration certificate (+keyDeposit).
   private static final String PAYMENT_WITH_STAKE_REG =
       "a4"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0"
           + "04 81 82 00 82 00 581c 11111111111111111111111111111111111111111111111111111111";
 
@@ -71,7 +71,7 @@ final class ValueConservationTest {
   private static final String PAYMENT_WITH_PROPOSAL =
       "a4"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0"
           + "14 81 84 1a05f5e100"
           + " 581d e100000000000000000000000000000000000000000000000000000000"
@@ -97,7 +97,8 @@ final class ValueConservationTest {
   }
 
   private static Transaction.Output ada(long coin) {
-    return new Transaction.Output(new byte[29], Transaction.Value.ada(coin));
+    return new Transaction.Output(
+        com.zw3rk.bean.testkit.TestAddresses.enterprise(0), Transaction.Value.ada(coin));
   }
 
   @Test

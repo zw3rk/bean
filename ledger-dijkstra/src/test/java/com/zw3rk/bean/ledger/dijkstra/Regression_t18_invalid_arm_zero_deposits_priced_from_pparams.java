@@ -55,7 +55,7 @@ final class Regression_t18_invalid_arm_zero_deposits_priced_from_pparams {
             new Cert.RegDRep(CRED, 500L));
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
-            700L, filled(29, 0x02), new Governance.GovAction.NoConfidence(Optional.empty()));
+            700L, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x02), new Governance.GovAction.NoConfidence(Optional.empty()));
     return new Transaction(
         filled(32, 0x18),
         List.of(),

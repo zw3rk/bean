@@ -169,7 +169,7 @@ final class Regression_ndc2_block_path_script_plan_precedes_well_formedness {
     return new Transaction(
         filled(32, 0x5B),
         List.of(locked),
-        List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(2_000_000))),
         0,
         0,
         0,

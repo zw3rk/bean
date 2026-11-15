@@ -55,7 +55,7 @@ final class MempoolEbTxRefsTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10)) // script-locked address — spendable, no vkey witness
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10)) // script-locked address — spendable, no vkey witness
             .writeUInt(1)
             .writeUInt(coin)
             .writeUInt(2) // fee
@@ -133,7 +133,7 @@ final class MempoolEbTxRefsTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeUInt(1000)
             .writeUInt(2)

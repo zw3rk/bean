@@ -61,7 +61,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_rul81_batch_scoped_ref_script_cap {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** No field 35 in the array: the Conway constant 204 800 applies. */
   private static final ProtocolParams CONWAY_SHAPED = new ProtocolParams(0, 0);

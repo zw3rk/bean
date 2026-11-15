@@ -139,7 +139,7 @@ final class Regression_a3_repeated_deregistration_refunds_once {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x3A, (byte) seed}),
         List.of(spent),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
         FEE,
         0,
         0,
@@ -162,7 +162,7 @@ final class Regression_a3_repeated_deregistration_refunds_once {
             .writeUInt(1) // outputs
             .writeArrayHeader(1)
             .writeArrayHeader(2)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1_000_000)
             .writeUInt(2) // fee
             .writeUInt(0)

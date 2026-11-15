@@ -96,7 +96,7 @@ final class Regression_soakf2_pool_vrf_judged_count {
     return new Transaction(
         filled(32, 0x40 + fill),
         List.of(spent),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
         2_000_000,
         0,
         0,

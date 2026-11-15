@@ -186,7 +186,7 @@ final class Regression_204_block_validator_sequential_overlay {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   private static Transaction tx(

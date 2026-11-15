@@ -94,7 +94,7 @@ final class Regression_undecodable_tx_body_contained_not_wedging {
     return a;
   }
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** A Conway-shaped, fully decodable {@code transaction_body} {0: inputs, 1: outputs, 2: fee}. */
   private static byte[] plainBody(int inputTag) {

@@ -73,7 +73,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
   void conwayAcceptsEmptyMultiAssetMapForm() {
     Transaction.Output out =
         ConwayOutputCodec.decodeSizedOutput(
-            reader(mapOutput(filled(29, 0x00), 1_000_000)), false, true);
+            reader(mapOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000)), false, true);
     assertEquals(1_000_000, out.value().coin());
     assertTrue(out.value().multiAsset().isEmpty(), "[coin, {}] decodes to an ada-only value");
   }
@@ -82,7 +82,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
   void conwayAcceptsEmptyMultiAssetLegacyForm() {
     Transaction.Output out =
         ConwayOutputCodec.decodeSizedOutput(
-            reader(legacyOutput(filled(29, 0x00), 2_000_000)), false, true);
+            reader(legacyOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 2_000_000)), false, true);
     assertEquals(2_000_000, out.value().coin());
     assertTrue(out.value().multiAsset().isEmpty(), "[coin, {}] decodes to an ada-only value");
   }
@@ -93,7 +93,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
         CborException.class,
         () ->
             ConwayOutputCodec.decodeSizedOutput(
-                reader(mapOutput(filled(29, 0x00), 1_000_000)), false, false));
+                reader(mapOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000)), false, false));
   }
 
   @Test
@@ -102,7 +102,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
         CborException.class,
         () ->
             ConwayOutputCodec.decodeSizedOutput(
-                reader(legacyOutput(filled(29, 0x00), 1_000_000)), false, false));
+                reader(legacyOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000)), false, false));
   }
 
   @Test
@@ -112,7 +112,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
         new CborWriter()
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .toByteArray();
@@ -142,7 +142,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
   void bodyWithEmptyMultiAssetDecodesAtConwayVersion() {
     Transaction tx =
         ConwayTx.decodeBody(
-            txBody(mapOutput(filled(29, 0x00), 1_000_000)),
+            txBody(mapOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000)),
             false,
             ConwayTx.BodyLevel.TOP_LEVEL,
             TxEnvelope.CONWAY_DECODER_VERSION);
@@ -156,7 +156,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
         CborException.class,
         () ->
             ConwayTx.decodeBody(
-                txBody(mapOutput(filled(29, 0x00), 1_000_000)),
+                txBody(mapOutput(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000)),
                 false,
                 ConwayTx.BodyLevel.TOP_LEVEL,
                 TxEnvelope.DIJKSTRA_DECODER_VERSION));
@@ -201,7 +201,7 @@ final class Cbor35_1EmptyMultiAssetTopTest {
     return new CborWriter()
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .toByteArray();

@@ -211,7 +211,7 @@ final class Regression_e2_followed_block_runs_the_script_plan {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static Transaction.Input input(int fill) {

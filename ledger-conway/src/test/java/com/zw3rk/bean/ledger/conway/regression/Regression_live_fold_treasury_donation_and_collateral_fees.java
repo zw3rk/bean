@@ -97,7 +97,7 @@ final class Regression_live_fold_treasury_donation_and_collateral_fees {
             .writeUInt(16) // collateral return
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(17) // total_collateral == Σ collateral inputs − the return (feesOK part 6)

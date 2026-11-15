@@ -54,7 +54,7 @@ final class ConwayBlockBodyTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x00))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(2)
@@ -150,7 +150,7 @@ final class ConwayBlockBodyTest {
         new LedgerTransactionProjection.Asset(filled(28, 0x72), new byte[] {0x01}, BigInteger.ONE);
     LedgerTransactionProjection.Output assetOutput =
         new LedgerTransactionProjection.Output(
-            filled(29, 0x73), new LedgerTransactionProjection.Value(1L, List.of(asset)));
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x73), new LedgerTransactionProjection.Value(1L, List.of(asset)));
 
     assertThrows(
         IllegalArgumentException.class,

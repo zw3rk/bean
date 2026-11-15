@@ -150,7 +150,7 @@ final class LedgerDryRunTest {
 
   private static byte[] scriptTxOut(long coin, byte[] scriptHash) {
     byte[] address = new byte[29];
-    address[0] = 0x10;
+    address[0] = 0x70; // enterprise, script credential
     System.arraycopy(scriptHash, 0, address, 1, scriptHash.length);
     return new CborWriter().writeArrayHeader(2).writeBytes(address).writeUInt(coin).toByteArray();
   }

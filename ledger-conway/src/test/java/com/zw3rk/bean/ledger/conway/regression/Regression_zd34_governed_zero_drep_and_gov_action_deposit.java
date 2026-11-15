@@ -85,7 +85,7 @@ final class Regression_zd34_governed_zero_drep_and_gov_action_deposit {
         new Transaction(
             filled(32, 0x5B),
             List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
             FEE,
             0,
             0,

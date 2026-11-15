@@ -175,7 +175,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
@@ -197,7 +197,7 @@ final class DijkstraLedgerValidatorTest {
     rewardAccount[0] = (byte) 0xE0;
     System.arraycopy(returnCred.hash(), 0, rewardAccount, 1, 28);
     byte[] inputTxId = filled(32, 0x5B);
-    byte[] rawBody = proposalBody(inputTxId, filled(29, 0x00), rewardAccount, 1_000, 0);
+    byte[] rawBody = proposalBody(inputTxId, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), rewardAccount, 1_000, 0);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)));
     Transaction.Input spent = new Transaction.Input(inputTxId, 0);
     Map<Transaction.Input, UtxoEntry> utxo =
@@ -226,7 +226,7 @@ final class DijkstraLedgerValidatorTest {
     // The spent input is not in the view -> BadInputsUTxO (UTXO rule).
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     byte[] inputTxId = filled(32, 0x09);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
@@ -245,7 +245,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential otherKey = Credential.keyHash(filled(28, 0x55)); // not the witness key's hash
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId)); // valid sig, wrong key
@@ -266,7 +266,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     // sign the WRONG id (a different body's hash) so the Ed25519 verify fails over the real txid
     byte[] wrongId = Blake2b.hash256(new byte[] {0x7E});
@@ -289,7 +289,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
@@ -381,7 +381,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] keyHash = Blake2b.hash224(vkey);
     Credential payCred = Credential.keyHash(keyHash);
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody =
         bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, keyHashGuards(keyHash));
     byte[] bodyId = Blake2b.hash256(rawBody);
@@ -405,7 +405,7 @@ final class DijkstraLedgerValidatorTest {
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] otherGuardKeyHash = filled(28, 0x77); // a guard whose key never signs
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody =
         bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, keyHashGuards(otherGuardKeyHash));
     byte[] bodyId = Blake2b.hash256(rawBody);
@@ -440,7 +440,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] nativeScript = scriptPubkey(keyHash); // satisfied iff this key signs
     byte[] scriptHash = NativeScript.hashOf(nativeScript);
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody =
         bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, scriptCredGuards(scriptHash));
     byte[] bodyId = Blake2b.hash256(rawBody);
@@ -468,7 +468,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] nativeScript = scriptPubkey(unsignedKeyHash);
     byte[] scriptHash = NativeScript.hashOf(nativeScript);
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody =
         bodyWithGuards(inputTxId, 0, address, 1_000_000, 170_000, scriptCredGuards(scriptHash));
     byte[] bodyId = Blake2b.hash256(rawBody);
@@ -566,7 +566,7 @@ final class DijkstraLedgerValidatorTest {
     // Each level is key-locked by the same witness key and self-witnessed over its own body id.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -594,7 +594,7 @@ final class DijkstraLedgerValidatorTest {
     //   produced = 800_000 + 600_000 + 200_000 = 1_600_000 -> not conserved at the aggregate.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -627,7 +627,7 @@ final class DijkstraLedgerValidatorTest {
     // reason for rejection is the sub-tx's missing input.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2); // never added to the view
 
@@ -696,7 +696,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     Credential otherKey = Credential.keyHash(filled(28, 0x55)); // sub-tx input locked by this
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -726,7 +726,7 @@ final class DijkstraLedgerValidatorTest {
     // in the view, so the only reason for rejection is the cross-level double-spend.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] shared = filled(32, 0xA1); // spent by BOTH the parent and the sub-tx
 
     byte[] subBody = subTransactionBody(shared, 0, address, 500_000);
@@ -801,7 +801,7 @@ final class DijkstraLedgerValidatorTest {
     // aggregate conserves and each level is self-witnessed, so the tx PASSES.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -878,7 +878,7 @@ final class DijkstraLedgerValidatorTest {
     // is the sole reason for rejection.
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentIn = filled(32, 0xA1);
     byte[] subIn = filled(32, 0xB2);
 
@@ -962,7 +962,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] depositAccount = rewardAccount(0, 0xE0);
     byte[] rawBody =
         bodyWithDirectDeposits(
@@ -989,7 +989,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00); // header byte 0x00 -> network 0, matches expected
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00); // header byte 0x00 -> network 0, matches expected
     byte[] depositAccount = rewardAccount(1, 0xE1); // network 1 -> WRONG vs expected 0
     byte[] rawBody =
         bodyWithDirectDeposits(
@@ -1024,7 +1024,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] intervalCred = filled(28, 0x1A);
     byte[] rawBody =
         new CborWriter()
@@ -1072,7 +1072,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] intervalCred = filled(28, 0x1A);
     byte[] rawBody =
         new CborWriter()
@@ -1136,7 +1136,7 @@ final class DijkstraLedgerValidatorTest {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     // a witness set with a single native_scripts entry = the script_require_guard arm
     byte[] rawWits =

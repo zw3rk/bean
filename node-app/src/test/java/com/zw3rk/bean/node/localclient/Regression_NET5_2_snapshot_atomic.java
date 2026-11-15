@@ -46,7 +46,7 @@ final class Regression_NET5_2_snapshot_atomic {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(new byte[29])
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(2)

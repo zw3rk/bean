@@ -86,7 +86,7 @@ final class NodeFollowerBlockRejectionTest {
         new Transaction(
             filled(32, 2),
             List.of(ghost),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1000))),
             0);
     ConwayBlockBody.BlockTransaction bt =
         new ConwayBlockBody.BlockTransaction(

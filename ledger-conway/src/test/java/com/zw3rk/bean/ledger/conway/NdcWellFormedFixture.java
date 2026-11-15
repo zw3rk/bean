@@ -200,7 +200,7 @@ final class NdcWellFormedFixture {
 
   /** A Babbage-form output with an optional script_ref, as {@code {0: addr, 1: coin, 3: ref}}. */
   static byte[] output(long coin, WitnessSet.PlutusScript reference) {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = (byte) 0x60; // enterprise, network 0
     CborWriter w = new CborWriter().writeMapHeader(reference == null ? 2 : 3);
     w.writeUInt(0).writeBytes(address).writeUInt(1).writeUInt(coin);

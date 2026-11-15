@@ -57,7 +57,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_rul03_isvalid_dijkstra_valid_tx_cap_binds {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
   private static final byte[] PARENT_IN = filled(32, 0xA1);
 
   /** No field 35 in the array: the Conway constant 204 800 applies. */

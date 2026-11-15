@@ -561,7 +561,7 @@ class MempoolStructuredRejectProperties {
 
   /** A 29-byte CIP-19 enterprise payment address on {@code networkId}. */
   private static byte[] address(int networkId) {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = (byte) (0x60 | (networkId & 0x0F));
     return a;
   }

@@ -388,7 +388,7 @@ class CompactUtxoMapTest {
         new Transaction(
             Blake2b.hash256(new byte[] {2}),
             List.of(locked),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0);
     WitnessSet plutus =
         new WitnessSet(

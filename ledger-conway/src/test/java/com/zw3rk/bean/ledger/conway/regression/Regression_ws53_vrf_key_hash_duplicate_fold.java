@@ -114,7 +114,7 @@ final class Regression_ws53_vrf_key_hash_duplicate_fold {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   private static Transaction.Input input(int fill) {

@@ -83,7 +83,7 @@ final class MempoolTest {
     // A standalone Conway tx spending the tip input into a script-locked output (no witness
     // needed),
     // built so its raw parts are preserved through the mempool to the forged body.
-    byte[] addr = filled(29, 0x10);
+    byte[] addr = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10);
     byte[] rawBody =
         new CborWriter()
             .writeMapHeader(3)
@@ -183,7 +183,7 @@ final class MempoolTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeUInt(coin)
             .writeUInt(2)
@@ -215,7 +215,7 @@ final class MempoolTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x60))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.uniform(0x60))
             .writeUInt(1)
             .writeUInt(inputCoin - fee) // value conservation: input == output + fee
             .writeUInt(2)
@@ -350,7 +350,7 @@ final class MempoolTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeUInt(1000)
             .writeUInt(2) // fee

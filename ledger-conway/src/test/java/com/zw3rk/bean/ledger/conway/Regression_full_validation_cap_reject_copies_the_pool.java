@@ -190,7 +190,7 @@ final class Regression_full_validation_cap_reject_copies_the_pool {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x80))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
             .writeUInt(1)
             .writeUInt(2_000_000)
             .writeUInt(2)

@@ -157,7 +157,7 @@ final class Regression_mempool_validity_at_tip_plus_one {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(29, 0x80))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)

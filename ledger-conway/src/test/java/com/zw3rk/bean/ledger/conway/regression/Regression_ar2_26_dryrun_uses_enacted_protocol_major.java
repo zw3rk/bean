@@ -51,7 +51,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
 
-  private static final byte[] BOOTSTRAP_ADDRESS = filled(29, 0x00);
+  private static final byte[] BOOTSTRAP_ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /**
    * The collateral owner (L-COLW). Collateral inputs are part of {@code spendableInputsTxBodyF} =

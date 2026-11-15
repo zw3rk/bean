@@ -423,6 +423,7 @@ final class ConwayOutputCodec {
       if (state.address == null) {
         throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
+      requireDecodableAddress(state.address, atRest);
       if (state.value == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
@@ -449,6 +450,7 @@ final class ConwayOutputCodec {
       throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
     }
     byte[] address = bytes(r.readByteString());
+    requireDecodableAddress(address, atRest);
     long valStart = r.position();
     Transaction.Value value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
     int rawValueLen = Math.toIntExact(r.position() - valStart);
@@ -480,6 +482,39 @@ final class ConwayOutputCodec {
         null,
         datum,
         state.refScriptSize);
+  }
+
+  /**
+   * HC2 residual: an output's address is read by upstream's {@code fromCborBothAddr} as part of
+   * decoding the output, so an address that decoder cannot read fails the decode of the
+   * transaction, with or without the strict-wire switch (cardano-ledger {@code a8202cd7f3} and
+   * {@code cardano-ledger-conway-1.22.1.0}, {@code Cardano/Ledger/Address.hs} {@code
+   * decodeAddrStateLenientT}): an empty buffer, a Shelley address cut short of its credentials or
+   * pointer, a Byron address {@code decodeFull'} refuses (a bad CRC, an attribute map that is not
+   * canonical, a network magic that is not a canonical Word32).
+   *
+   * <p>Only what is decidable without the era is judged here, {@link
+   * Addresses#outputAddressViolation} at a major below Babbage, which is the lenient reading
+   * (trailing bytes and an unbounded pointer pass). The era's trailing-byte and pointer-width rules,
+   * and a Shelley header with an unused bit, stay with the ledger rule that knows the enacted major
+   * ({@code LedgerValidator#requireOutputAddress}: enforced on the mempool path, counted as {@code
+   * MonitoredRule.OUTPUT_ADDRESS} on the block path, #156). A stored output ({@code atRest}) was
+   * judged when admitted and is read as it stands.
+   */
+  private static void requireDecodableAddress(byte[] address, boolean atRest) {
+    if (atRest) {
+      return;
+    }
+    if (address.length > 0) {
+      int header = address[0] & 0xff;
+      if (header != 0x82 && (header & 0x8e) != 0) {
+        return; // unused header bits: the ledger's output address rule
+      }
+    }
+    String violation = Addresses.outputAddressViolation(address, 6);
+    if (violation != null) {
+      throw new TxFieldRefused("transaction_output address does not decode: " + violation);
+    }
   }
 
   /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */

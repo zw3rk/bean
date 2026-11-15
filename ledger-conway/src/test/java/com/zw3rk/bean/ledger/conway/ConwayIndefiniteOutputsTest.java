@@ -40,7 +40,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConwayIndefiniteOutputsTest {
 
-  private static final String ADDR = "581d" + "e0" + "11".repeat(28);
+  private static final String ADDR = "581d" + "60" + "11".repeat(28);
   private static final String COIN = "1a000f4240";
   private static final String HASH = h32("22");
 

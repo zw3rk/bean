@@ -88,7 +88,7 @@ final class Regression_ndc4_b18_committee_is_pinned_to_the_parent_state {
         new Transaction(
             filled(32, 0x5A),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(10_000_000L))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(10_000_000L))),
             0,
             0,
             0,

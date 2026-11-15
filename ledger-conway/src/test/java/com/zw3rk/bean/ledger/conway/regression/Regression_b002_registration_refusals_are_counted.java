@@ -214,7 +214,7 @@ final class Regression_b002_registration_refusals_are_counted {
         new Transaction(
             Blake2b.hash256(new byte[] {0x50, 0x00, 8}),
             List.of(in),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(INPUT - FEE))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(INPUT - FEE))),
             FEE,
             0,
             0,
@@ -298,7 +298,7 @@ final class Regression_b002_registration_refusals_are_counted {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x50, 0x00, (byte) seed}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(out))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(out))),
         FEE,
         0,
         0,

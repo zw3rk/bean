@@ -66,7 +66,7 @@ final class Regression_w36_top_level_body_keys_and_account_intervals {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1_000_000);
     w.writeUInt(2).writeUInt(170_000); // fee

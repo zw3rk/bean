@@ -207,7 +207,7 @@ final class Regression_n30_phase2_view_holds_collateral_return {
         new Transaction(
             SPENDER_ID,
             List.of(input),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0);
     return blockTx(tx, budget, valid);
   }

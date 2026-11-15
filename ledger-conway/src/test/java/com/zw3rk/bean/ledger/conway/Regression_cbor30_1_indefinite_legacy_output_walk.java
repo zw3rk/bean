@@ -50,7 +50,7 @@ final class Regression_cbor30_1_indefinite_legacy_output_walk {
       "9f 4100 01 5820 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ff";
 
   /** A map-form output after the legacy one: navigation must reach it. */
-  private static final String MAP_OUTPUT = "a2 00 4100 01 01";
+  private static final String MAP_OUTPUT = "a2 00 581d60" + "00".repeat(28) + " 01 01";
 
   /** (-) An indefinite 2-element output followed by another output navigates cleanly. */
   @Test
@@ -84,7 +84,7 @@ final class Regression_cbor30_1_indefinite_legacy_output_walk {
   /** (+) A definite legacy output followed by a map output still navigates. */
   @Test
   void definiteLegacyOutputUnchanged() {
-    byte[] body = hex("a2" + INPUTS + "01 82 82410001 " + MAP_OUTPUT + FEE);
+    byte[] body = hex("a2" + INPUTS + "01 82 82581d60" + "00".repeat(28) + "01 " + MAP_OUTPUT + FEE);
     assertDoesNotThrow(() -> StrictMapDuplicateKeyCheck.inspect(body));
   }
 }

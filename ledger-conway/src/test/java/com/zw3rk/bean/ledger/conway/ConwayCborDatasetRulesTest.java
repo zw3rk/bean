@@ -309,7 +309,7 @@ class ConwayCborDatasetRulesTest {
     c.put(
         "transaction_output",
         new byte[][] {
-          cat(hex("82581de1"), h28(0x3a), hex("0a")), cat(hex("a1"), hex("09"), hex("00"))
+          cat(hex("82581d60"), h28(0x3a), hex("0a")), cat(hex("a1"), hex("09"), hex("00"))
         });
     // {0: [[vkey, signature]]}: from Conway a present vkey-witness field is not empty
     c.put(

@@ -367,7 +367,7 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
         List.of(in),
         List.of(
             new Transaction.Output(
-                filled(29, 0x00), Transaction.Value.ada(INPUT + refunds - deposits - FEE))),
+                com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(INPUT + refunds - deposits - FEE))),
         FEE,
         0,
         0,

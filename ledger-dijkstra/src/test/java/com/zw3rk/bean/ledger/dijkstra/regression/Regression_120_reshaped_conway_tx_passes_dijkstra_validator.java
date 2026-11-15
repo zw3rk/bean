@@ -63,7 +63,7 @@ final class Regression_120_reshaped_conway_tx_passes_dijkstra_validator {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 0, address, 1_000_000, 170_000);
     byte[] bodyId = Blake2b.hash256(rawBody);
     byte[] rawWits = vkeyWitnessSet(vkey, bodyId);

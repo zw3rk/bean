@@ -91,7 +91,7 @@ final class Regression_ndc3_b6_dijkstra_admission_expires_at_ticked_tip {
   }
 
   private static byte[] address() {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = 0x60;
     return a;
   }

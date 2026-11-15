@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -110,12 +111,18 @@ final class AdmissionSeamWiringTest {
 
   @Test
   void theStructuralAddressRuleReachesASubLevel() {
-    // A 29-byte type-0 (key/key) header: the network nibble is right, the shape is not — type 0
-    // needs 1 + 28 + 28 bytes. Conway's admission set has rejected this since DEF-03 / W-2; the
-    // mirror never carried it, so a malformed address was admissible at a hierarchy level while the
-    // identical single-level transaction was rejected. Merging the mirror closed that gap.
-    byte[] malformed = filled(29, 0x11);
-    malformed[0] = 0x00;
+    // A pointer address whose slot is wider than 32 bits: the network nibble is right, the shape is
+    // not (decodePtr, Address.hs at a8202cd7f3, bounds it from decoder version 9). It was a 29-byte
+    // type-0 header (type 0 needs 1 + 28 + 28 bytes), but the output decoder refuses that itself now
+    // (HC2 residual: the decoded output's address must read as upstream's fromCborBothAddr reads
+    // it), before any rule runs; the era's pointer bound is still the rule's. Conway's admission set
+    // has rejected this since DEF-03 / W-2; the mirror never carried it, so a malformed address was
+    // admissible at a hierarchy level while the identical single-level transaction was rejected.
+    // Merging the mirror closed that gap.
+    byte[] malformed = Arrays.copyOf(ADDRESS, 29 + 7);
+    malformed[0] = (byte) (0x40 | (ADDRESS[0] & 0x0f));
+    System.arraycopy(
+        new byte[] {(byte) 0x90, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0, 0, 0}, 0, malformed, 29, 7);
     byte[] sub = wrap(subTransactionBody(SUB_IN, 0, malformed, COIN));
     byte[] tx = wrap(parentBody(ADDRESS, COIN, 0, List.of(sub)));
 
@@ -206,7 +213,7 @@ final class AdmissionSeamWiringTest {
 
   /** A 29-byte CIP-19 enterprise payment address on the given network. */
   private static byte[] address(int networkId) {
-    byte[] a = filled(29, 0x11);
+    byte[] a = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     a[0] = (byte) (0x60 | (networkId & 0x0F));
     return a;
   }

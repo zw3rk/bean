@@ -56,6 +56,7 @@ final class Regression_conway_decode_leniency {
   private static byte[] validBody() {
     byte[] addr = new byte[29];
     Arrays.fill(addr, (byte) 0x10);
+    addr[0] = 0x61; // a header upstream reads: enterprise, key credential
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)
@@ -99,6 +100,7 @@ final class Regression_conway_decode_leniency {
   private static byte[] bodyWithInputsTag(long tag) {
     byte[] addr = new byte[29];
     Arrays.fill(addr, (byte) 0x10);
+    addr[0] = 0x61; // a header upstream reads: enterprise, key credential
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)

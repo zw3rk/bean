@@ -69,7 +69,7 @@ final class StrictMapDuplicateKeyCheckTest {
   // satisfied) — every firing is attributable solely to a byte-key multiasset map.
   private static final String INPUTS_OUT_FEE =
       "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0";
 
   // A transaction_body a4{0,1,2,9} whose mint (key 9) is the given multiasset map bytes.
@@ -113,7 +113,7 @@ final class StrictMapDuplicateKeyCheckTest {
             "a3"
                 + "00 81 82 5820"
                 + " 0000000000000000000000000000000000000000000000000000000000000000 00"
-                + "01 81 82 4100 1a000dbba0"
+                + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
                 + "02 1a000186a0");
     assertDoesNotThrow(() -> StrictMapDuplicateKeyCheck.inspect(body));
   }
@@ -121,7 +121,7 @@ final class StrictMapDuplicateKeyCheckTest {
   @Test
   void acceptsADupFreeOutputValueMultiasset() {
     // An output whose value is [coin, { P1 => { A => 1, B => 2 } }] — distinct asset keys.
-    byte[] body = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4142 02");
+    byte[] body = outputBody("a2 00 581d60" + "00".repeat(28) + " 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4142 02");
     assertDoesNotThrow(() -> ConwayTx.decodeBody(body, false));
     assertDoesNotThrow(() -> StrictMapDuplicateKeyCheck.inspect(body));
   }
@@ -155,7 +155,7 @@ final class StrictMapDuplicateKeyCheckTest {
   void firesOnADuplicateAssetNameInAnOutputValue() {
     // The multiasset lives in an output's value [coin, { P1 => { "A" => 1, "A" => 2 } }] — the same
     // node-dup-rejecting decoder as the mint, reached via the output-navigation path.
-    byte[] body = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
+    byte[] body = outputBody("a2 00 581d60" + "00".repeat(28) + " 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
     assertDoesNotThrow(() -> ConwayTx.decodeBody(body, true));
     assertThrows(CborException.class, () -> ConwayTx.decodeBody(body, false));
     assertThrows(CborException.class, () -> StrictMapDuplicateKeyCheck.inspect(body));

@@ -170,7 +170,7 @@ final class W42SubtxExUnitsBlockPathTest {
   }
 
   private static byte[] enterprise() {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = 0x60;
     return address;
   }

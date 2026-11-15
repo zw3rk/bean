@@ -178,7 +178,7 @@ final class Regression_ar29_pool_registration_carveout_still_refuses_creation {
       long parentIn, long subIn, long parentOut, long fee, long subOut, boolean expectThrow) {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentInId = filled(32, 0xA1);
     byte[] subInId = filled(32, 0xB2);
 

@@ -100,7 +100,7 @@ final class DijkstraIndefiniteRecordsTest {
   // ---- witness set, through the transaction decoder ----
 
   private static final String BODY =
-      "a3 00 81 82 " + h32("11") + " 00 01 81 a2 00 581d " + "00".repeat(29) + " 01 01 02 01";
+      "a3 00 81 82 " + h32("11") + " 00 01 81 a2 00 581d 60" + "00".repeat(28) + " 01 01 02 01";
 
   private static DijkstraTx.DecodedTransaction tx(String witnessSet) {
     return DijkstraTx.decodeTransaction(hex("83 " + BODY + " " + witnessSet + " f6"));
@@ -149,7 +149,7 @@ final class DijkstraIndefiniteRecordsTest {
   // ---- sub_transaction ----
 
   private static final String SUB_BODY =
-      "a2 00 81 82 " + h32("33") + " 00 01 81 a2 00 581d " + "00".repeat(29) + " 01 01";
+      "a2 00 81 82 " + h32("33") + " 00 01 81 a2 00 581d 60" + "00".repeat(28) + " 01 01";
 
   @Test
   void indefiniteSubTransactionIsDecoded() {

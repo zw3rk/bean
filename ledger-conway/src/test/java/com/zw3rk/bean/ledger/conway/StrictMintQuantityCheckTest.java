@@ -51,7 +51,7 @@ final class StrictMintQuantityCheckTest {
             // 0: inputs — one [tx_id(32), index 0]
             + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
             // 1: outputs — one [addr, 900000]
-            + "01 81 82 4100 1a000dbba0"
+            + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
             // 2: fee
             + "02 1a000186a0"
             // 9: mint — { policy_id(28) => { asset_name(1) => amount } }
@@ -64,7 +64,7 @@ final class StrictMintQuantityCheckTest {
   private static final String PAYMENT_NO_MINT =
       "a3"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0";
 
   @Test
@@ -124,7 +124,7 @@ final class StrictMintQuantityCheckTest {
             "a4"
                 + "00 81 82 5820"
                 + " 0000000000000000000000000000000000000000000000000000000000000000 00"
-                + "01 81 82 4100 1a000dbba0"
+                + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
                 + "02 1a000186a0"
                 + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
                 + "      a2 4141 01" //            asset "A" => +1        (valid)

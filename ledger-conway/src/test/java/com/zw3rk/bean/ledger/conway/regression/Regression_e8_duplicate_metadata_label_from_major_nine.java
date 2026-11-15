@@ -238,7 +238,7 @@ final class Regression_e8_duplicate_metadata_label_from_major_nine {
     w.writeUInt(1) // outputs
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(900_000);
     w.writeUInt(2).writeUInt(100_000); // fee
     w.writeUInt(7).writeBytes(declaredAuxHash); // auxiliary_data_hash

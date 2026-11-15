@@ -140,7 +140,7 @@ final class Regression_led9_3_min_utxo_unsigned_exact {
 
   /** A balanced transaction paying everything to a Shelley enterprise address. */
   private static Transaction tx(long coin) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x60;
     return new Transaction(
         filled(32, 0x5A),

@@ -118,7 +118,7 @@ class ForgeEbServedBytesTest {
     w.writeUInt(0).writeArrayHeader(1).writeArrayHeader(2).writeBytes(input).writeUInt(0);
     w.writeUInt(1).writeArrayHeader(outputs);
     for (int i = 0; i < outputs; i++) {
-      w.writeMapHeader(2).writeUInt(0).writeBytes(filled(29, 0x10 + (i & 0x3F))).writeUInt(1);
+      w.writeMapHeader(2).writeUInt(0).writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10 + (i & 0x3F))).writeUInt(1);
       w.writeUInt(1_000_000L + i);
     }
     w.writeUInt(2).writeUInt(0);

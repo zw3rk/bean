@@ -49,7 +49,7 @@ final class StrictTxArityCheckTest {
   private static final String BODY =
       "a3"
           + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-          + "01 81 82 4100 1a000dbba0"
+          + "01 81 82 581d60" + "00".repeat(28) + " 1a000dbba0"
           + "02 1a000186a0";
 
   private static final String WITS =

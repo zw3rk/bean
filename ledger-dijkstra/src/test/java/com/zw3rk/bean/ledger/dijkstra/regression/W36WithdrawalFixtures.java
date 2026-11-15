@@ -68,7 +68,7 @@ final class W36WithdrawalFixtures {
   static final byte[] ALT_SEED = filled(32, 0x24);
 
   /** A plain 29-byte output address (payment-only), enough for conservation to be computed. */
-  static final byte[] ADDRESS = filled(29, 0x00);
+  static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** The reward-account balance every fixture funds. */
   static final long BALANCE = 250_000L;

@@ -100,8 +100,8 @@ final class DijkstraBlockTransactionEraJudgeTest {
         + (2 + extraPairs)
         + " 00 81 82 5820"
         + "33".repeat(32)
-        + " 00 01 81 a2 00 581d"
-        + "00".repeat(29)
+        + " 00 01 81 a2 00 581d 60"
+        + "00".repeat(28)
         + " 01 01 "
         + extra;
   }

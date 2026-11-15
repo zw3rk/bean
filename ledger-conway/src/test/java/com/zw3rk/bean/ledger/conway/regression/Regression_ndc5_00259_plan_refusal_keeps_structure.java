@@ -103,7 +103,7 @@ final class Regression_ndc5_00259_plan_refusal_keeps_structure {
    * redeemer unless {@code withRedeemer}; {@link #REF} as a reference input.
    */
   private static byte[] tx(WitnessSet.PlutusScript script, boolean withRedeemer) {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = (byte) 0x60;
     byte[] output =
         new CborWriter()

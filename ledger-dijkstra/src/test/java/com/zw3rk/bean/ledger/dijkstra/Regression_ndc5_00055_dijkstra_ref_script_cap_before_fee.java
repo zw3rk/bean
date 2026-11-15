@@ -52,7 +52,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ndc5_00055_dijkstra_ref_script_cap_before_fee {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
   private static final byte[] PARENT_IN = filled(32, 0xA1);
 
   /** {@code minFeeRefScriptCostPerByte = 15}; no field 35, so Conway's 204 800 cap applies. */

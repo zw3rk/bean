@@ -123,7 +123,7 @@ class ConwayEncodersTest {
   }
 
   private static byte[] reencodeDatum(byte[] sample) {
-    DecodedTransaction t = decode(txWithBody(bodyWithOutput(cat(hex("a30040010002"), sample))));
+    DecodedTransaction t = decode(txWithBody(bodyWithOutput(cat(hex("a300581d60"), h28(0), hex("010002"), sample))));
     return ConwayEncoders.datumOption(only(t.body().outputs(), "output").datum());
   }
 
@@ -134,7 +134,7 @@ class ConwayEncodersTest {
 
   private static byte[] reencodeScript(byte[] sample) {
     DecodedTransaction t =
-        decode(txWithBody(bodyWithOutput(cat(hex("a30040010003"), cborInCbor(sample)))));
+        decode(txWithBody(bodyWithOutput(cat(hex("a300581d60"), h28(0), hex("010003"), cborInCbor(sample)))));
     return ConwayEncoders.referenceScript(only(t.body().outputs(), "output"));
   }
 

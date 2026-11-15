@@ -74,7 +74,7 @@ final class Regression_ar401_drep_declared_deposit_preconditions {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   private static LedgerValidator validator(Transaction.Input spent, long coin, ProtocolParams pp) {

@@ -40,12 +40,24 @@ final class StrictAdr09WireValidationTest {
     assertTrue(!StrictWireValidation.enforcementConfigured());
     // HC2: this vector was a repeated address key, which the primary output decoder now refuses at
     // every decoder version, as both upstream engines do (Coders.hs:565-571, Decoder.hs:1267-1276);
-    // see duplicateTxOutKeysAreRefusedWithTheGateOff. A bad bootstrap CRC is still judged only by
-    // the strict gate, so it shows the gate's default.
-    byte[] badCrc = output(field(0, bytes(badBootstrapAddress())), field(1, uint(1)));
+    // see duplicateTxOutKeysAreRefusedWithTheGateOff. Its successor, a bad bootstrap CRC, is refused
+    // by the decoder too now (HC2 residual: Regression_hc2r_output_address_decodes_with_the_gate_
+    // off). A pointer address whose slot is wider than 32 bits is the era's rule (Conway reads
+    // decodePtr, Babbage and earlier an unbounded pointer), not the decoder's, so it is still
+    // judged only by the strict gate and shows the gate's default.
+    byte[] widePointer = shelleyAddress();
+    widePointer[0] = 0x41;
+    widePointer = Arrays.copyOf(widePointer, 29 + 7);
+    System.arraycopy(
+        new byte[] {(byte) 0x90, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0, 0, 0},
+        0,
+        widePointer,
+        29,
+        7);
+    byte[] wide = output(field(0, bytes(widePointer)), field(1, uint(1)));
     Mempool mempool = Mempool.witnessesValid(1 << 20);
 
-    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(badCrc, null), null)));
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(wide, null), null)));
     assertEquals(1, mempool.size());
   }
 

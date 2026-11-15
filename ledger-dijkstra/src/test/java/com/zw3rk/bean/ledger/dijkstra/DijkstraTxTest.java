@@ -91,7 +91,7 @@ final class DijkstraTxTest {
     // reusing the Conway body decode: the txid (Blake2b-256 of the EXACT body bytes), the input,
     // the output, and the fee all match.
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] rawBody = conwayShapedBody(inputTxId, 7, address, 1_000_000, 170_000);
     byte[] tx = standaloneTx(rawBody);
 
@@ -121,7 +121,7 @@ final class DijkstraTxTest {
     // to the validator increment. Conway's strict decoder would reject keys 23/25/26 (unknown key)
     // and mis-read key 14 (Conway required_signers) -> the Dijkstra decoder must own these keys.
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] guardKeyhash = filled(28, 0x14);
     byte[] depositAccount = filled(29, 0xE0);
     byte[] intervalCred = filled(28, 0x1A);
@@ -531,7 +531,7 @@ final class DijkstraTxTest {
   @Test
   void rejectsTrailingBytesAfterTransaction() {
     // Like Conway's standalone decode, a Dijkstra tx is decoded with no leftover bytes tolerated.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] tx = standaloneTx(rawBody);
     byte[] withTrailer = Arrays.copyOf(tx, tx.length + 1); // one extra byte
     assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(withTrailer));
@@ -540,7 +540,7 @@ final class DijkstraTxTest {
   @Test
   void rejectsTruncatedTransaction() {
     // A truncated transaction (the body header promises more than the bytes carry) must throw.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] tx = standaloneTx(rawBody);
     byte[] truncated = Arrays.copyOf(tx, tx.length - 5);
     assertThrows(RuntimeException.class, () -> DijkstraTx.decodeTransaction(truncated));
@@ -750,7 +750,7 @@ final class DijkstraTxTest {
     // cardano-cli); it is admissible when is_valid == true and normalizes to the SAME body/txid as
     // the native 3-element `transaction`. bean must accept it, not reject it as an over-strict
     // gate.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] four =
         new CborWriter()
@@ -775,7 +775,7 @@ final class DijkstraTxTest {
     // The 4-element is_valid == false shape is NOT in transaction_mempool: an invalid tx is carried
     // only at block level (invalid_transactions), never admitted to the mempool. Reject it, so bean
     // never admits a shape the Dijkstra network rejects at the mempool boundary.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
         new CborWriter()
@@ -791,7 +791,7 @@ final class DijkstraTxTest {
   @Test
   void rejectsTransactionArityOutsideThreeOrFour() {
     // Neither `transaction` (3) nor the mempool form (4) — a 5-element array is rejected outright.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, filled(29, 0x00), 1_000_000, 170_000);
+    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
         new CborWriter()

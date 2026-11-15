@@ -45,7 +45,7 @@ import org.junit.jupiter.api.Test;
  */
 final class DijkstraValidatorSubsReuseTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** A parent with two independent sub-transactions, each spending a distinct original UTxO. */
   private static byte[] hierarchicalTx() {

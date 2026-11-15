@@ -73,7 +73,7 @@ final class Regression_ndc5_00055_ref_script_cap_before_fee {
    * {@code [body, {}, true, null]} spending {@code spent}, reading {@code ref}, paying {@code fee}.
    */
   private static byte[] tx(Transaction.Input spent, Transaction.Input ref, long fee) {
-    byte[] address = filled(29, 0x11);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11);
     address[0] = (byte) 0x60;
     byte[] output =
         new CborWriter()

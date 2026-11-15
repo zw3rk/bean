@@ -132,7 +132,7 @@ final class Phase2GenesisSoakTest {
     return new Transaction(
         txId,
         List.of(input),
-        List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
         0);
   }
 
@@ -181,7 +181,7 @@ final class Phase2GenesisSoakTest {
         new Transaction(
             Blake2b.hash256(new byte[] {63}),
             List.of(spend),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0,
             0,
             0,
@@ -237,7 +237,7 @@ final class Phase2GenesisSoakTest {
     soak.seed(
         in,
         LedgerValidator.entryOf(
-            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000))));
+            new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(2_000_000))));
 
     Transaction tx = spendingTx(Blake2b.hash256(new byte[] {22}), in);
     ConwayBlockBody body =
@@ -291,7 +291,7 @@ final class Phase2GenesisSoakTest {
     soak.seed(
         in,
         LedgerValidator.entryOf(
-            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(2_000_000))));
+            new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(2_000_000))));
 
     Transaction tx = spendingTx(Blake2b.hash256(new byte[] {42}), in);
     ConwayBlockBody body =
@@ -353,15 +353,15 @@ final class Phase2GenesisSoakTest {
     soak.seed(
         col,
         LedgerValidator.entryOf(
-            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(5_000_000))));
+            new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(5_000_000))));
     byte[] txId = Blake2b.hash256(new byte[] {32});
     Transaction.Output ret =
-        new Transaction.Output(filled(29, 0x11), Transaction.Value.ada(3_000_000));
+        new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), Transaction.Value.ada(3_000_000));
     Transaction tx =
         new Transaction(
             txId,
             List.of(),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0,
             0,
             0,
@@ -385,13 +385,13 @@ final class Phase2GenesisSoakTest {
     soak.seed(
         col,
         LedgerValidator.entryOf(
-            new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(5_000_000))));
+            new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(5_000_000))));
     byte[] txId = Blake2b.hash256(new byte[] {34});
     Transaction tx =
         new Transaction(
             txId,
             List.of(),
-            List.of(new Transaction.Output(filled(29, 0x10), Transaction.Value.ada(1_000_000))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(1_000_000))),
             0,
             0,
             0,

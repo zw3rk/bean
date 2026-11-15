@@ -226,7 +226,7 @@ final class Regression_e1_pool_metadata_hash_bound {
 
   /** A balanced transaction (no fee, no pool deposit) paying to a mainnet enterprise address. */
   private static Transaction tx(Cert.PoolRegister.MetadataRef metadata, boolean withCollateral) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x61;
     return new Transaction(
         filled(32, 0x5A),

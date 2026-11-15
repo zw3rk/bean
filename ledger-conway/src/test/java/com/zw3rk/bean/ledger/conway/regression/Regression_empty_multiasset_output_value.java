@@ -44,6 +44,7 @@ final class Regression_empty_multiasset_output_value {
   void emptyMultiassetOutputValueDecodesAsAda() {
     byte[] inputTxId = new byte[32];
     byte[] address = new byte[29]; // Shelley address: header + 28-byte payment credential
+    address[0] = 0x61; // enterprise, key credential
     long coin = 2_000_000;
 
     // tx_body {0: set[input], 1: [output {0: addr, 1: [coin, {}]}], 2: fee} — value is the

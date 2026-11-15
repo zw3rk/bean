@@ -70,7 +70,7 @@ final class Regression_t12_malformed_tag19_certificate_does_not_decode {
     cat(hex("8313"), bstr(POOL), bstr(PUBKEY)),
     cat(hex("8513"), bstr(POOL), bstr(PUBKEY), bstr(POP), hex("09")),
     cat(hex("8413"), bstr(POOL), bstr(filled(32, 0xBB)), bstr(POP)),
-    cat(hex("8413"), bstr(filled(29, 0xAA)), bstr(PUBKEY), bstr(POP)),
+    cat(hex("8413"), bstr(com.zw3rk.bean.testkit.TestAddresses.enterprise(0xAA)), bstr(PUBKEY), bstr(POP)),
     cat(hex("8413"), bstr(POOL), bstr(PUBKEY), bstr(filled(47, 0xCC))),
     cat(hex("8413"), bstr(POOL), bstr(PUBKEY), hex("00")),
   };

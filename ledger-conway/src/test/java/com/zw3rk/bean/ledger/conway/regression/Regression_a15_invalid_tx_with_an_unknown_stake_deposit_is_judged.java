@@ -186,7 +186,7 @@ final class Regression_a15_invalid_tx_with_an_unknown_stake_deposit_is_judged {
    * A chain-invalid transaction spending {@link #SPENT}, paying {@code out}, with {@code certs}.
    */
   private static ConwayBlockBody.BlockTransaction blockTx(long out, Certificates certs) {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     address[0] = (byte) 0x61; // enterprise, key payment, mainnet
     Transaction tx =
         new Transaction(

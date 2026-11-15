@@ -115,7 +115,7 @@ final class Regression_pv12_redeemer_encoding {
 
   private static byte[] body() {
     byte[] input = filled(32, 0x11);
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     return new CborWriter()
         .writeMapHeader(3)
         .writeUInt(0)

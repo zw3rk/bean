@@ -58,7 +58,7 @@ final class Regression_LeiosProducerNotifier_skipped_parent_cascade {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10))
             .writeUInt(1)
             .writeUInt(coin)
             .writeUInt(2)

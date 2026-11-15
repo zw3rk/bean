@@ -81,7 +81,7 @@ final class LedgerApplyTxErrorDecoderTest {
 
   @Test
   void decodesCopiedOutputsAndReturnsEmptyForMalformedWire() {
-    byte[] address = filled(29, 0x55);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55);
     ConwayApplyTxErr.OutputTooBig.Output rawOutput =
         new ConwayApplyTxErr.OutputTooBig.Output(address, 2_000_000, MultiAsset.EMPTY);
     LedgerApplyTxErrorDecoder.BabbageOutputTooSmall failure =
@@ -93,7 +93,7 @@ final class LedgerApplyTxErrorDecoderTest {
                         new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(rawOutput, 1_000_000)))));
     mutate(address);
     mutate(failure.entries().getFirst().output().address());
-    assertArrayEquals(filled(29, 0x55), failure.entries().getFirst().output().address());
+    assertArrayEquals(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55), failure.entries().getFirst().output().address());
     assertEquals(2_000_000, failure.entries().getFirst().output().value().lovelace());
     assertEquals(1_000_000, failure.entries().getFirst().minimumRequired());
 

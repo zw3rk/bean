@@ -52,7 +52,7 @@ import org.junit.jupiter.api.Test;
  */
 final class W42InvalidArmTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
   private static final byte[] PARENT_IN = filled(32, 0xA1);
   private static final byte[] SUB_IN = filled(32, 0xB2);
   private static final ProtocolParams CONWAY_SHAPED = new ProtocolParams(0, 0);

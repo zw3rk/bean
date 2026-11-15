@@ -198,7 +198,7 @@ final class Regression_c12_hierarchy_pool_registration_conserves_exactly {
    */
   private static Runnable hierarchy(CertState certState, int registrations, long surplus) {
     Credential payCred = Credential.keyHash(Blake2b.hash224(vkey()));
-    byte[] address = filled(29, 0x00);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
     byte[] parentInId = filled(32, 0xA1);
     byte[] subInId = filled(32, 0xB2);
 

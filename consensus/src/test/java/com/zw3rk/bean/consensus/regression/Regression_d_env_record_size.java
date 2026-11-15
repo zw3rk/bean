@@ -140,7 +140,7 @@ final class Regression_d_env_record_size {
   private static byte[] txOut() {
     return new CborWriter()
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0xA1))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0xA1))
         .writeUInt(500_000L)
         .toByteArray();
   }

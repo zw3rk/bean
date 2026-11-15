@@ -215,7 +215,7 @@ final class Regression_lpopdst_ledger_paths_use_generation_pop_dst {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x11))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)

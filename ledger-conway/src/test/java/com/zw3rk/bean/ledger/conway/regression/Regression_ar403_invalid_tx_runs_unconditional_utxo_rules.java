@@ -53,7 +53,7 @@ final class Regression_ar403_invalid_tx_runs_unconditional_utxo_rules {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), Transaction.Value.ada(coin));
   }
 
   private static ConwayBlockBody.BlockTransaction invalidBlockTx(Transaction tx) {

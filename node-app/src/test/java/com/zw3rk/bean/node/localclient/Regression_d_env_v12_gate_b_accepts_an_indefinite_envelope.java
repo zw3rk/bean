@@ -118,7 +118,7 @@ final class Regression_d_env_v12_gate_b_accepts_an_indefinite_envelope {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
     byte[] inAddr = enterprise(Blake2b.hash224(vkey));
     byte[] inputTxId = filled(32, 0xAB);
-    byte[] rawBody = body(inputTxId, filled(29, 0x11), 1_000_000, 170_000);
+    byte[] rawBody = body(inputTxId, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x11), 1_000_000, 170_000);
     return new Fixture(inputTxId, inAddr, rawBody, vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)));
   }
 

@@ -155,7 +155,7 @@ final class Regression_f6_one_set_tag_rule_across_decoders {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x60))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.uniform(0x60))
         .writeUInt(1)
         .writeUInt(1_000_000L)
         .writeUInt(2)

@@ -121,7 +121,7 @@ final class Regression_l2_explicit_zero_total_collateral {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(new byte[29])
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0))
         .writeUInt(1)
         .writeUInt(1_000_000L);
     w.writeUInt(2).writeUInt(170_000L); // fee

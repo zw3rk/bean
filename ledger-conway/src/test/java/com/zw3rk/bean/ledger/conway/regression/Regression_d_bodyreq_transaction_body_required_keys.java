@@ -81,7 +81,7 @@ final class Regression_d_bodyreq_transaction_body_required_keys {
     return w.writeUInt(1)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(900_000);
   }
 

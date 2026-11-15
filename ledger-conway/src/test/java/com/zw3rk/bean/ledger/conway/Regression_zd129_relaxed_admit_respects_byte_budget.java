@@ -49,7 +49,7 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(fill(addressLength, 0x10))
+            .writeBytes(address(addressLength))
             .writeUInt(1)
             .writeUInt(1_000_000)
             .writeUInt(2)
@@ -70,6 +70,22 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
     id[1] = (byte) (i >> 8);
     id[2] = (byte) (i >> 16);
     return id;
+  }
+
+  /**
+   * The output address, whose length pads the transaction to the size under test: a 29-byte
+   * enterprise address, or a base address followed by padding (the output decoder reads an address
+   * as upstream does, so a header and a length that no address has are refused). Length 0 is only
+   * measured, never decoded.
+   */
+  private static byte[] address(int n) {
+    byte[] a = fill(n, 0x10);
+    if (n == 29) {
+      a[0] = 0x61;
+    } else if (n >= 57) {
+      a[0] = 0x01;
+    }
+    return a;
   }
 
   private static byte[] fill(int n, int b) {

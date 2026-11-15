@@ -146,7 +146,7 @@ final class Regression_c2_followed_byron_input_needs_bootstrap_witness {
 
   /** One input, one 1 000-lovelace mainnet enterprise output, no fee. */
   private static byte[] spendBody() {
-    byte[] outputAddress = filled(29, 0);
+    byte[] outputAddress = com.zw3rk.bean.testkit.TestAddresses.enterprise(0);
     outputAddress[0] = 0x61;
     return new CborWriter()
         .writeMapHeader(3)

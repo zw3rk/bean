@@ -86,7 +86,7 @@ final class Regression_treasury_withdrawal_uint64_sum_overflow {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(filled(29, 0x00))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00))
         .writeUInt(1)
         .writeUInt(1000)
         .writeUInt(2) // fee
@@ -101,7 +101,7 @@ final class Regression_treasury_withdrawal_uint64_sum_overflow {
         .writeMapHeader(2)
         .writeBytes(filled(29, 0xE1))
         .writeUInt(firstCoin) // written unsigned
-        .writeBytes(filled(29, 0xE2))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0xE2))
         .writeUInt(secondCoin)
         .writeNull() // guardrails_script_hash
         .writeNull() // anchor

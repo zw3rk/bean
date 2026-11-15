@@ -82,7 +82,7 @@ final class Regression_d_txout_required_and_unknown_keys {
     return a;
   }
 
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   /** A {@code transaction_body} {@code {0: [input], 1: [<output>], 2: fee}} around one output. */
   private static byte[] bodyWithOutput(Consumer<CborWriter> output) {

@@ -68,7 +68,7 @@ class Regression_b054_w36_account_key_is_an_account_address {
   void aKeyWithANonAccountHeaderIsRefused() {
     assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x60)));
     assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x61)));
-    assertThrows(IllegalStateException.class, () -> decode(filled(29, 0x00)));
+    assertThrows(IllegalStateException.class, () -> decode(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00)));
   }
 
   /** Neighbour: all four account-address headers with a 28-byte hash still decode. */

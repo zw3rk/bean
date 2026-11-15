@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
 final class Regression_dijkstra_body_duplicate_key_rejected {
 
   private static final byte[] SEED = filled(32, 0x42);
-  private static final byte[] ADDRESS = filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   // ---- (-) a duplicated key 14 (guards) is rejected --------------------------
 

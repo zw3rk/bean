@@ -380,7 +380,7 @@ final class BlockValidatorBootstrapWitnessTest {
 
   private static DecodedSpend spend(
       Transaction.Input regularInput, Transaction.Input collateralInput) {
-    byte[] outputAddress = filled(29, 0);
+    byte[] outputAddress = com.zw3rk.bean.testkit.TestAddresses.enterprise(0);
     outputAddress[0] = 0x61;
     CborWriter writer =
         new CborWriter()

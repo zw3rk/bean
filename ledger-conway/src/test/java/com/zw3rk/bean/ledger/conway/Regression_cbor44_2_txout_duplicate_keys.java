@@ -47,6 +47,9 @@ final class Regression_cbor44_2_txout_duplicate_keys {
 
   private static final String H28 = bytes("ab".repeat(28));
 
+  /** An address upstream reads: enterprise, key payment credential (the output decoder checks it). */
+  private static final String ADDR = bytes("61" + "ab".repeat(28));
+
   private static final String H32 = bytes("ab".repeat(32));
 
   /** A datum hash arm: {@code [0, h32]}. */
@@ -94,10 +97,10 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   }
 
   private static final String[] BAD = {
-    "a30041000041000101", // {0, 0, 1}
-    "a300410001010102", // {0, 1, 1}
-    "a40041000101" + "02" + DATUM_HASH + "02" + DATUM_HASH, // {0, 1, 2, 2}
-    "a40041000101" + "03" + NATIVE_REF + "0300", // {0, 1, 3, 3}
+    "a300" + ADDR + "00" + ADDR + "0101", // {0, 0, 1}
+    "a300" + ADDR + "01010102", // {0, 1, 1}
+    "a400" + ADDR + "0101" + "02" + DATUM_HASH + "02" + DATUM_HASH, // {0, 1, 2, 2}
+    "a400" + ADDR + "0101" + "03" + NATIVE_REF + "0300", // {0, 1, 3, 3}
   };
 
   /** (+) At rest (a stored output bean already holds) a repeated key is still read. */
@@ -112,10 +115,10 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   @Test
   void duplicateKeysRefused() {
     String[] bad = {
-      "a30041000041000101", // {0, 0, 1}
-      "a300410001010102", // {0, 1, 1}
-      "a40041000101" + "02" + DATUM_HASH + "02" + DATUM_HASH, // {0, 1, 2, 2}
-      "a40041000101" + "03" + NATIVE_REF + "0300", // {0, 1, 3, 3}
+      "a300" + ADDR + "00" + ADDR + "0101", // {0, 0, 1}
+      "a300" + ADDR + "01010102", // {0, 1, 1}
+      "a400" + ADDR + "0101" + "02" + DATUM_HASH + "02" + DATUM_HASH, // {0, 1, 2, 2}
+      "a400" + ADDR + "0101" + "03" + NATIVE_REF + "0300", // {0, 1, 3, 3}
     };
     for (String output : bad) {
       IllegalStateException refused =
@@ -129,15 +132,15 @@ final class Regression_cbor44_2_txout_duplicate_keys {
   @Test
   void distinctKeysAccepted() {
     for (boolean conway : new boolean[] {false, true}) {
-      assertDoesNotThrow(() -> decode("a20041000101", conway));
+      assertDoesNotThrow(() -> decode("a200" + ADDR + "0101", conway));
       assertDoesNotThrow(
-          () -> decode("a40041000101" + "02" + DATUM_HASH + "03" + NATIVE_REF, conway));
+          () -> decode("a400" + ADDR + "0101" + "02" + DATUM_HASH + "03" + NATIVE_REF, conway));
     }
   }
 
   /** (+) The legacy array form is positional and unaffected. */
   @Test
   void legacyArrayFormAccepted() {
-    assertDoesNotThrow(() -> decode("82410001"));
+    assertDoesNotThrow(() -> decode("82" + ADDR + "01"));
   }
 }

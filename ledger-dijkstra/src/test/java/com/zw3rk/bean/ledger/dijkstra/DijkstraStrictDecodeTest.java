@@ -54,7 +54,7 @@ import org.junit.jupiter.api.Test;
  */
 final class DijkstraStrictDecodeTest {
 
-  private static final byte[] ADDRESS = DijkstraTestWire.filled(29, 0x00);
+  private static final byte[] ADDRESS = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00);
 
   // ---- (a) novelty vs malformation -------------------------------------------
 

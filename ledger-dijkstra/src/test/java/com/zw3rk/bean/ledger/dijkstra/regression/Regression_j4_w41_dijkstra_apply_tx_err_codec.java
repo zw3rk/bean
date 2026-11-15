@@ -963,7 +963,7 @@ final class Regression_j4_w41_dijkstra_apply_tx_err_codec {
    */
   @Test
   void v3ContextErrorOnDonationBearingTxIsNotMislabelledAsV1V2Refusal() {
-    byte[] byronAddr = new byte[] {(byte) 0x82, 0x01, 0x02};
+    byte[] byronAddr = com.zw3rk.bean.testkit.TestAddresses.byron(0x42, true);
     Map<Integer, byte[]> body = baseTopBody(4_300_000L, 200_000L);
     body.put(
         1,
