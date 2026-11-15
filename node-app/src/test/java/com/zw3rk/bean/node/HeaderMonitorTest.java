@@ -525,6 +525,44 @@ final class HeaderMonitorTest {
     assertEquals(1, m.ocertViolationCount(), "a counter above m+1 is a violation");
   }
 
+  @Test
+  void hc11FlagsAFirstSeenCounterAboveUpstreamsDefaultBaseline() {
+    // HC11: an issuer absent from the snapshot's (complete) counter map gets upstream's default
+    // baseline 0 (Protocol/Praos.hs:648-671 at ouroboros-consensus 0ce94ef21): counter 2 skips it.
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100)); // no baseline counters
+    m.setOcertBaselineComplete(true); // a cold snapshot boot: the snapshot's map is complete
+    m.check(header(100, issuer, 2, 9));
+    assertEquals(1, m.ocertViolationCount(), "first counter 2 against baseline 0 is a violation");
+  }
+
+  @Test
+  void hc11AWarmRestartMonitorRecordsAFirstSeenCounterAsItComes() {
+    // HC11 review follow-up: a warm restart re-seeds the monitor from the snapshot without the
+    // stored chain, so an issuer registered after the snapshot may already be at counter 2 with no
+    // entry here. That must not be a CONS-5 divergence (an enforcing follow would halt on it).
+    byte[] issuer = filled(32, 0xAB);
+    HeaderMonitor m = monitor(0, distrWith(issuer, 1, 100));
+    assertFalse(m.ocertBaselineComplete(), "incomplete unless the boot declares it");
+    m.check(header(100, issuer, 2, 9));
+    assertEquals(0, m.ocertViolationCount(), "the first counter is recorded, not judged");
+    m.check(header(101, issuer, 4, 9));
+    assertEquals(1, m.ocertViolationCount(), "then CONS-5 applies from the recorded 2");
+  }
+
+  @Test
+  void hc11AdmitsAFirstSeenCounterOfZeroOrOneAndRecordsIt() {
+    byte[] zero = filled(32, 0xAB);
+    byte[] one = filled(32, 0xAC);
+    HeaderMonitor m = monitor(0, new PoolDistribution(List.of(), 0)); // no baseline counters
+    m.setOcertBaselineComplete(true);
+    m.check(header(100, zero, 0, 9));
+    m.check(header(101, one, 1, 9));
+    assertEquals(0, m.ocertViolationCount(), "0 and 1 are within baseline 0..1");
+    m.check(header(102, one, 3, 9));
+    assertEquals(1, m.ocertViolationCount(), "the recorded 1 now bounds the issuer to 1..2");
+  }
+
   // ---- CONS-10: protocol-version bump detection ----
 
   @Test

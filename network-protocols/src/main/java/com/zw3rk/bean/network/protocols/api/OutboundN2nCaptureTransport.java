@@ -26,6 +26,8 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Suppressing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchServer;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
@@ -302,8 +304,14 @@ public final class OutboundN2nCaptureTransport
     return Optional.ofNullable(events.poll(timeout.toNanos(), TimeUnit.NANOSECONDS));
   }
 
-  /** Fetch one raw block from an active peer without exposing its BlockFetch client/channel. */
-  public Optional<byte[]> fetchBlock(
+  /**
+   * Fetch one raw block from an active peer without exposing its BlockFetch client/channel. The
+   * peer's answer is always returned, with the verdict of {@link #judge} on it (HC56): capture
+   * everything, verify and flag, never reject — the forensic posture of the capture API. A block
+   * that does not bind to {@code point}, or that bean cannot decode, comes back flagged, not thrown
+   * away.
+   */
+  public Optional<FetchedBlock> fetchBlock(
       PeerDeliveryObserver.Peer peer, N2nResponderSession.Point point) {
     TrackedLink link;
     synchronized (lifecycle) {
@@ -312,7 +320,52 @@ public final class OutboundN2nCaptureTransport
     if (link == null) {
       return Optional.empty();
     }
-    return link.fetchBlock(Objects.requireNonNull(point, "point")).map(byte[]::clone);
+    Objects.requireNonNull(point, "point");
+    return link.fetchBlock(point).map(raw -> judge(point, raw));
+  }
+
+  /**
+   * One block a peer returned for a named point, exactly as fetched, with bean's verdict on it.
+   *
+   * @param bytes the block as the peer sent it (a copy on the way in and out)
+   * @param verified whether it binds to the point that named it (see {@link #judge})
+   * @param reason why it does not, or empty when {@code verified}
+   */
+  public record FetchedBlock(byte[] bytes, boolean verified, String reason) {
+    public FetchedBlock {
+      bytes = Objects.requireNonNull(bytes, "bytes").clone();
+      reason = Objects.requireNonNull(reason, "reason");
+    }
+
+    @Override
+    public byte[] bytes() {
+      return bytes.clone();
+    }
+  }
+
+  /**
+   * HC56: judge a block fetched for {@code point} as every other ingestion path binds one ({@link
+   * FetchedBlockVerifier}): its header must hash to {@code point}'s hash at its slot, and its body
+   * must hash to that header's body hash. With no ChainSync header in hand the block's own header
+   * is the expectation, and the point's hash pins it. Never throws on the block: an undecodable
+   * block, an era bean does not parse, or any mismatch is a flagged result with its reason (owner
+   * directive for the capture API: verify and flag, never reject).
+   */
+  static FetchedBlock judge(N2nResponderSession.Point point, byte[] raw) {
+    com.zw3rk.bean.network.protocols.Point internal = ApiPoints.toInternal(point);
+    try {
+      BlockView view;
+      try {
+        view = BlockView.decode(raw);
+      } catch (RuntimeException undecodable) {
+        return new FetchedBlock(
+            raw, false, "undecodable block at " + internal + ": " + undecodable.getMessage());
+      }
+      FetchedBlockVerifier.verify(raw, view.header(), internal);
+      return new FetchedBlock(raw, true, "");
+    } catch (RuntimeException mismatch) {
+      return new FetchedBlock(raw, false, String.valueOf(mismatch.getMessage()));
+    }
   }
 
   /** Close and join every link, reject/close late dials, then publish exactly one CLOSED event. */
@@ -1073,6 +1126,7 @@ public final class OutboundN2nCaptureTransport
         List<byte[]> blocks =
             new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH))
                 .fetchRange(ApiPoints.toInternal(point), ApiPoints.toInternal(point));
+        // The first block is the answer; the transport judges and flags it (HC56).
         return blocks.isEmpty() ? Optional.empty() : Optional.of(blocks.getFirst());
       }
     }

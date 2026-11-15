@@ -90,9 +90,16 @@ public final class TPraosVrf {
 
   /**
    * Verify a TPraos header's nonce and leader VRF certificates against {@code epochNonce} (the raw
-   * nonce value, empty for neutral). Returns the leader VRF <em>output</em> — the value the
-   * leadership threshold is computed from ({@link LeaderElection#leaderValue}) — when <b>both</b>
-   * certificates verify and match the header's carried outputs; {@link Optional#empty()} otherwise.
+   * nonce value, empty for neutral). Returns the raw 64-byte leader VRF <em>output</em> when
+   * <b>both</b> certificates verify and match the header's carried outputs; {@link
+   * Optional#empty()} otherwise.
+   *
+   * <p>HC60: in the TPraos eras that output IS the leader value: read as a big-endian natural over
+   * {@code certNatMax = 2^512} ({@code checkLeaderValue}, cardano-ledger a8202cd7f3
+   * libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs:337-348). It is NOT {@link
+   * LeaderElection#leaderValue}, which is the Babbage+ Praos recipe ({@code Blake2b256("L" ‖
+   * output)} over {@code 2^256}); feeding this output to that recipe judges a TPraos leader against
+   * the wrong lottery.
    */
   public static Optional<byte[]> verify(TPraosHeader header, byte[] epochNonce) {
     byte[] vrfVkey = header.vrfVkey();

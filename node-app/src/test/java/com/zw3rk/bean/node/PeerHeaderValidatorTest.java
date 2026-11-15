@@ -157,6 +157,60 @@ final class PeerHeaderValidatorTest {
   }
 
   @Test
+  void hc11FirstSeenCounterAboveOneIsRefusedWhenTheSeedMapIsComplete() {
+    // HC11: upstream reads an issuer with no counter as `Just 0` when staked and refuses it when
+    // not (Protocol/Praos.hs:648-671 at ouroboros-consensus 0ce94ef21), so a first counter of 2 is
+    // refused either way. A snapshot-seeded validator has upstream's complete map.
+    PeerHeaderValidator v = validator(new StubCrypto(), -1L, Map.of());
+    v.setOcertBaselineComplete(true);
+    AtomicReference<ProtocolViolation> seen = new AtomicReference<>();
+    v.setViolationLog(ProtocolViolationLog.counting(seen::set));
+    assertFalse(v.verify(header(5, ISSUER_A, 2, 0x20, 1)), "first counter 2 skips baseline 0");
+    assertTrue(seen.get().detail().contains("opcert-counter"), seen.get().detail());
+    // The refusal left no counter behind: 0 and 1 are still the admissible first counters.
+    assertTrue(v.verify(header(6, ISSUER_A, 1, 0x20, 2)), "first counter 1 = baseline 0 + 1");
+    assertTrue(v.verify(header(7, ISSUER_B, 0, 0x20, 3)), "first counter 0 = baseline 0");
+    assertFalse(v.verify(header(8, ISSUER_B, 2, 0x20, 4)), "the recorded 0 bounds the next to 1");
+  }
+
+  @Test
+  void hc11FirstSeenCounterIsRecordedAsIsWhenTheSeedMapMayBeIncomplete() {
+    // A from-genesis seed folds no TPraos/Babbage header, so an issuer last seen there has no
+    // entry although upstream has its counter; its honest counter (here 5) must still be admitted.
+    PeerHeaderValidator v = validator(new StubCrypto(), -1L, Map.of());
+    assertFalse(v.ocertBaselineComplete(), "incomplete is the default");
+    assertTrue(v.verify(header(5, ISSUER_A, 5, 0x20, 1)));
+    assertFalse(v.verify(header(6, ISSUER_A, 7, 0x20, 2)), "then CONS-5 applies from 5");
+  }
+
+  @Test
+  void hc11ACompleteSeedStillJudgesARecordedIssuerAgainstItsOwnCounter() {
+    PeerHeaderValidator v =
+        new PeerHeaderValidator(
+            seed(),
+            0L,
+            new HashMap<>(Map.of(HexFormat.of().formatHex(ISSUER_A), 7L)),
+            -1L,
+            Map.of(),
+            TEN_SLOT_EPOCHS,
+            2L,
+            new StubCrypto(),
+            100);
+    v.setOcertBaselineComplete(true);
+    assertFalse(v.verify(header(5, ISSUER_A, 1, 0x20, 1)), "1 < recorded 7: replay");
+    assertTrue(v.verify(header(6, ISSUER_A, 8, 0x20, 2)), "8 = recorded 7 + 1");
+  }
+
+  @Test
+  void hc11TheSnapshotFactoryWrapperDeclaresTheSeedComplete() {
+    java.util.function.Supplier<PeerHeaderValidator> factory =
+        () -> validator(new StubCrypto(), -1L, Map.of());
+    assertFalse(factory.get().ocertBaselineComplete());
+    assertTrue(
+        MultiPeerFollowBoot.withCompleteOcertBaseline(factory).get().ocertBaselineComplete());
+  }
+
+  @Test
   void ticksTheEpochAndRollbackRestoresThePreTickState() {
     PeerHeaderValidator v = validator(new StubCrypto(), -1L, Map.of());
     assertTrue(v.verify(header(5, ISSUER_A, 0, 0x20, 1))); // epoch 0

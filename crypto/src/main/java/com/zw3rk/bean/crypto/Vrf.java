@@ -86,8 +86,11 @@ public final class Vrf {
     /** Verify {@code proof}, yielding the {@link #OUTPUT_SIZE}-byte output when it is valid. */
     Optional<byte[]> verify(byte[] verificationKey, byte[] message, byte[] proof);
 
-    /** The VRF output of a proof, without verification (used after a separate verify). */
-    byte[] proofToHash(byte[] proof);
+    /**
+     * The VRF output of a proof, without verification (used after a separate verify), or empty when
+     * the proof does not decode to one (upstream's {@code outputFromProof}, HC78).
+     */
+    Optional<byte[]> proofToHash(byte[] proof);
   }
 
   /**
@@ -113,7 +116,7 @@ public final class Vrf {
     }
 
     @Override
-    public byte[] proofToHash(byte[] proof) {
+    public Optional<byte[]> proofToHash(byte[] proof) {
       throw missing();
     }
 
@@ -203,8 +206,12 @@ public final class Vrf {
     return use().verify(verificationKey, message, proof);
   }
 
-  /** The VRF output of a proof, without verification (used after a separate verify). */
-  public static byte[] proofToHash(byte[] proof) {
+  /**
+   * The VRF output of a proof, without verification (used after a separate verify), or empty when
+   * the proof does not decode to one — upstream's {@code outputFromProof :: Proof -> Maybe Output}
+   * (HC78). It used to throw, a trap for a caller deriving an output from a wire proof.
+   */
+  public static Optional<byte[]> proofToHash(byte[] proof) {
     return use().proofToHash(proof);
   }
 

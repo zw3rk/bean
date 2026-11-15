@@ -103,11 +103,22 @@ final class OutboundN2nCaptureTransportTest {
 
     assertTrue(transport.connect(PEER).isPresent());
     byte[] block =
-        transport.fetchBlock(PEER, N2nResponderSession.Point.at(1, new byte[32])).orElseThrow();
+        transport
+            .fetchBlock(PEER, N2nResponderSession.Point.at(1, new byte[32]))
+            .orElseThrow()
+            .bytes();
     block[0] = 9;
     assertArrayEquals(
         new byte[] {1, 2, 3},
-        transport.fetchBlock(PEER, N2nResponderSession.Point.at(1, new byte[32])).orElseThrow());
+        transport
+            .fetchBlock(PEER, N2nResponderSession.Point.at(1, new byte[32]))
+            .orElseThrow()
+            .bytes());
+    // HC56: a block that is no block at all is captured and flagged, never thrown away.
+    OutboundN2nCaptureTransport.FetchedBlock judged =
+        transport.fetchBlock(PEER, N2nResponderSession.Point.at(1, new byte[32])).orElseThrow();
+    assertFalse(judged.verified());
+    assertFalse(judged.reason().isEmpty());
     transport.close();
     assertTrue(closed.get());
     assertInstanceOf(
@@ -379,7 +390,8 @@ final class OutboundN2nCaptureTransportTest {
           delivered.add(event);
           switch (event) {
             case OutboundN2nCaptureTransport.CaptureEvent.RollForward forward ->
-                fetched.set(holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow());
+                fetched.set(
+                    holder[0].fetchBlock(forward.peer(), forward.point()).orElseThrow().bytes());
             case OutboundN2nCaptureTransport.CaptureEvent.Rollback ignored ->
                 polled.set(pollUnchecked(holder[0]).orElseThrow());
             case OutboundN2nCaptureTransport.CaptureEvent.TransactionId ignored ->

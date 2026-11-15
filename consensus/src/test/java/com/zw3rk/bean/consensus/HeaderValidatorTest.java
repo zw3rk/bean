@@ -119,6 +119,56 @@ final class HeaderValidatorTest {
   }
 
   /**
+   * HC61: the five-argument overload bounds the evolution window by the genesis 62 (upstream's
+   * {@code praosMaxKESEvo}), not the KES scheme's capacity 64. A header at KES period 62 is
+   * KESAfterEndOCERT on every published network.
+   */
+  @Test
+  void hc61TheShortOverloadRefusesKesPeriod62() {
+    byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
+    byte[] nonce = bytes(4, 32);
+    Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
+    byte[] kesVkey = Sum6Kes.verificationKey(kes);
+    Sum6Kes.SignKey at61 = kes;
+    for (int p = 0; p < 61; p++) {
+      at61 = Sum6Kes.update(at61, p);
+    }
+    byte[] header61 = forgeAt(at61, 61, kesVkey, coldSecret, vrf, nonce);
+    Sum6Kes.SignKey at62 = Sum6Kes.update(at61, 61); // consumes at61: sign 61 first
+    byte[] header62 = forgeAt(at62, 62, kesVkey, coldSecret, vrf, nonce);
+
+    assertTrue(
+        HeaderValidator.verify(header61, nonce, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD),
+        "period 61 is inside the genesis window");
+    assertFalse(
+        HeaderValidator.verify(header62, nonce, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD),
+        "period 62 is past the genesis window: KESAfterEndOCERT");
+    assertTrue(
+        HeaderValidator.verify(
+            header62, nonce, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD, Sum6Kes.PERIODS),
+        "control: the same header is otherwise valid (a 64-period bound admits it)");
+  }
+
+  /** A header at {@code kesPeriod} (opcert c0 = 0) signed by {@code key}, evolved to it. */
+  private static byte[] forgeAt(
+      Sum6Kes.SignKey key,
+      int kesPeriod,
+      byte[] certKesVkey,
+      byte[] coldSecret,
+      Vrf.KeyPair vrf,
+      byte[] nonce) {
+    long slot = kesPeriod * SLOTS_PER_KES_PERIOD + 7;
+    byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
+    OperationalCert opcert = OperationalCert.issue(coldSecret, certKesVkey, 0, 0);
+    BlockForge.VrfCert cert = BlockForge.evaluateVrf(slot, nonce, vrf.secretKey());
+    byte[] headerBody =
+        BlockForge.headerBody(
+            1, slot, null, coldVkey, vrf.verificationKey(), cert, 4, bytes(0, 32), opcert, 10, 0);
+    return BlockForge.forgeHeader(headerBody, key, kesPeriod);
+  }
+
+  /**
    * S6-R5-C2 — degenerate KES parameters must reject before {@code Math.floorDiv} divides by them
    * (the same guard {@code TPraosHeaderVerify.verifyKesAndOpcert} carries). A fully valid header is
    * used so only the degenerate parameter refuses.

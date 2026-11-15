@@ -30,9 +30,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <ul>
  *   <li>this pool is on the epoch's Fait-Accompli {@link LeiosCommittee};
- *   <li>the {@code 3·L_hdr} equivocation-detection window has elapsed ({@link
- *       LeiosParams#votingOpen}), so the whole network has had time to spot a producer that
- *       diffused two EBs for one slot;
+ *   <li>the {@code 3·L_hdr} equivocation-detection window has elapsed, so the whole network has had
+ *       time to spot a producer that diffused two EBs for one slot, and the {@code L_vote} deadline
+ *       after it has not passed ({@link LeiosParams#withinVoteWindow}; upstream's {@code TooLate});
  *   <li>this loop has not already voted for that EB <em>in that election</em> (at most one vote per
  *       EB per election — a member that signs two votes for one EB in one election equivocates and
  *       would be slashed/ignored; a re-election of the same EB is a different, legitimate vote,
@@ -73,7 +73,8 @@ public final class LeiosVotingLoop {
   /**
    * Cast this pool's committee vote for the EB {@code ebHash} announced at {@code announceSlot}, if
    * the policy permits at the current slot {@code now}. Empty when this pool is not on the
-   * committee, the equivocation window has not yet opened, or this loop already voted for that EB.
+   * committee, the equivocation window has not yet opened, the vote deadline has passed, or this
+   * loop already voted for that EB.
    *
    * @param poolId this pool's id (must match the committee's pool ids)
    * @param votingSecretKey this pool's BLS voting secret key
@@ -89,8 +90,11 @@ public final class LeiosVotingLoop {
       byte[] ebHash,
       long announceSlot,
       long now) {
-    if (!params.votingOpen(announceSlot, now)) {
-      return Optional.empty(); // still inside the 3·L_hdr equivocation-detection window
+    // HC63: both ends of the window, as upstream refuses a late cast (TooLate, LeiosVoting.hs at
+    // ouroboros-consensus 5cc95f4c :332-334, :373-375) and as the production cast gate does
+    // (LeiosProducerService.withinVoteWindow). This used to check only the opening.
+    if (!params.withinVoteWindow(announceSlot, now)) {
+      return Optional.empty(); // inside the 3·L_hdr equivocation window, or past the deadline
     }
     // One seat lookup for the whole call: the vote below reuses the id instead of looking it up
     // again (a negative id rolls back nothing — the dedup mark is only taken for members).

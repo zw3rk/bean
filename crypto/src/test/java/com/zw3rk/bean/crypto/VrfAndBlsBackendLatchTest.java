@@ -204,8 +204,8 @@ final class VrfAndBlsBackendLatchTest {
     }
 
     @Override
-    public byte[] proofToHash(byte[] proof) {
-      return new byte[Vrf.OUTPUT_SIZE];
+    public Optional<byte[]> proofToHash(byte[] proof) {
+      return Optional.of(new byte[Vrf.OUTPUT_SIZE]);
     }
   }
 
@@ -226,7 +226,7 @@ final class VrfAndBlsBackendLatchTest {
     }
 
     @Override
-    public byte[] proofToHash(byte[] proof) {
+    public Optional<byte[]> proofToHash(byte[] proof) {
       throw new UnsupportedOperationException();
     }
   }

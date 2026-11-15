@@ -554,6 +554,7 @@ public final class HeaderMonitor {
     this.headerCheck = source.headerCheck;
     this.liveDistribution = source.liveDistribution;
     this.enforce = source.enforce;
+    this.ocertBaselineComplete = source.ocertBaselineComplete;
     this.enactedProtocolMajor = source.enactedProtocolMajor;
     this.wallClockSlot = source.wallClockSlot;
     this.maxBlockHeaderSize = source.maxBlockHeaderSize;
@@ -605,6 +606,28 @@ public final class HeaderMonitor {
    */
   void setEnforce(boolean enforce) {
     this.enforce = enforce;
+  }
+
+  /**
+   * HC11: whether this monitor's op-cert counters are upstream's complete map — the snapshot's own
+   * {@code PraosState} map, advanced by EVERY header since the snapshot point. Only then is a
+   * first-seen issuer bounded to upstream's baseline 0 ({@code n ∈ {0, 1}}). A warm restart
+   * re-seeds the monitor from the snapshot without replaying the stored chain, so an issuer that
+   * registered after the snapshot and reached counter 2 before the restart has no entry here while
+   * upstream holds its counter; refusing it would halt an enforcing follow on an honest header. Off
+   * (the first counter is recorded at any value, as before HC11) unless the boot declares that the
+   * store holds nothing past the snapshot point ({@code StorageStage#holdsNothingPast}), as the
+   * per-peer validators' {@code PeerHeaderValidator#setOcertBaselineComplete} is declared.
+   */
+  private boolean ocertBaselineComplete = false;
+
+  /** HC11: declare the counter map complete (see {@link #ocertBaselineComplete}). */
+  void setOcertBaselineComplete(boolean complete) {
+    this.ocertBaselineComplete = complete;
+  }
+
+  boolean ocertBaselineComplete() {
+    return ocertBaselineComplete;
   }
 
   /**
@@ -1072,22 +1095,29 @@ public final class HeaderMonitor {
     // against the last counter m recorded for it — a smaller n is a replayed/rotated-out KES key, a
     // larger one skips ahead; the node rejects both (NoCounterForKeyHashOCERT / counter rule), and
     // skipping the check weakens key revocation. Monitor mode: log a violation and do NOT advance
-    // the counter on it; advance to n on a valid header. An issuer absent from the snapshot's
-    // counter map (e.g. registered after the snapshot) has no baseline — record n and validate its
-    // subsequent headers. σ-independent, so this runs across all epochs.
+    // the counter on it; advance to n on a valid header. σ-independent, so this runs across all
+    // epochs. HC11: with a complete counter map (ocertBaselineComplete), an issuer absent from it
+    // (e.g. registered after the snapshot) is judged against upstream's default baseline m = 0 —
+    // upstream reads a missing entry as `Just 0` for a staked issuer and refuses an unstaked one,
+    // so either way a first counter above 1 is refused (ouroboros-consensus 0ce94ef21
+    // Protocol/Praos.hs:648-671). Without one, the first counter is recorded as it comes.
     boolean opcertValid = true;
-    Long m = ocertCounters.get(issuerHex);
-    if (m == null) {
-      putOcertCounter(issuerHex, opcertCounter);
-      if (!loggedUnknownOcertIssuer) {
-        loggedUnknownOcertIssuer = true;
-        LOG.log(
-            System.Logger.Level.INFO,
-            "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
-                + " after the snapshot); recording their counters and validating subsequent"
-                + " headers");
-      }
+    Long recorded = ocertCounters.get(issuerHex);
+    if (recorded == null && !loggedUnknownOcertIssuer) {
+      loggedUnknownOcertIssuer = true;
+      LOG.log(
+          System.Logger.Level.INFO,
+          ocertBaselineComplete
+              ? "[hdrmon] some issuers are absent from the snapshot opcert-counter map (registered"
+                  + " after the snapshot); judging their first counter against baseline 0 (HC11)"
+              : "[hdrmon] some issuers are absent from the opcert-counter map, which may not hold"
+                  + " every counter since the snapshot (a warm restart); recording their first"
+                  + " counter and validating subsequent headers");
+    }
+    if (recorded == null && !ocertBaselineComplete) {
+      putOcertCounter(issuerHex, opcertCounter); // first-seen: no baseline to judge against
     } else {
+      long m = recorded == null ? 0L : recorded;
       ocertChecked++;
       // CON-12: the counter is a word64 on the wire — membership in `{m, m + 1 mod 2^64}`,
       // since signed `m + 1` overflows at `Long.MAX_VALUE` (see `PeerHeaderValidator`).

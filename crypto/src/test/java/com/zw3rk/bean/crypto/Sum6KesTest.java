@@ -44,6 +44,20 @@ final class Sum6KesTest {
   }
 
   @Test
+  void hc77SignRefusesAPeriodOutsideTheKeysRange() {
+    // HC77: the Ed25519 leaf never read the period, so sign(64) returned a signature that no
+    // verifier accepts instead of failing loudly.
+    Sum6Kes.SignKey key = Sum6Kes.genKey(seed(9));
+    byte[] msg = {1, 2, 3};
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> Sum6Kes.sign(key, Sum6Kes.PERIODS, msg));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> Sum6Kes.sign(key, -1, msg));
+    byte[] vk = Sum6Kes.verificationKey(key);
+    assertTrue(Sum6Kes.verify(vk, 0, msg, Sum6Kes.sign(key, 0, msg)), "control: period 0 signs");
+  }
+
+  @Test
   void signsVerifiesAndEvolvesEveryPeriod() {
     byte[] message = "the quick brown fox".getBytes();
     Sum6Kes.SignKey key = Sum6Kes.genKey(seed(7));

@@ -102,6 +102,32 @@ final class EbCertVerifierTest {
   }
 
   @Test
+  void hc65AKeylessSeatsStakeNeverPadsTheQuorum() {
+    // HC65: seats {3,4} = 180 < 225; the keyless seat 2 (60) would pad them to 240 ≥ 225. Upstream
+    // refuses a keyless bit before any weight (SignerWithoutKey, cardano-crypto-leios Leios.hs).
+    LeiosCommittee c = committee();
+    List<BigInteger> sks = secretKeys(c);
+    byte[] eid = eid(7);
+    byte[] ebHash = new byte[32];
+    List<byte[]> keys = publicKeys(sks);
+    keys.set(2, LeiosVoteTally.keylessSeatKey());
+    LeiosCertificate keyedOnly = certify(c, sks, List.of(3, 4), eid, ebHash);
+    LeiosCertificate padded =
+        new LeiosCertificate(
+            eid, ebHash, List.of(2, 3, 4), List.of(), keyedOnly.aggregatedVoteSig());
+    EbCertVerifier.Result r = EbCertVerifier.verify(c, keys, padded, ebHash, eid, TAU_NUM, TAU_DEN);
+    assertFalse(r.valid());
+    assertEquals("certificate names a keyless signer", r.reason());
+    // Positive control: keyed seats that reach τ on their own still verify beside a keyless seat.
+    keys.set(0, LeiosVoteTally.keylessSeatKey()); // seat 0 (20) keyless, unsigned
+    LeiosCertificate keyedQuorum = certify(c, sks, List.of(2, 3, 4), eid, ebHash);
+    keys.set(2, publicKeys(sks).get(2));
+    EbCertVerifier.Result ok =
+        EbCertVerifier.verify(c, keys, keyedQuorum, ebHash, eid, TAU_NUM, TAU_DEN);
+    assertTrue(ok.valid(), ok.reason());
+  }
+
+  @Test
   void belowQuorumRejected() {
     LeiosCommittee c = committee();
     List<BigInteger> sks = secretKeys(c);

@@ -114,8 +114,17 @@ public final class HeaderValidator {
   }
 
   /**
-   * Verify a Conway header ({@code [header_body, kes_signature]}). Returns {@code false} on any
-   * failed check.
+   * The {@code maxKESEvolutions} every published Cardano network's genesis sets (mainnet, preview,
+   * preprod): 62, the bound upstream enforces as {@code praosMaxKESEvo} (KESAfterEndOCERT,
+   * ouroboros-consensus 0ce94ef21 Protocol/Praos.hs:637). Not the KES scheme's structural capacity
+   * {@code Sum6Kes.PERIODS} (64).
+   */
+  static final int PUBLISHED_MAX_KES_EVOLUTIONS = 62;
+
+  /**
+   * Verify a Conway header ({@code [header_body, kes_signature]}) under the published networks'
+   * genesis KES bound {@link #PUBLISHED_MAX_KES_EVOLUTIONS}. Returns {@code false} on any failed
+   * check. A caller with a genesis passes its {@code maxKESEvolutions} to the overload below.
    */
   public static boolean verify(
       byte[] header,
@@ -123,9 +132,15 @@ public final class HeaderValidator {
       Ratio sigma,
       Ratio activeSlotCoeff,
       long slotsPerKesPeriod) {
-    // No genesis maxKESEvolutions given: fall back to the KES scheme's structural capacity. The
-    // overload below takes the genesis bound (62) the network enforces (CONS-7).
-    return verify(header, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, Sum6Kes.PERIODS);
+    // HC61: this used to default to Sum6Kes.PERIODS (64) and so admitted headers at KES periods
+    // 62 and 63 that every upstream node refuses. Default to the genesis bound instead (CONS-7).
+    return verify(
+        header,
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        slotsPerKesPeriod,
+        PUBLISHED_MAX_KES_EVOLUTIONS);
   }
 
   /**

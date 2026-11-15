@@ -24,7 +24,8 @@ import java.nio.file.Path;
 
 /**
  * Resolves and loads the libsodium native library for the FFM bindings ({@link SodiumEd25519},
- * {@link SodiumVrf}) — the shared loader for CRY-1.
+ * {@link SodiumVrf}) — the shared loader for CRY-1 — and resolves libblst's path for {@link
+ * Bls12381} the same way (HC76).
  *
  * <p><b>Why not just {@code mapLibraryName("sodium")}?</b> A bare leaf name relies on the dynamic
  * loader's search path. On macOS the loader ignores {@code DYLD_FALLBACK_LIBRARY_PATH} for a JVM
@@ -53,14 +54,26 @@ final class SodiumLibrary {
 
   /** The libsodium path to load (absolute when resolvable; the platform leaf name otherwise). */
   static String resolvePath() {
-    String prop = System.getProperty("cardano.bean.libsodium.path");
+    return resolvePath("cardano.bean.libsodium.path", "sodium", System::getenv);
+  }
+
+  /**
+   * The path to load native library {@code baseName} from, by the resolution in the class doc: the
+   * {@code property} system property, else the first {@code mapLibraryName(baseName)} file on the
+   * library-path environment variables ({@code env}), else the platform leaf name. HC76: libblst
+   * ({@link Bls12381}) resolves through here too; it used to load by the bare leaf name and so
+   * failed to {@code dlopen} in a forked hardened-runtime JVM where libsodium loaded.
+   */
+  static String resolvePath(
+      String property, String baseName, java.util.function.UnaryOperator<String> env) {
+    String prop = System.getProperty(property);
     if (prop != null && !prop.isBlank()) {
       return prop;
     }
-    String leaf = System.mapLibraryName("sodium"); // libsodium.dylib / libsodium.so
+    String leaf = System.mapLibraryName(baseName); // lib<base>.dylib / lib<base>.so
     for (String var :
         new String[] {"DYLD_FALLBACK_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"}) {
-      String value = System.getenv(var);
+      String value = env.apply(var);
       if (value == null || value.isEmpty()) {
         continue;
       }

@@ -128,7 +128,9 @@ public final class Bls12381 {
   private static final MethodHandle KEYGEN, BENDIAN_FROM_SCALAR;
 
   static {
-    String lib = System.getProperty("cardano.bean.libblst.path", System.mapLibraryName("blst"));
+    // HC76: resolved like libsodium (absolute from the library-path env when found), not by the
+    // bare leaf name a forked hardened-runtime JVM cannot dlopen.
+    String lib = SodiumLibrary.resolvePath("cardano.bean.libblst.path", "blst", System::getenv);
     LOOKUP = SymbolLookup.libraryLookup(lib, Arena.global());
     try {
       // G1

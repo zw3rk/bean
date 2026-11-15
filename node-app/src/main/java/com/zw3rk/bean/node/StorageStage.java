@@ -193,6 +193,18 @@ final class StorageStage {
    * {@code ServeStage} registers the store's close, so the store on disk is left as it was and
    * opens again under {@code --leios}.
    */
+  /**
+   * HC11: whether {@code chainDb} holds no block past {@code snapshot} — a cold snapshot boot,
+   * where the header monitor seeded from the snapshot then sees every header the follow adopts. A
+   * warm restart's stored blocks past the snapshot are not replayed through the monitor.
+   */
+  static boolean holdsNothingPast(ChainDb chainDb, LedgerPoint snapshot) {
+    return chainDb
+        .tip()
+        .map(tip -> snapshot != null && tip.slotNo() <= snapshot.slot())
+        .orElse(true);
+  }
+
   static void refuseAStoredDijkstraChain(ChainDb chainDb, long dijkstraRefusalsBeforeOpen) {
     if (DijkstraIntake.refusedTotal() > dijkstraRefusalsBeforeOpen) {
       DijkstraIntake.admit(
@@ -431,6 +443,11 @@ final class StorageStage {
       headerMonitor = v.headerMonitor();
     } else if (armsFromGenesisMempool(cfg) && snapshotUtxo != null && shelleyGenesis.isPresent()) {
       // WP6 — the snapshot-less from-genesis path (any devnet since LF1; see
+      if (headerMonitor != null) {
+        // HC11: the monitor's counters are complete only if it will see every header since the
+        // snapshot, i.e. the store holds nothing past the snapshot point (no warm restart).
+        headerMonitor.setOcertBaselineComplete(holdsNothingPast(chainDb, basePoint));
+      }
       // armsFromGenesisMempool): arm full Conway/Dijkstra phase-1
       // validation from the GENESIS-seeded pparams + the live folded UTxO view, mirroring the
       // snapshot path above. Without this the mempool stays relaxed forever and the EB producer

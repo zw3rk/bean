@@ -69,8 +69,25 @@ final class LeiosVotingLoopTest {
     LeiosVote.Persistent p = (LeiosVote.Persistent) v.get();
     assertTrue(BlsVote.verifyPersistentVote(BlsVote.publicKey(sk), eid, eb, p.voteSignature()));
 
-    // At most one vote per EB — a second call for the same EB yields nothing.
-    assertTrue(loop.maybeVote(poolId, sk, eid, eb, announceSlot, 200).isEmpty(), "no equivocation");
+    // At most one vote per EB — a second call for the same EB, still in the window, yields
+    // nothing. (Slot 200, as before HC63, is past the deadline and would be empty for that alone.)
+    assertTrue(loop.maybeVote(poolId, sk, eid, eb, announceSlot, 107).isEmpty(), "no equivocation");
+  }
+
+  @Test
+  void hc63ALateCastIsRefusedAtTheDeadline() {
+    // HC63: L_hdr 2 s, L_vote 4 s, 1 s slots — the window is [announce + 6, announce + 10].
+    // Upstream
+    // refuses a cast past the deadline (TooLate); maybeVote checked only the opening.
+    LeiosVotingLoop loop = new LeiosVotingLoop(committee(), params());
+    byte[] poolId = pid(2);
+    BigInteger sk = BlsVote.secretKeyFromSeed(poolId);
+    assertTrue(
+        loop.maybeVote(poolId, sk, new byte[8], new byte[32], 100, 111).isEmpty(), "too late");
+    assertEquals(0, loop.votedCount(), "a refused late cast takes no dedup mark");
+    assertTrue(
+        loop.maybeVote(poolId, sk, new byte[8], new byte[32], 100, 110).isPresent(),
+        "the deadline slot itself is still in time");
   }
 
   @Test
@@ -92,8 +109,9 @@ final class LeiosVotingLoopTest {
     byte[] eb1 = new byte[32];
     byte[] eb2 = new byte[32];
     eb2[0] = 1;
-    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb1, 0, 100).isPresent());
-    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb2, 0, 100).isPresent());
+    // Inside the vote window [6, 10] of an EB announced at 0 (HC63: slot 100 is past it).
+    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb1, 0, 8).isPresent());
+    assertTrue(loop.maybeVote(poolId, sk, new byte[8], eb2, 0, 8).isPresent());
     assertEquals(2, loop.votedCount());
   }
 
@@ -116,11 +134,12 @@ final class LeiosVotingLoopTest {
     byte[] round2 = new byte[8];
     round2[7] = 1;
 
-    assertTrue(loop.maybeVote(poolId, sk, round1, eb, 0, 100).isPresent(), "round 1 votes");
+    // Inside the vote window [6, 10] of an EB announced at 0 (HC63: slot 100 is past it).
+    assertTrue(loop.maybeVote(poolId, sk, round1, eb, 0, 8).isPresent(), "round 1 votes");
     assertTrue(
-        loop.maybeVote(poolId, sk, round1, eb, 0, 100).isEmpty(),
+        loop.maybeVote(poolId, sk, round1, eb, 0, 8).isEmpty(),
         "a repeat inside round 1 is still refused — that is the equivocation rule");
-    Optional<LeiosVote> reElected = loop.maybeVote(poolId, sk, round2, eb, 0, 100);
+    Optional<LeiosVote> reElected = loop.maybeVote(poolId, sk, round2, eb, 0, 8);
     assertTrue(reElected.isPresent(), "the same EB re-elected in round 2 may be voted for");
     LeiosVote.Persistent p = (LeiosVote.Persistent) reElected.get();
     assertTrue(

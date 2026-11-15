@@ -67,6 +67,26 @@ final class VolatileDbTest {
   }
 
   @Test
+  void hc52AReorgedReplacementAtTheSameHeightIsStoredAndServed(@TempDir Path dir) {
+    // HC52: the probe re-persists the tip each pass; after a reorg the new chain's block at the
+    // same number must replace the abandoned fork's body, not be dropped first-write-wins.
+    Path file = dir.resolve("volatile.dat");
+    byte[] oldFork = block(128, 0x5A);
+    byte[] newChain = block(96, 0x6B);
+    try (VolatileDb db = new VolatileDb(file)) {
+      assertTrue(db.put(7, oldFork));
+      assertTrue(db.put(7, newChain), "a different body at the same number is written");
+      assertArrayEquals(newChain, db.get(7).orElseThrow(), "and served from then on");
+      assertFalse(db.put(7, newChain), "the same body again is still a no-op (M-10)");
+      assertEquals(1, db.size());
+    }
+    try (VolatileDb reopened = new VolatileDb(file)) {
+      assertArrayEquals(newChain, reopened.get(7).orElseThrow(), "the rescan keeps the latest");
+      assertEquals(1, reopened.size());
+    }
+  }
+
+  @Test
   void survivesReopen(@TempDir Path dir) {
     Path file = dir.resolve("volatile.dat");
     byte[] b42 = block(512, 0xCD);

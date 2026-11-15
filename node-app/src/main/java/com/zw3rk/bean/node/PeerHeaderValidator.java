@@ -380,6 +380,36 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.liveDistribution = Optional.ofNullable(source);
   }
 
+  /**
+   * HC11: whether the seed's op-cert counter map is upstream's complete map at the seed point —
+   * every issuer that ever produced a block on this chain has an entry. Upstream never un-learns a
+   * counter and treats an issuer with no entry as {@code Just 0} when it is staked, {@code Nothing}
+   * (NoCounterForKeyHashOCERT) when it is not (ouroboros-consensus 0ce94ef21
+   * Protocol/Praos.hs:648-671). Both arms refuse a first counter above 1, whatever the stake
+   * distribution says, so with a complete map a first-seen issuer is bounded to {@code n ∈ {0, 1}}.
+   * Upstream runs this KES/counter check BEFORE the VRF check ({@code updateChainDepState},
+   * Protocol/Praos.hs:489-492), so it refuses an unstaked issuer as NoCounterForKeyHashOCERT. bean
+   * leaves issuer absence to the stake rule (C26: VRFKeyUnknown, refused where leadership is in
+   * force, settled and enforced); the verdict is the same where bean judges it.
+   *
+   * <p>A seed is complete when its counters come from a Haskell snapshot's {@code PraosState} (or a
+   * checkpoint folded forward from one over Praos headers). A from-genesis seed is not: {@link
+   * #fastForwardThrough} and the settled checkpointers fold only Conway/Dijkstra headers, so on a
+   * chain with a TPraos/Babbage history the issuers last seen there have no entry, and the {@code
+   * {0, 1}} bound would refuse their honest counters. Off (the first-seen counter is recorded at
+   * any value, as before) unless the boot declares the seed complete.
+   */
+  private boolean ocertBaselineComplete = false;
+
+  /** HC11: declare the seed's op-cert counter map complete (see {@link #ocertBaselineComplete}). */
+  void setOcertBaselineComplete(boolean complete) {
+    this.ocertBaselineComplete = complete;
+  }
+
+  boolean ocertBaselineComplete() {
+    return ocertBaselineComplete;
+  }
+
   // K-OBSOLETE: the ENACTED protocol major of the ledger the candidate headers extend, or null
   // when this network serves no enacted pparams (then there is no accept-side ObsoleteNode check).
   private java.util.function.LongSupplier enactedProtocolMajor;
@@ -820,7 +850,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // at `Long.MAX_VALUE` (and signed `<` mishandles counters with bit 63 set), so the rule is
     // stated as membership in `{m, m + 1 mod 2^64}` — exact for every word64 value, since Java
     // `long` addition wraps exactly like word64 addition and equality is representation equality.
-    boolean opcertOk = m == null || counter == m || counter == m + 1;
+    // HC11: an issuer with no recorded counter is judged against upstream's default baseline 0
+    // (`{0, 1}`) when the seed map is complete; otherwise its first counter is recorded as is.
+    boolean opcertOk =
+        m == null
+            ? !ocertBaselineComplete || counter == 0 || counter == 1
+            : counter == m || counter == m + 1;
 
     // Leadership (σ): prefer the live per-epoch distribution (maintained past the snapshot epoch,
     // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or

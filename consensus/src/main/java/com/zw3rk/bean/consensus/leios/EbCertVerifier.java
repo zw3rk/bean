@@ -135,6 +135,10 @@ public final class EbCertVerifier {
         return Result.fail("certificate names a non-member signer");
       }
       int id = boxed;
+      if (LeiosVoteTally.isKeylessSeatKey(committeePublicKeys.get(id))) {
+        // HC65, as LeiosVoteTally.verify: a keyless seat's stake never counts towards τ.
+        return Result.fail("certificate names a keyless signer");
+      }
       if (seen.get(id)) {
         duplicate = true;
       } else {

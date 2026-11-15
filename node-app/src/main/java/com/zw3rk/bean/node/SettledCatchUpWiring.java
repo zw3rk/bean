@@ -383,21 +383,21 @@ public final class SettledCatchUpWiring {
     EpochSchedule epochs = FullNodeMain.followEpochSchedule(false, shelleyGenesis, network);
     long stabilityWindow = praos.randomnessStabilisationWindow();
     MultiPeerFollowBoot.SnapshotSeed seed =
-        MultiPeerFollowBoot.snapshotSeed(
-            snapshotStateBytes, snapshotPoint, chainDb, dbDir, epochs);
+        MultiPeerFollowBoot.snapshotSeed(snapshotStateBytes, snapshotPoint, chainDb, dbDir, epochs);
     PeerHeaderValidator validator =
-        MultiPeerFollowBoot.validatorFactory(
-                seed.nonces(),
-                seed.epoch(),
-                seed.ocert(),
-                seed.leadershipGateEpoch(),
-                seed.poolDistr(),
-                epochs,
-                praos,
-                liveDistribution,
-                snapshotQueryState,
-                vrfKeyBinding,
-                leiosParamsForEpoch)
+        MultiPeerFollowBoot.withCompleteOcertBaseline(
+                MultiPeerFollowBoot.validatorFactory(
+                    seed.nonces(),
+                    seed.epoch(),
+                    seed.ocert(),
+                    seed.leadershipGateEpoch(),
+                    seed.poolDistr(),
+                    epochs,
+                    praos,
+                    liveDistribution,
+                    snapshotQueryState,
+                    vrfKeyBinding,
+                    leiosParamsForEpoch))
             .get();
     foldStoredChain(validator, chainDb, seed.seedPoint(), snapshotPoint);
     validatorObserver.accept(validator);

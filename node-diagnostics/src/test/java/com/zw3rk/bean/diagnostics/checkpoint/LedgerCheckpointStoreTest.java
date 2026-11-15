@@ -125,6 +125,38 @@ final class LedgerCheckpointStoreTest {
   // ---- negative / fail-safe: never throw, always Optional.empty() --------------------------
 
   @Test
+  void hc19ASymlinkedCheckpointIsRefusedNotFollowed(@TempDir Path dir) throws IOException {
+    // HC19: a valid checkpoint elsewhere, reached through a link at <db>/ledger-checkpoint.
+    Path elsewhere = dir.resolve("elsewhere");
+    LedgerCheckpointStore.write(elsewhere, sampleCheckpoint(11L, 4L));
+    assertTrue(LedgerCheckpointStore.load(elsewhere).isPresent(), "control: the real file loads");
+    Path db = Files.createDirectories(dir.resolve("db"));
+    Files.createSymbolicLink(
+        LedgerCheckpointStore.defaultPath(db), LedgerCheckpointStore.defaultPath(elsewhere));
+    assertEquals(Optional.empty(), LedgerCheckpointStore.load(db));
+  }
+
+  @Test
+  void hc19AFileTooLargeForTheHeapIsAbsentNotAnOutOfMemoryError(@TempDir Path dir)
+      throws IOException {
+    // HC19: under the 2 GiB array bound but past the test heap (2g by default): allocating its
+    // array throws OutOfMemoryError, an Error the IOException-only catch let escape. Sparse.
+    Path file = LedgerCheckpointStore.defaultPath(dir);
+    try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file.toFile(), "rw")) {
+      raf.setLength(Integer.MAX_VALUE - 16L);
+    }
+    try {
+      org.junit.jupiter.api.Assumptions.assumeTrue(
+          Files.size(file) == Integer.MAX_VALUE - 16L, "filesystem cannot make a sparse file");
+      org.junit.jupiter.api.Assumptions.assumeTrue(
+          Runtime.getRuntime().maxMemory() <= 2L << 30, "a heap past 2 GiB may fit the array");
+      assertEquals(Optional.empty(), LedgerCheckpointStore.load(dir));
+    } finally {
+      Files.deleteIfExists(file);
+    }
+  }
+
+  @Test
   void missingFileIsAbsent(@TempDir Path dir) {
     // dir exists (JUnit created it) but nothing has ever been written into it.
     Optional<LedgerCheckpoint> loaded = assertDoesNotThrow(() -> LedgerCheckpointStore.load(dir));
