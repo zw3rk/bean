@@ -77,8 +77,9 @@ import java.util.OptionalLong;
  * <p>HC12 (c): when the chain starts in Byron, {@link #seedInto(MultiEraReplay, boolean)} also
  * installs the Byron transaction rules ({@link ByronTxRules}) with the Byron genesis's protocol
  * magic and {@code blockVersionData}. The node configuration's {@code RequiresNetworkMagic} is not
- * in a genesis file: {@link #withNetworkMagic} supplies it, and without it the network-magic check
- * refuses only an output that both settings refuse.
+ * in a genesis file: for a network bean knows by its protocol magic it is that network's setting
+ * ({@link ByronTxRules.NetworkMagicSetting#ofKnownNetwork}), {@link #withNetworkMagic} overrides
+ * it, and without either the network-magic check refuses only an output that both settings refuse.
  */
 public final class GenesisFoldSeed {
 
@@ -190,7 +191,9 @@ public final class GenesisFoldSeed {
         OptionalLong.empty(),
         OptionalLong.empty(),
         byron == null ? null : byron.txRules(),
-        null);
+        byron == null
+            ? null
+            : ByronTxRules.NetworkMagicSetting.ofKnownNetwork(byron.protocolMagic()));
   }
 
   /**
@@ -217,7 +220,7 @@ public final class GenesisFoldSeed {
           OptionalLong.of(protocolParam(shelleyJson, "keyDeposit")),
           OptionalLong.of(protocolParam(shelleyJson, "poolDeposit")),
           outputs.byronTxRules,
-          null);
+          outputs.networkMagic);
     } catch (IOException e) {
       throw new UncheckedIOException("cannot read a genesis file: " + e.getMessage(), e);
     }

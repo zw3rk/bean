@@ -61,7 +61,8 @@ import java.util.concurrent.Future;
  *   --conway-snapshot &lt;dir&gt;  a Conway snapshot dir (its state seeds the deployed V3 cost model)
  *   --network &lt;net&gt;          mainnet|preprod|preview — the SlotTime for the ScriptContext interval
  *   --requires-network-magic &lt;RequiresNoMagic|RequiresMagic&gt;  the node configuration's setting,
- *                            for the Byron network-magic check (default: not known, see ByronTxRules)
+ *                            for the Byron network-magic check (default: the known network's,
+ *                            else not known; see ByronTxRules)
  * </pre>
  *
  * <p><b>Streaming chunk source.</b> {@code --mithril-stream} replaces {@code --immutable}: the
@@ -299,7 +300,12 @@ public final class GenesisReplayMain {
       replay.seedOutput(e.txId(), e.outputIndex(), e.lovelace(), e.address().toCbor());
       seeded++;
     }
-    replay.installByronTxRules(genesis.txRules(), networkMagic);
+    replay.installByronTxRules(
+        genesis.txRules(),
+        networkMagic != null
+            ? networkMagic
+            : com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.ofKnownNetwork(
+                genesis.protocolMagic()));
     System.out.printf(
         "[genesis-replay] seeded %d genesis outputs (magic %d); replaying %s…%n",
         seeded,
@@ -667,15 +673,11 @@ public final class GenesisReplayMain {
   /** The {@code --requires-network-magic} value, in the node configuration's words. */
   static com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting networkMagicSetting(
       String value) {
-    return switch (value) {
-      case "RequiresNoMagic", "NMMustBeNothing" ->
-          com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.REQUIRES_NO_MAGIC;
-      case "RequiresMagic", "NMMustBeJust" ->
-          com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.REQUIRES_MAGIC;
-      default ->
-          throw new IllegalArgumentException(
-              "--requires-network-magic must be RequiresNoMagic or RequiresMagic: " + value);
-    };
+    try {
+      return com.zw3rk.bean.ledger.byron.ByronTxRules.NetworkMagicSetting.parse(value);
+    } catch (IllegalArgumentException e) {
+      throw new IllegalArgumentException("--requires-network-magic: " + e.getMessage(), e);
+    }
   }
 
   /**

@@ -289,6 +289,18 @@ final class Regression_hc12_byron_txaux_rules {
     assertEquals(Verdict.FAIL, verdictFor(unknown, other));
   }
 
+  @Test
+  void theKnownNetworksSettingsAreTheirNodeConfigurations() {
+    // HC12-L1: mainnet-config.json RequiresNoMagic; the preprod/preview configurations
+    // RequiresMagic; any other network is not known.
+    assertEquals(
+        NetworkMagicSetting.REQUIRES_NO_MAGIC, NetworkMagicSetting.ofKnownNetwork(MAINNET_MAGIC));
+    assertEquals(NetworkMagicSetting.REQUIRES_MAGIC, NetworkMagicSetting.ofKnownNetwork(1));
+    assertEquals(NetworkMagicSetting.REQUIRES_MAGIC, NetworkMagicSetting.ofKnownNetwork(2));
+    assertEquals(null, NetworkMagicSetting.ofKnownNetwork(164));
+    assertEquals(NetworkMagicSetting.REQUIRES_MAGIC, NetworkMagicSetting.parse("RequiresMagic"));
+  }
+
   private static Verdict verdictFor(Context c, byte[] outputAddress) {
     return judge(c, decodeOne(tx(List.of(outputAddress), 1, noAttributes())), 10_000_000, false)
         .verdict();

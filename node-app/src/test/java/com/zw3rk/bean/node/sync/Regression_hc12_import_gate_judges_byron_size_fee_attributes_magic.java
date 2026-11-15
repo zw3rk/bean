@@ -223,6 +223,16 @@ final class Regression_hc12_import_gate_judges_byron_size_fee_attributes_magic {
   }
 
   @Test
+  void anOutputWithoutTheNetworksMagicIsRefused(@TempDir Path dir) {
+    // HC12-L1: the store's fold knows the network's RequiresNetworkMagic from its protocol magic
+    // (magic 2 is preview: RequiresMagic), so an output without attribute 2 is refused. Before,
+    // the setting reached no production fold and this output was accepted (abstained).
+    byte[] out = address(new long[] {}, new byte[][] {});
+    byte[] t = tx(fundedTxId(), List.of(out), FUNDED_COIN - 1_000_000, noAttributes());
+    assertRefused(dir, t, "TxValidationNetworkMagicMismatch");
+  }
+
+  @Test
   void anOutputOfAnotherNetworkIsRefused(@TempDir Path dir) {
     // Magic 5 on a magic-2 network: refused whatever the node configuration's
     // RequiresNetworkMagic, which this tool does not read.

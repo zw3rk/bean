@@ -81,7 +81,32 @@ public final class ByronTxRules {
   /** The node configuration's {@code RequiresNetworkMagic} (not part of any genesis document). */
   public enum NetworkMagicSetting {
     REQUIRES_NO_MAGIC,
-    REQUIRES_MAGIC
+    REQUIRES_MAGIC;
+
+    /**
+     * The setting of the network with this Byron protocol magic, as its published node
+     * configuration states it, or {@code null} for a network bean does not know: mainnet
+     * (764824073) {@code RequiresNoMagic} (cardano-node 885ae5820 {@code
+     * configuration/cardano/mainnet-config.json:105}), preprod (1) and preview (2) {@code
+     * RequiresMagic} (the testnet configuration, {@code testnet-template-config.json:24}).
+     */
+    public static NetworkMagicSetting ofKnownNetwork(long protocolMagic) {
+      if (protocolMagic == 764_824_073L) {
+        return REQUIRES_NO_MAGIC;
+      }
+      return protocolMagic == 1 || protocolMagic == 2 ? REQUIRES_MAGIC : null;
+    }
+
+    /** The setting in the node configuration's words ({@code RequiresNoMagic}, ...). */
+    public static NetworkMagicSetting parse(String value) {
+      return switch (value) {
+        case "RequiresNoMagic", "NMMustBeNothing" -> REQUIRES_NO_MAGIC;
+        case "RequiresMagic", "NMMustBeJust" -> REQUIRES_MAGIC;
+        default ->
+            throw new IllegalArgumentException(
+                "RequiresNetworkMagic must be RequiresNoMagic or RequiresMagic: " + value);
+      };
+    }
   }
 
   /**
