@@ -57,19 +57,24 @@ final class Regression_mempool_expiry_tick_evicts_without_admissions {
     return a;
   }
 
-  private static final byte[] D = Blake2b.hash256(new byte[] {4});
+  /** D's id: HC29 holds a tx under the hash of its body. */
+  private static final byte[] D = MempoolTxs.txId(typedD());
 
   /** A mempool at tip 300 holding D (spends 0x0C, invalid_hereafter = EXPIRY), on {@code clock}. */
   private static Mempool holdingD(java.util.function.LongSupplier clock) {
     Map<Transaction.Input, UtxoEntry> base = new HashMap<>();
-    Transaction.Input in = new Transaction.Input(filled(32, 0x0C), 0);
-    base.put(in, UtxoEntry.ofCoin(COIN));
+    base.put(new Transaction.Input(filled(32, 0x0C), 0), UtxoEntry.ofCoin(COIN));
     Mempool mempool = new Mempool(base, new ProtocolParams(0, 0), 0, 1 << 20);
     mempool.setCurrentSlot(300);
     mempool.setWallClockSlot(clock);
-    Transaction t =
-        new Transaction(
-            D,
+    assertTrue(mempool.add(MempoolTxs.of(typedD())), "fixture: D");
+    return mempool;
+  }
+
+  private static Transaction typedD() {
+    Transaction.Input in = new Transaction.Input(filled(32, 0x0C), 0);
+    return new Transaction(
+            Blake2b.hash256(new byte[] {4}),
             List.of(in),
             List.of(new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(COIN))),
             0L,
@@ -80,8 +85,6 @@ final class Regression_mempool_expiry_tick_evicts_without_admissions {
             List.of(),
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(EXPIRY)),
             MultiAsset.EMPTY);
-    assertTrue(mempool.add(new Mempool.Tx(t, new WitnessSet(List.of()), 200)), "fixture: D");
-    return mempool;
   }
 
   private static MempoolExpiryTicker.FailureLog failures() {

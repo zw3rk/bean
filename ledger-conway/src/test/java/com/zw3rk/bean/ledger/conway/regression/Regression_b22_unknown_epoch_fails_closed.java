@@ -26,11 +26,11 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -88,7 +88,7 @@ final class Regression_b22_unknown_epoch_fails_closed {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(tx);
   }
 
   /** A mempool in epoch {@link #STATE_EPOCH}; {@code ledgerEpoch} null = no source wired. */

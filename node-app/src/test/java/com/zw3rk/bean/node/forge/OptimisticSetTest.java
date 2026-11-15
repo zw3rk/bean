@@ -312,7 +312,7 @@ final class OptimisticSetTest {
     return new Mempool.Tx(
         top.transaction(),
         top.witnessSet(),
-        null,
+        top.rawBody(),
         null,
         null,
         null,
@@ -346,7 +346,8 @@ final class OptimisticSetTest {
 
   /** {@code tx} as H carries it with {@code is_valid = false}. */
   private static Mempool.Tx invalid(Mempool.Tx tx) {
-    return new Mempool.Tx(tx.transaction(), tx.witnessSet(), null, null, null, null, false, 100);
+    return new Mempool.Tx(
+        tx.transaction(), tx.witnessSet(), tx.rawBody(), null, null, null, false, 100);
   }
 
   @Test

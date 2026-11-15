@@ -43,7 +43,7 @@ final class MempoolAwaitChangeTest {
 
   private static Mempool.Tx tx(byte[] txId, List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(txId, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(t);
   }
 
   private static Transaction.Output out(long coin) {

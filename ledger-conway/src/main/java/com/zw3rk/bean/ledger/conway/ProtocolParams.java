@@ -1414,7 +1414,9 @@ public record ProtocolParams(
             ? REF_SCRIPT_COST_MULTIPLIER
             : multiplier;
     Ratio acc = Ratio.ZERO;
-    Ratio curTierPrice = costPerByte;
+    // HC28: an absent price (a hand- or tool-built parameter set without key 33) prices every byte
+    // at zero, as txScriptFeeExact does for absent execution prices, instead of throwing.
+    Ratio curTierPrice = costPerByte == null ? Ratio.ZERO : costPerByte;
     long n = refScriptsSize;
     while (n >= effectiveStride) {
       acc = acc.add(Ratio.ofLong(effectiveStride).multiply(curTierPrice));

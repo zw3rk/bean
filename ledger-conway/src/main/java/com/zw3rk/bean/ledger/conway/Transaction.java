@@ -37,7 +37,9 @@ import java.util.OptionalLong;
  * inline datum CBOR ({@link Output.OutputDatum}), while witness datums belong to the witness
  * representation. A Dijkstra body projected onto this record also carries its {@code
  * direct_deposits} (key 25) when its generation applies them ({@link DirectDeposit}); every other
- * transaction carries none.
+ * transaction carries none. It likewise carries the credentials its {@code
+ * account_balance_intervals} (keys 26/27) bind ({@link #accountReads}): accounts the transaction
+ * reads but never changes, which a pass's reward-account union must still resolve (HC8).
  */
 public record Transaction(
     byte[] txId,
@@ -60,11 +62,65 @@ public record Transaction(
     boolean hasGovernanceActions,
     Governance.TxGovernance governance,
     boolean currentTreasuryValuePresent,
-    List<DirectDeposit> directDeposits) {
+    List<DirectDeposit> directDeposits,
+    List<Credential> accountReads) {
   /** Defensive copy: the caller's txId array is not shared. */
   public Transaction {
     txId = txId.clone();
     directDeposits = directDeposits == null ? List.of() : List.copyOf(directDeposits);
+    accountReads = accountReads == null ? List.of() : List.copyOf(accountReads);
+  }
+
+  /**
+   * The 21-field form with no {@code accountReads}: every Conway transaction, and every rebuild of
+   * a projection whose interval accounts no pass union needs. Only the Dijkstra projection sets
+   * them, because only a Dijkstra body has {@code account_balance_intervals}.
+   */
+  public Transaction(
+      byte[] txId,
+      List<Input> inputs,
+      List<Output> outputs,
+      long fee,
+      long withdrawals,
+      long donation,
+      Certificates certificates,
+      Collateral collateral,
+      List<byte[]> requiredSigners,
+      ValidityInterval validityInterval,
+      MultiAsset mint,
+      List<Input> referenceInputs,
+      int networkId,
+      long currentTreasuryValue,
+      List<byte[]> requiredKeyWitnesses,
+      List<Withdrawal> withdrawalEntries,
+      List<byte[]> requiredScriptWitnesses,
+      boolean hasGovernanceActions,
+      Governance.TxGovernance governance,
+      boolean currentTreasuryValuePresent,
+      List<DirectDeposit> directDeposits) {
+    this(
+        txId,
+        inputs,
+        outputs,
+        fee,
+        withdrawals,
+        donation,
+        certificates,
+        collateral,
+        requiredSigners,
+        validityInterval,
+        mint,
+        referenceInputs,
+        networkId,
+        currentTreasuryValue,
+        requiredKeyWitnesses,
+        withdrawalEntries,
+        requiredScriptWitnesses,
+        hasGovernanceActions,
+        governance,
+        currentTreasuryValuePresent,
+        directDeposits,
+        List.of());
   }
 
   /**

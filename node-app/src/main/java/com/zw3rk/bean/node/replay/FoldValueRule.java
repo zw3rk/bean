@@ -83,8 +83,17 @@ import java.util.Set;
  * (collateral - return) >= collateralPercentage * fee}, so the difference is never negative). A
  * Byron transaction's outputs are at most its inputs ({@code validateTxAux}, {@code
  * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:189-217}: the fee is {@code inputs -
- * outputs} and is at least the minimum fee). The minimum fee and the collateral percentage
- * themselves are not judged: both are protocol parameters.
+ * outputs} and is at least the minimum fee). The collateral percentage is not judged: it is a
+ * protocol parameter.
+ *
+ * <p>The Byron minimum fee is judged, beside this rule, by {@code ByronTxRules} (HC12 (c)), with
+ * the size, attribute and network-magic checks of {@code validateTxAux} and {@code validateTx}:
+ * {@code fee >= a + ceiling(b * size)} of the {@code txFeePolicy} in force, waived when every input
+ * is a redeem (AVVM) address. Its parameters are the ones the Byron update system adopted at the
+ * transaction's block, followed from the genesis's {@code blockVersionData} ({@code ByronUpdates});
+ * a check abstains (counted, accepted) only where the fold lacks a fact for it (no genesis
+ * parameters, a start from a checkpoint, an input whose address it does not hold; {@code
+ * ByronTxRules} lists them). A Shelley-era minimum fee is still not judged.
  */
 final class FoldValueRule {
 

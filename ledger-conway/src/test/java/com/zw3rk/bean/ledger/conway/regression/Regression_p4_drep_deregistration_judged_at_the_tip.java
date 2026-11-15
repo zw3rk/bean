@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -95,7 +96,7 @@ final class Regression_p4_drep_deregistration_judged_at_the_tip {
           0,
           DREP_DEPOSIT);
 
-  private static final Credential DREP = Credential.keyHash(filled(28, 0x44));
+  private static final Credential DREP = Credential.keyHash(MempoolTxs.keyHash(0x44));
 
   /** The DRep is registered at the tip, having paid the deposit its deregistration refunds. */
   private static final CertState REGISTERED = CertState.EMPTY.registerDRep(DREP, DREP_DEPOSIT);
@@ -291,7 +292,7 @@ final class Regression_p4_drep_deregistration_judged_at_the_tip {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static WitnessSet noWits() {

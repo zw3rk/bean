@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -74,7 +75,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_q13_drep_voter_judged_at_the_tip {
 
-  private static final byte[] DREP_HASH = filled(28, 0x44);
+  private static final byte[] DREP_HASH = MempoolTxs.keyHash(0x44);
   private static final Credential DREP = Credential.keyHash(DREP_HASH);
   private static final Governance.Voter VOTER =
       new Governance.Voter(Governance.Role.DREP_KEY, DREP_HASH);
@@ -367,7 +368,7 @@ final class Regression_q13_drep_voter_judged_at_the_tip {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static WitnessSet noWits() {

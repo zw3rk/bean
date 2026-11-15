@@ -556,6 +556,55 @@ final class Regression_x67_w41_time_translation_past_horizon {
   }
 
   /**
+   * HC86 (-): a top-level V4 guard whose own validity bound AND whose sub-transaction's bound are
+   * both past the horizon. Upstream forces the level's {@code TxInfo} in {@code
+   * mkPlutusWithContext} before {@code toPlutusV4Args} reaches the {@code ScriptInfo}'s {@code
+   * TopTxInfo} (cardano-ledger {@code 505fa722} {@code Alonzo/Plutus/TxInfo.hs:115-117}, {@code
+   * Dijkstra/TxInfo.hs:942-948}), so the top level's tag 16 is reported; bean judged the
+   * sub-transactions first and reported tag 17.
+   */
+  @Test
+  void topLevelTxInfoErrorPrecedesTheSubTransactionsOne() {
+    SlotTime slotTime = SlotTime.forNetwork("leios", OptionalLong.of(5_000L));
+    long bound = slotTime.horizon().endSlot();
+    byte[] pastSubTxBytes =
+        encoded(
+            w ->
+                w.writeArrayHeader(3)
+                    .writeEncoded(
+                        bodyBytes(
+                            1, OptionalLong.of(100L), OptionalLong.of(bound), null, List.of()))
+                    .writeMapHeader(0)
+                    .writeNull());
+    byte[] bothPastBytes =
+        encoded(
+            w ->
+                w.writeArrayHeader(3)
+                    .writeEncoded(
+                        bodyBytes(
+                            0,
+                            OptionalLong.of(100L),
+                            OptionalLong.of(bound),
+                            guards(true, SUCCEEDS_V4.scriptHash()),
+                            List.of(pastSubTxBytes)))
+                    .writeEncoded(witnessSet(6, 0, SUCCEEDS_V4))
+                    .writeNull());
+    DijkstraPhase2.Result refused =
+        DijkstraPhase2.evaluate(
+            DijkstraTx.decodeTransaction(bothPastBytes, LeiosPrototype.W42),
+            utxo(),
+            pparams(),
+            slotTime,
+            12);
+    assertFalse(refused.collected());
+    assertEquals(1, refused.collectErrors().size());
+    assertEquals(OptionalInt.of(16), refused.collectErrors().getFirst().contextErrorTag());
+    assertTrue(
+        refused.collectErrors().getFirst().detail().startsWith("TimeTranslationPastHorizon"),
+        refused.collectErrors().getFirst().toString());
+  }
+
+  /**
    * (X67-UNWIRED, W4-X-2, W4-S304-2) {@link Mempool#admit(byte[])} with {@link DijkstraTxAdmission}
    * derives {@link ForecastHorizon#forMempool} from {@code currentSlot} when wired with {@code
    * SlotTime.forNetwork("leios")} (carrying no explicit horizon), rejecting a Plutus V4 guarded

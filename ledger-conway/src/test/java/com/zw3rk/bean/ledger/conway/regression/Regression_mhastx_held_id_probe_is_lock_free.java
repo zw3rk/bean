@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
@@ -164,19 +164,23 @@ final class Regression_mhastx_held_id_probe_is_lock_free {
 
   // ---- harness ----------------------------------------------------------------------------------
 
+  /** The real id of tx {@code n}: the hash of its body (HC29). */
   private static byte[] txId(int n) {
-    return Blake2b.hash256(ByteBuffer.allocate(4).putInt(n).array());
+    return MempoolTxs.txId(typed(n));
   }
 
   private static Mempool.Tx tx(int n) {
+    return MempoolTxs.of(typed(n));
+  }
+
+  /** Tx {@code n}; its coin carries n, so distinct n are distinct transactions. */
+  private static Transaction typed(int n) {
     byte[] noCredential = new byte[29];
     Arrays.fill(noCredential, (byte) 0x80);
-    Transaction t =
-        new Transaction(
-            txId(n),
-            List.of(),
-            List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1))),
-            0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return new Transaction(
+        Blake2b.hash256(ByteBuffer.allocate(4).putInt(n).array()),
+        List.of(),
+        List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1L + n))),
+        0);
   }
 }

@@ -904,7 +904,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(tx);
   }
 
   private static Transaction.Input input(int tag) {

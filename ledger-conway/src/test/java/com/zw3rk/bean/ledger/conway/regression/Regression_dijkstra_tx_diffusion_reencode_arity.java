@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
@@ -123,11 +124,22 @@ final class Regression_dijkstra_tx_diffusion_reencode_arity {
 
   @Test
   void validationOnlyTxServesNothing() {
-    // A validation-only Tx (no raw bytes) cannot be served over N2N.
+    // A Tx without standalone bytes cannot be served over N2N. HC29: the raw body is mandatory, so
+    // only the standalone CBOR is absent here, and this value is never offered to admission.
     Transaction t =
         new Transaction(
             new byte[32], List.of(new Transaction.Input(filled(32, 0x0A), 0)), List.of(), 0);
-    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    Mempool.Tx real = MempoolTxs.of(t);
+    Mempool.Tx tx =
+        new Mempool.Tx(
+            real.transaction(),
+            real.witnessSet(),
+            real.rawBody(),
+            real.rawWitnessSet(),
+            real.rawAuxiliaryData(),
+            null,
+            true,
+            100);
     assertTrue(tx.standaloneCbor().isEmpty(), "validation-only tx carries no raw standalone CBOR");
   }
 

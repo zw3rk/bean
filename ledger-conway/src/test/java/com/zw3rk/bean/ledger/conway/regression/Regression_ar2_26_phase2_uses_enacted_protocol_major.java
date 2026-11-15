@@ -24,6 +24,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -87,7 +88,8 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
    * evaluation never applies it — only the DECODER's availability gate reacts to the major.
    */
   private static WitnessSet.PlutusScript pv11GatedScript() {
-    return v3Script("(program 1.1.0 (lam ctx [ (lam gated (con unit ())) (builtin expModInteger) ]))");
+    return v3Script(
+        "(program 1.1.0 (lam ctx [ (lam gated (con unit ())) (builtin expModInteger) ]))");
   }
 
   /** An always-valid validator using no protocol-gated builtin. */
@@ -104,10 +106,19 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
 
   private static Mempool plutusMempool(Transaction.Input in, WitnessSet.PlutusScript script) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(in, new UtxoEntry(1000, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    utxo.put(
+        in,
+        new UtxoEntry(
+            1000 + PLUTUS_FEE, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
     utxo.put(COLLATERAL, UtxoEntry.ofCoin(5_000_000L));
     return new Mempool(utxo, new ProtocolParams(44, 155_381), -1, 1 << 20);
   }
+
+  /**
+   * The fee every Plutus fixture pays: above the {@code minFeeA = 44, minFeeB = 155_381} minimum of
+   * a transaction this size (HC29: feesOK runs on admission), funded by the script input.
+   */
+  private static final long PLUTUS_FEE = 1_000_000L;
 
   private static Mempool.Tx plutusTx(
       byte[] txId, Transaction.Input in, WitnessSet.PlutusScript script) {
@@ -116,7 +127,7 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
             txId,
             List.of(in),
             List.of(out(1000)),
-            0,
+            PLUTUS_FEE,
             0,
             0,
             com.zw3rk.bean.ledger.conway.Certificates.NONE,
@@ -138,7 +149,7 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
                     new byte[] {0x00},
                     10_000_000,
                     10_000_000)));
-    return new Mempool.Tx(t, ws, 200);
+    return MempoolTxs.of(t, ws);
   }
 
   @Test

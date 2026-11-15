@@ -48,9 +48,42 @@ import java.util.concurrent.atomic.AtomicLong;
  * index)}; each input is authorised by the parallel {@link #witnesses} ({@link ByronWitness} —
  * Ed25519 signature + address binding). {@code byte[]} accessors return internal references; treat
  * as read-only.
+ *
+ * <p>HC12: {@link #auxSize} and {@link #unknownAttributesLength} are what {@link ByronTxRules}
+ * judges a transaction's size, minimum fee and attributes by.
+ *
+ * @param auxSize the byte length of the transaction's {@code [tx, witnesses]} item as the block
+ *     carries it ({@code -1} when not known): the {@code txSize} of {@code validateTxAux}
+ *     (cardano-ledger a8202cd7f3, {@code
+ *     eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Validation.hs:183-193, :224-225}, {@code
+ *     BS.length txBytes} of the {@code ATxAux} annotation)
+ * @param unknownAttributesLength the summed byte length of the values of the transaction's
+ *     attribute map, all of which are unknown ({@code Attributes ()}; {@code
+ *     Chain/Common/Attributes.hs:129-130, :140-142}; {@code Chain/UTxO/Validation.hs:249-251}), or
+ *     {@code -1} when the attributes are not a map of unsigned keys to byte strings
  */
 public record ByronTx(
-    byte[] txId, List<Input> inputs, List<Output> outputs, List<ByronWitness> witnesses) {
+    byte[] txId,
+    List<Input> inputs,
+    List<Output> outputs,
+    List<ByronWitness> witnesses,
+    int auxSize,
+    int unknownAttributesLength) {
+
+  /**
+   * A transaction not read from a block: its size and attributes are not known, so the size, fee
+   * and attribute checks of {@link ByronTxRules} abstain on it.
+   */
+  public ByronTx(
+      byte[] txId, List<Input> inputs, List<Output> outputs, List<ByronWitness> witnesses) {
+    this(txId, inputs, outputs, witnesses, -1, -1);
+  }
+
+  /**
+   * A decoded Byron block body: its transactions and the verbatim bytes of its update payload
+   * ({@code null} for a boundary block, which carries none).
+   */
+  public record Body(List<ByronTx> txs, byte[] updatePayload) {}
 
   /**
    * Maximum lovelace value in Byron ({@code Cardano.Chain.Common.Lovelace.maxLovelaceVal =
@@ -136,11 +169,21 @@ public record ByronTx(
    *     or whose key/sig lengths are wrong (64-byte XPub / 32-byte redeem key, 64-byte signature).
    */
   public static List<ByronTx> decodeBlockTxs(byte[] rawBlock) {
+    return decodeBlock(rawBlock).txs();
+  }
+
+  /**
+   * As {@link #decodeBlockTxs}, also returning the block's update payload (the fourth body item) as
+   * its verbatim bytes, for the parameter tracking of {@link ByronTxRules}.
+   *
+   * @throws com.zw3rk.bean.cbor.CborException exactly when {@link #decodeBlockTxs} throws
+   */
+  public static Body decodeBlock(byte[] rawBlock) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawBlock));
     r.readArrayHeader(); // [tag, block]
     long tag = r.readUInt();
     if (tag == 0) {
-      return List.of(); // EBB: a deterministic boundary block carries no transactions
+      return new Body(List.of(), null); // EBB: a boundary block carries no transactions
     }
     if (tag != 1) {
       throw new CborException("not a Byron block: era tag " + Long.toUnsignedString(tag));
@@ -168,22 +211,23 @@ public record ByronTx(
     StrictCborReader.forEachItem(
         br,
         () -> {
+          long auxStart = br.position();
           if (br.readArrayHeader() != 2) {
             throw new CborException("Byron TxAux must be a 2-element array");
           }
           byte[] txBytes = CborSegments.bytes(br.readRawItem());
           List<ByronWitness> witnesses = decodeWitnesses(br.readRawItem());
-          txs.add(decodeTx(txBytes, witnesses));
+          txs.add(decodeTx(txBytes, witnesses, Math.toIntExact(br.position() - auxStart)));
         });
     // The ssc, delegation and update payloads are not folded into the UTxO, but they must be
     // well-formed CBOR items and nothing may follow them (their inner grammar is not checked here).
-    for (int i = 0; i < 3; i++) {
-      br.skipValue();
-    }
+    br.skipValue(); // ssc
+    br.skipValue(); // dlg
+    byte[] updatePayload = CborSegments.bytes(br.readRawItem());
     if (br.hasRemaining()) {
       throw new CborException("trailing bytes after a Byron block body");
     }
-    return txs;
+    return new Body(txs, updatePayload);
   }
 
   /**
@@ -229,7 +273,7 @@ public record ByronTx(
   }
 
   /** Decode one Byron {@code tx = [[+ txin], [+ txout], attributes]} from its verbatim bytes. */
-  private static ByronTx decodeTx(byte[] txBytes, List<ByronWitness> witnesses) {
+  private static ByronTx decodeTx(byte[] txBytes, List<ByronWitness> witnesses, int auxSize) {
     byte[] txId = Blake2b.hash256(txBytes);
     CborReader tr = new CborReader(MemorySegment.ofArray(txBytes));
     long txLen = tr.readArrayHeader(); // [inputs, outputs, attrs]
@@ -306,11 +350,11 @@ public record ByronTx(
     if (outputs.isEmpty()) {
       throw new CborException("Byron Tx outputs must not be empty");
     }
-    tr.skipValue(); // attributes
+    int unknownAttributesLength = ByronTxRules.unknownAttributesLength(tr.readRawItem(), false);
     if (tr.hasRemaining()) {
       throw new CborException("Trailing bytes in Byron Tx");
     }
 
-    return new ByronTx(txId, inputs, outputs, witnesses);
+    return new ByronTx(txId, inputs, outputs, witnesses, auxSize, unknownAttributesLength);
   }
 }

@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
+import com.zw3rk.bean.node.MempoolTxs;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,8 +87,8 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
     mempool.setCurrentSlot(0);
 
     // Held: a transaction spending baseIn(1).
-    Transaction held = new Transaction(txId(1), List.of(baseIn(1)), List.of(out(1000)), 0);
-    assertTrue(mempool.add(new Mempool.Tx(held, NO_WITS, 100)));
+    // HC29: the held tx is the decode of body(1), so its id is txId(1).
+    assertTrue(mempool.add(MempoolTxs.decode(body(1), NO_WITS)));
     assertEquals(1, mempool.size());
 
     // A FOREIGN block that also spends baseIn(1) under a different tx id — a double-spend of the
@@ -124,8 +125,8 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
 
     // A held tx the chunk does NOT touch, so the pool genuinely looks untouched — which is exactly
     // the shape that earns a no-op verdict when the spend set is (wrongly) reported as empty.
-    Transaction untouched = new Transaction(txId(5), List.of(baseIn(5)), List.of(out(1000)), 0);
-    assertTrue(mempool.add(new Mempool.Tx(untouched, NO_WITS, 100)));
+    // HC29: the held tx is the decode of body(5), so its id is txId(5).
+    assertTrue(mempool.add(MempoolTxs.decode(body(5), NO_WITS)));
 
     MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
     sink.beginReorgBatch();
@@ -150,10 +151,6 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
 
   private static Transaction.Input baseIn(int i) {
     return new Transaction.Input(id32(i), 0);
-  }
-
-  private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
   /** A Conway tx body {@code {0:[inputs], 1:[outputs]}} spending {@code baseIn(i)}. */
@@ -181,13 +178,15 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
             .toByteArray();
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(3)
             .writeUInt(0)
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(baseIn(i).txId())
             .writeUInt(baseIn(i).index());
     w.writeUInt(1).writeArrayHeader(1).writeEncoded(outEnc);
+    // HC29: the held tx is decoded, and a Conway body carries its fee (key 2).
+    w.writeUInt(2).writeUInt(0);
     return w.toByteArray();
   }
 
@@ -265,11 +264,5 @@ final class Regression_mbatch_batch_flush_carries_the_spent_union {
     }
     h[31] = (byte) 0xB1;
     return h;
-  }
-
-  private static byte[] filled(int n, int b) {
-    byte[] a = new byte[n];
-    java.util.Arrays.fill(a, (byte) b);
-    return a;
   }
 }

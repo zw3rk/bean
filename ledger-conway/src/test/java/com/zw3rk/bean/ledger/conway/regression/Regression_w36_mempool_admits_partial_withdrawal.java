@@ -26,11 +26,11 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -205,15 +205,14 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
   // ---- fixtures --------------------------------------------------------------
 
   private static Credential key(int b) {
-    byte[] h = new byte[28];
-    Arrays.fill(h, (byte) b);
-    return Credential.keyHash(h);
+    // A test-ring key (HC29): what it authorises carries a real witness.
+    return Credential.keyHash(MempoolTxs.keyHash(b));
   }
 
   private static byte[] rewardAccount(int b) {
     byte[] a = new byte[29];
     a[0] = (byte) 0xE0;
-    Arrays.fill(a, 1, 29, (byte) b);
+    System.arraycopy(MempoolTxs.keyHash(b), 0, a, 1, 28);
     return a;
   }
 
@@ -251,7 +250,7 @@ final class Regression_w36_mempool_admits_partial_withdrawal {
             -1, // current_treasury_value: none (0 would declare one, G3)
             List.of(),
             List.of(new Transaction.Withdrawal(account, declared)));
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 200);
+    return MempoolTxs.signedOf(t);
   }
 
   /** A chain transaction (no inputs/outputs modelled) whose only effect is the withdrawal. */

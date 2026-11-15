@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -55,7 +56,7 @@ final class Regression_adversarial_h05_governance_state {
    */
   @Test
   void proposalReturnAccountUsesPostCertificatesStateInTheSameTransaction() {
-    Credential account = Credential.keyHash(filled(28, 0x51));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x51));
     Transaction.Input registerIn = input(50);
     Transaction.Input deregisterIn = input(51);
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
@@ -84,7 +85,7 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void missingCertificateStateFailsClosedForProposal() {
-    Credential account = Credential.keyHash(filled(28, 0x50));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x50));
     Transaction.Input proposalIn = input(49);
     LedgerValidator validator =
         new LedgerValidator(
@@ -102,7 +103,7 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void earlierRegistrationMakesALaterProposalLiveButAnEarlierDeregistrationDoesNot() {
-    Credential account = Credential.keyHash(filled(28, 0x52));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x52));
     Transaction.Input firstIn = input(54);
     Transaction.Input proposalIn = input(55);
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
@@ -133,7 +134,7 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void mempoolUsesOneTargetedParentProjectionAndSequencesCertificateEffects() {
-    Credential account = Credential.keyHash(filled(28, 0x53));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x53));
     Transaction.Input registrationIn = input(60);
     Transaction.Input proposalIn = input(61);
     AtomicReference<Set<Credential>> requested = new AtomicReference<>();
@@ -157,12 +158,12 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void mempoolRejectsUnknownAndEarlierDeregisteredReturnAccounts() {
-    Credential unknown = Credential.keyHash(filled(28, 0x54));
+    Credential unknown = Credential.keyHash(MempoolTxs.keyHash(0x54));
     Transaction.Input unknownIn = input(64);
     Mempool emptyParent = certMempool((credentials, pools) -> CertState.EMPTY, unknownIn);
     assertFalse(emptyParent.add(wrap(proposalTx(65, unknownIn, infoProposal(unknown)))));
 
-    Credential registered = Credential.keyHash(filled(28, 0x55));
+    Credential registered = Credential.keyHash(MempoolTxs.keyHash(0x55));
     Transaction.Input deregistrationIn = input(66);
     Transaction.Input proposalIn = input(67);
     CertState parent = CertState.EMPTY.registerStakeKey(registered, 0);
@@ -176,7 +177,7 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void liveParentChangeDropsAProposalWhoseReturnAccountWasDeregistered() {
-    Credential account = Credential.keyHash(filled(28, 0x56));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x56));
     Transaction.Input proposalIn = input(70);
     AtomicReference<CertState> parent =
         new AtomicReference<>(CertState.EMPTY.registerStakeKey(account, 0));
@@ -193,7 +194,7 @@ final class Regression_adversarial_h05_governance_state {
 
   @Test
   void forgeSubsetRechecksRegistrationProposalDependency() {
-    Credential account = Credential.keyHash(filled(28, 0x57));
+    Credential account = Credential.keyHash(MempoolTxs.keyHash(0x57));
     Transaction.Input registrationIn = input(72);
     Transaction.Input proposalIn = input(73);
     Mempool mempool =
@@ -231,13 +232,15 @@ final class Regression_adversarial_h05_governance_state {
         GovState.EMPTY.applyTx(parentTx, new Governance.TxGovernance(List.of(treasury), Map.of()));
     Mempool mempool = mempool(parent, unknownIn, disallowedIn);
 
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x11));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x11));
     Governance.GovActionId unknown = new Governance.GovActionId(id(99), 0);
     assertFalse(
         mempool.add(wrap(voteTx(4, unknownIn, drep, unknown))),
         "a vote on an unknown parent/pass-local action fails GovActionsDoNotExist");
 
-    Governance.Voter pool = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0x22));
+    Governance.Voter pool =
+        new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0x22));
     assertFalse(
         mempool.add(wrap(voteTx(5, disallowedIn, pool, treasuryId))),
         "an SPO may not vote on TreasuryWithdrawals");
@@ -254,7 +257,8 @@ final class Regression_adversarial_h05_governance_state {
         GovState.EMPTY.applyTx(
             parentTx, new Governance.TxGovernance(List.of(parentProposal), Map.of()));
     Mempool mempool = mempool(parent, parentVoteIn, proposalIn, localVoteIn);
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x33));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x33));
 
     assertTrue(
         mempool.add(wrap(voteTx(10, parentVoteIn, drep, new Governance.GovActionId(parentTx, 0)))),
@@ -264,7 +268,12 @@ final class Regression_adversarial_h05_governance_state {
     assertTrue(mempool.add(wrap(proposal)), "a valid proposal remains admissible");
     assertTrue(
         mempool.add(
-            wrap(voteTx(12, localVoteIn, drep, new Governance.GovActionId(proposal.txId(), 0)))),
+            wrap(
+                voteTx(
+                    12,
+                    localVoteIn,
+                    drep,
+                    new Governance.GovActionId(MempoolTxs.txId(proposal), 0)))),
         "a later tx may vote on an action tabled earlier in the same mempool pass");
   }
 
@@ -278,7 +287,8 @@ final class Regression_adversarial_h05_governance_state {
             proposalTxId, new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
     AtomicReference<GovState> parent = new AtomicReference<>(initial);
     Mempool mempool = mempool(parent::get, voteIn);
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x44));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x44));
 
     assertTrue(mempool.add(wrap(voteTx(15, voteIn, drep, actionId))));
     parent.set(GovState.EMPTY);
@@ -300,7 +310,8 @@ final class Regression_adversarial_h05_governance_state {
             proposalTxId, new Governance.TxGovernance(List.of(infoProposal()), Map.of()));
     AtomicReference<GovState> parent = new AtomicReference<>(initial);
     Mempool mempool = mempool(parent::get, voteIn);
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x45));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x45));
 
     assertTrue(mempool.add(wrap(voteTx(18, voteIn, drep, actionId))));
     parent.set(
@@ -317,10 +328,11 @@ final class Regression_adversarial_h05_governance_state {
     Transaction.Input voteIn = input(21);
     Mempool mempool = mempool(() -> GovState.EMPTY, proposalIn, voteIn);
     Transaction proposal = proposalTx(22, proposalIn, infoProposal());
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x46));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x46));
     Mempool.Tx proposalTx = wrap(proposal);
     Mempool.Tx voteTx =
-        wrap(voteTx(23, voteIn, drep, new Governance.GovActionId(proposal.txId(), 0)));
+        wrap(voteTx(23, voteIn, drep, new Governance.GovActionId(MempoolTxs.txId(proposal), 0)));
 
     assertTrue(mempool.add(proposalTx));
     assertTrue(mempool.add(voteTx));
@@ -473,7 +485,7 @@ final class Regression_adversarial_h05_governance_state {
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static WitnessSet noWits() {

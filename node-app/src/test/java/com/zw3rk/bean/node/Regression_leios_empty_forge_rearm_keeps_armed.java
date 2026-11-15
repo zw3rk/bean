@@ -62,7 +62,7 @@ final class Regression_leios_empty_forge_rearm_keeps_armed {
 
   private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(id, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 120);
+    return MempoolTxs.of(t);
   }
 
   private static Map<Transaction.Input, UtxoEntry> baseWith(Transaction.Input a, long coin) {

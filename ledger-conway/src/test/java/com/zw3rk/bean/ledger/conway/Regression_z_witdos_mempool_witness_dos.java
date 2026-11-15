@@ -332,7 +332,7 @@ final class Regression_z_witdos_mempool_witness_dos {
             List.of(),
             false,
             Governance.TxGovernance.EMPTY);
-    assertFalse(mempool.add(new Mempool.Tx(txTooMany, new WitnessSet(tooManyWits), 256)));
+    assertFalse(mempool.add(MempoolTxs.of(txTooMany, new WitnessSet(tooManyWits))));
     assertEquals(
         0,
         accountLookups.get(),
@@ -341,7 +341,6 @@ final class Regression_z_witdos_mempool_witness_dos {
     // (b) Stateful withdrawal-bearing tx with expired validity interval (invalid_hereafter = 50 at
     // slot 100).
     byte[] txIdExpired = Blake2b.hash256(new byte[] {0x02});
-    byte[] validSig = Ed25519.sign(seed, txIdExpired);
     Transaction txExpired =
         new Transaction(
             txIdExpired,
@@ -367,10 +366,11 @@ final class Regression_z_witdos_mempool_witness_dos {
             Governance.TxGovernance.EMPTY);
     assertFalse(
         mempool.add(
-            new Mempool.Tx(
+            MempoolTxs.signed(
                 txExpired,
-                new WitnessSet(List.of(new WitnessSet.VkeyWitness(vkey, validSig))),
-                256)));
+                id ->
+                    new WitnessSet(
+                        List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(seed, id)))))));
     assertEquals(
         0,
         accountLookups.get(),
@@ -456,15 +456,20 @@ final class Regression_z_witdos_mempool_witness_dos {
       heldLockDuringEd25519Verify.set(false);
       ed25519VerifyCalls.set(0);
       byte[] txId2 = Blake2b.hash256(new byte[] {0x66});
-      byte[] sig2 = Ed25519.sign(seed, txId2);
-      WitnessSet.VkeyWitness validWit = new WitnessSet.VkeyWitness(vkey, sig2);
       Transaction tx2 =
           new Transaction(
               txId2,
               List.of(input2),
               List.of(new Transaction.Output(addr, Transaction.Value.ada(2_000_000))),
               0L);
-      assertTrue(mempool.add(new Mempool.Tx(tx2, new WitnessSet(List.of(validWit)), 256)));
+      // HC29: the witness signs tx2's real id, the hash of its body.
+      assertTrue(
+          mempool.add(
+              MempoolTxs.signed(
+                  tx2,
+                  id ->
+                      new WitnessSet(
+                          List.of(new WitnessSet.VkeyWitness(vkey, Ed25519.sign(seed, id)))))));
       assertFalse(
           heldLockDuringEd25519Verify.get(),
           "Valid witness Ed25519 verification in add(Tx) must run outside synchronized (mempool)");

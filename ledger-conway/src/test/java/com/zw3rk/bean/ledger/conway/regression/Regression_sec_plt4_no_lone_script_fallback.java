@@ -139,9 +139,16 @@ final class Regression_sec_plt4_no_lone_script_fallback {
   @Test
   void certRedeemerForScriptCredentialStillResolves() {
     Credential scriptCred = Credential.scriptHash(SCRIPT.scriptHash());
+    // HC10: a registration WITH a deposit — a deposit-less one has no Certifying script need
+    // upstream (getScriptWitnessConwayTxCert), so it resolves no script.
     Certificates certs =
         new Certificates(
-            0, 0, false, 0, 0, List.of(new Cert.RegStaking(scriptCred, OptionalLong.empty())));
+            0,
+            0,
+            false,
+            0,
+            0,
+            List.of(new Cert.RegStaking(scriptCred, OptionalLong.of(2_000_000L))));
     Transaction tx = baseTx(certs, List.of());
     WitnessSet ws = singleScriptWs(redeemer(WitnessSet.Redeemer.Tag.CERT));
     assertSame(

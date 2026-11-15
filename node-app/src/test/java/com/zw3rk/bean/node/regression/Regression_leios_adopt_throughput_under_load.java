@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
+import com.zw3rk.bean.node.MempoolTxs;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -120,11 +121,6 @@ final class Regression_leios_adopt_throughput_under_load {
   /** The synthetic base input tx index {@code i} spends (a distinct on-chain UTxO). */
   private static Transaction.Input baseIn(int i) {
     return new Transaction.Input(id32(i), 0);
-  }
-
-  /** A no-credential (0x80) bootstrap output — spendable with no vkey witness (matches PERF-8). */
-  private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
   /** A Conway tx body ({@code {0:[inputs], 1:[outputs]}}) spending {@code baseIn(i)}. */
@@ -271,9 +267,10 @@ final class Regression_leios_adopt_throughput_under_load {
     Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
     mempool.setCurrentSlot(0);
     for (int i = 0; i < N_TXS; i++) {
-      Transaction t = new Transaction(txId(i), List.of(baseIn(i)), List.of(out(1000)), 0);
+      // HC29: hold the decode of the very body the branch confirms (its id is its hash).
+      Mempool.Tx t = MempoolTxs.decode(body(i), NO_WITS);
       assertTrue(
-          mempool.add(new Mempool.Tx(t, NO_WITS, Math.max(1, body(i).length))), "admit tx " + i);
+          mempool.add(t), "admit tx " + i);
     }
     assertEquals(N_TXS, mempool.size(), "the flood mempool is seeded");
 
@@ -352,8 +349,9 @@ final class Regression_leios_adopt_throughput_under_load {
       live.put(baseIn(0), UtxoEntry.ofCoin(1000));
       Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
       mempool.setCurrentSlot(0);
-      Transaction t = new Transaction(txId(0), List.of(baseIn(0)), List.of(out(1000)), 0);
-      assertTrue(mempool.add(new Mempool.Tx(t, NO_WITS, 100)));
+      // HC29: hold the decode of the very body the branch confirms (its id is its hash).
+      Mempool.Tx t = MempoolTxs.decode(body(0), NO_WITS);
+      assertTrue(mempool.add(t));
 
       MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
       LedgerPoint p = new LedgerPoint(1000, hash32(1000));
@@ -370,8 +368,9 @@ final class Regression_leios_adopt_throughput_under_load {
       live.put(baseIn(0), UtxoEntry.ofCoin(1000));
       Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
       mempool.setCurrentSlot(0);
-      Transaction t = new Transaction(txId(0), List.of(baseIn(0)), List.of(out(1000)), 0);
-      assertTrue(mempool.add(new Mempool.Tx(t, NO_WITS, 100)));
+      // HC29: hold the decode of the very body the branch confirms (its id is its hash).
+      Mempool.Tx t = MempoolTxs.decode(body(0), NO_WITS);
+      assertTrue(mempool.add(t));
 
       MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
       LedgerPoint p = new LedgerPoint(1000, hash32(1000));

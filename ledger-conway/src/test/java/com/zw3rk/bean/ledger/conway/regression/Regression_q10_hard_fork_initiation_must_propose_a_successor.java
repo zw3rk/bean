@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LedgerValidator.HardForkBase;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -555,7 +556,7 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(tx);
   }
 
   /** The transaction ids of {@code txs}, in order. */

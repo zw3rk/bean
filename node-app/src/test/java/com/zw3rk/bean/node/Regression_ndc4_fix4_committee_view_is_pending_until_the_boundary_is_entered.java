@@ -80,10 +80,10 @@ final class Regression_ndc4_fix4_committee_view_is_pending_until_the_boundary_is
   private static final EpochSchedule EPOCHS = EpochSchedule.forNetwork("preview");
   private static final long E = 5L;
 
-  private static final Credential OLD_COLD = Credential.keyHash(filled(28, 0xC0));
-  private static final Credential OLD_HOT = Credential.keyHash(filled(28, 0xC1));
-  private static final Credential KEPT_COLD = Credential.keyHash(filled(28, 0xD0));
-  private static final Credential KEPT_HOT = Credential.keyHash(filled(28, 0xD1));
+  private static final Credential OLD_COLD = Credential.keyHash(MempoolTxs.keyHash(0xC0));
+  private static final Credential OLD_HOT = Credential.keyHash(MempoolTxs.keyHash(0xC1));
+  private static final Credential KEPT_COLD = Credential.keyHash(MempoolTxs.keyHash(0xD0));
+  private static final Credential KEPT_HOT = Credential.keyHash(MempoolTxs.keyHash(0xD1));
   private static final GovActionId UPDATE = new GovActionId(filled(32, 0x32), 0);
   private static final byte[] INFO_TX = filled(32, 0x70);
   private static final GovActionId INFO = new GovActionId(INFO_TX, 0);
@@ -241,7 +241,7 @@ final class Regression_ndc4_fix4_committee_view_is_pending_until_the_boundary_is
             Governance.TxGovernance.EMPTY);
     for (Transaction tx : List.of(oldVote, keptVote, oldRotation)) {
       assertTrue(
-          mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)),
+          mempool.add(MempoolTxs.signedOf(tx)),
           "fixture: a pending view judges nothing, so all three are admitted");
     }
     long slotInNewEpoch = N.slot() + 5;
@@ -264,8 +264,8 @@ final class Regression_ndc4_fix4_committee_view_is_pending_until_the_boundary_is
       System.setErr(savedErr);
     }
     assertEquals(
-        List.of(keptVote.txId()),
-        kept.stream().map(t -> t.transaction().txId()).toList(),
+        List.of(java.util.HexFormat.of().formatHex(MempoolTxs.txId(keptVote))),
+        kept.stream().map(t -> java.util.HexFormat.of().formatHex(t.transaction().txId())).toList(),
         "only the kept member's vote is signed:\n" + errBuf);
     assertEquals(2, occurrences(errBuf.toString(), "dropping packed tx"), errBuf.toString());
   }

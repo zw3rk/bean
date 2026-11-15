@@ -357,6 +357,7 @@ public final class ChainStore implements SyncStore {
     long danglingBefore = replay.danglingInputs();
     long valueBefore = replay.conservationViolations();
     long missingBefore = replay.missingWitnesses();
+    long byronRuleBefore = replay.byronRuleViolations();
     replay.applyBlocks(eraTaggedBlocks);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
@@ -391,6 +392,20 @@ public final class ChainStore implements SyncStore {
               + replay.firstValueViolation()
               + ", judged with "
               + replay.deposits()
+              + " — refusing to append it to the permanent store");
+    }
+    // HC12 (c): a Byron transaction is within maxTxSize, pays the minimum fee, and carries known
+    // attributes and the network's magic (cardano-ledger validateTxAux / validateTx,
+    // Byron/Chain/UTxO/Validation.hs), as far as the fold can judge it: ByronTxRules says how far.
+    long batchByronRuleViolations = replay.byronRuleViolations() - byronRuleBefore;
+    if (batchByronRuleViolations > 0) {
+      throw new ProtocolException(
+          "[UTXO] from-genesis batch holds "
+              + batchByronRuleViolations
+              + " Byron transaction(s) that fail validateTxAux/validateTx, the first "
+              + replay.firstByronRuleViolation()
+              + ", judged with "
+              + replay.byronRuleParameters()
               + " — refusing to append it to the permanent store");
     }
     // C7: every key a transaction needs has signed it (cardano-ledger validateNeededWitnesses,
@@ -473,6 +488,7 @@ public final class ChainStore implements SyncStore {
     long tipNo = tip.get().blockNo();
     long danglingBefore = replay.danglingInputs();
     long valueBefore = replay.conservationViolations();
+    long byronRuleBefore = replay.byronRuleViolations();
     List<byte[]> batch = new ArrayList<>();
     long batchBytes = 0;
     for (long n = from; n <= tipNo; n++) {
@@ -521,6 +537,21 @@ public final class ChainStore implements SyncStore {
               + replay.deposits()
               + ". The Shelley genesis is not this store's, or the store was built without the"
               + " value rule.");
+    }
+    if (replay.byronRuleViolations() != byronRuleBefore) {
+      throw new IllegalStateException(
+          "the fold of this store cannot be rebuilt: its stored blocks "
+              + from
+              + ".."
+              + tipNo
+              + " hold "
+              + (replay.byronRuleViolations() - byronRuleBefore)
+              + " Byron transaction(s) that fail validateTxAux/validateTx, the first "
+              + replay.firstByronRuleViolation()
+              + ", judged with "
+              + replay.byronRuleParameters()
+              + ". The Byron genesis is not this store's, or the store was built without the"
+              + " Byron transaction rules.");
     }
     blocksSinceCheckpoint = tipNo - from + 1;
     foldRestored = true;

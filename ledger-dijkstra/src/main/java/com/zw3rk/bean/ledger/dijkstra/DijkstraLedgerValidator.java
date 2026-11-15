@@ -2076,6 +2076,15 @@ public final class DijkstraLedgerValidator {
       if (c == null) {
         continue;
       }
+      if (!facts.covers(c)) {
+        // HC8: as for withdrawals and direct deposits, an account the pass never resolved is a
+        // caller bug (an incomplete union), never an "unregistered" verdict.
+        throw new IllegalStateException(
+            "reward-account snapshot does not cover an account bound by account_balance_intervals"
+                + " in tx "
+                + idHex(parentConway.txId())
+                + " — the caller's credential union is incomplete");
+      }
       if (!facts.isRegistered(c)) {
         throw new ValidationException(
             "account_balance_intervals binds an unregistered account ("
@@ -2083,6 +2092,12 @@ public final class DijkstraLedgerValidator {
                 + " key 26/27) in"
                 + " tx "
                 + idHex(parentConway.txId()));
+      }
+      if (!facts.balanceKnown(c)) {
+        // L2: membership is known, the amount is not (an epoch-crossing leg judged before the
+        // reward payout is in the view). Abstain rather than judge a stand-in either way; the
+        // view counted the account as not judged.
+        continue;
       }
       long balance = facts.balanceOf(c);
       if (!e.interval().contains(balance)) {
@@ -3033,7 +3048,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static Transaction withoutWithdrawals(Transaction tx) {
@@ -3061,7 +3077,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static Transaction withoutCertificateDepositChecks(Transaction tx) {
@@ -3107,7 +3124,8 @@ public final class DijkstraLedgerValidator {
         tx.hasGovernanceActions(),
         tx.governance(),
         tx.currentTreasuryValuePresent(),
-        tx.directDeposits());
+        tx.directDeposits(),
+        tx.accountReads());
   }
 
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {
@@ -3340,7 +3358,30 @@ public final class DijkstraLedgerValidator {
         conway.hasGovernanceActions(),
         conway.governance(),
         conway.currentTreasuryValuePresent(),
-        appliedDirectDeposits(fields));
+        appliedDirectDeposits(fields),
+        intervalAccountReads(fields));
+  }
+
+  /**
+   * HC8: the credentials this level's {@code account_balance_intervals} (key 26) and {@code
+   * starting_account_balance_intervals} (key 27) bind, carried on the Conway projection so every
+   * pass union builder ({@link LedgerValidator#openAccountsPass}, the mempool's and the forge's
+   * snapshot unions) resolves them. Without them a pinned pass overlay never covers an interval
+   * account and {@link #requireAccountBalanceIntervals} would answer "unregistered" for a
+   * registered account. Carried at every generation: a union naming an account too many costs a
+   * lookup, while the verdict stays with {@link #requireAccountBalanceIntervals}.
+   */
+  private static List<com.zw3rk.bean.ledger.conway.Credential> intervalAccountReads(
+      DecodedLevelFields fields) {
+    Optional<AccountBalanceIntervals> bounds = fields.accountBalanceIntervals();
+    Optional<AccountBalanceIntervals> starting = fields.startingAccountBalanceIntervals();
+    if (bounds.isEmpty() && starting.isEmpty()) {
+      return List.of();
+    }
+    Set<com.zw3rk.bean.ledger.conway.Credential> reads = new java.util.LinkedHashSet<>();
+    bounds.ifPresent(b -> collectIntervalCredentials(b, reads));
+    starting.ifPresent(b -> collectIntervalCredentials(b, reads));
+    return List.copyOf(reads);
   }
 
   /**

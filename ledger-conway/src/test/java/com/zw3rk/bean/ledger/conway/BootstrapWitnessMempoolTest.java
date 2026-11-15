@@ -188,15 +188,18 @@ final class BootstrapWitnessMempoolTest {
     WitnessSet absent = nativeWitnessSet(rawScript, false);
 
     Mempool off = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
-    assertTrue(off.add(new Mempool.Tx(spend.transaction(), explicitEmpty, 100)));
+    assertTrue(off.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), explicitEmpty)));
 
     Mempool enabledEmpty = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
     enabledEmpty.setBootstrapWitnessEnforce(true);
-    assertFalse(enabledEmpty.add(new Mempool.Tx(spend.transaction(), explicitEmpty, 100)));
+    assertFalse(
+        enabledEmpty.add(
+            MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), explicitEmpty)));
 
     Mempool enabledAbsent = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
     enabledAbsent.setBootstrapWitnessEnforce(true);
-    assertTrue(enabledAbsent.add(new Mempool.Tx(spend.transaction(), absent, 100)));
+    assertTrue(
+        enabledAbsent.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), absent)));
   }
 
   /**
@@ -235,14 +238,15 @@ final class BootstrapWitnessMempoolTest {
     Map<Transaction.Input, UtxoEntry> malformedBase = bootstrapBase(malformedAddress);
     Mempool malformed = new Mempool(malformedBase, null, 1, 1 << 20);
     assertTrue(
-        malformed.add(new Mempool.Tx(spend.transaction(), malformedWitnesses, 100)),
+        malformed.add(
+            MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
         "gate OFF preserves acceptance even when key 2 and the address are malformed");
 
     Map<Transaction.Input, UtxoEntry> legacyBase = new HashMap<>();
     legacyBase.put(INPUT, new UtxoEntry(1_000, null, MultiAsset.EMPTY));
     Mempool legacy = new Mempool(legacyBase, null, 1, 1 << 20);
     assertTrue(
-        legacy.add(new Mempool.Tx(spend.transaction(), malformedWitnesses, 100)),
+        legacy.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
         "gate OFF preserves acceptance for a legacy null-address UTxO entry");
   }
 
@@ -346,12 +350,12 @@ final class BootstrapWitnessMempoolTest {
         Addresses.decodePaymentAddress(bootstrapAddress(retained.addressRoot(), ATTRIBUTES));
 
     Mempool off = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
-    assertTrue(off.add(new Mempool.Tx(spend.transaction(), decoded, 200)));
+    assertTrue(off.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), decoded)));
 
     Mempool on = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
     on.setBootstrapWitnessEnforce(true);
     assertTrue(
-        on.add(new Mempool.Tx(spend.transaction(), decoded, 200)),
+        on.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), decoded)),
         "pre-PV12 ChainCode decoding hashes the exact bytes without a length restriction");
   }
 
@@ -370,6 +374,92 @@ final class BootstrapWitnessMempoolTest {
     assertTrue(
         mempool.add(tx(spend, List.of(witness))),
         "the witnessed spend is admitted with the gate off");
+  }
+
+  /** Byron testnet attributes: {2: protocol magic 1097911063}, which reads as network id 0. */
+  private static final byte[] TESTNET_ATTRIBUTES =
+      java.util.HexFormat.of().parseHex("a102451a4170cb17");
+
+  @Test
+  void hc39OwnerGateSpendsAByronInputOfAnotherNetwork() {
+    // HC39 (-): upstream judges no spent input's network (validateWrongNetwork is outputs-only,
+    // cardano-ledger a8202cd7f3 Shelley/Rules/Utxo.hs:478-492); a Byron input is authorized by its
+    // root alone. The gate refused this testnet-attributed input on a mainnet (id 1) mempool.
+    DecodedSpend spend = validSpend();
+    WitnessSet.BootstrapWitness.Valid witness =
+        witness(SEED_A, CHAIN_A, TESTNET_ATTRIBUTES, spend.transaction().txId());
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(witness.addressRoot(), TESTNET_ATTRIBUTES));
+    assertEquals(0, ((Addresses.PaymentAddress.Bootstrap) address).networkId());
+    // Real parameters: a null set builds a validator without a network, which skips the arm.
+    Mempool mempool = new Mempool(bootstrapBase(address), new ProtocolParams(0, 0), 1, 1 << 20);
+    mempool.setBootstrapWitnessEnforce(true);
+    assertTrue(mempool.add(tx(spend, List.of(witness))), "a cross-network Byron input spends");
+  }
+
+  @Test
+  void hc40RequiredSignerAnsweredByABootstrapWitnessIsWitnessed() {
+    // HC40 (-): keyHashWitnessesTxWits unions every bootstrap witness's key hash (cardano-ledger
+    // a8202cd7f3 Core.hs:542-548), so a required signer equal to a bootstrap witness's root is
+    // witnessed. With the gate off bean matched required signers against vkey hashes only.
+    byte[] probe = validSpend().transaction().txId(); // any id: only the root is read here
+    byte[] rootB = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe).addressRoot();
+    DecodedSpend spend = spendRequiring(rootB);
+    byte[] txId = spend.transaction().txId();
+    WitnessSet.BootstrapWitness.Valid a = witness(SEED_A, CHAIN_A, ATTRIBUTES, txId);
+    WitnessSet.BootstrapWitness.Valid b = witness(SEED_B, CHAIN_B, ATTRIBUTES, txId);
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(a.addressRoot(), ATTRIBUTES));
+    Mempool mempool = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertTrue(mempool.add(tx(spend, List.of(a, b))), "the bootstrap witness answers the signer");
+  }
+
+  @Test
+  void hc40RequiredSignerNeedsAVerifyingBootstrapWitness() {
+    // HC40 (+) controls: without the witness, or with one whose signature does not verify, the
+    // required signer is still missing.
+    byte[] probe = validSpend().transaction().txId();
+    byte[] rootB = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe).addressRoot();
+    DecodedSpend spend = spendRequiring(rootB);
+    byte[] txId = spend.transaction().txId();
+    WitnessSet.BootstrapWitness.Valid a = witness(SEED_A, CHAIN_A, ATTRIBUTES, txId);
+    WitnessSet.BootstrapWitness.Valid forged = witness(SEED_B, CHAIN_B, ATTRIBUTES, probe);
+    Addresses.PaymentAddress address =
+        Addresses.decodePaymentAddress(bootstrapAddress(a.addressRoot(), ATTRIBUTES));
+    Mempool absent = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertFalse(absent.add(tx(spend, List.of(a))), "no witness answers the required signer");
+    Mempool bad = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
+    assertFalse(bad.add(tx(spend, List.of(a, forged))), "a forged bootstrap witness answers none");
+  }
+
+  /** {@link #validSpend} plus required_signers (key 14) = {@code [signer]}. */
+  private static DecodedSpend spendRequiring(byte[] signer) {
+    byte[] outputAddress = filled(29, 0);
+    outputAddress[0] = 0x61; // enterprise key address, mainnet
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeArrayHeader(2)
+            .writeBytes(INPUT.txId())
+            .writeUInt(INPUT.index())
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeBytes(outputAddress)
+            .writeUInt(1)
+            .writeUInt(1_000)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(14)
+            .writeTag(258)
+            .writeArrayHeader(1)
+            .writeBytes(signer)
+            .toByteArray();
+    return new DecodedSpend(ConwayTx.decodeBody(body), body);
   }
 
   private static Mempool.Tx tx(
@@ -392,7 +482,7 @@ final class BootstrapWitnessMempoolTest {
             List.of(),
             List.of(),
             List.of());
-    return new Mempool.Tx(spend.transaction(), witnesses, spend.bodyBytes().length + 100);
+    return MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), witnesses);
   }
 
   /** Build, hash, and decode the exact transaction body used by every signature in this suite. */

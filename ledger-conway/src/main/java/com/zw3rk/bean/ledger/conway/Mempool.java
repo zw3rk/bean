@@ -183,6 +183,10 @@ public final class Mempool {
    * there is none; {@code standalone} is {@code null} for a validation-only tx; the {@code valid}
    * flag is the transaction's phase-2 validity.
    *
+   * <p>HC29: there is no constructor without the raw parts. Admission's fee and size rule (upstream
+   * {@code feesOK}, unconditional), the auxiliary-data hash and the script-integrity check read
+   * them, so a candidate built without them skipped all three.
+   *
    * <p><b>Defensive copy:</b> the {@code byte[]} components are copied on construction (compact
    * constructor) and on access (the {@code rawBody()}/{@code rawWitnessSet()}/{@code
    * rawAuxiliaryData()} accessors return clones), so the record is effectively immutable and no
@@ -235,8 +239,14 @@ public final class Mempool {
 
     /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
     public Tx {
+      // HC29: a Tx without its raw body would skip feesOK, the aux-hash and the script-integrity
+      // check at admission. Refuse it at construction so no such value can reach admission.
+      if (rawBody == null) {
+        throw new IllegalArgumentException(
+            "Mempool.Tx requires the raw transaction body bytes (HC29: feesOK always runs)");
+      }
       forgeFacts = forgeFacts == null ? new TxForgeFacts() : forgeFacts;
-      rawBody = rawBody == null ? null : rawBody.clone();
+      rawBody = rawBody.clone();
       rawWitnessSet = rawWitnessSet == null ? null : rawWitnessSet.clone();
       rawAuxiliaryData = rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
       standalone = standalone == null ? null : standalone.clone();
@@ -323,14 +333,6 @@ public final class Mempool {
           valid,
           size,
           LedgerValidator.WithdrawalRule.EXACT_DRAIN);
-    }
-
-    /**
-     * Validation-only construction without raw bytes — for paths/tests that never forge or serve
-     * this tx (so {@link #standaloneCbor()} returns empty).
-     */
-    public Tx(Transaction transaction, WitnessSet witnessSet, int size) {
-      this(transaction, witnessSet, null, null, null, null, true, size);
     }
 
     /**
@@ -3324,6 +3326,8 @@ public final class Mempool {
             into.add(c);
           }
         }
+        // HC8: the accounts a Dijkstra account_balance_intervals binds (read, never changed).
+        into.addAll(level.conway().accountReads());
       }
     }
   }
@@ -9407,9 +9411,12 @@ public final class Mempool {
     return all;
   }
 
-  private static boolean isAccountRelevant(Tx tx) {
+  static boolean isAccountRelevant(Tx tx) {
     for (TxLevelProjection.TxLevel level : tx.levels()) {
-      if (isAccountRelevant(level.conway())) {
+      // L3: an account_balance_intervals level reads reward-account state a block can change
+      // (a withdrawal, a deposit, a payout), so it cannot ride the no-op fast path either; the
+      // key scan covers a level whose projection did not carry the read set.
+      if (isAccountRelevant(level.conway()) || carriesAccountBalanceIntervals(level.rawBody())) {
         return true;
       }
     }
@@ -9429,6 +9436,7 @@ public final class Mempool {
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
         || !t.directDeposits().isEmpty()
+        || !t.accountReads().isEmpty() // L3: keys 26/27 read an account's balance
         || t.currentTreasuryValuePresent()
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()

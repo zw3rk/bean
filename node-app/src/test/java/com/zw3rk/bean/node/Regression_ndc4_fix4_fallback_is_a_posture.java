@@ -53,8 +53,8 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ndc4_fix4_fallback_is_a_posture {
 
-  private static final Credential COLD = Credential.keyHash(filled(28, 0xC0));
-  private static final Credential HOT = Credential.keyHash(filled(28, 0xC1));
+  private static final Credential COLD = Credential.keyHash(MempoolTxs.keyHash(0xC0));
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0xC1));
   private static final byte[] INFO_TX = filled(32, 0x70);
   private static final Governance.GovActionId INFO = new Governance.GovActionId(INFO_TX, 0);
 
@@ -138,7 +138,7 @@ final class Regression_ndc4_fix4_fallback_is_a_posture {
                     Map.of(INFO, Governance.Vote.YES))));
 
     assertTrue(
-        mempool.add(new Mempool.Tx(vote, new WitnessSet(List.of()), 100)),
+        mempool.add(MempoolTxs.signedOf(vote)),
         "admission judges nothing under a fallback view");
     List<Mempool.Tx> held = mempool.forgeSnapshot();
     assertEquals(1, held.size());

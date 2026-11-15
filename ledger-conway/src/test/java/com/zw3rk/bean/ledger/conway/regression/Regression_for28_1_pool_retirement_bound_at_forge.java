@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -193,7 +194,7 @@ final class Regression_for28_1_pool_retirement_bound_at_forge {
   }
 
   private static Mempool.Tx retireTx(int id, long retireEpoch) {
-    return new Mempool.Tx(retireLevelTx(id, retireEpoch), new WitnessSet(List.of()), 200);
+    return MempoolTxs.of(retireLevelTx(id, retireEpoch));
   }
 
   private static Transaction retireLevelTx(int id, long retireEpoch) {
@@ -214,7 +215,7 @@ final class Regression_for28_1_pool_retirement_bound_at_forge {
     return new Mempool.Tx(
         parent,
         new WitnessSet(List.of()),
-        null,
+        MempoolTxs.of(parent).rawBody(),
         null,
         null,
         null,

@@ -64,9 +64,9 @@ final class Regression_ndc4_fix5_skipped_epoch_view_is_fallback_and_the_forge_wi
   private static final EpochSchedule EPOCHS = EpochSchedule.forNetwork("preview");
   private static final long E = 5L;
 
-  private static final Credential COLD = Credential.keyHash(filled(28, 0xC0));
-  private static final Credential HOT = Credential.keyHash(filled(28, 0xC1));
-  private static final byte[] DREP_HASH = filled(28, 0x44);
+  private static final Credential COLD = Credential.keyHash(MempoolTxs.keyHash(0xC0));
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0xC1));
+  private static final byte[] DREP_HASH = MempoolTxs.keyHash(0x44);
   private static final Credential RETURN_ACCOUNT = Credential.keyHash(filled(28, 0x60));
   private static final byte[] INFO_TX = filled(32, 0x70);
   private static final Governance.GovActionId INFO = new Governance.GovActionId(INFO_TX, 0);
@@ -236,14 +236,14 @@ final class Regression_ndc4_fix5_skipped_epoch_view_is_fallback_and_the_forge_wi
     Transaction payment = tx(0x53, input(3), Governance.TxGovernance.EMPTY);
     for (Transaction tx : List.of(drepVote, proposal, payment)) {
       assertTrue(
-          mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)),
+          mempool.add(MempoolTxs.signedOf(tx)),
           "fixture: a fallback view judges no committee rule, the rest are valid");
     }
     long slotInE1 = N.slot() + 5;
 
     List<byte[]> kept = forged(mempool, slotInE1);
     assertEquals(1, kept.size(), "only the payment is signed in the skipped epoch");
-    assertTrue(Arrays.equals(payment.txId(), kept.get(0)));
+    assertTrue(Arrays.equals(MempoolTxs.txId(payment), kept.get(0)));
     assertEquals(3, mempool.size(), "withheld at the forge only");
 
     // A tallied boundary repairs the view.

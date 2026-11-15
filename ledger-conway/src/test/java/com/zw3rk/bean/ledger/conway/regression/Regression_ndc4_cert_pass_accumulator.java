@@ -22,7 +22,6 @@ import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.OTHER_POO
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.POOL;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.STAKE;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.delegatePool;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.filled;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.held;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.input;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.regPool;
@@ -37,6 +36,7 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.regression.Ndc4DelegFixture.Tip;
@@ -57,7 +57,8 @@ import org.junit.jupiter.api.Test;
 final class Regression_ndc4_cert_pass_accumulator {
 
   private static Credential cred(int i) {
-    return Credential.keyHash(filled(28, 0x80 + i));
+    // A test-ring key (HC29): the certificate it authorises carries a real witness.
+    return Credential.keyHash(MempoolTxs.keyHash(0x80 + i));
   }
 
   private static List<Cert> registerAndDelegate(Credential c) {

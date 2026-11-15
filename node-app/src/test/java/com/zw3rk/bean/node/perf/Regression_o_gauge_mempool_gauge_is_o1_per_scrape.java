@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
+import com.zw3rk.bean.node.MempoolTxs;
 import com.zw3rk.bean.node.perf.MetricsServer.MempoolGauges;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,13 +57,15 @@ final class Regression_o_gauge_mempool_gauge_is_o1_per_scrape {
   @Test
   void aScrapeReadsNoElementOfTheServedView() {
     AtomicInteger reads = new AtomicInteger();
-    List<Mempool.Tx> counting = counting(5_000, 300, reads);
+    Mempool.Tx tx = MempoolTxs.of(MempoolTxs.minimal(1));
+    List<Mempool.Tx> counting = counting(5_000, tx, reads);
 
-    MempoolGauges gauges = MempoolGauges.ofView(new Mempool.Served(counting, 1, 2, 5_000L * 300));
+    MempoolGauges gauges =
+        MempoolGauges.ofView(new Mempool.Served(counting, 1, 2, 5_000L * tx.size()));
 
     assertEquals(0, reads.get(), "the gauge walked the mempool instead of reading its total");
     assertEquals(5_000, gauges.txs());
-    assertEquals(5_000L * 300, gauges.bytes());
+    assertEquals(5_000L * tx.size(), gauges.bytes());
   }
 
   /**
@@ -113,8 +116,7 @@ final class Regression_o_gauge_mempool_gauge_is_o1_per_scrape {
   }
 
   /** A served list that records every ELEMENT read; {@code size()} stays free, as production uses. */
-  private static List<Mempool.Tx> counting(int n, int size, AtomicInteger reads) {
-    Mempool.Tx tx = new Mempool.Tx(null, null, size);
+  private static List<Mempool.Tx> counting(int n, Mempool.Tx tx, AtomicInteger reads) {
     return new AbstractList<>() {
       @Override
       public Mempool.Tx get(int index) {

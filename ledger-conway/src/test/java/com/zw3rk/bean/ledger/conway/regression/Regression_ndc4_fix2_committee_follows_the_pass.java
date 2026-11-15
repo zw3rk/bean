@@ -16,9 +16,6 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.CANDIDATE;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.HOT;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.MEMBER;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.committee;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.gov;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.hotKey;
@@ -32,17 +29,17 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxAdmissionSeam;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -61,6 +58,12 @@ import org.junit.jupiter.api.Test;
  * altogether.
  */
 final class Regression_ndc4_fix2_committee_follows_the_pass {
+
+  // HC29: the mempool admits these transactions from their bytes, so each credential that
+  // authorises one is a test-ring key whose witness is real (the fixture's are bare hashes).
+  private static final Credential MEMBER = Credential.keyHash(MempoolTxs.keyHash(0x01));
+  private static final Credential CANDIDATE = Credential.keyHash(MempoolTxs.keyHash(0x03));
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
 
   private static final GovState GOV = gov(CANDIDATE);
 
@@ -92,7 +95,7 @@ final class Regression_ndc4_fix2_committee_follows_the_pass {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static Transaction certTx(int seed, Transaction.Input in, Cert... certs) {

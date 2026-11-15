@@ -2719,6 +2719,7 @@ public final class BlockValidator {
     // hierarchy contributes every level (BlockHierarchyJudge#judgedTransactions), each counted as
     // one transaction here.
     Set<Credential> withdrawing = new LinkedHashSet<>();
+    Set<Credential> intervalBound = new LinkedHashSet<>(); // L2: accounts keys 26/27 bind
     Map<Credential, Long> declaredTotals = new LinkedHashMap<>();
     List<TickedLedgerView.VrfQuery> vrfQueries = new ArrayList<>();
     int votes = 0;
@@ -2749,6 +2750,9 @@ public final class BlockValidator {
               withdrawing.add(c);
             }
           }
+          // HC8: and the accounts a Dijkstra account_balance_intervals binds (read, never changed).
+          withdrawing.addAll(tx.accountReads());
+          intervalBound.addAll(tx.accountReads());
           for (Cert cert : tx.certificates().certs()) {
             if (cert instanceof Cert.PoolRegister registration) {
               vrfQueries.add(
@@ -2964,8 +2968,22 @@ public final class BlockValidator {
           amounts++;
         }
       }
+      // L2: an interval-bound account whose amount this leg cannot know is judged on neither its
+      // pre-payout balance nor a stand-in: its bound is not judged (membership still is).
+      Set<Credential> intervalUnknown = new LinkedHashSet<>(intervalBound);
+      intervalUnknown.retainAll(amountUnknown);
+      intervalUnknown.retainAll(balances.keySet());
       b.accounts =
-          fixedAccounts(new RewardAccountView.Accounts(base.queried(), balances, base.version()));
+          fixedAccounts(
+              new RewardAccountView.Accounts(
+                  base.queried(), balances, base.version(), intervalUnknown));
+      if (!intervalUnknown.isEmpty()) {
+        b.abstained += intervalUnknown.size();
+        notJudged.add(
+            intervalUnknown.size()
+                + " account_balance_intervals bound(s) (the account's balance after the boundary"
+                + " is not in the state judged against)");
+      }
       if (amounts > 0) {
         b.abstained += amounts;
         notJudged.add(
@@ -3065,15 +3083,19 @@ public final class BlockValidator {
       public Accounts lookup(Collection<Credential> credentials) {
         Set<Credential> queried = new LinkedHashSet<>();
         Map<Credential, Long> registered = new HashMap<>();
+        Set<Credential> unknown = new LinkedHashSet<>();
         for (Credential c : credentials) {
           if (c != null && resolved.covers(c)) {
             queried.add(c);
             if (resolved.isRegistered(c)) {
               registered.put(c, resolved.balanceOf(c));
             }
+            if (!resolved.balanceKnown(c)) {
+              unknown.add(c); // L2
+            }
           }
         }
-        return new Accounts(queried, registered, resolved.version());
+        return new Accounts(queried, registered, resolved.version(), unknown);
       }
 
       @Override

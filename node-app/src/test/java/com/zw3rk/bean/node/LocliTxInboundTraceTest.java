@@ -175,8 +175,8 @@ final class LocliTxInboundTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x11), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x12), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = held(id(1), a, 100);
-    Mempool.Tx t2 = held(id(2), b, 80);
+    Mempool.Tx t1 = held(a);
+    Mempool.Tx t2 = held(b);
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     StringBuilder sink = new StringBuilder();
@@ -206,8 +206,8 @@ final class LocliTxInboundTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x21), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x22), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = held(id(3), a, 100);
-    Mempool.Tx t2 = held(id(4), b, 80);
+    Mempool.Tx t1 = held(a);
+    Mempool.Tx t2 = held(b);
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     StringBuilder sink = new StringBuilder();
@@ -231,8 +231,8 @@ final class LocliTxInboundTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x31), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x32), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = held(id(5), a, 120);
-    Mempool.Tx t2 = held(id(6), b, 80);
+    Mempool.Tx t1 = held(a);
+    Mempool.Tx t2 = held(b);
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     mempool.remove(List.of(t1.transaction().txId(), t2.transaction().txId()), 100);
@@ -271,7 +271,7 @@ final class LocliTxInboundTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x41), 0);
     Map<Transaction.Input, UtxoEntry> live = base(a);
     Mempool dropped = fullOver(live);
-    assertTrue(dropped.add(held(id(7), a, 100)));
+    assertTrue(dropped.add(held(a)));
     StringBuilder sink = new StringBuilder();
     installCount(dropped, sink);
     try {
@@ -287,7 +287,7 @@ final class LocliTxInboundTraceTest {
 
     Transaction.Input b = new Transaction.Input(filled(32, 0x42), 0);
     Mempool pruned = full(b);
-    Mempool.Tx t = held(id(8), b, 100);
+    Mempool.Tx t = held(b);
     assertTrue(pruned.add(t));
     StringBuilder pruneSink = new StringBuilder();
     installCount(pruned, pruneSink);
@@ -340,7 +340,7 @@ final class LocliTxInboundTraceTest {
 
     Transaction.Input a = new Transaction.Input(filled(32, 0x62), 0);
     Mempool held = full(a);
-    Mempool.Tx t = held(id(9), a, 100);
+    Mempool.Tx t = held(a);
     assertTrue(held.add(t));
     AtomicBoolean built = new AtomicBoolean();
     held.setCountTrace(
@@ -365,7 +365,7 @@ final class LocliTxInboundTraceTest {
   void offSpecLeavesTheListenerNoOp(@TempDir Path dir) throws Exception {
     Transaction.Input a = new Transaction.Input(filled(32, 0x71), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = held(id(10), a, 100);
+    Mempool.Tx t = held(a);
     assertTrue(mempool.add(t));
     BootProbe probe = new BootProbe(null, mempool, null, null, List.of(), null, false, null, null, null);
     assertNull(LocliTraceHookup.maybeInstall(probe, "off"));
@@ -402,7 +402,7 @@ final class LocliTxInboundTraceTest {
   void throwingSupplierDoesNotBreakRemove() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x81), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = held(id(11), a, 100);
+    Mempool.Tx t = held(a);
     assertTrue(mempool.add(t));
     StringBuilder sink = new StringBuilder();
     LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(sink));
@@ -511,14 +511,15 @@ final class LocliTxInboundTraceTest {
     return Blake2b.hash256(new byte[] {(byte) n});
   }
 
-  private static Mempool.Tx held(byte[] txId, Transaction.Input input, int size) {
+  /** A held tx spending {@code input}; its id is its body's hash, its size its CBOR length. */
+  private static Mempool.Tx held(Transaction.Input input) {
     Transaction t =
         new Transaction(
-            txId,
+            id(0),
             List.of(input),
             List.of(new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(10_000_000))),
             0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), size);
+    return MempoolTxs.of(t);
   }
 
   private static Map<Transaction.Input, UtxoEntry> base(Transaction.Input... inputs) {

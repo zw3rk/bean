@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -81,7 +82,7 @@ final class Regression_a16_deregistration_with_a_reward_balance {
   private static final long REWARDS = 700L;
   private static final ProtocolParams PP = new ProtocolParams(0, 0, KEY_DEPOSIT, 0);
 
-  private static final Credential STAKE = Credential.keyHash(filled(28, 0x33));
+  private static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x33));
 
   // ---------------------------------------------------------------------------------------------
   // (−) a balance is left behind
@@ -298,7 +299,7 @@ final class Regression_a16_deregistration_with_a_reward_balance {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static WitnessSet noWits() {

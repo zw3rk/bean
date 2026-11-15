@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -106,8 +107,8 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
           0,
           DREP_DEPOSIT);
 
-  private static final Credential STAKE = Credential.keyHash(filled(28, 0x33));
-  private static final Credential DREP = Credential.keyHash(filled(28, 0x44));
+  private static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x33));
+  private static final Credential DREP = Credential.keyHash(MempoolTxs.keyHash(0x44));
 
   // ---------------------------------------------------------------------------------------------
   // (−) stake registrations
@@ -120,7 +121,7 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
     Tip tip = new Tip();
 
     assertFalse(
-        tip.mempool(in).add(held(tx(1, in, List.of(regStake(), regStake())))),
+        tip.mempool(in).add(twice(tx(1, in, List.of(regStake(), regStake())))),
         "the first certificate registered the credential the second names");
   }
 
@@ -201,7 +202,7 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
   void aSecondDRepRegistrationInOneTransactionIsRefused() {
     Transaction.Input in = input(8);
 
-    assertFalse(new Tip().mempool(in).add(held(tx(8, in, List.of(regDRep(), regDRep())))));
+    assertFalse(new Tip().mempool(in).add(twice(tx(8, in, List.of(regDRep(), regDRep())))));
   }
 
   /** (−) A registration of a DRep the tip already holds. */
@@ -265,8 +266,8 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
     Cert unregStake = new Cert.UnRegStaking(STAKE, OptionalLong.of(KEY_DEPOSIT));
     Cert unregDRep = new Cert.UnRegDRep(DREP, DREP_DEPOSIT);
 
-    assertTrue(mempool.add(held(tx(13, stakeIn, List.of(regStake(), unregStake, regStake())))));
-    assertTrue(mempool.add(held(tx(14, drepIn, List.of(regDRep(), unregDRep, regDRep())))));
+    assertTrue(mempool.add(twice(tx(13, stakeIn, List.of(regStake(), unregStake, regStake())))));
+    assertTrue(mempool.add(twice(tx(14, drepIn, List.of(regDRep(), unregDRep, regDRep())))));
   }
 
   /**
@@ -375,7 +376,15 @@ final class Regression_e10_repeated_registration_judged_at_the_tip {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
+  }
+
+  /**
+   * A transaction naming one certificate twice: the PV 9 decoder refuses its {@code OSet} (two
+   * equal items), so it is held undecoded — the typed rules under test see it as built (HC29).
+   */
+  private static Mempool.Tx twice(Transaction tx) {
+    return MempoolTxs.undecoded(tx, new WitnessSet(List.of()));
   }
 
   private static WitnessSet noWits() {

@@ -25,12 +25,12 @@ import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -68,16 +68,15 @@ class Regression_204_pass_local_account_overlay {
   private static final long INPUT_COIN = 2_000_000L;
 
   private static Credential key(int b) {
-    byte[] h = new byte[28];
-    Arrays.fill(h, (byte) b);
-    return Credential.keyHash(h);
+    // A test-ring key (HC29): what it authorises carries a real witness.
+    return Credential.keyHash(MempoolTxs.keyHash(b));
   }
 
   /** The testnet stake-key reward account (CIP-19 type 14) of {@link #key}. */
   private static byte[] rewardAccount(int b) {
     byte[] a = new byte[29];
     a[0] = (byte) 0xE0;
-    Arrays.fill(a, 1, 29, (byte) b);
+    System.arraycopy(MempoolTxs.keyHash(b), 0, a, 1, 28);
     return a;
   }
 
@@ -120,7 +119,7 @@ class Regression_204_pass_local_account_overlay {
             -1, // current_treasury_value: none (0 would declare one, G3)
             List.of(),
             List.of(new Transaction.Withdrawal(account, declared)));
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 200);
+    return MempoolTxs.signedOf(t);
   }
 
   private static Mempool.Tx withdrawTx(
@@ -313,7 +312,8 @@ class Regression_204_pass_local_account_overlay {
     Mempool.Tx parent = withdrawTx(0x20, input(0x0F), rewardAccount(0xB6), 0L);
     // The child spends the parent's first output.
     Mempool.Tx child =
-        withdrawTx(0x21, new Transaction.Input(txId(0x20), 0), rewardAccount(0xB6), 0L);
+        withdrawTx(
+            0x21, new Transaction.Input(parent.transaction().txId(), 0), rewardAccount(0xB6), 0L);
     List<Mempool.Tx> held = List.of(parent, child);
     LedgerState ls = stateWith(0xB6, 0L); // registered, empty: both 0-withdrawals are valid
 

@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.MempoolTxs;
 import com.zw3rk.bean.node.MultiForkUtxoSink;
 import com.zw3rk.bean.node.NodeConfig;
 import com.zw3rk.bean.node.StatefulValidationWiring;
@@ -91,7 +92,7 @@ final class Regression_adversarial_h03_block_cert_wiring {
   void fullNodeMainWiresEveryProductionValidationConstructionSite() {
     Transaction.Input in = new Transaction.Input(filled(32, 1), 0);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
-    assertTrue(mempool.add(new Mempool.Tx(registration(in), noWits(), 100)));
+    assertTrue(mempool.add(MempoolTxs.signedOf(registration(in))));
     BlockValidator validator = new BlockValidator(tip(in), PP, -1, true);
 
     StatefulValidationWiring.wireLedgerStateIntoMempool(
@@ -116,7 +117,7 @@ final class Regression_adversarial_h03_block_cert_wiring {
     unwired.requireValidationCertState();
     assertFalse(unwired.divergences(10, body(registration(in))).isEmpty());
     Mempool armedFirst = new Mempool(tip(in), PP, -1, 1 << 20);
-    assertTrue(armedFirst.add(new Mempool.Tx(registration(in), noWits(), 100)));
+    assertTrue(armedFirst.add(MempoolTxs.signedOf(registration(in))));
     armedFirst.requireCertState();
     assertTrue(armedFirst.snapshot().isEmpty());
   }
@@ -262,10 +263,23 @@ final class Regression_adversarial_h03_block_cert_wiring {
     return new WitnessSet(List.of());
   }
 
+  /**
+   * A pool registration whose operator is a test-ring key (its witness is real, HC29) and whose
+   * reward account is the operator's own testnet account: HC29 encodes the certificate, and the
+   * wire has no empty reward account.
+   */
+  private static Cert.PoolRegister poolRegistration(byte[] poolId) {
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(poolId, 0, rewardAccount, 1, 28);
+    return new Cert.PoolRegister(
+        poolId, new byte[32], null, 0L, 0L, 0.0, rewardAccount, List.of(), List.of());
+  }
+
   private static Transaction registration(Transaction.Input in) {
     Certificates certs =
         new Certificates(
-            0, 0, true, 0, 0, List.of(new Cert.PoolRegister(filled(28, 0x77), new byte[32], null)));
+            0, 0, true, 0, 0, List.of(poolRegistration(MempoolTxs.keyHash(0x77))));
     return new Transaction(
         Blake2b.hash256(new byte[] {2}),
         List.of(in),

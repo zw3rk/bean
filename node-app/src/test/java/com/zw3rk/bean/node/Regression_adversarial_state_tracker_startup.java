@@ -118,7 +118,7 @@ final class Regression_adversarial_state_tracker_startup {
     // re-validates the held transactions; armed first, the missing source would fail it closed.
     Transaction.Input in = input(2);
     Mempool mempool = fullValidationMempool(in);
-    assertTrue(mempool.add(new Mempool.Tx(registration(2, in), noWits(), 100)));
+    assertTrue(mempool.add(MempoolTxs.signedOf(registration(2, in))));
     LedgerStateTracker ledger = new LedgerStateTracker();
     AtomicReference<LedgerStateTracker> treasury = new AtomicReference<>();
     AtomicReference<LedgerStateTracker> sigma = new AtomicReference<>();
@@ -136,7 +136,7 @@ final class Regression_adversarial_state_tracker_startup {
     // fails closed and is dropped.
     Transaction.Input controlIn = input(3);
     Mempool armedFirst = fullValidationMempool(controlIn);
-    assertTrue(armedFirst.add(new Mempool.Tx(registration(3, controlIn), noWits(), 100)));
+    assertTrue(armedFirst.add(MempoolTxs.signedOf(registration(3, controlIn))));
     armedFirst.requireCertState();
     assertTrue(armedFirst.snapshot().isEmpty(), "armed before its source, the tx is dropped");
   }
@@ -145,6 +145,19 @@ final class Regression_adversarial_state_tracker_startup {
     Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
     tip.put(in, UtxoEntry.ofCoin(992_000_000L));
     return new Mempool(tip, new ProtocolParams(0, 0, 0, POOL_DEPOSIT, 0, 0), -1, 1 << 20);
+  }
+
+  /**
+   * A pool registration whose operator is a test-ring key (its witness is real, HC29) and whose
+   * reward account is the operator's own testnet account: HC29 encodes the certificate, and the
+   * wire has no empty reward account.
+   */
+  private static Cert.PoolRegister poolRegistration(byte[] poolId) {
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(poolId, 0, rewardAccount, 1, 28);
+    return new Cert.PoolRegister(
+        poolId, new byte[32], null, 0L, 0L, 0.0, rewardAccount, List.of(), List.of());
   }
 
   /** A first pool registration paying the deposit: valid only once certificate state is read. */
@@ -156,7 +169,7 @@ final class Regression_adversarial_state_tracker_startup {
             true,
             0,
             0,
-            List.of(new Cert.PoolRegister(filled(28, tag), new byte[32], null)));
+            List.of(poolRegistration(MempoolTxs.keyHash(tag))));
     return new Transaction(
         Blake2b.hash256(new byte[] {(byte) tag}),
         List.of(in),

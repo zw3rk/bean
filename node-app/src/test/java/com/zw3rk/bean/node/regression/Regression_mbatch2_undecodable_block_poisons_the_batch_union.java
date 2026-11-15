@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MempoolPruneBlockSink;
+import com.zw3rk.bean.node.MempoolTxs;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -125,8 +126,8 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
     Mempool mempool = new Mempool(live, null, -1, MAX_BYTES);
     mempool.setRevalNoopDetector(true);
     mempool.setCurrentSlot(0);
-    Transaction held = new Transaction(txId(i), List.of(baseIn(i)), List.of(out(1000)), 0);
-    assertTrue(mempool.add(new Mempool.Tx(held, NO_WITS, 100)));
+    // HC29: the held tx is the decode of body(i), so its id is txId(i).
+    assertTrue(mempool.add(MempoolTxs.decode(body(i), NO_WITS)));
     return mempool;
   }
 
@@ -143,10 +144,6 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
 
   private static Transaction.Input baseIn(int i) {
     return new Transaction.Input(id32(i), 0);
-  }
-
-  private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
   /** A Conway tx body {@code {0:[inputs], 1:[outputs], 2:fee}} spending {@code baseIn(i)}. */
@@ -251,11 +248,5 @@ final class Regression_mbatch2_undecodable_block_poisons_the_batch_union {
     }
     h[31] = (byte) 0xB1;
     return h;
-  }
-
-  private static byte[] filled(int n, int b) {
-    byte[] a = new byte[n];
-    java.util.Arrays.fill(a, (byte) b);
-    return a;
   }
 }
