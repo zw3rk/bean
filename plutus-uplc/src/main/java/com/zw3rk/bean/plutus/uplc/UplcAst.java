@@ -390,6 +390,11 @@ public final class UplcAst {
        * with redundant chunking is rewritten once into its canonical chunking (P1, {@link
        * DataChunkNormalizer}): the value, its measures and every charge are unchanged, but no later
        * operation re-walks thousands of chunks of an empty string.
+       *
+       * <p>{@code cbor} MUST already have passed the {@code Data} validators (the ledger's {@code
+       * PlutusDataGrammar} for transaction data and the script context it builds from it): the
+       * rewrite is verdict-preserving only on accepted input and can turn a refused encoding into
+       * an accepted one (L5, see {@link DataChunkNormalizer}).
        */
       public DataValue(byte[] cbor) {
         this(DataChunkNormalizer.normalize(Objects.requireNonNull(cbor, "cbor").clone()), true);
@@ -422,7 +427,10 @@ public final class UplcAst {
 
       /**
        * As {@link #fromOwnedBytes}, for an encoding entering at a seam (a flat-decoded {@code con
-       * data} constant): its redundantly chunked byte strings are rewritten once (P1).
+       * data} constant): its redundantly chunked byte strings are rewritten once (P1). The caller
+       * MUST have validated {@code owned} first ({@code PlutusDataValidator.validateFlatConstant}):
+       * the rewrite is verdict-preserving only on accepted input (L5, see {@link
+       * DataChunkNormalizer}).
        */
       static DataValue fromOwnedEncoded(byte[] owned) {
         return new DataValue(

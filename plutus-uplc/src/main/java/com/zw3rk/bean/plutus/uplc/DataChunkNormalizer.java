@@ -45,6 +45,20 @@ import java.io.ByteArrayOutputStream;
  * canonical encoding of the same integer ({@link BuiltinCbor#encodeCborInteger}, upstream's {@code
  * encodeInteger}: a plain head inside Word64, else tag 2/3 over the minimal magnitude in 64-byte
  * chunks). The integer is read with bean's own decoder, so every consumer reads the same value.
+ *
+ * <p><b>Validation MUST run before normalization (L5).</b> The rewrite preserves the value and
+ * every verdict only on input the {@code Data} validators already accept. On input they refuse it
+ * can produce an encoding they accept: {@code d8 66 82 c2 5f 41 05 ff 80} (a tag-102 constructor
+ * whose index is a bignum — refused upstream, {@code Data.hs@d42f3e6897:208-307}, and by bean's
+ * validators) normalizes to {@code d8 66 82 05 80}, a valid {@code Constr 5 []}. Normalizing first
+ * would turn a refused value into an accepted one. Every caller therefore normalizes bytes that a
+ * validator has already accepted: the ledger validates datums, redeemers and the transaction before
+ * it builds the script context ({@code PlutusDataGrammar}), and the flat decoder runs {@code
+ * PlutusDataValidator.validateFlatConstant} before {@link
+ * UplcAst.Const.DataValue#fromOwnedEncoded}. There is no cheap check of that order at the call
+ * sites (it would mean validating twice), so it is a contract of the callers. The one unvalidated
+ * caller is the textual parser ({@code UplcParser}, conformance and tools; no ledger path), whose
+ * constants are not checked as Data at all.
  */
 final class DataChunkNormalizer {
 
