@@ -1349,9 +1349,9 @@ events by thread role.
 ## KES wire-only count (`-Dcardano.bean.kesCanonicalOnly`)
 
 `/metrics` carries `bean_consensus_kes_wire_only_total`: headers whose KES signature verified
-over the non-canonical wire body only, not the canonical re-encoding.
-`-Dcardano.bean.kesCanonicalOnly=true` (default off) refuses such a header; flip it only after this
-counter has read zero over real data (count first, then flip).
+over the non-canonical wire body only, not the canonical re-encoding upstream signs.
+Such a header is refused, as a stock node refuses it. `-Dcardano.bean.kesCanonicalOnly=false` is
+the escape hatch that accepts it again; any other value keeps the refusal.
 
 ## Snapshot trust: pinned Mithril roots (FullNodeMain `--snapshot`)
 

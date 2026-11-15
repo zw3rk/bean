@@ -64,8 +64,8 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>This pins that a bean-forged no-cert arm-8 ranking block emits {@code leios_cert} as the
  * canonical {@code nil} ({@code 0xf6}) and {@code peras_cert} as {@code nil} — the form a stock
  * testnet node's {@code decodeNullStrictMaybe} reads as "no certificate" — so a stock node can
- * block-fetch bean's RBs. (The {@code strictMaybe}-lenient decoder still accepts a legacy {@code []}
- * too, so following an old peer stays robust; see #158 for the canonical-form / explorer angle.)
+ * block-fetch bean's RBs. (A legacy {@code []} now reads as a present certificate, which upstream's
+ * decoder refuses, M7; see #158 for the canonical-form / explorer angle.)
  */
 final class Regression_125_dijkstra_leios_cert_definite_list {
 
@@ -129,7 +129,7 @@ final class Regression_125_dijkstra_leios_cert_definite_list {
     assertEquals(0xF6, perasCert[0] & 0xFF, "peras_cert is nil (0xf6)");
 
     // A stock node decodes the field with decodeNullStrictMaybe: nil ⇒ "no certificate". bean's
-    // lenient decoder agrees, and the forged header still binds its block_body_hash over these
+    // decoder agrees, and the forged header still binds its block_body_hash over these
     // exact segment bytes — so a stock node can block-fetch the RB without a ShutdownPeer.
     DijkstraBlock rb = DijkstraBlock.decode(cardanoBlock);
     assertFalse(rb.carriesLeiosCert(), "a nil leios_cert segment carries no certificate");

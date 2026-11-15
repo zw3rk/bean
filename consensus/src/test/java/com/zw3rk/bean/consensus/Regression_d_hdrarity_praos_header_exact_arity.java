@@ -164,6 +164,15 @@ final class Regression_d_hdrarity_praos_header_exact_arity {
     return array(outer, items);
   }
 
+  /**
+   * As {@link #signed}, but KES-signs {@code signedBody}, the canonical re-encoding upstream signs
+   * ({@code serialize'}, M5), while carrying the non-canonical {@code wireBody} on the wire.
+   */
+  private static byte[] signedOver(byte[] wireBody, byte[] signedBody, long outer) {
+    byte[] sig = enc(w -> w.writeBytes(Sum6Kes.sign(KES, 0, signedBody)));
+    return array(outer, List.of(wireBody, sig));
+  }
+
   private static boolean verifies(byte[] header) {
     return HeaderValidator.verify(header, NONCE, Ratio.of(1, 1), Ratio.ONE, SLOTS_PER_KES_PERIOD);
   }
@@ -295,7 +304,8 @@ final class Regression_d_hdrarity_praos_header_exact_arity {
 
   @Test
   void indefiniteLengthRecordsWithTheRightCountAreAccepted() {
-    // decodeRecordNamed (cardano-ledger's HeaderRaw / HeaderBody / CBORGroup) accepts the indefinite
+    // decodeRecordNamed (cardano-ledger's HeaderRaw / HeaderBody / CBORGroup) accepts the
+    // indefinite
     // form with exactly N items. vrf_result is the exception: below decoder version 12 it is
     // `enforceSize "CertifiedVRF" 2`, a definite array only (DecCBOR.hs:632-644), so it stays
     // definite here; the indefinite record and the indefinite 12-field body are refused (the Leios
@@ -309,7 +319,9 @@ final class Regression_d_hdrarity_praos_header_exact_arity {
                 array(INDEFINITE, PROTOCOL_VERSION)));
     // An indefinite outer header is `decodeRecordNamed` for the ledger's Conway Praos.Header; the
     // Leios node's RecD form for Dijkstra takes only `82 body sig` or `9f ff body sig`.
-    byte[] indefiniteOuter = signed(body, INDEFINITE);
+    // Upstream signs the canonical (definite) re-encoding of the decoded body, not these wire
+    // bytes (M5), so the signature covers that form.
+    byte[] indefiniteOuter = signedOver(body, array(10, tenFields()), INDEFINITE);
     assertTrue(verifies(indefiniteOuter), "indefinite records of the right arity");
     assertEquals(SLOT, assertDoesNotThrow(() -> BlockHeader.decodeConway(indefiniteOuter)).slot());
     assertThrows(RuntimeException.class, () -> BlockHeader.decodeDijkstra(indefiniteOuter));
