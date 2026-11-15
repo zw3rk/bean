@@ -111,27 +111,31 @@ final class Regression_hc6_incremental_revalidation_is_atomic {
   // ---- F1: the sibling held-set replays are atomic too ----------------------------------------
 
   @Test
-  @DisplayName("(-) a fault in the remove() overlay rebuild keeps the held inputs spent")
-  void aFaultInRemoveRebuildKeepsTheHeldInputsSpent() {
+  @DisplayName("(-) a fault in the remove() rebuild fails closed: no output of a removed tx lingers")
+  void aFaultInRemoveRebuildFailsClosed() {
     Mempool mempool = held();
     mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
-    assertThrows(IllegalStateException.class, () -> mempool.remove(List.of(id(1)), 100));
+    mempool.remove(List.of(id(1)), 100);
 
-    assertEquals(2, mempool.size(), "tx 1 was removed before the rebuild");
-    assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)), "double-spend of held tx 2");
-    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)), "double-spend of held tx 3");
+    assertEquals(1, mempool.overlayFaultResetCount(), "the reset is counted");
+    assertEquals(0, mempool.size(), "the held set was reset");
+    // tx 1 is gone: a dependent of its output must be refused, not admitted against a ghost.
+    assertFalse(
+        mempool.add(tx(21, List.of(new Transaction.Input(id(1), 0)), 10_000_000)),
+        "dependent of a removed tx's output");
+    // Held inputs are free again (the txs were dropped together), and the pool still works.
+    assertTrue(mempool.add(tx(22, List.of(input(0x0B)), 10_000_000)));
   }
 
   @Test
-  @DisplayName("(+) remove() rebuilds normally after a failed rebuild")
-  void removeRebuildsNormallyAfterAFailedRebuild() {
+  @DisplayName("(+) a clean remove() keeps survivors and counts no reset")
+  void aCleanRemoveKeepsSurvivors() {
     Mempool mempool = held();
-    mempool.failNextOverlayReplay(1, new IllegalStateException("injected"));
-    assertThrows(IllegalStateException.class, () -> mempool.remove(List.of(id(1)), 100));
-    mempool.remove(List.of(id(2)), 101);
-    assertEquals(1, mempool.size());
-    assertFalse(mempool.add(tx(13, List.of(input(0x0C)), 10_000_000)));
-    assertTrue(mempool.add(tx(15, List.of(input(0x0B)), 10_000_000)), "tx 2 is gone; input free");
+    mempool.remove(List.of(id(1)), 100);
+    assertEquals(0, mempool.overlayFaultResetCount());
+    assertEquals(2, mempool.size());
+    assertFalse(mempool.add(tx(12, List.of(input(0x0B)), 10_000_000)));
+    assertFalse(mempool.add(tx(21, List.of(new Transaction.Input(id(1), 0)), 10_000_000)));
   }
 
   @Test

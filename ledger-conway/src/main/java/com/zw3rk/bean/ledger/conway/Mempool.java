@@ -6627,15 +6627,51 @@ public final class Mempool {
     // HC6/F1: build into locals and publish only on success. A fault mid-replay (decode-on-demand
     // entryOf) then leaves the prior overlay in place, whose spends still cover every held input,
     // instead of a prefix that lets the next admit double-spend a later held tx's input.
-    OverlayUtxoMap fresh = new OverlayUtxoMap(validationBase);
-    LedgerValidator freshValidator = newValidator(fresh, pparams);
-    int replayed = 0;
-    for (Tx tx : accepted.values()) {
-      throwInjectedReplayFault(replayed++);
-      applyDeltaTo(fresh, tx);
+    try {
+      OverlayUtxoMap fresh = new OverlayUtxoMap(validationBase);
+      LedgerValidator freshValidator = newValidator(fresh, pparams);
+      int replayed = 0;
+      for (Tx tx : accepted.values()) {
+        throwInjectedReplayFault(replayed++);
+        applyDeltaTo(fresh, tx);
+      }
+      this.working = fresh;
+      this.validator = freshValidator;
+    } catch (RuntimeException failed) {
+      // Fail closed. Here `accepted` has already shrunk, so the prior overlay still holds the
+      // removed txs' outputs: keeping it would admit a dependent against an output that no longer
+      // exists and the forge could pack an invalid block. The overlay must never contain outputs
+      // of txs that are not in the mempool, so drop the whole held set (as a tip reset does, and
+      // as upstream's resync would) and say so loudly.
+      overlayFaultResets++;
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "mempool overlay rebuild after remove() failed ("
+              + overlayFaultResets
+              + "); the held set was reset to empty to keep the overlay consistent",
+          failed);
+      resetHeldSetFailClosed();
     }
-    this.working = fresh;
-    this.validator = freshValidator;
+  }
+
+  /** Fault-driven resets of the held set by {@link #rebuildWorkingOverlay}. */
+  private long overlayFaultResets;
+
+  /** How many times a failed {@code remove()} overlay rebuild reset the held set. */
+  synchronized long overlayFaultResetCount() {
+    return overlayFaultResets;
+  }
+
+  /** The held-set part of {@link #setTip}: empty overlay over the live base, nothing held. */
+  private void resetHeldSetFailClosed() {
+    invalidateForgeFacts();
+    this.working = new OverlayUtxoMap(validationBase);
+    this.validator = newValidator(working, pparams);
+    clearAccepted();
+    this.localOriginIds.clear();
+    this.diffusedIds.clear();
+    clearAdmittedStamps();
+    this.bytes = 0;
   }
 
   /**
