@@ -244,6 +244,17 @@ final class BuiltinValue {
 
   static UplcAst.Const unValueData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("unValueData"), args, 1);
+    UplcAst.Const arg = args.get(0);
+    if (arg instanceof UplcAst.Const.DataValue dv && dv.isNode()) {
+      // F1: a node is read as a tree, as upstream's unValueData reads the in-memory Data
+      // (Value.hs@252301cbb7:469-499); it is never encoded. The charge is by node count, which
+      // does not see leaf bytes, so encoding a shared large leaf was unbounded work.
+      try {
+        return unValueDataNode(dv);
+      } catch (IllegalArgumentException malformed) {
+        throw new CekMachine.CekException("unValueData: malformed Data: " + malformed.getMessage());
+      }
+    }
     byte[] d = Builtins.getData(args, 0, "unValueData");
     // Direct cursor decode: no intermediate ProtoList/ProtoPair/DataValue allocations, and no
     // per-key/per-value sub-array slices. Validation order is unchanged (currency-symbol bytes and
@@ -294,5 +305,122 @@ final class BuiltinValue {
       // builtin-failure signal, is a sibling type and passes through untouched).
       throw new CekMachine.CekException("unValueData: malformed Data: " + malformed.getMessage());
     }
+  }
+
+  /**
+   * {@link #unValueData} over a {@code Data} node: the same checks in the same order as the cursor
+   * decode of its encoding — the top node a map; each currency symbol a byte string of at most 32
+   * bytes, strictly ascending; each value a map; each token name a byte string of at most 32 bytes,
+   * strictly ascending; each quantity a non-zero integer within the coin bounds; no empty inner
+   * map. A byte-backed key, inner map or quantity is read from its first item, as the eager
+   * encoding copied it; a node where a leaf belongs fails at once. Work is bounded by the nodes
+   * visited (charged) plus the key and quantity leaves read, each checked before it is used.
+   */
+  private static UplcAst.Const unValueDataNode(UplcAst.Const.DataValue top) {
+    if (top.kind() != UplcAst.Const.DataValue.MAP) {
+      throw new IllegalArgumentException("expected a map, got a " + nodeKind(top) + " node");
+    }
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
+    String prevCs = null;
+    for (UplcAst.Const e : DataNodes.spine(top.children().elements())) {
+      var pair = (UplcAst.Const.ProtoPair) e;
+      byte[] cs = leafByteString((UplcAst.Const.DataValue) pair.fst(), "currency symbol");
+      if (cs.length > ASSET_KEY_MAX)
+        throw new CekMachine.CekException("unValueData: currency symbol exceeds 32 bytes");
+      String csHex = HEX.formatHex(cs);
+      if (prevCs != null && csHex.compareTo(prevCs) <= 0)
+        throw new CekMachine.CekException(
+            "unValueData: non-canonical (currency keys not strictly ascending)");
+      prevCs = csHex;
+      var inner = new TreeMap<String, BigInteger>();
+      var tokens = (UplcAst.Const.DataValue) pair.snd();
+      if (tokens.isNode()) {
+        if (tokens.kind() != UplcAst.Const.DataValue.MAP) {
+          throw new IllegalArgumentException("expected a map, got a " + nodeKind(tokens) + " node");
+        }
+        String prevTn = null;
+        for (UplcAst.Const t : DataNodes.spine(tokens.children().elements())) {
+          var tp = (UplcAst.Const.ProtoPair) t;
+          byte[] tn = leafByteString((UplcAst.Const.DataValue) tp.fst(), "token name");
+          prevTn = putToken(inner, prevTn, tn, leafInteger((UplcAst.Const.DataValue) tp.snd()));
+        }
+      } else {
+        byte[] d = tokens.cbor();
+        int[] posRef = {0};
+        long numTokens = BuiltinCbor.decodeCborMapHeader(d, posRef);
+        String prevTn = null;
+        for (long j = 0; BuiltinCbor.hasNextCborMapEntry(d, posRef, numTokens, j); j++) {
+          byte[] tn = BuiltinCbor.decodeCborByteString(d, posRef);
+          if (tn.length > ASSET_KEY_MAX)
+            throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
+          prevTn = putToken(inner, prevTn, tn, BuiltinCbor.decodeCborInteger(d, posRef));
+        }
+      }
+      if (inner.isEmpty())
+        throw new CekMachine.CekException("unValueData: non-canonical (empty inner map)");
+      assets.put(csHex, inner);
+    }
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
+  }
+
+  /** One token entry with the cursor decode's checks after the name was read; the new prev. */
+  private static String putToken(
+      TreeMap<String, BigInteger> inner, String prevTn, byte[] tn, BigInteger q) {
+    if (tn.length > ASSET_KEY_MAX)
+      throw new CekMachine.CekException("unValueData: token name exceeds 32 bytes");
+    String tnHex = HEX.formatHex(tn);
+    if (prevTn != null && tnHex.compareTo(prevTn) <= 0)
+      throw new CekMachine.CekException(
+          "unValueData: non-canonical (token keys not strictly ascending)");
+    if (q.signum() == 0)
+      throw new CekMachine.CekException("unValueData: non-canonical (zero quantity)");
+    checkCoinBounds(q, "unValueData");
+    inner.put(tnHex, q);
+    return tnHex;
+  }
+
+  /**
+   * A byte-backed {@code B} leaf's bytes (its first item); a node fails. A key longer than 32 bytes
+   * fails before its payload is copied.
+   */
+  private static byte[] leafByteString(UplcAst.Const.DataValue d, String what) {
+    if (d.isNode()) {
+      throw new IllegalArgumentException("expected a byte string, got a " + nodeKind(d) + " node");
+    }
+    byte[] b = d.cbor();
+    int head = b.length == 0 ? -1 : b[0] & 0xFF;
+    // A definite byte string longer than 32 bytes fails as the decoded key would, without the copy.
+    if (head >= 0x58 && head <= 0x5b && definiteLength(b, head) > ASSET_KEY_MAX) {
+      throw new CekMachine.CekException("unValueData: " + what + " exceeds 32 bytes");
+    }
+    return BuiltinCbor.decodeCborByteString(b, new int[] {0});
+  }
+
+  private static long definiteLength(byte[] b, int head) {
+    int n = 1 << (head - 0x58);
+    if (b.length < 1 + n) {
+      return 0; // truncated: let the decoder report it
+    }
+    long len = 0;
+    for (int i = 1; i <= n; i++) {
+      len = (len << 8) | (b[i] & 0xFF);
+    }
+    return len;
+  }
+
+  /** A byte-backed {@code I} leaf's integer (its first item); a node fails. */
+  private static BigInteger leafInteger(UplcAst.Const.DataValue d) {
+    if (d.isNode()) {
+      throw new IllegalArgumentException("expected an integer, got a " + nodeKind(d) + " node");
+    }
+    return BuiltinCbor.decodeCborInteger(d.cbor(), new int[] {0});
+  }
+
+  private static String nodeKind(UplcAst.Const.DataValue d) {
+    return switch (d.kind()) {
+      case UplcAst.Const.DataValue.CONSTR -> "Constr";
+      case UplcAst.Const.DataValue.MAP -> "Map";
+      default -> "List";
+    };
   }
 }

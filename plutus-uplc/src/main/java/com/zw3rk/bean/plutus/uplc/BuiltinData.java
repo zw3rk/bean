@@ -272,8 +272,13 @@ final class BuiltinData {
 
   static UplcAst.Const serialiseData(List<UplcAst.Const> args) {
     Builtins.checkArgCount(Builtins.builtinName("serialiseData"), args, 1);
-    // cbor() encodes a node here; serialiseData is charged by the value's size first.
-    byte[] cbor = getDataValue(args, 0, "serialiseData").cbor();
+    // A node is serialised structurally in one pass (F1); serialiseData is charged by the value's
+    // size first, which counts every occurrence of a shared sub-term as upstream's does.
+    var data = getDataValue(args, 0, "serialiseData");
+    if (data.isNode()) {
+      return UplcAst.Const.ByteStringValue.fromOwnedBytes(BuiltinCbor.serialiseNode(data));
+    }
+    byte[] cbor = data.cbor();
     // serialiseData yields the CANONICAL Plutus Data encoding (PlutusCore.Data.encodeData), NOT
     // bean's stored CBOR — which may be non-canonical: constrData builds Constr field arrays with a
     // DEFINITE length (e.g. 0x82), but Plutus encodes a non-empty Constr/List array as INDEFINITE

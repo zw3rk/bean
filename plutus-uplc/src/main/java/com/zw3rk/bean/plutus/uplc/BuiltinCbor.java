@@ -456,12 +456,176 @@ final class BuiltinCbor {
    * when it encoded eagerly, over the children's own encodings.
    */
   static byte[] encodeNode(UplcAst.Const.DataValue node) {
-    return switch (node.kind()) {
-      case UplcAst.Const.DataValue.CONSTR -> encodeCborConstr(node.tag(), node.children());
-      case UplcAst.Const.DataValue.MAP -> encodeCborMap(node.children());
-      case UplcAst.Const.DataValue.LIST -> encodeCborList(node.children());
-      default -> throw new IllegalStateException("not a Data node");
-    };
+    // One pass into one exactly-sized buffer (F1): the length of every node is measured once
+    // (memoized as a long, so a shared sub-term is measured once), then the tree is written
+    // straight into the buffer; no intermediate level's encoding is allocated or retained.
+    long len = nodeEncodedLength(node, 0);
+    if (len > Integer.MAX_VALUE - 8) {
+      throw new CekMachine.CekException("encoded Data size overflows a 32-bit length");
+    }
+    byte[] out = new byte[(int) len];
+    int end = writeNode(node, out, 0, 0);
+    if (end != out.length) {
+      throw new IllegalStateException("Data node encoding length mismatch: " + end + " != " + len);
+    }
+    return out;
+  }
+
+  /** The length of a byte-backed child's first item, as the eager builders copied it. */
+  private static int childItemLength(byte[] cbor) {
+    return isKnownExactItem(cbor) ? cbor.length : firstItemLength(cbor, new int[1]);
+  }
+
+  private static long nodeEncodedLength(UplcAst.Const.DataValue node, int depth) {
+    long memo = node.encodedLengthMemo();
+    if (memo >= 0) {
+      return memo;
+    }
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
+    int n = kids.size();
+    long len =
+        switch (node.kind()) {
+          case UplcAst.Const.DataValue.CONSTR -> constrHeadLength(node.tag()) + headerSize(n);
+          case UplcAst.Const.DataValue.MAP -> headerSize(n);
+          default -> 2; // 0x9f ... 0xff
+        };
+    for (UplcAst.Const c : kids) {
+      if (c instanceof UplcAst.Const.ProtoPair(var k, var v)) {
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) k, depth));
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) v, depth));
+      } else {
+        len = satAddLength(len, itemLength((UplcAst.Const.DataValue) c, depth));
+      }
+    }
+    node.setEncodedLengthMemo(len);
+    return len;
+  }
+
+  private static long itemLength(UplcAst.Const.DataValue d, int depth) {
+    return d.isNode() ? nodeEncodedLength(d, depth + 1) : childItemLength(d.cbor());
+  }
+
+  private static long satAddLength(long a, long b) {
+    long r = a + b;
+    return r < 0 ? Long.MAX_VALUE : r;
+  }
+
+  /** The bytes before a Constr's field array header, as {@link #encodeCborConstr} writes them. */
+  private static int constrHeadLength(BigInteger tag) {
+    if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+      return 2;
+    }
+    if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+      return 3;
+    }
+    return 3 + encodeCborInteger(tag).length;
+  }
+
+  private static int writeNode(UplcAst.Const.DataValue node, byte[] out, int pos, int depth) {
+    List<UplcAst.Const> kids = DataNodes.spine(node.children().elements());
+    int n = kids.size();
+    switch (node.kind()) {
+      case UplcAst.Const.DataValue.CONSTR -> {
+        BigInteger tag = node.tag();
+        if (tag.signum() >= 0 && tag.compareTo(SEVEN) < 0) {
+          out[pos++] = (byte) 0xD8;
+          out[pos++] = (byte) (121 + tag.intValueExact());
+        } else if (tag.signum() >= 0 && tag.compareTo(ONE_TWENTY_EIGHT) < 0) {
+          int ct = 1280 + (tag.intValueExact() - 7);
+          out[pos++] = (byte) 0xD9;
+          out[pos++] = (byte) (ct >> 8);
+          out[pos++] = (byte) ct;
+        } else {
+          out[pos++] = (byte) 0xD8;
+          out[pos++] = (byte) 102;
+          out[pos++] = (byte) 0x82;
+          byte[] t = encodeCborInteger(tag);
+          System.arraycopy(t, 0, out, pos, t.length);
+          pos += t.length;
+        }
+        pos = encodeCborHeader(out, pos, 4, n);
+      }
+      case UplcAst.Const.DataValue.MAP -> pos = encodeCborHeader(out, pos, 5, n);
+      default -> out[pos++] = (byte) 0x9f;
+    }
+    for (UplcAst.Const c : kids) {
+      if (c instanceof UplcAst.Const.ProtoPair(var k, var v)) {
+        pos = writeItem((UplcAst.Const.DataValue) k, out, pos, depth);
+        pos = writeItem((UplcAst.Const.DataValue) v, out, pos, depth);
+      } else {
+        pos = writeItem((UplcAst.Const.DataValue) c, out, pos, depth);
+      }
+    }
+    if (node.kind() == UplcAst.Const.DataValue.LIST) {
+      out[pos++] = (byte) 0xff;
+    }
+    return pos;
+  }
+
+  private static int writeItem(UplcAst.Const.DataValue d, byte[] out, int pos, int depth) {
+    if (d.isNode()) {
+      return writeNode(d, out, pos, depth + 1);
+    }
+    byte[] b = d.cbor();
+    int len = childItemLength(b);
+    System.arraycopy(b, 0, out, pos, len);
+    return pos + len;
+  }
+
+  /**
+   * {@code serialiseData} of a node (F1): the canonical encoding written straight from the tree in
+   * one pass, byte-identical to {@code canonicalizeData(encodeNode(node))} — a byte-backed child is
+   * canonicalized from its first item exactly as the walk over the encoding would — without the
+   * intermediate encoding.
+   */
+  static byte[] serialiseNode(UplcAst.Const.DataValue node) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(64);
+    serialiseNodeInto(node, 0, out);
+    return out.toByteArray();
+  }
+
+  private static void serialiseNodeInto(
+      UplcAst.Const.DataValue d, int depth, ByteArrayOutputStream out) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("serialiseData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    if (!d.isNode()) {
+      int[] p = {0, 0};
+      canonicalizeAt(d.cbor(), p, depth, out);
+      return;
+    }
+    List<UplcAst.Const> kids = DataNodes.spine(d.children().elements());
+    switch (d.kind()) {
+      case UplcAst.Const.DataValue.MAP -> {
+        writeMapHead(out, kids.size());
+        for (UplcAst.Const c : kids) {
+          var pair = (UplcAst.Const.ProtoPair) c;
+          serialiseNodeInto((UplcAst.Const.DataValue) pair.fst(), depth + 1, out);
+          serialiseNodeInto((UplcAst.Const.DataValue) pair.snd(), depth + 1, out);
+        }
+      }
+      case UplcAst.Const.DataValue.CONSTR -> {
+        writeConstrHead(d.tag(), out);
+        serialiseNodeItems(kids, depth, out);
+      }
+      default -> serialiseNodeItems(kids, depth, out);
+    }
+  }
+
+  private static void serialiseNodeItems(
+      List<UplcAst.Const> kids, int depth, ByteArrayOutputStream out) {
+    if (kids.isEmpty()) {
+      out.write(0x80);
+      return;
+    }
+    out.write(0x9f);
+    for (UplcAst.Const c : kids) {
+      serialiseNodeInto((UplcAst.Const.DataValue) c, depth + 1, out);
+    }
+    out.write(0xff);
   }
 
   static byte[] encodeCborConstr(BigInteger tag, UplcAst.Const.ProtoList args) {

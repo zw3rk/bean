@@ -341,12 +341,12 @@ public final class UplcAst {
      *       is O(1) whatever the children's size; it is read structurally by {@link DataNodes}.
      * </ul>
      *
-     * <p>{@link #cbor()} is the byte seam out: for a node it encodes the value (memoized) exactly
-     * as the builder used to when it encoded eagerly. Evaluation never calls it on a node except
-     * where bytes are the result and the builtin has been charged by the value's size first ({@code
-     * serialiseData}, {@code unValueData}) or the node is small ({@link
-     * DataNodes#COMPARE_BY_ENCODING_MAX_SIZE}); a diagnostic that calls it on a large shared node
-     * pays for the whole expansion.
+     * <p>{@link #cbor()} is the byte seam out: for a node it encodes the value in one pass into one
+     * buffer (not memoized), exactly as the builder used to when it encoded eagerly. Evaluation
+     * never calls it on a node except on a small one ({@link
+     * DataNodes#COMPARE_BY_ENCODING_MAX_SIZE}): {@code serialiseData} writes a node's canonical
+     * encoding straight from the tree after its size charge, and {@code unValueData} reads the tree
+     * (F1). A diagnostic that calls it on a large shared node pays for the whole expansion.
      *
      * <p>Not a record: equality is identity (a record compared its array by reference), which is
      * all any caller relied on; {@code Data} equality is {@link DataNodes#equal}.
@@ -387,7 +387,7 @@ public final class UplcAst {
       private final ProtoList children;
 
       // Memos of a node, published racily but safely (volatile; idempotent values).
-      private volatile byte[] encoded;
+      private volatile long encodedLength = -1;
       private volatile long size = -1;
       private volatile long nodeCount = -1;
       private volatile ProtoPair constrPair;
@@ -447,12 +447,9 @@ public final class UplcAst {
         if (bytes != null) {
           return bytes;
         }
-        byte[] e = encoded;
-        if (e == null) {
-          e = BuiltinCbor.encodeNode(this);
-          encoded = e;
-        }
-        return e;
+        // Encoded afresh on each call, never memoized (F1): a memo per level kept every
+        // intermediate expansion of a shared tree reachable.
+        return BuiltinCbor.encodeNode(this);
       }
 
       /** {@link #BYTES}, {@link #CONSTR}, {@link #MAP} or {@link #LIST}. */
@@ -485,9 +482,12 @@ public final class UplcAst {
         return p;
       }
 
-      /** A node's memoized encoding, or {@code null} while it has not been encoded (tests). */
-      byte[] encodedOrNull() {
-        return encoded;
+      long encodedLengthMemo() {
+        return encodedLength;
+      }
+
+      void setEncodedLengthMemo(long len) {
+        encodedLength = len;
       }
 
       long sizeMemo() {

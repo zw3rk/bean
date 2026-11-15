@@ -18,7 +18,6 @@ package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
@@ -62,7 +61,6 @@ final class Regression_plt3_2_data_encode_size_ceiling {
     }
     var d = (UplcAst.Const.DataValue) x;
     assertTrue(d.isNode());
-    assertNull(d.encodedOrNull());
   }
 
   @Test

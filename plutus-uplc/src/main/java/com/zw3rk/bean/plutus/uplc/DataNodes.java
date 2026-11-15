@@ -25,10 +25,10 @@ import java.util.List;
  * listData} (HC9). Upstream {@code Data} is a Haskell tree whose constructors share their arguments
  * ({@code Default/Builtins.hs}, plutus d42f3e6897:1506-1527), so a constant-cost container builtin
  * is O(1) in time and memory; a node is the same thing here. A node is read structurally —
- * classification, the {@code un*Data} destructors, the memory-usage measures and equality never
- * encode it — and is encoded only where bytes are the result ({@code serialiseData}, {@code
- * unValueData}, {@link UplcAst.Const.DataValue#cbor()}), all of which are charged by the size of
- * the value first.
+ * classification, the {@code un*Data} destructors, {@code unValueData}, the memory-usage measures
+ * and equality never encode it. {@code serialiseData} writes its canonical bytes straight from the
+ * tree, after a charge by size that counts every occurrence of a shared sub-term as upstream's
+ * does; only {@link UplcAst.Const.DataValue#cbor()} (diagnostics, small-node equality) encodes it.
  *
  * <p>Byte-backed values keep every existing byte path (and its caches) unchanged. Every result is
  * the one the bytes of the materialized node would give: classification, destructuring (the node
@@ -41,9 +41,9 @@ final class DataNodes {
   private DataNodes() {}
 
   /**
-   * Below this memory usage a node is compared by encoding it (memoized) and running the one-pass
-   * byte comparison; above it equality walks the structure, so it never encodes more than the
-   * smaller side it is compared against.
+   * At or below this memory usage, and no larger than the value it is compared with, a node is
+   * compared by encoding it and running the one-pass byte comparison; otherwise equality walks the
+   * structure, bounded by the smaller side.
    */
   static final long COMPARE_BY_ENCODING_MAX_SIZE = 1L << 12;
 
@@ -198,7 +198,7 @@ final class DataNodes {
       throw new CekMachine.CekException(
           "equalsData: Data nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
     }
-    if (smallOrBytes(a) && smallOrBytes(b)) {
+    if (encodeOk(a, b, depth) && encodeOk(b, a, depth)) {
       return BuiltinCbor.dataEqualsOnePass(a.cbor(), b.cbor());
     }
     int ka = classify(a);
@@ -224,9 +224,27 @@ final class DataNodes {
     };
   }
 
-  private static boolean smallOrBytes(UplcAst.Const.DataValue d) {
-    return !d.isNode() || nodeSize(d, 0) <= COMPARE_BY_ENCODING_MAX_SIZE;
+  /**
+   * Whether {@code d} may be encoded to compare it with {@code other}: bytes need no encoding. At
+   * the top, a node only when it is small and no larger than {@code other}, so the encoding is
+   * within what {@code equalsData} was charged ({@code min_size}; both sizes were measured for the
+   * charge). Below the top, only a tiny node ({@link #COMPARE_BY_ENCODING_NESTED_MAX_SIZE}): each
+   * visited pair then encodes a bounded amount, and the walk visits no more pairs than the smaller
+   * side has (F1 audit).
+   */
+  private static boolean encodeOk(
+      UplcAst.Const.DataValue d, UplcAst.Const.DataValue other, int depth) {
+    if (!d.isNode()) {
+      return true;
+    }
+    long s = nodeSize(d, 0);
+    return depth == 0
+        ? s <= COMPARE_BY_ENCODING_MAX_SIZE && s <= size(other)
+        : s <= COMPARE_BY_ENCODING_NESTED_MAX_SIZE;
   }
+
+  /** The largest node a nested comparison encodes (see {@link #encodeOk}). */
+  static final long COMPARE_BY_ENCODING_NESTED_MAX_SIZE = 64;
 
   private static boolean listsEqual(List<UplcAst.Const> xs, List<UplcAst.Const> ys, int depth) {
     if (xs.size() != ys.size()) {

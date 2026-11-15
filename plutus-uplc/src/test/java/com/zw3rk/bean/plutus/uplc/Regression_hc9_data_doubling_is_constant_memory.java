@@ -18,7 +18,6 @@ package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -73,7 +72,6 @@ final class Regression_hc9_data_doubling_is_constant_memory {
     CekMachine.EvalResult r = run(doubled(200));
     UplcAst.Const.DataValue d = value(r);
     assertTrue(d.isNode());
-    assertNull(d.encodedOrNull(), "building must not encode");
     assertTrue(r.budget().cpu() < MAINNET_TX.cpu() / 10, () -> "spent " + r.budget());
     // 4 * 2^200 nodes: the SatInt sum saturates, as upstream's does.
     assertEquals(Long.MAX_VALUE, DataNodes.size(d));
@@ -85,7 +83,6 @@ final class Regression_hc9_data_doubling_is_constant_memory {
     String body = "[(force (builtin headList)) [(builtin unListData) " + doubled(200) + "]]";
     UplcAst.Const.DataValue child = value(run(body));
     assertTrue(child.isNode());
-    assertNull(child.encodedOrNull());
   }
 
   /** (+) serialiseData of it is charged by its (saturated) size and fails on the budget. */
