@@ -18,6 +18,7 @@ package com.zw3rk.bean.plutus.uplc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.math.BigInteger;
@@ -164,8 +165,24 @@ class UplcFuzzProperties {
     }
     UplcAst.Term term = deBruijn("(program 1.0.0 " + t + ")");
     ExBudget memBound = new ExBudget(Long.MAX_VALUE, 2_000_000L);
+    // Under a pre-D semantics variant (C: no ensurableByteString bound) nothing but the budget
+    // limits the doublings, so the memory accounting is what must trip. The cost numbers are the
+    // default (variant-E) model's; only the builtin semantics are C's.
+    CostModel unbounded =
+        new CostModel(
+            new CostModelFromFlat.CostModelParts(CostModel.MACHINE, CostModel.BUILTINS),
+            memBound,
+            CostModelFromFlat.CostModelTemplate.VARIANT_C);
     assertThrows(
-        CostModel.BudgetExhausted.class, () -> CekMachine.evaluateWithinBudget(term, memBound));
+        CostModel.BudgetExhausted.class, () -> CekMachine.evaluateWithinBudget(term, unbounded));
+    // Under the default variant (E, with plutus 1.71's 65,536-byte CByteString bound, abfa6ee5d)
+    // the append fails closed first, as an evaluation failure, not an OutOfMemoryError.
+    CekMachine.CekException overflow =
+        assertThrows(
+            CekMachine.CekException.class, () -> CekMachine.evaluateWithinBudget(term, memBound));
+    assertTrue(
+        overflow.getMessage().contains("ByteString overflow"),
+        "expected the ByteString-overflow evaluation failure, got: " + overflow.getMessage());
   }
 
   // ── Helpers ──────────────────────────────────────────────────────────────
