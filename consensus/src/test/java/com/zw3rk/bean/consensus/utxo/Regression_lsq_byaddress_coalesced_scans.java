@@ -240,11 +240,13 @@ final class Regression_lsq_byaddress_coalesced_scans {
         List<Future<byte[]>> answers = new ArrayList<>();
         answers.add(pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(0))))));
         assertTrue(firstScan.await(10, TimeUnit.SECONDS), "the first scan started");
+        CountDownLatch queued = new CountDownLatch(wallets - 1);
         for (int w = 1; w < wallets; w++) {
           byte[] q = addrQuery(List.of(addr(w)));
-          answers.add(pool.submit(() -> utxo.byAddress(q)));
+          BooleanSupplier probe = queued(queued);
+          answers.add(pool.submit(() -> utxo.byAddress(q, probe)));
         }
-        awaitWaiting(utxo, wallets);
+        assertTrue(queued.await(20, TimeUnit.SECONDS), "all queued behind the stalled scan");
         release.countDown();
         for (int w = 0; w < wallets; w++) {
           assertEquals(Fixture.owned(w), decode(answers.get(w).get()).size(), "wallet " + w);
@@ -281,14 +283,15 @@ final class Regression_lsq_byaddress_coalesced_scans {
         Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(0)))));
         assertTrue(firstScan.await(10, TimeUnit.SECONDS));
         List<Future<byte[]>> answers = new ArrayList<>();
+        CountDownLatch queued = new CountDownLatch(waiting);
         for (int w = 1; w <= waiting; w++) {
           AtomicBoolean isOpen = new AtomicBoolean(true);
           open.add(isOpen);
           byte[] q = addrQuery(List.of(addr(w)));
-          BooleanSupplier probe = isOpen::get;
+          BooleanSupplier probe = queued(queued, isOpen::get);
           answers.add(pool.submit(() -> utxo.byAddress(q, probe)));
         }
-        awaitWaiting(utxo, waiting + 1);
+        assertTrue(queued.await(20, TimeUnit.SECONDS), "all queued behind the stalled scan");
         for (int i = 0; i < waiting; i += 2) {
           open.get(i).set(false); // every other client hangs up while queued
         }
@@ -414,6 +417,7 @@ final class Regression_lsq_byaddress_coalesced_scans {
         Future<byte[]> leader = pool.submit(() -> utxo.byAddress(addrQuery(List.of(addr(8)))));
         assertTrue(firstScan.await(10, TimeUnit.SECONDS));
         List<Future<byte[]>> heavies = new ArrayList<>();
+        CountDownLatch queued = new CountDownLatch(3);
         for (int i = 0; i < 3; i++) {
           // distinct CBOR (a duplicate address in the set) so no memo hit short-cuts a scan
           List<byte[]> set = new ArrayList<>();
@@ -421,9 +425,10 @@ final class Regression_lsq_byaddress_coalesced_scans {
             set.add(heavy);
           }
           byte[] qi = addrQuery(set);
-          heavies.add(pool.submit(() -> utxo.byAddress(qi, limit)));
+          BooleanSupplier probe = queued(queued);
+          heavies.add(pool.submit(() -> utxo.byAddress(qi, limit, probe)));
         }
-        awaitWaiting(utxo, 4);
+        assertTrue(queued.await(20, TimeUnit.SECONDS), "all queued behind the stalled scan");
         release.countDown();
         leader.get();
         for (Future<byte[]> h : heavies) {
@@ -460,6 +465,14 @@ final class Regression_lsq_byaddress_coalesced_scans {
       AtomicInteger pass = new AtomicInteger();
       CountDownLatch firstScan = new CountDownLatch(1);
       CountDownLatch release = new CountDownLatch(1);
+      // Each query's probe trips its latch once it is queued ({@link #queued}). The waiting() gauge
+      // is no substitute: with the stalled leader still leaving as pass 2 started, the newcomer's
+      // arrival left it at "before", so "before + 1" was never reached (CI, 2 vCPUs).
+      CountDownLatch h1Queued = new CountDownLatch(1);
+      CountDownLatch h2Queued = new CountDownLatch(1);
+      CountDownLatch n1Queued = new CountDownLatch(1);
+      long scans0 = utxo.byAddressStats().scans();
+      long deferred0 = utxo.byAddressStats().deferred();
       try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
         List<Future<Integer>> newcomer = new ArrayList<>();
         utxo.byAddressScanHookForTest =
@@ -469,15 +482,18 @@ final class Regression_lsq_byaddress_coalesced_scans {
                 if (p == 1) { // the stalled leader's scan: H1 and H2 queue behind it
                   firstScan.countDown();
                   assertTrue(release.await(30, TimeUnit.SECONDS));
-                } else if (p == 2) { // the scan that defers H2: a heavy newcomer arrives now
-                  int before = utxo.byAddressStats().waiting();
+                } else if (p == 2) { // the scan that defers H2: a heavy newcomer queues now
                   newcomer.add(
                       pool.submit(
                           () -> {
-                            assertArrayEquals(lone, utxo.byAddress(n1, limit));
+                            assertArrayEquals(lone, utxo.byAddress(n1, limit, queued(n1Queued)));
                             return finished.incrementAndGet();
                           }));
-                  awaitWaiting(utxo, before + 1);
+                  assertTrue(n1Queued.await(20, TimeUnit.SECONDS), "the newcomer queued mid-scan");
+                } else {
+                  // Pass p answers one request; the one pass p-1 answered has recorded its finish
+                  // first, so `finished` is the serving order, not its callers' wake-up race.
+                  awaitFinished(finished, p - 2);
                 }
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -488,17 +504,17 @@ final class Regression_lsq_byaddress_coalesced_scans {
         Future<Integer> first =
             pool.submit(
                 () -> {
-                  assertArrayEquals(lone, utxo.byAddress(h1, limit));
+                  assertArrayEquals(lone, utxo.byAddress(h1, limit, queued(h1Queued)));
                   return finished.incrementAndGet();
                 });
-        awaitWaiting(utxo, 2);
+        assertTrue(h1Queued.await(20, TimeUnit.SECONDS), "H1 queued behind the stalled scan");
         Future<Integer> second =
             pool.submit(
                 () -> {
-                  assertArrayEquals(lone, utxo.byAddress(h2, limit));
+                  assertArrayEquals(lone, utxo.byAddress(h2, limit, queued(h2Queued)));
                   return finished.incrementAndGet();
                 });
-        awaitWaiting(utxo, 3);
+        assertTrue(h2Queued.await(20, TimeUnit.SECONDS), "H2 queued behind H1");
         release.countDown();
         leader.get();
         int h1Done = first.get(20, TimeUnit.SECONDS);
@@ -508,6 +524,9 @@ final class Regression_lsq_byaddress_coalesced_scans {
         assertTrue(
             h2Done < n1Done, "deferred H2 must be served before the later newcomer (addFirst)");
       }
+      // The scenario really ran: stalled scan, [H1, H2] deferring H2, [H2, N1] deferring N1, [N1].
+      assertEquals(scans0 + 4, utxo.byAddressStats().scans(), "one scan per heavy answer");
+      assertEquals(deferred0 + 2, utxo.byAddressStats().deferred(), "H2 once, then N1 once");
       utxo.byAddressScanHookForTest = null;
     }
   }
@@ -771,6 +790,36 @@ final class Regression_lsq_byaddress_coalesced_scans {
         }
       }
     };
+  }
+
+  /**
+   * A client probe that counts {@code queued} down once, the first time it runs: the batcher first
+   * probes a query under its lock right after enqueueing it, so the latch counts queued queries.
+   * (The {@code waiting()} gauge does not: it counts a caller from before it enqueues — the backlog
+   * warning is written in between — until after it has left.)
+   */
+  private static BooleanSupplier queued(CountDownLatch queued) {
+    return queued(queued, () -> true);
+  }
+
+  /** {@link #queued(CountDownLatch)}, answering with {@code open}. */
+  private static BooleanSupplier queued(CountDownLatch queued, BooleanSupplier open) {
+    AtomicBoolean counted = new AtomicBoolean();
+    return () -> {
+      if (!counted.getAndSet(true)) {
+        queued.countDown();
+      }
+      return open.getAsBoolean();
+    };
+  }
+
+  /** Spin until {@code n} queries have recorded their finish. */
+  private static void awaitFinished(AtomicInteger finished, int n) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (finished.get() < n) {
+      assertTrue(System.nanoTime() < deadline, "finished: " + finished.get() + " of " + n);
+      Thread.sleep(1);
+    }
   }
 
   /** Spin until {@code n} callers wait (the stalled leader included). */
