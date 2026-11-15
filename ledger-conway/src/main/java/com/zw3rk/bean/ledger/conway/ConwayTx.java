@@ -103,11 +103,13 @@ public final class ConwayTx {
     // The aux slot is typed era-neutrally (decoder version 12, which accepts every aux item
     // version 9 does): this entry serves era-unknown callers and the Leios EB folds, whose closure
     // transactions upstream decodes at version 12 (WS73).
-    // The governance bound is the widest era's (Dijkstra, 12 -> hard-fork major <= 13): the caller
-    // does not know the era, and the Leios EB folds decode a Dijkstra tip's closure transactions
-    // here. Upstream bounds a Dijkstra hard_fork_initiation at succ (ProtVerHigh DijkstraEra) = 13
-    // (BaseTypes.hs:253-263, Procedures.hs:940/:956, Era.hs:140-141). A caller that knows the era
-    // is Conway uses decodeConwayTransaction or decodeTransaction(tx, major), whose bound is 12.
+    // Governance is read by the Dijkstra (decoder version 12) rules: the caller does not know the
+    // era, and the Leios EB folds decode a Dijkstra tip's closure transactions here. Both upstream
+    // revisions read a Dijkstra hard_fork_initiation minor as a Word32 with major <= 13
+    // (BaseTypes.hs:253-263, Procedures.hs:940/:956, Era.hs:140-141 at the pin). The major bound is
+    // 13 at every version (Governance.Rules.verdict, union rule); the minor is NOT the widest: a
+    // Conway transaction's minor is a Natural (conway-1.22.1.0 BaseTypes.hs:240-247), which only
+    // decodeConwayTransaction and decodeTransaction(tx, major) read.
     return decode(9, TxEnvelope.read(txCbor), TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
@@ -615,9 +617,10 @@ public final class ConwayTx {
    * As {@link #decodeBody(byte[], boolean, BodyLevel)}, the verdict reader of a transaction decoded
    * at {@code decoderVersion}: 9 for every era up to Conway, 12 for Dijkstra ({@code
    * eraProtVerLow}). It reads governance by the verdict rules ({@link Governance.Rules#verdict}),
-   * whose one era-dependent bound is the largest major version of a {@code hard_fork_initiation}
-   * (Conway 12, Dijkstra 13). {@code preConway} decides the {@code Url} and {@code DnsName} bound
-   * (64 bytes before decoder version 9, else 128).
+   * under which a {@code hard_fork_initiation} depends on the era only in its minor version (a
+   * {@code Natural} below decoder version 12, a {@code Word32} from it; the major is at most 13 in
+   * both). {@code preConway} decides the {@code Url} and {@code DnsName} bound (64 bytes before
+   * decoder version 9, else 128).
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
