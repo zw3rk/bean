@@ -188,6 +188,12 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   @Override
+  public byte[] utxoByAddressCbor(
+      byte[] addressSetCbor, java.util.function.BooleanSupplier clientOpen) {
+    return utxo != null ? utxo.byAddress(addressSetCbor, clientOpen) : null;
+  }
+
+  @Override
   public byte[] utxoWholeCbor() {
     return utxo != null ? utxo.wholeCbor() : null;
   }

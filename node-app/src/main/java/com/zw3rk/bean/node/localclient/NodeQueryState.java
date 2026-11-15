@@ -66,6 +66,17 @@ public interface NodeQueryState {
     return null;
   }
 
+  /**
+   * As {@link #utxoByAddressCbor(byte[])} for an N2C client that may hang up while the query
+   * waits: {@code clientOpen} (cheap, non-blocking; {@code null} = always open) lets the source
+   * drop the query without its full UTxO scan once the connection has closed. The default ignores
+   * it.
+   */
+  default byte[] utxoByAddressCbor(
+      byte[] addressSetCbor, java.util.function.BooleanSupplier clientOpen) {
+    return utxoByAddressCbor(addressSetCbor);
+  }
+
   /** The UTxO at the queried transaction inputs, or {@code null} for an empty set. */
   default byte[] utxoByTxInCbor(byte[] txInSetCbor) {
     return null;
