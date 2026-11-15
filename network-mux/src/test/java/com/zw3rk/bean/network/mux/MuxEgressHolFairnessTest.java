@@ -102,10 +102,19 @@ final class MuxEgressHolFairnessTest {
   }
 
   @Test
-  @Timeout(20)
+  @Timeout(40)
   void highRequestNextIsNotDelayedByAnOversizedInFlightLowMessage() throws InterruptedException {
+    // HC59: the bound holds under both egress schedulings (round-robin: HIGH's turn comes after
+    // the in-flight LOW chunk; priority: HIGH is admitted ahead of LOW's next chunk).
+    for (EgressScheduling mode : EgressScheduling.values()) {
+      highIsAdmittedWithinAboutOneChunk(mode);
+    }
+  }
+
+  private void highIsAdmittedWithinAboutOneChunk(EgressScheduling mode)
+      throws InterruptedException {
     ThrottledBearer bearer = new ThrottledBearer(CHUNK_WRITE_MILLIS);
-    Mux mux = new Mux(bearer); // ingress not started: drive writeSdu directly
+    Mux mux = new Mux(bearer).egressScheduling(mode); // ingress not started: drive writeSdu
     EgressScheduler sched = mux.egressSchedulerForTest();
 
     // One oversized LOW (TxSubmission2) message: exactly LOW_CHUNKS * MAX_SDU_PAYLOAD bytes, so it

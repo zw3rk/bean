@@ -131,6 +131,15 @@ public final class MuxChannel {
   private final int maxMessageBytes;
 
   /**
+   * HC58: inbound bytes that arrived after this channel closed (its responder retired, or a framing
+   * error ended it). They are dropped, not buffered — nobody will ever read them — but still
+   * counted against {@link #maxMessageBytes}, so a peer that keeps writing into a dead channel
+   * trips the same bearer teardown an unread live channel would (upstream's ingress-queue
+   * overrun), without pinning the bytes in the meantime.
+   */
+  private long droppedAfterClose;
+
+  /**
    * N-SINK: the un-decoded bytes this channel currently holds, published for the bearer's AGGREGATE
    * budget ({@code Mux.ingressLoop}). Written only under {@link #lock}, in step with {@link
    * #readPos}/{@link #writePos}; volatile so the single ingress thread can total the bearer's
@@ -288,6 +297,7 @@ public final class MuxChannel {
         framed = advanceFrame(MAX_CBOR_FRAME_DEPTH);
       } catch (MuxException framingError) {
         closed = true;
+        discardBuffered(); // HC58: an unframeable stream is never read again
         more.signalAll();
         throw framingError;
       }
@@ -311,6 +321,7 @@ public final class MuxChannel {
           requireOneMoreFramedItem();
         } catch (MuxException framingError) {
           closed = true;
+          discardBuffered(); // HC58: an unframeable stream is never read again
           more.signalAll();
           throw framingError;
         }
@@ -328,6 +339,7 @@ public final class MuxChannel {
       framed = advanceFrame(MAX_CBOR_SCAN_DEPTH);
     } catch (MuxException framingError) {
       closed = true;
+      discardBuffered(); // HC58: an unframeable stream is never read again
       more.signalAll();
       throw framingError;
     }
@@ -490,8 +502,77 @@ public final class MuxChannel {
     lastActivityNanos = System.nanoTime();
     lock.lock();
     try {
+      if (closed) {
+        dropAfterClose(len); // HC58: a closed channel is never read again
+        return;
+      }
       append(data, off, len);
       more.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /** HC58: count {@code len} bytes delivered to a closed channel; caller holds {@link #lock}. */
+  private void dropAfterClose(int len) {
+    droppedAfterClose += len;
+    if (droppedAfterClose > maxMessageBytes) {
+      throw new MuxException(
+          "mux channel "
+              + protocolId
+              + " received "
+              + droppedAfterClose
+              + " bytes after it closed, exceeding "
+              + maxMessageBytes
+              + "; closing (the peer keeps writing to a finished mini-protocol)");
+    }
+  }
+
+  /**
+   * HC58: end this channel because its mini-protocol is finished on this connection while the
+   * bearer stays up — a non-fatal responder that returned (BEAN-ADR-20260817-01). Marks the channel
+   * closed, releases what it still buffers from the bearer's aggregate budget, and from now on
+   * drops (and counts) whatever the peer still sends to it ({@link #droppedAfterClose}). Before
+   * this, nothing closed such a channel: it kept buffering until its cap tore the whole bearer
+   * down, and a quiet peer's parked bytes held the aggregate budget for the connection's life.
+   * Idempotent; a blocked reader is woken and sees the channel closed.
+   */
+  public void retire() {
+    lock.lock();
+    try {
+      closed = true;
+      discardBuffered();
+      more.signalAll();
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  /**
+   * HC58: drop every buffered byte of a channel nobody will read (retired, or ended by a framing
+   * error) and release it from the aggregate budget. Caller holds {@link #lock}.
+   */
+  private void discardBuffered() {
+    readPos = 0;
+    writePos = 0;
+    if (buf.length > BASELINE_BUF_BYTES) {
+      buf = new byte[BASELINE_BUF_BYTES];
+      bufSegment = MemorySegment.ofArray(buf);
+    }
+    resetFrame();
+    int before = bufferedBytes;
+    bufferedBytes = 0;
+    if (mux != null && before != 0) {
+      mux.addBufferedIngressBytes(-before);
+      mux.noteDrained();
+    }
+  }
+
+  /** Test seam (HC58): bytes dropped because they arrived after this channel closed. */
+  long droppedAfterCloseForTest() {
+    lock.lock();
+    try {
+      return droppedAfterClose;
     } finally {
       lock.unlock();
     }

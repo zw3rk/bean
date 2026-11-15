@@ -38,38 +38,70 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_handshake_versiondata_arity5_rejected {
 
-  /** Propose map {14 => arity-5 data, 15 => arity-4 data}: both entries must decode. */
+  /**
+   * Propose map {15 => arity-4 data, 16 => arity-5 data}: both entries decode. HC83: the five-field
+   * shape is v16's (perasSupport); it used to be written here under v14, which upstream's per-
+   * version codec refuses (cardano-diffusion 1.3.0.1 {@code NodeToNode/Version.hs:217-223}) —
+   * that case is now pinned as malformed below.
+   */
   @Test
   void arity5VersionDataIsAcceptedAndTrailingFieldSkipped() {
     CborWriter w = new CborWriter();
     w.writeArrayHeader(2).writeUInt(0); // MsgProposeVersions
     w.writeMapHeader(2);
-    w.writeUInt(14); // v14 with a trailing 5th element (leios flag)
+    w.writeUInt(15); // v15 with the plain 4-element shape
+    w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
+    w.writeUInt(16); // v16 with its trailing 5th element (perasSupport)
     w.writeArrayHeader(5)
         .writeUInt(164)
         .writeBool(false)
         .writeUInt(1)
         .writeBool(false)
         .writeBool(true);
-    w.writeUInt(15); // v15 with the plain 4-element shape — must survive the skip above
-    w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
 
     var versions = Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
 
     assertEquals(2, versions.size());
-    assertEquals(164, versions.get(14).networkMagic());
-    assertEquals(1, versions.get(14).peerSharing());
-    assertFalse(versions.get(14).query());
-    assertEquals(164, versions.get(15).networkMagic()); // positional integrity after the skip
-    // NET4-1: peerSharing is a 0/1 flag, so the neighbour carries 0 (distinct from v14's 1).
+    assertEquals(164, versions.get(16).networkMagic());
+    assertEquals(1, versions.get(16).peerSharing());
+    assertFalse(versions.get(16).query());
+    assertEquals(164, versions.get(15).networkMagic()); // positional integrity
+    // NET4-1: peerSharing is a 0/1 flag, so the neighbour carries 0 (distinct from v16's 1).
     assertEquals(0, versions.get(15).peerSharing());
   }
 
-  /** The client path hits the same decoder: an accept reply with arity-5 data must parse. */
+  /**
+   * HC83: arity is keyed on the version. A v14 offer with five fields, or with the pre-v11 two,
+   * is malformed for that version (and only that version); a v16 offer with four is malformed.
+   */
+  @Test
+  void anArityThatDoesNotMatchItsVersionIsMalformed() {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(0);
+    w.writeMapHeader(3);
+    w.writeUInt(14);
+    w.writeArrayHeader(5)
+        .writeUInt(164)
+        .writeBool(false)
+        .writeUInt(1)
+        .writeBool(false)
+        .writeBool(true);
+    w.writeUInt(15);
+    w.writeArrayHeader(2).writeUInt(164).writeBool(false);
+    w.writeUInt(16);
+    w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
+    var versions = Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+    for (int v : new int[] {14, 15, 16}) {
+      assertTrue(versions.get(v).malformed(), "v" + v + " with the wrong arity is malformed");
+      assertTrue(versions.get(v).decodeError().contains("arity"), versions.get(v).decodeError());
+    }
+  }
+
+  /** The client path hits the same decoder: an accept reply with v16's arity-5 data must parse. */
   @Test
   void acceptVersionWithArity5DataIsAccepted() {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(3).writeUInt(1).writeUInt(14); // MsgAcceptVersion v14
+    w.writeArrayHeader(3).writeUInt(1).writeUInt(16); // MsgAcceptVersion v16
     w.writeArrayHeader(5)
         .writeUInt(164)
         .writeBool(false)
@@ -81,7 +113,7 @@ final class Regression_handshake_versiondata_arity5_rejected {
         Handshake.decodeResponse(new CborReader(MemorySegment.ofArray(w.toByteArray())));
 
     var accepted = assertInstanceOf(HandshakeResult.Accepted.class, result);
-    assertEquals(14, accepted.version());
+    assertEquals(16, accepted.version());
     assertEquals(164, accepted.data().networkMagic());
   }
 

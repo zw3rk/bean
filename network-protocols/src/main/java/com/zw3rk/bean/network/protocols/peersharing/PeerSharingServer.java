@@ -29,18 +29,19 @@ import java.util.function.IntFunction;
  * own (virtual) thread; it returns when the peer says it is done or the channel closes.
  *
  * <p>The set of peers to share is supplied by a {@link IntFunction} {@code peerSource}: given the
- * requested amount, it returns up to that many addresses to advertise. The peer-selection governor
- * (P2P slice 2) will back this with the live known-peers set, applying its own sharing policy (e.g.
- * only peers that opted in to being shared); for now it is injected so the protocol is testable in
- * isolation. The server defends the wire range by never returning {@code null} and truncating to
- * the requested amount.
+ * requested amount, it returns the addresses it is willing to advertise (it may return more than
+ * the amount — every production source returns its whole shareable set). HC15: the server then
+ * picks the reply with upstream's policy, {@link PeerShareSelection} ({@code
+ * computePeerSharingPeers}): a salted-hash order re-salted every 823 s, at most {@code min(amount,
+ * 10)} peers. It never returns {@code null} and never exceeds the requested amount.
  */
-public final class PeerSharingServer {
+public final class PeerSharingServer implements Responders.Restartable {
 
   private final MuxChannel channel;
   private final IntFunction<List<PeerAddress>> peerSource;
   private final String peer; // the connection label, for attributing a violation
   private final ProtocolViolationLog violations;
+  private final PeerShareSelection selection;
 
   public PeerSharingServer(MuxChannel channel, IntFunction<List<PeerAddress>> peerSource) {
     this(channel, peerSource, "?", ProtocolViolationLog.shared());
@@ -56,20 +57,42 @@ public final class PeerSharingServer {
       IntFunction<List<PeerAddress>> peerSource,
       String peer,
       ProtocolViolationLog violations) {
+    this(channel, peerSource, peer, violations, PeerShareSelection.shared());
+  }
+
+  /** As above, choosing each reply with {@code selection} (tests pass a seeded one). */
+  public PeerSharingServer(
+      MuxChannel channel,
+      IntFunction<List<PeerAddress>> peerSource,
+      String peer,
+      ProtocolViolationLog violations,
+      PeerShareSelection selection) {
     this.channel = channel;
     this.peerSource = peerSource;
     this.peer = peer;
     this.violations = violations;
+    this.selection = selection;
+  }
+
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgDone}. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
   }
 
   /** Answer share-requests until the peer is done or the channel closes. */
+  @Override
   public void run() {
+    endedCleanly = false;
     try {
       while (true) {
         PeerSharing.Request request = channel.receive(PeerSharing::decodeRequest);
         switch (request) {
           case PeerSharing.Request.ShareRequest share -> channel.send(replyFor(share.amount()));
           case PeerSharing.Request.Done ignored -> {
+            endedCleanly = true;
             return;
           }
         }
@@ -83,11 +106,13 @@ public final class PeerSharingServer {
     }
   }
 
-  /** The MsgSharePeers bytes for a request of {@code amount}: at most {@code amount} addresses. */
+  /**
+   * The MsgSharePeers bytes for a request of {@code amount}: at most {@code min(amount, 10)}
+   * addresses, chosen by {@link PeerShareSelection} (HC15).
+   */
   private byte[] replyFor(int amount) {
     List<PeerAddress> available = peerSource.apply(amount);
-    List<PeerAddress> peers =
-        available == null ? List.of() : available.subList(0, Math.min(amount, available.size()));
-    return PeerSharing.sharePeers(peers);
+    return PeerSharing.sharePeers(
+        available == null ? List.of() : selection.select(available, amount));
   }
 }

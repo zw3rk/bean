@@ -233,7 +233,7 @@ public final class HandshakeServer {
         if (offered.query()) {
           handshakeChannel.send(Handshake.queryReply(networkMagic, minVersion, maxVersion));
           return new HandshakeResult.Refused(
-              "query reply sent (peer probed versions, did not connect)");
+              "query reply sent (peer probed versions, did not connect)", true);
         }
         // NET8-1: negotiate the intersection of the capabilities — the agreed version data
         // carries the peer's initiatorOnly offer and peerSharing only when both sides enable it.

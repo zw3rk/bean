@@ -109,8 +109,10 @@ final class Regression_forge_on_fork_pipelined_chainsync {
     ChainSyncPipeline pipe = new ChainSyncPipeline(4);
     session.replies.add(rollForward(1000)); // #1 final reply
     session.replies.add(rollForward(1000)); // #2 final reply
-    session.replies.add(new ChainSyncMessage.AwaitReply()); // reached the tip
-    session.replies.add(new ChainSyncMessage.AwaitReply()); // still at the tip
+    session.replies.add(new ChainSyncMessage.AwaitReply()); // #3 reached the tip
+    // HC57: #3's final reply. (A second AwaitReply here — "still at the tip" — is not a legal
+    // ChainSync reply: after AwaitReply the same request owes a Roll*, and it is now refused.)
+    session.replies.add(rollForward(1001));
 
     // Iteration 1: the window opens to depth (4 sends); a RollForward frees one slot ⇒ 3 in flight.
     MultiPeerFollower.pipelinedReceive(session, pipe, Long.MIN_VALUE);
@@ -129,6 +131,7 @@ final class Regression_forge_on_fork_pipelined_chainsync {
     // Iteration 4: the window is already full and the prior reply freed nothing ⇒ zero new sends.
     MultiPeerFollower.pipelinedReceive(session, pipe, Long.MIN_VALUE);
     assertEquals(6, session.sends, "AwaitReply frees no slot ⇒ nothing to refill");
+    assertEquals(3, pipe.inFlight(), "#3's final reply frees its slot");
     assertTrue(pipe.inFlight() <= pipe.depth(), "the window never exceeds depth");
   }
 }

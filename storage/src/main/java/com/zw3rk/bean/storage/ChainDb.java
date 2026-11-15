@@ -1404,7 +1404,11 @@ public final class ChainDb implements AutoCloseable {
         }
         enterSlowPath("rollbackTo(fenced)");
         try {
-          return rollbackToLocked(hash, allowDeepRollback, true);
+          boolean rolled = Boolean.TRUE.equals(rollbackToLocked(hash, allowDeepRollback, true));
+          if (rolled && allowDeepRollback) {
+            reseatHighWaterAfterTrustedReanchor();
+          }
+          return rolled;
         } finally {
           exitSlowPath();
         }
@@ -1563,6 +1567,33 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * HC62 follow-up: after a TRUSTED deep re-anchor ({@code allowDeepRollback}, #183/#184b) has
+   * committed, re-seat the CON-22 high-water mark on the new tip when the re-anchor went more than
+   * {@code k} below it. The old mark belonged to the chain the operator-trusted seed just told us
+   * was the wrong fork; left in place, every later rollback was measured from it until the chain
+   * grew back past it — the store refused honest {@code <= k} rollbacks on the adopted chain, and
+   * the ChainSync guard (which shares this mark) banned the peers that sent them. A re-anchor that
+   * stayed within {@code k} of the mark keeps it, so a trusted shallow switch cannot reopen the
+   * chained-walk window CON-22 closes. Caller holds {@code this}.
+   */
+  private void reseatHighWaterAfterTrustedReanchor() {
+    long tipNo = tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
+    if (tipNo != Long.MIN_VALUE && maxTipBlockNo != Long.MIN_VALUE && maxTipBlockNo - tipNo > k) {
+      maxTipBlockNo = tipNo;
+    }
+  }
+
+  /**
+   * HC62: the highest block number this store has ever adopted ({@link #maxTipBlockNo}, the CON-22
+   * high-water mark the authoritative rollback gate measures depth from), or {@code
+   * Long.MIN_VALUE} if none. Callers that pre-screen a rollback (the ChainSync deep-rollback guard)
+   * use it so their verdict matches this store's instead of measuring from the momentary tip.
+   */
+  public synchronized long highWaterBlockNo() {
+    return maxTipBlockNo;
+  }
+
+  /**
    * Atomically replace the volatile suffix after {@code commonAncestorHash} with the alternative
    * branch {@code newBlocks} (the storage half of a reorg). The ChainDb stays a single linear chain
    * — competing branches live header-only outside it; a switch re-applies the chosen branch's
@@ -1645,7 +1676,13 @@ public final class ChainDb implements AutoCloseable {
         }
         enterSlowPath("switchToFork(fenced)");
         try {
-          return switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+          boolean switched =
+              Boolean.TRUE.equals(
+                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
+          if (switched && allowDeepRollback) {
+            reseatHighWaterAfterTrustedReanchor();
+          }
+          return switched;
         } finally {
           exitSlowPath();
         }
@@ -1725,6 +1762,9 @@ public final class ChainDb implements AutoCloseable {
           boolean switched =
               Boolean.TRUE.equals(
                   switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
+          if (switched && allowDeepRollback) {
+            reseatHighWaterAfterTrustedReanchor();
+          }
           return new GuardedFork(false, switched, displaced);
         } finally {
           exitSlowPath();

@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Responder side of BlockFetch (we serve blocks to a peer, acting as a relay). For each
@@ -40,7 +41,7 @@ import java.util.OptionalLong;
  * <p>Run {@link #run} on its own (virtual) thread; it returns when the peer says it is done or the
  * channel closes.
  */
-public final class BlockFetchServer {
+public final class BlockFetchServer implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(BlockFetchServer.class.getName());
 
@@ -225,13 +226,24 @@ public final class BlockFetchServer {
     this.rateLimiter = rateLimiter;
   }
 
+  private volatile boolean endedCleanly;
+
+  /** Whether the last {@link #run} ended on the peer's {@code MsgClientDone}. */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /** Serve range requests until the peer is done or the channel closes. */
+  @Override
   public void run() {
+    endedCleanly = false;
     try {
       while (true) {
         BlockFetchRequest request = channel.receive(BlockFetch::decodeRequest);
         switch (request) {
           case BlockFetchRequest.ClientDone ignored -> {
+            endedCleanly = true; // upstream restarts the responder on a clean termination
             return;
           }
           case BlockFetchRequest.RequestRange range -> serveRange(range);
@@ -258,6 +270,20 @@ public final class BlockFetchServer {
     } catch (BodyDisappearedAfterPreflight localReorg) {
       // The range was complete during preflight, but our local chain rolled back before the body
       // stream read it. End this now-invalid batch without charging the requesting peer.
+      // HC55: upstream throws BlockGCed here, which surfaces through the mini-protocol driver
+      // (ouroboros-consensus 0ce94ef21 MiniProtocol/BlockFetch/Server.hs:144-146). Say so: one
+      // WARNING naming the peer and the point, and a counter, so a truncated batch is never
+      // indistinguishable from a peer violation or a store fault. The wire behaviour is unchanged.
+      long count = BODY_DISAPPEARED.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "block-fetch: a local rollback removed "
+              + localReorg.point
+              + " mid-batch while serving "
+              + peer
+              + "; batch truncated, responder ended (our chain moved, not the peer's fault; "
+              + count
+              + " since start)");
     } catch (RuntimeException violation) {
       // F1: malformed / out-of-protocol request from the untrusted peer — end cleanly (MUX-W2),
       // attributing the violation to the peer so it is logged + counted (peer de-peerable).
@@ -468,10 +494,24 @@ public final class BlockFetchServer {
     record CapExceeded(String detail, long headersWalked) implements RangePreflight {}
   }
 
+  /**
+   * HC55: how many batches this process truncated because a local rollback removed a body after
+   * its range preflight (the upstream {@code BlockGCed} case).
+   */
+  private static final AtomicLong BODY_DISAPPEARED = new AtomicLong();
+
+  /** HC55: the {@link #BODY_DISAPPEARED} count, for diagnostics and tests. */
+  public static long bodyDisappearedCount() {
+    return BODY_DISAPPEARED.get();
+  }
+
   /** Typed local-chain race: a rollback removed a body after a successful range preflight. */
   private static final class BodyDisappearedAfterPreflight extends RuntimeException {
+    private final transient Point point;
+
     private BodyDisappearedAfterPreflight(Point point) {
       super("block-fetch range body disappeared after preflight at " + point);
+      this.point = point;
     }
   }
 }

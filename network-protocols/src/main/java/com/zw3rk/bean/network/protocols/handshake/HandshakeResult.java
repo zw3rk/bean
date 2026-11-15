@@ -22,6 +22,17 @@ public sealed interface HandshakeResult permits HandshakeResult.Accepted, Handsh
   /** The peer accepted, negotiating {@code version} with the returned data. */
   record Accepted(int version, VersionData data) implements HandshakeResult {}
 
-  /** The peer refused; {@code reason} carries a human-readable description. */
-  record Refused(String reason) implements HandshakeResult {}
+  /**
+   * The handshake did not produce a connection; {@code reason} carries a human-readable
+   * description. HC82: {@code queryReply} marks the one non-refusal among these — the responder
+   * answered a legal version-QUERY probe with {@code MsgQueryReply} (upstream's handshake server
+   * ends that exchange with a {@code Right} query result, not an error). It is not a peer fault and
+   * must not be recorded as one.
+   */
+  record Refused(String reason, boolean queryReply) implements HandshakeResult {
+    /** An ordinary refusal (wrong magic, no common version, a decode error, …). */
+    public Refused(String reason) {
+      this(reason, false);
+    }
+  }
 }

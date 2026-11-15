@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnectionException;
 import com.zw3rk.bean.network.protocols.handshake.PeerConnector;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
@@ -268,7 +269,7 @@ final class OutboundPeerSessions {
                     KEEP_ALIVE_INTERVAL_MILLIS,
                     () -> true,
                     () -> {
-                      cookie[0] = (cookie[0] + 1) & 0xFFFF;
+                      cookie[0] = KeepAlive.nextCookie(cookie[0]); // HC14: random, never the last
                       // Probe + measure the RTT into the shared tracker; log it per peer (#49).
                       KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
                       LOG.log(

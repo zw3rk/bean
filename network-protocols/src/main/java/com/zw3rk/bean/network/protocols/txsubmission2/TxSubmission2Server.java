@@ -26,9 +26,12 @@ import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Responder side of TxSubmission2 — the tx <em>consumer</em>: we pull a peer's mempool into ours.
@@ -52,7 +55,7 @@ import java.util.List;
  * visible. This is the fix for the 2026-08-05 mainnet incident, in which the unbounded receives
  * here left the producer's mempool blank for 50.5 h.
  */
-public final class TxSubmission2Server {
+public final class TxSubmission2Server implements Responders.Restartable {
 
   private static final System.Logger LOG = System.getLogger(TxSubmission2Server.class.getName());
 
@@ -366,10 +369,23 @@ public final class TxSubmission2Server {
     this.inbound = java.util.Objects.requireNonNull(inbound, "inbound");
   }
 
+  private volatile boolean endedCleanly;
+
+  /**
+   * Whether the last {@link #run} ended on the peer's {@code MsgDone} with the bearer still up —
+   * the provider left (e.g. it demoted us hot→warm) and may re-initiate with a new {@code MsgInit}.
+   */
+  @Override
+  public boolean endedCleanly() {
+    return endedCleanly;
+  }
+
   /**
    * Pull the peer's transactions until it is done, the channel closes, or the session goes dead.
    */
+  @Override
   public void run() {
+    endedCleanly = false;
     // The session keeps the full peer identity (with the ephemeral port) for the operator log and
     // for violation attribution, but is EXPORTED under stableLabel: a metric label that is unique
     // per accepted connection mints a new time series on every redial, so cardinality grows without
@@ -378,6 +394,8 @@ public final class TxSubmission2Server {
     try (TxIngestActivity.Session session =
         activity.open(peer, TxIngestActivity.stableLabel(peer))) {
       pull(session);
+      // pull returns normally only on the provider's MsgDone or a closed channel.
+      endedCleanly = channel.isOpen();
     } catch (MuxException disconnected) {
       // peer disconnected / channel closed — expected, quiet
     } catch (IngestWedged wedged) {
@@ -700,12 +718,18 @@ public final class TxSubmission2Server {
     return ids;
   }
 
-  /** The announced entries the consumer does not already hold — the ones worth fetching. */
+  /**
+   * The announced entries the consumer does not already hold — the ones worth fetching. HC20: each
+   * txid once — a provider may legally announce one txid twice in a window (a re-advertise), and
+   * requesting it twice in one {@code MsgRequestTxs} only asks for a duplicate body. V2 keeps the
+   * same seen-set ({@code TxSubmission2InboundV2}).
+   */
   private List<TxSubmission2Message.TxIdAndSize> unknownIds(
       List<TxSubmission2Message.TxIdAndSize> announced) {
     List<TxSubmission2Message.TxIdAndSize> toRequest = new ArrayList<>();
+    Set<ByteBuffer> seen = new HashSet<>();
     for (TxSubmission2Message.TxIdAndSize e : announced) {
-      if (!owner(() -> consumer.hasTx(e.txId()))) {
+      if (seen.add(ByteBuffer.wrap(e.txId())) && !owner(() -> consumer.hasTx(e.txId()))) {
         toRequest.add(e);
       }
     }
@@ -895,10 +919,13 @@ public final class TxSubmission2Server {
     }
     long size = TxSubmission2.txWireSize(tx.length);
     long advertised = requested.size();
-    // Strict equality against the TWO known-correct accountings only (owner call, 2026-07-19):
-    // bean's ledger model, or the stock node's era-arm-inclusive form. Any other delta is a
-    // violation exactly as before.
-    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD) {
+    // Strict equality against the known-correct accountings only (owner call, 2026-07-19: no
+    // tolerance band): bean's ledger model, or the stock node's era-arm-inclusive form, or (HC20)
+    // the bare standalone-tx CBOR length amaru advertises (to_cbor(tx).len(),
+    // amaru-mempool/src/strategies/in_memory_mempool.rs:77, and bean's own pre-#127 form). Every
+    // honest provider family advertises one of the three; any other delta is a violation exactly
+    // as before. (Upstream V1 checks no size at all; V2 and amaru allow +/-32.)
+    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD && advertised != tx.length) {
       throw new ProtocolException(
           "provider returned tx size " + size + ", advertised " + advertised);
     }

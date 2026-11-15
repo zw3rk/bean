@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.n2n;
 
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeouts;
 
@@ -23,8 +24,16 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncTimeouts;
  * Pure state machine for a bounded pipelined ChainSync request window.
  *
  * <p>Each request gets exactly one final reply. {@code AwaitReply} is intermediate and therefore
- * does not free a slot; RollForward, RollBackward, and Done do. One instance is confined to one
- * follow session and is not thread-safe.
+ * does not free a slot; RollForward and RollBackward do. One instance is confined to one follow
+ * session and is not thread-safe.
+ *
+ * <p>HC57: {@link #onReply} is the reply-side state machine the follow loop feeds. It refuses what
+ * upstream's typed ChainSync state machine cannot receive after {@code MsgRequestNext}: a reply
+ * other than AwaitReply / RollForward / RollBackward (the server never sends {@code MsgDone}, and
+ * an intersect reply answers only {@code MsgFindIntersect}), a second AwaitReply for one request
+ * ({@code StMustReply} admits only a Roll*), and any reply with no request outstanding. Each is a
+ * {@link ProtocolException}, the verdict the synchronous {@code ChainSyncClient.requestNext}
+ * already gives.
  */
 public final class ChainSyncPipeline {
 
@@ -33,6 +42,7 @@ public final class ChainSyncPipeline {
   private final int depth;
   private long peerTip = UNKNOWN_TIP;
   private int inFlight;
+  private boolean headAwaiting; // HC57: the oldest outstanding request already got AwaitReply
 
   public ChainSyncPipeline(int depth) {
     this.depth = Math.max(1, depth);
@@ -72,6 +82,47 @@ public final class ChainSyncPipeline {
     // Intentionally unchanged until the corresponding final reply arrives.
   }
 
+  /**
+   * HC57: account one reply to an outstanding {@code MsgRequestNext}, refusing every reply the
+   * protocol does not allow here (see the class comment), and refresh the peer tip from a Roll*.
+   *
+   * @throws ProtocolException on an out-of-state reply
+   */
+  public void onReply(ChainSyncMessage reply) {
+    if (inFlight == 0) {
+      throw new ProtocolException(
+          "chain-sync: unsolicited " + name(reply) + " with no MsgRequestNext outstanding");
+    }
+    switch (reply) {
+      case ChainSyncMessage.AwaitReply ignored -> {
+        if (headAwaiting) {
+          throw new ProtocolException(
+              "chain-sync: a second MsgAwaitReply for one request (StMustReply allows only a"
+                  + " Roll*)");
+        }
+        headAwaiting = true;
+        onAwaitReply();
+      }
+      case ChainSyncMessage.RollForward rollForward -> {
+        headAwaiting = false;
+        onFinalReply();
+        observePeerTip(rollForward.tip().blockNo());
+      }
+      case ChainSyncMessage.RollBackward rollBackward -> {
+        headAwaiting = false;
+        onFinalReply();
+        observePeerTip(rollBackward.tip().blockNo());
+      }
+      default ->
+          throw new ProtocolException(
+              "chain-sync: " + name(reply) + " is not a reply to MsgRequestNext");
+    }
+  }
+
+  private static String name(ChainSyncMessage reply) {
+    return "Msg" + reply.getClass().getSimpleName();
+  }
+
   /** Record one final reply, without allowing malformed input to underflow the counter. */
   public void onFinalReply() {
     if (inFlight > 0) {
@@ -108,33 +159,23 @@ public final class ChainSyncPipeline {
       ChainSyncMessage reply =
           session.receiveNext(awaiting ? timeouts.mustReplyNanos() : timeouts.canAwaitNanos());
       awaiting = reply instanceof ChainSyncMessage.AwaitReply;
-      switch (reply) {
-        case ChainSyncMessage.AwaitReply ignored -> onAwaitReply();
-        case ChainSyncMessage.RollForward rollForward -> {
-          onFinalReply();
-          observePeerTip(rollForward.tip().blockNo());
-        }
-        default -> onFinalReply();
-      }
+      onReply(reply); // HC57: an out-of-state reply fails the drain, which evicts the session
     }
   }
 
   private void drainUnbounded(N2nFollowSession session) {
     while (inFlight > 0) {
-      ChainSyncMessage reply = session.receiveNext();
-      switch (reply) {
-        case ChainSyncMessage.AwaitReply ignored -> onAwaitReply();
-        case ChainSyncMessage.RollForward rollForward -> {
-          onFinalReply();
-          observePeerTip(rollForward.tip().blockNo());
-        }
-        default -> onFinalReply();
-      }
+      onReply(session.receiveNext());
     }
   }
 
-  /** Observe the peer's monotonic announced tip. */
+  /**
+   * Observe the peer's announced tip. HC57: the latest one — a peer that rolled back now has a
+   * lower tip — as upstream's pipelining decision reads {@code theirTip} from each Roll* (ChainSync
+   * {@code Client.hs} {@code requestNext}/{@code handleNext} at ouroboros-consensus {@code
+   * 0ce94ef21}); it used to ratchet up only.
+   */
   public void observePeerTip(long peerTipBlockNo) {
-    peerTip = Math.max(peerTip, peerTipBlockNo);
+    peerTip = peerTipBlockNo;
   }
 }

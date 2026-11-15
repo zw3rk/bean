@@ -17,22 +17,32 @@
 package com.zw3rk.bean.network.protocols.keepalive;
 
 /**
- * NET26-1: the responder-side bound of the KeepAlive mini-protocol. Upstream runs the responder
- * until the peer sends {@code Done}, so one thread per peer lives as long as the connection does. A
- * peer that never says {@code Done} then holds a server thread forever; bounding the answered
- * probes bounds that lifetime. At the 20 s probe cadence the follow loop drives, {@link
- * #MAX_ROUNDS} is ~23 days of continuous connection — a legitimate session never reaches it, and a
- * peer cut off by it simply reconnects (the next probe throws, the follow loop redials, and the
- * fresh connection starts a new responder).
+ * NET26-1: the responder-side flood bound of the KeepAlive mini-protocol. Upstream runs the
+ * responder until the peer sends {@code Done} and answers every probe ({@code keepAliveServer},
+ * ouroboros-network 1.2.0.0 {@code lib/Ouroboros/Network/KeepAlive.hs:106-112}); an honest client
+ * waits its {@code keepAliveInterval} after each response before the next probe (10 s for
+ * cardano-node, {@code Consensus/Network/NodeToNode.hs:1112} at ouroboros-consensus {@code
+ * 0ce94ef21}; 1 s on bean's own producer backhaul), so a peer that streams probes back-to-back is
+ * the only one that needs bounding.
+ *
+ * <p>HC13: the bound is therefore a RATE, not a session total. The cap used to count every probe
+ * the connection ever answered, so a conforming peer on a long-lived link reached it (1 s cadence:
+ * ~28 h; stock 10 s cadence: ~11.6 days) and was torn down and recorded as a protocol violator for
+ * the node's own resource limit. Now at most {@link #MAX_ROUNDS} probes are answered per {@link
+ * #ROUND_WINDOW_NANOS}; the counter re-arms when a window elapses. 100,000 probes an hour is ~28
+ * probes a second — far above any honest cadence, so only a flood reaches it.
  */
 public final class KeepAliveValidation {
 
   /**
-   * The most probes one {@link KeepAliveServer} answers before it ends the protocol with a {@link
-   * com.zw3rk.bean.network.protocols.ProtocolException}. Answered probes are counted; the
-   * {@code Done} handshake is unaffected.
+   * The most probes one {@link KeepAliveServer} answers within one {@link #ROUND_WINDOW_NANOS}
+   * before it ends the protocol with a {@link com.zw3rk.bean.network.protocols.ProtocolException}.
+   * Answered probes are counted; the {@code Done} handshake is unaffected.
    */
   public static final int MAX_ROUNDS = 100_000;
+
+  /** HC13: the window {@link #MAX_ROUNDS} is counted over — one hour. */
+  public static final long ROUND_WINDOW_NANOS = 3_600L * 1_000_000_000L;
 
   private KeepAliveValidation() {}
 }

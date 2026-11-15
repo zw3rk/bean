@@ -26,6 +26,14 @@ import java.util.Set;
  * EgressScheduler}) serves a ready HIGH-class writer ahead of any waiting LOW-class writer, so no
  * volume of best-effort traffic can starve block fetch.
  *
+ * <p>HC59: the classes apply only under {@link EgressScheduling#PRIORITY} ({@code
+ * -Dcardano.bean.mux.egress=priority}). The default, {@link EgressScheduling#ROUND_ROBIN}, is
+ * upstream's muxer and treats every mini-protocol alike (one SDU per writer per turn). The
+ * incidents this gate was built for were later traced elsewhere: the 2026-07-21 follow stall to
+ * thin upstream peers ({@code lode/research/performance/follow-stall-under-diffusion-load.md},
+ * "peer-caused"), the 2026-07-22 tip freeze to an adopt-side fork-lock ({@code
+ * lode/research/consensus/2026-07-22-leios-sustained-load-tip-wedge.md}).
+ *
  * <p><b>This is the single, centralized, auditable mapping</b> from a mini-protocol number to its
  * egress class — deliberately kept in one place so the policy is reviewable at a glance. It changes
  * only the <em>scheduling order</em> of which ready SDU is written next; it does not touch the wire

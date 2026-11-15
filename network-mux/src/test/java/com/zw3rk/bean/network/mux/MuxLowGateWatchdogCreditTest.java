@@ -86,7 +86,8 @@ final class MuxLowGateWatchdogCreditTest {
   void lowWriteParkedBehindHighContentionSurvivesItsBudget() throws Exception {
     RecordingBearer recording = new RecordingBearer();
     // 100 ms budget; 3 chunks widen it to ~103 ms. The HIGH hold below lasts 800 ms.
-    Mux mux = new Mux(recording, 100);
+    // HC59: credit for a LOW writer parked behind HIGH is a priority-gate property.
+    Mux mux = new Mux(recording, 100).egressScheduling(EgressScheduling.PRIORITY);
     EgressScheduler sched = mux.egressSchedulerForTest();
     CountDownLatch holding = new CountDownLatch(1);
     Thread holder =
@@ -118,7 +119,7 @@ final class MuxLowGateWatchdogCreditTest {
   @Timeout(value = 20, unit = TimeUnit.SECONDS)
   void stalledPeerWriteIsStillTornDown() throws Exception {
     StallingBearer stalling = new StallingBearer();
-    Mux mux = new Mux(stalling, 150);
+    Mux mux = new Mux(stalling, 150).egressScheduling(EgressScheduling.PRIORITY);
     byte[] payload = new byte[3 * Mux.MAX_SDU_PAYLOAD];
     assertThrows(
         MuxException.class,

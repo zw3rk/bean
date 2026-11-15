@@ -317,6 +317,73 @@ final class BlockFetchServerTest {
     assertEquals(0, violations.total(), "a local reorg is never charged to the requesting peer");
   }
 
+  /**
+   * HC55 (−): the mid-batch body-disappearance race used to end the batch with no log, counter or
+   * peer attribution — indistinguishable in ops from a peer violation or a store fault (upstream
+   * throws {@code BlockGCed}, consensus {@code BlockFetch/Server.hs:144-146}). It now leaves one
+   * WARNING naming the peer and the point, and bumps {@link BlockFetchServer#bodyDisappearedCount}.
+   * (+) The wire behaviour and the no-charge verdict are unchanged.
+   */
+  @Test
+  @Timeout(15)
+  void bodyDisappearingAfterPreflightIsLoggedAndCounted() throws Exception {
+    FakeChain chain = new FakeChain(2);
+    AtomicBoolean rolledBack = new AtomicBoolean();
+    ChainReader reorging =
+        new ChainReader() {
+          @Override
+          public Tip tip() {
+            return chain.tip();
+          }
+
+          @Override
+          public Optional<Point> findIntersect(List<Point> candidates) {
+            return chain.findIntersect(candidates);
+          }
+
+          @Override
+          public Optional<ServedHeader> nextHeader(Point cursor) {
+            return chain.nextHeader(cursor);
+          }
+
+          @Override
+          public Optional<byte[]> peekBlock(Point point) {
+            return chain.block(point); // preflight sees the complete range
+          }
+
+          @Override
+          public Optional<byte[]> block(Point point) {
+            // The first body streams; a rollback removes the second before it is read.
+            return rolledBack.getAndSet(true) ? Optional.empty() : chain.block(point);
+          }
+        };
+    ProtocolViolationLog violations = ProtocolViolationLog.counting(ignored -> {});
+    long before = BlockFetchServer.bodyDisappearedCount();
+    ByteArrayOutputStream captured = new ByteArrayOutputStream();
+    PrintStream original = System.err;
+    Thread responder;
+    try {
+      System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+      responder = startServer(reorging, violations);
+      clientMux
+          .channel(MiniProtocolId.BLOCK_FETCH)
+          .send(BlockFetch.requestRange(chain.point(0), chain.point(1)));
+      responder.join(2_000);
+    } finally {
+      System.setErr(original);
+    }
+
+    assertTrue(!responder.isAlive(), "the invalidated batch still ends the responder");
+    assertEquals(0, violations.total(), "still never charged to the requesting peer");
+    assertEquals(before + 1, BlockFetchServer.bodyDisappearedCount(), "the race is counted");
+    String log = captured.toString(StandardCharsets.UTF_8);
+    assertTrue(
+        log.contains("block-fetch")
+            && log.contains("peer")
+            && log.contains(chain.point(1).toString()),
+        "the race names the peer and the point; stderr was: " + log);
+  }
+
   @Test
   @Timeout(15)
   void malformedPeerRequestRemainsAChargedProtocolViolation() throws Exception {

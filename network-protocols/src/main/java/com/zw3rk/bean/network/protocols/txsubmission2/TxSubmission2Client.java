@@ -172,10 +172,14 @@ public final class TxSubmission2Client {
   /** One announced-but-unacknowledged txid, with its per-announcement request state. */
   private static final class AnnouncementSlot {
     final TxKey txId;
+    // HC80: the mempool index this announcement came from (the cursor value it was read at), so a
+    // truncated reply can rewind a positional provider to exactly the first omitted entry.
+    final int position;
     boolean served;
 
-    AnnouncementSlot(TxKey txId) {
+    AnnouncementSlot(TxKey txId, int position) {
       this.txId = txId;
+      this.position = position;
     }
   }
 
@@ -351,9 +355,9 @@ public final class TxSubmission2Client {
     }
     List<TxSubmission2Message.TxIdAndSize> announced = new ArrayList<>(fresh.size());
     for (TxProvider.Entry e : fresh) {
-      cursor++;
+      int position = cursor++;
       TxKey k = key(e.txId());
-      AnnouncementSlot slot = new AnnouncementSlot(k);
+      AnnouncementSlot slot = new AnnouncementSlot(k, position);
       outstandingSlots.addLast(slot);
       outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
@@ -457,10 +461,21 @@ public final class TxSubmission2Client {
       // whole batch, so a truncated tail left announced-but-unserved would never be re-announced.
       // Withdraw each omitted id so the provider re-announces it, and rewind the mempool cursor
       // so a positional provider re-serves it on the next round.
+      // HC80: rewind to the POSITION of the earliest omitted announcement. Subtracting the omitted
+      // count assumed the omitted ids were the last ones announced, in request order; a request
+      // naming them in any other order re-served the wrong entries and lost the omitted one. This
+      // may also re-offer entries announced after it — a duplicate announcement is legal and the
+      // consumer skips a txid it already holds; a lost one is not recoverable.
+      int rewind = cursor;
       for (int j = i; j < ids.size(); j++) {
         provider.unannounce(ids.get(j));
+        ArrayDeque<AnnouncementSlot> queue = unrequestedSlots.get(probes[j]);
+        AnnouncementSlot omitted = queue == null ? null : queue.peekFirst();
+        if (omitted != null) {
+          rewind = Math.min(rewind, omitted.position);
+        }
       }
-      cursor = Math.max(0, cursor - (ids.size() - i));
+      cursor = Math.max(0, rewind);
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
     int arm = eraIndex.getAsInt();

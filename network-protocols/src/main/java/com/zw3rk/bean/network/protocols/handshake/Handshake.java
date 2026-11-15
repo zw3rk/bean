@@ -182,7 +182,7 @@ public final class Handshake {
         throw new HandshakeException("codecHandshake.Propose: unordered version " + version);
       }
       previous = version;
-      versions.put(version, decodeVersionDataOrMalformed(r));
+      versions.put(version, decodeVersionDataOrMalformed(r, version));
     }
     return versions;
   }
@@ -202,10 +202,10 @@ public final class Handshake {
   }
 
   /** Read one version's data as a whole term, then decode it; a failure is kept, not thrown. */
-  private static VersionData decodeVersionDataOrMalformed(CborReader r) {
+  private static VersionData decodeVersionDataOrMalformed(CborReader r, int version) {
     CborReader term = new CborReader(r.readRawItem());
     try {
-      VersionData data = decodeVersionData(term);
+      VersionData data = decodeVersionData(term, version);
       if (term.hasRemaining()) {
         throw new HandshakeException("versionData: trailing bytes");
       }
@@ -295,7 +295,8 @@ public final class Handshake {
     return switch ((int) tag) {
       case TAG_ACCEPT -> {
         expectArity(arity, 3, "MsgAcceptVersion [1, version, data]");
-        yield new HandshakeResult.Accepted(checkedVersion(r.readUInt()), decodeVersionData(r));
+        int version = checkedVersion(r.readUInt());
+        yield new HandshakeResult.Accepted(version, decodeVersionData(r, version));
       }
       case TAG_REFUSE -> {
         expectArity(arity, 2, "MsgRefuse [2, reason]");
@@ -316,22 +317,38 @@ public final class Handshake {
     }
   }
 
-  private static VersionData decodeVersionData(CborReader r) {
+  /**
+   * Decode one version's data with the shape {@code version} defines (HC83), as {@code
+   * nodeToNodeCodecCBORTerm version} does (cardano-diffusion 1.3.0.1 {@code
+   * api/lib/Cardano/Network/NodeToNode/Version.hs:191-225}; identical at ouroboros-network {@code
+   * 2f1c154f}; amaru {@code protocol_messages/version_data.rs:194-215}):
+   *
+   * <ul>
+   *   <li>below v11: {@code [magic, initiatorOnly]};
+   *   <li>v11..v15: {@code [magic, initiatorOnly, peerSharing, query]};
+   *   <li>v16+: the same plus a trailing {@code perasSupport} bool — exactly five fields.
+   * </ul>
+   *
+   * <p>Any other arity, or a non-bool fifth field, is a decode error for that version, which the
+   * responder answers with {@code HandshakeDecodeError} if it picks the version (N-HS-RESIDUE).
+   * This used to accept arity 2 or 4+ for every version (Postel, after leios-era nodes proposed
+   * v16's five fields while bean decoded every offered version): a v14 offer with two fields then
+   * completed with peerSharing/query silently defaulted. Versions bean does not know are skipped
+   * undecoded ({@link #decodeOffers}), so a newer version's longer data can never reach this.
+   * bean never negotiates Peras on, so the decoded perasSupport value is dropped.
+   */
+  private static VersionData decodeVersionData(CborReader r, int version) {
     long arity = r.readArrayHeader();
-    // Postel: arity 2 (pre-v11) and 4 (v11..15) are the known shapes; v16 appends a fifth field,
-    // perasSupport (arity 5) — and a still-newer node may append more. Read the four fields we
-    // understand and skip the rest — rejecting the whole handshake over a trailing field locks
-    // every modern node out of fetching our chain. bean never negotiates Peras on (it encodes
-    // perasSupport=false), so dropping the decoded value is harmless. Arity 3 (and <2) stays a
-    // loud malformed-shape error.
-    if (arity != 2 && arity < 4) {
-      throw new HandshakeException("versionData: expected arity 2 or 4+, got " + arity);
+    int expected = version >= PERAS_SUPPORT_FROM ? 5 : version >= PEER_SHARING_FROM ? 4 : 2;
+    if (arity != expected) {
+      throw new HandshakeException(
+          "versionData for v" + version + ": expected arity " + expected + ", got " + arity);
     }
     long magic = r.readUInt();
     boolean initiatorOnly = r.readBool();
     int peerSharing = 0;
     boolean query = false;
-    if (arity >= 4) {
+    if (expected >= 4) {
       // NET4-1: peerSharing is a 0/1 flag; a wider uint narrowing onto 0/1 is malformed.
       long peerSharingWire = r.readUInt();
       if (peerSharingWire < 0 || peerSharingWire > 1) {
@@ -339,9 +356,9 @@ public final class Handshake {
       }
       peerSharing = (int) peerSharingWire;
       query = r.readBool();
-      for (long i = 4; i < arity; i++) {
-        r.skipValue(); // unknown trailing extension field
-      }
+    }
+    if (expected == 5) {
+      r.readBool(); // perasSupport: must be a bool; bean never negotiates Peras on
     }
     return new VersionData(magic, initiatorOnly, peerSharing, query);
   }

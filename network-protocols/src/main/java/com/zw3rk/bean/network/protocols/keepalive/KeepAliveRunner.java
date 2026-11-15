@@ -20,7 +20,7 @@ import java.util.function.BooleanSupplier;
 
 /**
  * The periodic KeepAlive prober every long-lived follow connection runs on its own virtual thread:
- * sleep, then (if still running) rotate a probe, until {@code running} goes false or the connection
+ * sleep, then (if still running) send a probe with a fresh cookie, until {@code running} goes false or the connection
  * drops (the probe throws). It exists to single-source the {@code periodicKeepAlive} loop that the
  * relay's three follow shells (and, later, the node + observer follows) each hand-rolled
  * identically
@@ -39,9 +39,13 @@ public final class KeepAliveRunner {
   private KeepAliveRunner() {}
 
   /**
-   * Probe {@code keepAlive} with {@code cookie} every {@code intervalMillis} while {@code running},
-   * returning when {@code running} goes false, the thread is interrupted, or the connection drops
-   * (the probe throws). Swallows the drop — the owning follow loop handles the reconnect.
+   * Probe {@code keepAlive} every {@code intervalMillis} while {@code running}, returning when
+   * {@code running} goes false, the thread is interrupted, or the connection drops (the probe
+   * throws). Swallows the drop — the owning follow loop handles the reconnect.
+   *
+   * <p>HC14: each probe carries a fresh cookie ({@link KeepAlive#nextCookie}), seeded from {@code
+   * cookie} — the one an initial liveness probe on the same connection used — so no echo of an
+   * earlier probe can satisfy a later one.
    */
   public static void runPeriodic(
       KeepAliveClient keepAlive, int cookie, long intervalMillis, BooleanSupplier running) {
@@ -59,7 +63,15 @@ public final class KeepAliveRunner {
       long intervalMillis,
       BooleanSupplier running,
       Runnable closeOnFailure) {
-    runPeriodic(intervalMillis, running, () -> keepAlive.probe(cookie), closeOnFailure);
+    int[] next = {cookie};
+    runPeriodic(
+        intervalMillis,
+        running,
+        () -> {
+          next[0] = KeepAlive.nextCookie(next[0]);
+          keepAlive.probe(next[0]);
+        },
+        closeOnFailure);
   }
 
   /**

@@ -197,14 +197,14 @@ final class PeerDiscoveryWiring {
     // Setter on the running relay (volatile) — new connections pick it up.
     if (relay != null && dynamicPeersFinal != null) {
       final java.util.function.Supplier<List<String>> shareSrc = dynamicPeersFinal;
+      // HC15: hand the responder the WHOLE shareable set; PeerSharingServer picks each reply with
+      // upstream's salted, re-salted-every-823-s selection (PeerShareSelection). Cutting it to the
+      // first n here made every reply the same fixed prefix.
       relay.servePeerSharing(
           n -> {
             List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out =
                 new java.util.ArrayList<>();
             for (String hp : shareSrc.get()) {
-              if (out.size() >= n) {
-                break;
-              }
               var pa = parsePeerAddress(hp);
               if (pa != null
                   && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter

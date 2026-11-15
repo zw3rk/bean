@@ -89,17 +89,19 @@ final class PipelinedFollowTest {
 
   @Test
   void awaitReplyDoesNotFreeOrRefillAWindowSlot() {
+    // HC57: the second reply was a second AwaitReply, which StMustReply does not admit (only the
+    // same request's Roll* may follow); it is now the request's final RollForward.
     ScriptedSession session = new ScriptedSession();
     session.replies.add(new ChainSyncMessage.AwaitReply());
-    session.replies.add(new ChainSyncMessage.AwaitReply());
+    session.replies.add(rollForward(1000));
     ChainSyncPipeline pipe = new ChainSyncPipeline(4);
 
     PipelinedFollow.receive(session, pipe, Long.MIN_VALUE);
     assertEquals(4, session.sends);
-    assertEquals(4, pipe.inFlight());
+    assertEquals(4, pipe.inFlight(), "AwaitReply frees no slot");
     PipelinedFollow.receive(session, pipe, Long.MIN_VALUE);
-    assertEquals(4, session.sends);
-    assertEquals(4, pipe.inFlight());
+    assertEquals(4, session.sends, "AwaitReply refilled nothing: the window was still full");
+    assertEquals(3, pipe.inFlight(), "the final reply frees exactly one slot");
   }
 
   @Test

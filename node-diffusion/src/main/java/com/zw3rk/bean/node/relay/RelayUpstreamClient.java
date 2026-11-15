@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.keepalive.KeepAlive;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -91,9 +92,9 @@ public final class RelayUpstreamClient {
   // ...@1003ms,AWAIT" in all 9 producer-side LOCAL closes). The 1 s is now only the point at which
   // a reply counts as LATE (logged); the link is dropped only if it is also silent (no SDU on any
   // mini-protocol for SILENCE) or the reply is never produced (HARD). HARD stays just above the
-  // observed 1.4-2.3 s late replies: the relay's KeepAliveServer stops answering after
-  // KeepAliveValidation.MAX_ROUNDS (~28-33 h at this 1 s cadence) while the mux stays up, and the
-  // producer must then close and redial promptly rather than wait out a long limit.
+  // observed 1.4-2.3 s late replies: a relay whose KeepAliveServer stops answering while the mux
+  // stays up must be closed and redialled promptly rather than waited out. (HC13: the responder's
+  // KeepAliveValidation bound is a per-hour rate, so this 1 s cadence never reaches it.)
   private static final long BACKHAUL_KEEPALIVE_DEADLINE_MILLIS = 1_000;
   private static final long BACKHAUL_KEEPALIVE_SILENCE_MILLIS = 5_000;
   private static final long BACKHAUL_KEEPALIVE_HARD_MILLIS = 6_000;
@@ -725,6 +726,9 @@ public final class RelayUpstreamClient {
   static void startBackhaulProber(Mux mux, BooleanSupplier running, Consumer<String> onDrop) {
     KeepAliveClient prober =
         new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+    // HC14: a fresh cookie per probe (KeepAlive.nextCookie), so a stale or pre-sent echo cannot
+    // satisfy a later probe and the measured RTT is this probe's own.
+    int[] cookie = {KEEP_ALIVE_COOKIE};
     Thread.ofVirtual()
         .name("producer-upstream-keepalive")
         // WS78: the finally closes the mux on any exit; an Error is also counted and logged.
@@ -738,8 +742,9 @@ public final class RelayUpstreamClient {
                     running,
                     () -> {
                       try {
+                        cookie[0] = KeepAlive.nextCookie(cookie[0]);
                         prober.probeRttTolerant(
-                            KEEP_ALIVE_COOKIE, mux::lastIngressNanos, BACKHAUL_TOLERANCE);
+                            cookie[0], mux::lastIngressNanos, BACKHAUL_TOLERANCE);
                       } catch (RuntimeException failed) {
                         if (!mux.isClosed()) { // else the closer already logged its own reason
                           String why = "keep-alive prober closed the link: " + failed.getMessage();

@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.chainsync;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
+import com.zw3rk.bean.network.protocols.Responders;
 
 /**
  * Responder side of N2N ChainSync (we serve our chain to a peer, acting as a relay). A thin adapter
@@ -26,7 +27,7 @@ import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
  * {@code MsgRollForward} (the codec handles CBOR-in-CBOR wrapping). Run {@link #run} on its own
  * (virtual) thread; it returns when the peer says it is done or the channel closes.
  */
-public final class ChainSyncServer {
+public final class ChainSyncServer implements Responders.Restartable {
 
   /**
    * Idle timeout while the peer holds agency (upstream {@code defaultChainSyncIdleTimeout = 3373}):
@@ -80,7 +81,13 @@ public final class ChainSyncServer {
   }
 
   /** Serve requests until the peer is done or the channel closes. */
+  @Override
   public void run() {
     responder.run();
+  }
+
+  @Override
+  public boolean endedCleanly() {
+    return responder.endedCleanly();
   }
 }

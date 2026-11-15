@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.keepalive;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Codec for the KeepAlive mini-protocol (id 8). Verified against
@@ -50,6 +51,22 @@ public final class KeepAlive {
    */
   public static byte[] response(int cookie) {
     return new CborWriter().writeArrayHeader(2).writeUInt(1).writeUInt(cookie & 0xFFFF).toByteArray();
+  }
+
+  /**
+   * HC14: the cookie for the next probe on a connection — a random word16 that differs from {@code
+   * previous}. The cookie exists to pair a probe with its echo: upstream draws a fresh random one
+   * per probe ({@code keepAliveClient}, ouroboros-network 1.2.0.0 {@code
+   * lib/Ouroboros/Network/KeepAlive.hs:55-58,100-102}) and fails on a mismatch ({@code
+   * KeepAliveCookieMissmatch}, {@code protocols/.../KeepAlive/Client.hs}). A constant cookie lets a
+   * stale or pre-sent echo satisfy a later probe, so a wedged peer looks alive and the RTT measures
+   * queue drain. Never equal to {@code previous}, so an echo of the last probe can never answer
+   * this one.
+   */
+  public static int nextCookie(int previous) {
+    int prev = previous & 0xFFFF;
+    int next = ThreadLocalRandom.current().nextInt(0xFFFF); // 0 .. 0xFFFE
+    return next >= prev ? next + 1 : next; // uniform over the 65,535 word16 values != prev
   }
 
   public static byte[] done() {
