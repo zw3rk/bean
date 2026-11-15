@@ -613,18 +613,28 @@ class TierParityTest {
       UplcAst.Term applied = appliedOf(f);
       Probe base = runBaselineCounted(applied);
       assertTrue(base.ok(), "delayForce baseline must succeed: " + base.failure());
+      // The region compiler is one daemon thread shared by every test in this JVM, behind a
+      // bounded queue that drops offers when full. Let earlier tests' offers drain first, so this
+      // program's single offer is not dropped, then wait for the asynchronous install by time
+      // rather than by iteration count: on a slow runner 400 runs finish before the compile does.
+      long deadline = System.currentTimeMillis() + 60_000L;
+      while (CompiledRegion.pendingRegions() > 0 && System.currentTimeMillis() < deadline) {
+        Thread.sleep(10);
+      }
       long installedBefore = CompiledRegion.regionsInstalled();
       CompiledProgram program = CompiledProgram.compile(f.validator());
       Probe last = null;
       boolean served = false;
-      long deadline = System.currentTimeMillis() + 20_000L;
-      for (int i = 0; i < 400 && System.currentTimeMillis() < deadline; i++) {
+      for (int i = 0; System.currentTimeMillis() < deadline; i++) {
         CostModel cost = new CostModel();
         CekMachine.CekValue value = CompiledCek.runApplied(program, f.args(), cost, PARAMS);
         last = new Probe(true, canon(value), null, cost.total());
         if (CompiledRegion.regionsInstalled() > installedBefore) {
           served = true;
           break;
+        }
+        if (i >= 400) {
+          Thread.sleep(10); // long past the hot threshold: the offer is queued, let it compile
         }
       }
       assertTrue(served, "an L3 region must install for the delayForce program");
