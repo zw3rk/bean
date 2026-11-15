@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
@@ -149,6 +151,9 @@ final class ChainDbDeferredFsyncTest {
               immutable.sync();
             },
             60_000);
+    // Own threads for the held force and the adoption: on a 2-core CI runner the common pool has
+    // one worker, which the held force occupies, so a common-pool adoption would never start.
+    ExecutorService pool = Executors.newFixedThreadPool(2);
     try {
       assertTrue(db.addBlock(block(0)));
       assertTrue(db.addBlock(block(1)));
@@ -160,12 +165,12 @@ final class ChainDbDeferredFsyncTest {
       assertTrue(db.settledTip().isEmpty(), "checkpoint frontier is hidden before the force");
       assertTrue(immutable.tipSlot().isEmpty(), "durable slot is hidden before the force");
 
-      CompletableFuture<Void> force = CompletableFuture.runAsync(db::sync);
+      CompletableFuture<Void> force = CompletableFuture.runAsync(db::sync, pool);
       assertTrue(forceEntered.await(5, TimeUnit.SECONDS), "the coalesced force must start");
       assertFalse(force.isDone(), "the force remains held by the test latch");
 
       CompletableFuture<Boolean> adoption =
-          CompletableFuture.supplyAsync(() -> db.addBlock(block(2)));
+          CompletableFuture.supplyAsync(() -> db.addBlock(block(2)), pool);
       assertTrue(adoption.get(2, TimeUnit.SECONDS), "adoption is independent of force latency");
       assertEquals(2, db.tip().orElseThrow().blockNo());
       assertTrue(db.settledTip().isEmpty(), "no checkpoint can pass a force still in progress");
@@ -177,6 +182,7 @@ final class ChainDbDeferredFsyncTest {
       assertTrue(immutable.tipSlot().isPresent());
     } finally {
       releaseForce.countDown();
+      pool.shutdownNow();
       db.close();
     }
 

@@ -25,8 +25,11 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -38,6 +41,17 @@ import org.junit.jupiter.api.Timeout;
  * once. Upstream never serves N2C before its ledger exists ({@code Node.hs:572, :646, :692}).
  */
 final class Regression_zd82_ledger_queries_park_until_the_ledger_is_bound {
+
+  /**
+   * Own threads for the parked queries: on a 2-core CI runner the common pool has one worker, so a
+   * second query would never start and its "parked" check would pass without being tested.
+   */
+  private final ExecutorService pool = Executors.newCachedThreadPool();
+
+  @AfterEach
+  void stopPool() {
+    pool.shutdownNow();
+  }
 
   private static final HexFormat HEX = HexFormat.of();
 
@@ -107,8 +121,9 @@ final class Regression_zd82_ledger_queries_park_until_the_ledger_is_bound {
   void theLeiosTagsWaitForTheBindAndAreThenAnswered() throws Exception {
     LateLedger state = new LateLedger();
     LocalStateQueryDispatcher d = dispatcher(state);
-    CompletableFuture<byte[]> pools = CompletableFuture.supplyAsync(() -> d.answer(POOLS));
-    CompletableFuture<byte[]> committee = CompletableFuture.supplyAsync(() -> d.answer(COMMITTEE));
+    CompletableFuture<byte[]> pools = CompletableFuture.supplyAsync(() -> d.answer(POOLS), pool);
+    CompletableFuture<byte[]> committee =
+        CompletableFuture.supplyAsync(() -> d.answer(COMMITTEE), pool);
     assertParked(pools);
     assertParked(committee);
     state.bind();
@@ -122,7 +137,8 @@ final class Regression_zd82_ledger_queries_park_until_the_ledger_is_bound {
   void aStakingQueryWaitsInsteadOfAnsweringEmpty() throws Exception {
     LateLedger state = new LateLedger();
     LocalStateQueryDispatcher d = dispatcher(state);
-    CompletableFuture<byte[]> answer = CompletableFuture.supplyAsync(() -> d.answer(DELEGATIONS));
+    CompletableFuture<byte[]> answer =
+        CompletableFuture.supplyAsync(() -> d.answer(DELEGATIONS), pool);
     assertParked(answer);
     state.bind();
     assertArrayEquals(
@@ -135,7 +151,8 @@ final class Regression_zd82_ledger_queries_park_until_the_ledger_is_bound {
   void theWrappedPoolStateQueryWaits() throws Exception {
     LateLedger state = new LateLedger();
     LocalStateQueryDispatcher d = dispatcher(state);
-    CompletableFuture<byte[]> answer = CompletableFuture.supplyAsync(() -> d.answer(POOL_STATE));
+    CompletableFuture<byte[]> answer =
+        CompletableFuture.supplyAsync(() -> d.answer(POOL_STATE), pool);
     assertParked(answer);
     state.bind();
     answer.get(10, TimeUnit.SECONDS);
@@ -148,7 +165,7 @@ final class Regression_zd82_ledger_queries_park_until_the_ledger_is_bound {
     LateLedger state = new LateLedger();
     LocalStateQueryDispatcher d = dispatcher(state);
     assertTrue(state.latch.isPending());
-    CompletableFuture<byte[]> epoch = CompletableFuture.supplyAsync(() -> d.answer(EPOCH_NO));
+    CompletableFuture<byte[]> epoch = CompletableFuture.supplyAsync(() -> d.answer(EPOCH_NO), pool);
     epoch.get(5, TimeUnit.SECONDS);
   }
 
