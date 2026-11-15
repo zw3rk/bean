@@ -303,12 +303,13 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
   @DisplayName("(+) a withdrawal-bearing held tx disables the fast path (account-relevant)")
   void aWithdrawalBearingTxDisablesTheFastPath() {
     LedgerState ls = new LedgerState();
-    Credential cred = Credential.keyHash(fill(28, 0xAA));
+    // A test-ring key: the withdrawal it authorises carries its real witness (HC29).
+    Credential cred = Credential.keyHash(MempoolTxs.keyHash(0xAA));
     ls.seedDelegations(Map.of(cred, new byte[28]));
     ls.seedRewards(Map.of(cred, 5_000L));
     byte[] account = new byte[29];
     account[0] = (byte) 0xE0;
-    Arrays.fill(account, 1, 29, (byte) 0xAA);
+    System.arraycopy(MempoolTxs.keyHash(0xAA), 0, account, 1, 28);
 
     Map<Transaction.Input, UtxoEntry> base = seededBase(8);
     Mempool mempool = new Mempool(base, new ProtocolParams(0, 0), 0, 1 << 20);
@@ -334,7 +335,7 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
             List.of(),
             List.of(new Transaction.Withdrawal(account, 5_000L)));
     assertTrue(
-        mempool.add(new Mempool.Tx(withdrawal, new WitnessSet(List.of()), 200)),
+        mempool.add(MempoolTxs.signedOf(withdrawal)),
         "the withdrawal drains its account exactly — admitted");
 
     // The #204 drain rule is live account state; the indices cannot see a boundary credit, so an

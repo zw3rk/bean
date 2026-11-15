@@ -31,12 +31,12 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -60,15 +60,14 @@ class Regression_204_withdrawal_contracts {
   private static final long INPUT_COIN = 2_000_000L;
 
   private static Credential key(int b) {
-    byte[] h = new byte[28];
-    Arrays.fill(h, (byte) b);
-    return Credential.keyHash(h);
+    // A test-ring key (HC29): what it authorises carries a real witness.
+    return Credential.keyHash(MempoolTxs.keyHash(b));
   }
 
   private static byte[] rewardAccount(int b) {
     byte[] a = new byte[29];
     a[0] = (byte) 0xE0;
-    Arrays.fill(a, 1, 29, (byte) b);
+    System.arraycopy(MempoolTxs.keyHash(b), 0, a, 1, 28);
     return a;
   }
 
@@ -107,7 +106,7 @@ class Regression_204_withdrawal_contracts {
   }
 
   private static Mempool.Tx tx(int id, Transaction.Input in, byte[] account, long declared) {
-    return new Mempool.Tx(withdrawal(id, in, account, declared), new WitnessSet(List.of()), 200);
+    return MempoolTxs.signedOf(withdrawal(id, in, account, declared));
   }
 
   private static Map<Transaction.Input, UtxoEntry> baseWith(Transaction.Input... inputs) {

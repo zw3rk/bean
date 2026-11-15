@@ -302,7 +302,7 @@ final class MempoolRegistrationRulesCostBench {
               List.of(),
               !governance.isEmpty(),
               governance);
-      return new Mempool.Tx(tx, new WitnessSet(List.of()), 300);
+      return MempoolTxs.of(tx);
     }
   }
 

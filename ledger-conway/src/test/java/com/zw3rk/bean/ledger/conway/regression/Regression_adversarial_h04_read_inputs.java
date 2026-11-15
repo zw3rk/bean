@@ -25,6 +25,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -88,7 +89,7 @@ final class Regression_adversarial_h04_read_inputs {
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.of(tx, noWits());
   }
 
   private static WitnessSet noWits() {

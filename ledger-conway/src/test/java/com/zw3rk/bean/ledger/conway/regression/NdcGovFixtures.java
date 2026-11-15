@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -202,6 +203,6 @@ final class NdcGovFixtures {
   }
 
   static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 }

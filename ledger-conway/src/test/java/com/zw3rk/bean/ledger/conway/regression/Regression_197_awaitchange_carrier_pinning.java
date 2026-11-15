@@ -21,9 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -74,7 +74,7 @@ final class Regression_197_awaitchange_carrier_pinning {
 
   private static Mempool.Tx tx(byte[] txId, List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(txId, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(t);
   }
 
   private static Mempool relaxedTipMempool(Transaction.Input a, long coin) {

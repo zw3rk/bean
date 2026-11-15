@@ -64,10 +64,10 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_b002_registration_rules_over_the_tracker_projection {
 
-  private static final Credential DREP = Credential.keyHash(filled(28, 0x41));
-  private static final Credential STRANGER = Credential.keyHash(filled(28, 0x42));
-  private static final Credential STAKE = Credential.keyHash(filled(28, 0x43));
-  private static final Credential RETURN_ACCOUNT = Credential.keyHash(filled(28, 0x60));
+  private static final Credential DREP = Credential.keyHash(MempoolTxs.keyHash(0x41));
+  private static final Credential STRANGER = Credential.keyHash(MempoolTxs.keyHash(0x42));
+  private static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x43));
+  private static final Credential RETURN_ACCOUNT = Credential.keyHash(MempoolTxs.keyHash(0x60));
 
   private static final byte[] TABLED_TX = id(0x70);
   private static final Governance.GovActionId TABLED = new Governance.GovActionId(TABLED_TX, 0);
@@ -126,7 +126,14 @@ final class Regression_b002_registration_rules_over_the_tracker_projection {
     assertFalse(mempool.add(held(stakeCert(2, input(2), unregStake(STRANGER)))), "no account");
     assertFalse(
         mempool.add(
-            held(stakeCert(3, input(2), regStake(RETURN_ACCOUNT), regStake(RETURN_ACCOUNT)))));
+            held(
+                stakeCert(
+                    3,
+                    input(2),
+                    regStake(RETURN_ACCOUNT),
+                    // HC29: the same credential registered twice by two different encodings,
+                    // since a literally duplicated certificate is not decodable (OSet).
+                    new Cert.RegStaking(RETURN_ACCOUNT, OptionalLong.empty())))));
     assertEquals(1, count(mempool, RegistrationRule.STAKE_NOT_REGISTERED));
     assertEquals(1, count(mempool, RegistrationRule.STAKE_ALREADY_REGISTERED));
 
@@ -200,7 +207,15 @@ final class Regression_b002_registration_rules_over_the_tracker_projection {
     return tx(
         seed,
         in,
-        new Certificates(0, 0, false, 0, 0, List.of(certs)),
+        // HC29: the summary counts what the encoded certificates decode to (legacy tags 0 and 1
+        // count as registrations; the explicit-deposit forms 7 and 8 carry their amount instead).
+        new Certificates(
+            (int) java.util.Arrays.stream(certs).filter(c -> c instanceof Cert.RegStaking r && r.deposit().isEmpty()).count(),
+            (int) java.util.Arrays.stream(certs).filter(c -> c instanceof Cert.UnRegStaking u && u.refund().isEmpty()).count(),
+            false,
+            0,
+            0,
+            List.of(certs)),
         Governance.TxGovernance.EMPTY);
   }
 
@@ -249,7 +264,7 @@ final class Regression_b002_registration_rules_over_the_tracker_projection {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static Transaction.Input input(int tag) {

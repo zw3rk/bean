@@ -58,8 +58,12 @@ final class Regression_perf15_cap_rejects_without_copying_the_pool {
     Arrays.fill(noCredential, (byte) 0x80);
     Transaction t =
         new Transaction(
-            id, List.of(), List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1))), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+            id,
+            List.of(),
+            // The coin carries n: the id is the body hash, so distinct n are distinct txs.
+            List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1L + n))),
+            0);
+    return MempoolTxs.of(t);
   }
 
   private static long allocated() {

@@ -47,7 +47,9 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ws76_forge_snapshot_under_the_next_epochs_rules {
 
-  private static final Credential STAKER = Credential.keyHash(filled(28, 0x44));
+  /** A test-ring key, so the withdrawal it authorises carries a real witness (HC29). */
+  private static final Credential STAKER = Credential.keyHash(MempoolTxs.keyHash(0x44));
+
   private static final long COIN = 2_000_000L;
   private static final ProtocolParams PARAMS = new ProtocolParams(0, 0);
 
@@ -157,7 +159,7 @@ final class Regression_ws76_forge_snapshot_under_the_next_epochs_rules {
             -1,
             List.of(),
             withdrawals);
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 200);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static RewardAccountView zero(Set<Credential> registered) {

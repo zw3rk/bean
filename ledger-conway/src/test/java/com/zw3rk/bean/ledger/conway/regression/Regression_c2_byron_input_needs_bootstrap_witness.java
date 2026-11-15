@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -219,10 +220,8 @@ final class Regression_c2_byron_input_needs_bootstrap_witness {
       DecodedSpend spend,
       List<WitnessSet.BootstrapWitness> bootstrapWitnesses,
       List<WitnessSet.VkeyWitness> vkeyWitnesses) {
-    return new Mempool.Tx(
-        spend.transaction(),
-        witnessSet(bootstrapWitnesses, vkeyWitnesses),
-        spend.bodyBytes().length + 100);
+    return MempoolTxs.ofParts(
+        spend.transaction(), spend.bodyBytes(), witnessSet(bootstrapWitnesses, vkeyWitnesses));
   }
 
   private static ConwayBlockBody.BlockTransaction blockTx(

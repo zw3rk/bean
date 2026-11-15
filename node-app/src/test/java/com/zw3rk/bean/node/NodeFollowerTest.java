@@ -211,7 +211,9 @@ final class NodeFollowerTest {
     byte[] txId = Blake2b.hash256(new byte[] {1});
     Transaction tx =
         new Transaction(txId, List.of(new Transaction.Input(filled(32, 0x0A), 0)), List.of(), 0);
-    assertTrue(mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)), "tx admitted");
+    // HC29: held as decoded from its bytes; the block below confirms that same transaction.
+    Mempool.Tx held = MempoolTxs.of(tx);
+    assertTrue(mempool.add(held), "tx admitted");
     assertEquals(1, mempool.size());
 
     // A block that confirms this transaction (same tx id) is adopted; the mempool must drop it.
@@ -219,12 +221,17 @@ final class NodeFollowerTest {
         new ConwayBlockBody(
             List.of(
                 new ConwayBlockBody.BlockTransaction(
-                    tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true)));
+                    held.transaction(),
+                    filled(10, 0),
+                    new WitnessSet(List.of()),
+                    filled(10, 0),
+                    null,
+                    true)));
     mempool.setCurrentSlot(31L); // as adoptDecodedBlock does before the prune
     NodeFollower.pruneMempool(mempool, block, 31L);
 
     assertEquals(0, mempool.size(), "the confirmed transaction is pruned");
-    assertFalse(mempool.hasTx(txId), "and is no longer held");
+    assertFalse(mempool.hasTx(held.transaction().txId()), "and is no longer held");
     // Recorded under the confirming block's slot (31), not the judged slot (32): a rollback to
     // that block itself keeps it drained.
     assertEquals(0, mempool.reAdmitDrainedAbove(31L), "the block at 31 is still on chain");

@@ -23,11 +23,11 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -53,7 +53,7 @@ final class Regression_mem14_1_incremental_revalidate_pool_retirement_epoch {
   /** Mainnet/preprod/preview all run eMax = 18. */
   private static final long E_MAX = 18;
 
-  private static final byte[] POOL_ID = filled(28, 0xA7);
+  private static final byte[] POOL_ID = MempoolTxs.keyHash(0xA7);
 
   private static final Transaction.Input SPENT = new Transaction.Input(filled(32, 0x02), 0);
 
@@ -121,7 +121,7 @@ final class Regression_mem14_1_incremental_revalidate_pool_retirement_epoch {
             new Certificates(
                 0, 0, false, 0, 0, List.of(new Cert.PoolRetire(POOL_ID, retirementEpoch))),
             new Transaction.Collateral(List.of(), null, 0));
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static ProtocolParams pparams() {

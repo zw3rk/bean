@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.node.BlockValidator;
+import com.zw3rk.bean.node.MempoolTxs;
 import com.zw3rk.bean.node.StatefulValidationWiring;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -57,7 +58,8 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_adversarial_h05_governance_wiring {
 
-  private static final Voter DREP = new Voter(Governance.Role.DREP_KEY, filled(28, 0x11));
+  // A test-ring key (HC29): the vote it casts carries a real witness.
+  private static final Voter DREP = new Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x11));
   private static final ProtocolParams PP = new ProtocolParams(0, 0);
 
   @Test
@@ -72,7 +74,7 @@ final class Regression_adversarial_h05_governance_wiring {
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
     Transaction vote = voteTx(2, in, tabled);
     assertTrue(
-        mempool.add(new Mempool.Tx(vote, noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(vote)),
         "before the wiring the vote check defers, so the vote is held");
     BlockValidator validator = new BlockValidator(tip(in), PP, -1, true);
 
@@ -94,7 +96,7 @@ final class Regression_adversarial_h05_governance_wiring {
 
     // Control: the survival check has teeth. Armed before its source, the held vote is dropped.
     Mempool armedFirst = new Mempool(tip(in), PP, -1, 1 << 20);
-    assertTrue(armedFirst.add(new Mempool.Tx(vote, noWits(), 100)));
+    assertTrue(armedFirst.add(MempoolTxs.signedOf(vote)));
     armedFirst.requireGovState();
     assertTrue(armedFirst.snapshot().isEmpty(), "armed before its source, the vote is dropped");
   }
@@ -131,10 +133,10 @@ final class Regression_adversarial_h05_governance_wiring {
         mempool.forgeValidationState().govStateRequired(),
         "from-genesis full-validation mempool is armed even when blockValidator is null");
     assertTrue(
-        mempool.add(new Mempool.Tx(voteTx(11, in1, tabled), noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(voteTx(11, in1, tabled))),
         "a vote on an action the from-genesis tracker holds is admitted");
     assertFalse(
-        mempool.add(new Mempool.Tx(voteTx(12, in2, new GovActionId(id(99), 0)), noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(voteTx(12, in2, new GovActionId(id(99), 0)))),
         "a vote on an unknown action is rejected once the from-genesis mempool is armed");
   }
 

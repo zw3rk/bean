@@ -79,13 +79,27 @@ final class Regression_readmit_skip_when_nothing_above {
   private static Mempool.Tx tx(int n, List<Transaction.Input> inputs, long coin) {
     Transaction.Output out = new Transaction.Output(ownedAddress(), Transaction.Value.ada(coin));
     Transaction t = new Transaction(id(n), inputs, List.of(out), 0);
-    WitnessSet.VkeyWitness w =
-        new WitnessSet.VkeyWitness(Ed25519.derivePublicKey(SEED), Ed25519.sign(SEED, id(n)));
-    return new Mempool.Tx(t, new WitnessSet(List.of(w)), 200 + n);
+    Mempool.Tx held =
+        MempoolTxs.signed(
+            t,
+            txId ->
+                new WitnessSet(
+                    List.of(
+                        new WitnessSet.VkeyWitness(
+                            Ed25519.derivePublicKey(SEED), Ed25519.sign(SEED, txId)))));
+    REAL.put(n, held.transaction().txId());
+    return held;
+  }
+
+  /** HC29: tx n's id is the hash of its body; n maps to the id of the tx last built as n. */
+  private static final Map<Integer, byte[]> REAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static byte[] realId(int n) {
+    return REAL.getOrDefault(n, id(n));
   }
 
   private static Transaction.Input outputOf(int n) {
-    return new Transaction.Input(id(n), 0);
+    return new Transaction.Input(realId(n), 0);
   }
 
   private static Mempool fullMempoolOver(Map<Transaction.Input, UtxoEntry> base) {
@@ -134,7 +148,7 @@ final class Regression_readmit_skip_when_nothing_above {
     // re-admit buffer at slot 100.
     base.remove(input(0x0B));
     base.put(outputOf(2), UtxoEntry.ofCoin(10_000_000));
-    mempool.pruneConfirmed(List.of(id(2)), 100);
+    mempool.pruneConfirmed(List.of(realId(2)), 100);
     assertEquals(3, mempool.size(), "precondition: tx 2 drained");
     assertEquals(1, mempool.drainedBufferForTest().size(), "precondition: tx 2 buffered");
 
@@ -186,7 +200,7 @@ final class Regression_readmit_skip_when_nothing_above {
     // Pin the shared outcome too, so a change that breaks both paths alike still fails here.
     assertEquals(0, fast.readmitted());
     assertEquals(3, fast.held().size());
-    assertEquals(List.of(HEX.formatHex(id(2)) + "@100"), fast.buffer(), "tx 2 stays buffered");
+    assertEquals(List.of(HEX.formatHex(realId(2)) + "@100"), fast.buffer(), "tx 2 stays buffered");
     assertEquals(fast.held(), fast.forgeView());
     assertTrue(fast.factsInvalidated(), "a rollback always invalidates the forge facts");
     assertEquals(List.of(true, false, false, true, true), fast.laterAdmissions());
@@ -213,8 +227,8 @@ final class Regression_readmit_skip_when_nothing_above {
     // tx 2 confirmed at slot 40, below the rollback point; the self-forged block at slot 100 that
     // carried tx 1 and its child tx 3 is then abandoned. The forge never folds its own block into
     // the base, so tx 1's input is still present.
-    mempool.remove(List.of(id(2)), 40);
-    mempool.remove(List.of(id(1), id(3)), 100);
+    mempool.remove(List.of(realId(2)), 40);
+    mempool.remove(List.of(realId(1), realId(3)), 100);
     assertEquals(1, mempool.size(), "precondition: only tx 4 held");
 
     long capture0 = mempool.reAdmitCapturePasses();
@@ -223,11 +237,11 @@ final class Regression_readmit_skip_when_nothing_above {
 
     assertEquals(2, readmitted, "tx 1 and its chained child tx 3 return");
     assertEquals(
-        List.of(HEX.formatHex(id(4)), HEX.formatHex(id(1)), HEX.formatHex(id(3))),
+        List.of(HEX.formatHex(realId(4)), HEX.formatHex(realId(1)), HEX.formatHex(realId(3))),
         ids(mempool.snapshot()),
         "re-admitted in drain order, the child after its parent");
     assertEquals(
-        List.of(HEX.formatHex(id(2)) + "@40"),
+        List.of(HEX.formatHex(realId(2)) + "@40"),
         mempool.drainedBufferForTest(),
         "the entry below the slot stays buffered");
     assertEquals(1, mempool.reAdmitCapturePasses() - capture0);
@@ -248,7 +262,7 @@ final class Regression_readmit_skip_when_nothing_above {
     Mempool mempool = fullMempoolOver(base);
     assertTrue(mempool.add(tx(1, List.of(input(0x0A)), 10_000_000)));
     assertTrue(mempool.add(tx(2, List.of(input(0x0B)), 10_000_000)));
-    mempool.remove(List.of(id(2)), 100);
+    mempool.remove(List.of(realId(2)), 100);
     long revalidations0 = mempool.revalidationPasses();
 
     assertEquals(0, mempool.reAdmitDrainedAbove(100), "rollback to the confirming slot itself");
@@ -256,7 +270,7 @@ final class Regression_readmit_skip_when_nothing_above {
     assertEquals(0, mempool.reAdmitCapturePasses());
     assertEquals(0, mempool.reAdmitPasses());
     assertEquals(revalidations0, mempool.revalidationPasses(), "no other O(mempool) pass either");
-    assertEquals(List.of(HEX.formatHex(id(2)) + "@100"), mempool.drainedBufferForTest());
+    assertEquals(List.of(HEX.formatHex(realId(2)) + "@100"), mempool.drainedBufferForTest());
 
     // One slot lower and the entry is a candidate again: the full pass runs and re-admits it.
     assertEquals(1, mempool.reAdmitDrainedAbove(99));

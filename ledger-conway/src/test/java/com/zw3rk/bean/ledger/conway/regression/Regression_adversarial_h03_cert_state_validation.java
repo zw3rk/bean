@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -68,24 +69,24 @@ final class Regression_adversarial_h03_cert_state_validation {
     mempool.requireCertState();
 
     assertTrue(
-        mempool.add(new Mempool.Tx(registration(5, validIn, 490_000_000L), noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(registration(5, validIn, 490_000_000L))),
         "valid first registration remains live when the state is wired");
     assertFalse(
-        mempool.add(new Mempool.Tx(registration(6, invalidIn, 990_000_000L), noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(registration(6, invalidIn, 990_000_000L))),
         "a registration that omits its deposit is rejected");
   }
 
   @Test
   void incrementalRevalidationDropsRegistrationWhoseParentMembershipChanged() {
     Transaction.Input in = input(7);
-    byte[] poolId = filled(28, 0x71);
+    byte[] poolId = MempoolTxs.keyHash(0x71);
     AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
     mempool.setCertStateSource((credentials, pools) -> parent.get());
     mempool.requireCertState();
 
     assertTrue(
-        mempool.add(new Mempool.Tx(registration(7, in, poolId, 490_000_000L), noWits(), 100)),
+        mempool.add(MempoolTxs.signedOf(registration(7, in, poolId, 490_000_000L))),
         "a first registration paying the deposit is initially valid");
 
     parent.set(
@@ -101,14 +102,13 @@ final class Regression_adversarial_h03_cert_state_validation {
   @Test
   void incrementalRevalidationKeepsRegistrationWhenUnrelatedMembershipChanges() {
     Transaction.Input in = input(8);
-    byte[] poolId = filled(28, 0x72);
+    byte[] poolId = MempoolTxs.keyHash(0x72);
     AtomicReference<CertState> parent = new AtomicReference<>(CertState.EMPTY);
     Mempool mempool = new Mempool(tip(in), PP, -1, 1 << 20);
     mempool.setCertStateSource((credentials, pools) -> parent.get());
     mempool.requireCertState();
 
-    assertTrue(
-        mempool.add(new Mempool.Tx(registration(8, in, poolId, 490_000_000L), noWits(), 100)));
+    assertTrue(mempool.add(MempoolTxs.signedOf(registration(8, in, poolId, 490_000_000L))));
     parent.set(CertState.registeredPools(java.util.Set.of("deadbeef")));
     mempool.revalidate();
 
@@ -119,16 +119,15 @@ final class Regression_adversarial_h03_cert_state_validation {
   void forgeSubsetRechecksPoolDepositSequence() {
     Transaction.Input firstIn = input(9);
     Transaction.Input reregistrationIn = input(10);
-    byte[] poolId = filled(28, 0x73);
+    byte[] poolId = MempoolTxs.keyHash(0x73);
     Map<Transaction.Input, UtxoEntry> tip = tip(firstIn);
     tip.put(reregistrationIn, UtxoEntry.ofCoin(992_000_000L));
     Mempool mempool = new Mempool(tip, PP, -1, 1 << 20);
     mempool.setCertStateSource((credentials, pools) -> CertState.EMPTY);
     mempool.requireCertState();
-    Mempool.Tx first =
-        new Mempool.Tx(registration(9, firstIn, poolId, 490_000_000L), noWits(), 100);
+    Mempool.Tx first = MempoolTxs.signedOf(registration(9, firstIn, poolId, 490_000_000L));
     Mempool.Tx reregistration =
-        new Mempool.Tx(registration(10, reregistrationIn, poolId, 990_000_000L), noWits(), 100);
+        MempoolTxs.signedOf(registration(10, reregistrationIn, poolId, 990_000_000L));
 
     assertTrue(mempool.add(first));
     assertTrue(mempool.add(reregistration));
@@ -148,14 +147,12 @@ final class Regression_adversarial_h03_cert_state_validation {
   }
 
   private static Transaction registration(int tag, Transaction.Input in, long outputCoin) {
-    return registration(tag, in, filled(28, tag), outputCoin);
+    return registration(tag, in, MempoolTxs.keyHash(tag), outputCoin);
   }
 
   private static Transaction registration(
       int tag, Transaction.Input in, byte[] poolId, long outputCoin) {
-    Certificates certs =
-        new Certificates(
-            0, 0, true, 0, 0, List.of(new Cert.PoolRegister(poolId, new byte[32], null)));
+    Certificates certs = new Certificates(0, 0, true, 0, 0, List.of(poolRegistration(poolId)));
     return new Transaction(
         Blake2b.hash256(new byte[] {(byte) tag}),
         List.of(in),
@@ -164,6 +161,19 @@ final class Regression_adversarial_h03_cert_state_validation {
         0,
         0,
         certs);
+  }
+
+  /**
+   * A pool registration whose operator is a test-ring key (its witness is real, HC29) and whose
+   * reward account is the operator's own testnet account: the certificate is encoded on the wire,
+   * which has no empty reward account.
+   */
+  private static Cert.PoolRegister poolRegistration(byte[] poolId) {
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(poolId, 0, rewardAccount, 1, 28);
+    return new Cert.PoolRegister(
+        poolId, new byte[32], null, 0L, 0L, 0.0, rewardAccount, List.of(), List.of());
   }
 
   private static Transaction.Input input(int tag) {

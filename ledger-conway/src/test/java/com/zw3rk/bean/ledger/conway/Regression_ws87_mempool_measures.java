@@ -49,7 +49,9 @@ final class Regression_ws87_mempool_measures {
   }
 
   private static WitnessSet.Redeemer spendRedeemer(long exMem, long exSteps) {
-    return new WitnessSet.Redeemer(WitnessSet.Redeemer.Tag.SPEND, 0, null, null, exMem, exSteps);
+    // The redeemer's Data is I 0: HC29 encodes the witness set, which needs a real item.
+    return new WitnessSet.Redeemer(
+        WitnessSet.Redeemer.Tag.SPEND, 0, null, new byte[] {0x00}, exMem, exSteps);
   }
 
   private static WitnessSet witnessWith(WitnessSet.Redeemer r) {
@@ -84,15 +86,13 @@ final class Regression_ws87_mempool_measures {
     Mempool mempool = new Mempool(Map.of(), pparams, -1, 1 << 20);
 
     Mempool.Tx tx1 =
-        new Mempool.Tx(
+        MempoolTxs.of(
             new Transaction(id(1), List.of(), List.of(out(1000)), 0),
-            witnessWith(spendRedeemer(1000, 2000)),
-            250);
+            witnessWith(spendRedeemer(1000, 2000)));
     Mempool.Tx tx2 =
-        new Mempool.Tx(
+        MempoolTxs.of(
             new Transaction(id(2), List.of(), List.of(out(2000)), 0),
-            witnessWith(spendRedeemer(3000, 4000)),
-            300);
+            witnessWith(spendRedeemer(3000, 4000)));
 
     List<Mempool.MeasureAggregate> measures = mempool.measures(List.of(tx1, tx2));
     assertEquals(4, measures.size());
@@ -161,8 +161,8 @@ final class Regression_ws87_mempool_measures {
             List.of());
     Transaction withoutRefInput = new Transaction(id(2), List.of(), List.of(out(2000)), 0);
 
-    Mempool.Tx tx1 = new Mempool.Tx(withRefInput, new WitnessSet(List.of()), 250);
-    Mempool.Tx tx2 = new Mempool.Tx(withoutRefInput, new WitnessSet(List.of()), 300);
+    Mempool.Tx tx1 = MempoolTxs.of(withRefInput);
+    Mempool.Tx tx2 = MempoolTxs.of(withoutRefInput);
 
     List<Mempool.MeasureAggregate> measures = mempool.measures(List.of(tx1, tx2));
     Map<String, Mempool.MeasureAggregate> byName = new HashMap<>();

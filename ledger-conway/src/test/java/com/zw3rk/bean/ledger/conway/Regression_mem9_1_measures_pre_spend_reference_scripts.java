@@ -43,9 +43,10 @@ final class Regression_mem9_1_measures_pre_spend_reference_scripts {
     return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
-  private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin, int size) {
-    Transaction t = new Transaction(id, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), size);
+  /** A tx spending {@code inputs} into one {@code coin} output; its id is its body's hash. */
+  private static Mempool.Tx tx(List<Transaction.Input> inputs, long coin) {
+    Transaction t = new Transaction(id(0), inputs, List.of(out(coin)), 0);
+    return MempoolTxs.of(t);
   }
 
   private static byte[] id(int n) {
@@ -68,7 +69,7 @@ final class Regression_mem9_1_measures_pre_spend_reference_scripts {
     tip.put(a, new UtxoEntry(1000, null, MultiAsset.EMPTY, 100));
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
 
-    Mempool.Tx tx1 = tx(id(1), List.of(a), 1000, 100);
+    Mempool.Tx tx1 = tx(List.of(a), 1000);
     assertTrue(mempool.add(tx1), "tx spending the ref-script-carrying input admits");
 
     assertEquals(100, refScriptsBytes(mempool, List.of(tx1)));
@@ -83,10 +84,10 @@ final class Regression_mem9_1_measures_pre_spend_reference_scripts {
     tip.put(a, new UtxoEntry(1000, null, MultiAsset.EMPTY, 100));
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
 
-    Mempool.Tx tx1 = tx(id(1), List.of(a), 1000, 100);
+    Mempool.Tx tx1 = tx(List.of(a), 1000);
     assertTrue(mempool.add(tx1), "producer admits");
-    Transaction.Input produced = new Transaction.Input(id(1), 0);
-    Mempool.Tx tx2 = tx(id(2), List.of(produced), 1000, 100);
+    Transaction.Input produced = new Transaction.Input(tx1.transaction().txId(), 0);
+    Mempool.Tx tx2 = tx(List.of(produced), 1000);
     assertTrue(mempool.add(tx2), "chained dependent admits");
 
     assertEquals(100, refScriptsBytes(mempool, List.of(tx1, tx2)));
@@ -100,7 +101,7 @@ final class Regression_mem9_1_measures_pre_spend_reference_scripts {
     tip.put(a, UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
 
-    Mempool.Tx tx1 = tx(id(1), List.of(a), 1000, 100);
+    Mempool.Tx tx1 = tx(List.of(a), 1000);
     assertTrue(mempool.add(tx1), "plain tx admits");
 
     assertEquals(0, refScriptsBytes(mempool, List.of(tx1)));

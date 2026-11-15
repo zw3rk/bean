@@ -42,7 +42,7 @@ final class MempoolCountTraceTest {
   void removeOfOneReportsPostRemovalSize() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = tx(id(1), List.of(a), 120);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     Recording rec = listen(mempool);
 
@@ -62,8 +62,8 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x0B), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = tx(id(1), List.of(a), 100);
-    Mempool.Tx t2 = tx(id(2), List.of(b), 80);
+    Mempool.Tx t1 = tx(List.of(a));
+    Mempool.Tx t2 = tx(List.of(b));
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     Recording rec = listen(mempool);
@@ -84,8 +84,8 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x0B), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = tx(id(1), List.of(a), 100);
-    Mempool.Tx t2 = tx(id(2), List.of(b), 80);
+    Mempool.Tx t1 = tx(List.of(a));
+    Mempool.Tx t2 = tx(List.of(b));
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     Recording rec = listen(mempool);
@@ -94,7 +94,7 @@ final class MempoolCountTraceTest {
 
     assertEquals(1, rec.removedCalls);
     assertEquals(1L, rec.numTxs.get(0));
-    assertEquals(80L, rec.bytes.get(0));
+    assertEquals((long) t2.size(), rec.bytes.get(0));
     assertEquals(mempool.byteSize(), rec.bytes.get(0));
     assertEquals(1, mempool.size());
   }
@@ -103,7 +103,7 @@ final class MempoolCountTraceTest {
   void unknownIdRemovesNothing() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 100)));
+    assertTrue(mempool.add(tx(List.of(a))));
     Recording rec = listen(mempool);
 
     mempool.remove(List.of(id(9)));
@@ -117,7 +117,7 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Map<Transaction.Input, UtxoEntry> live = base(a);
     Mempool mempool = fullOver(live);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 100)));
+    assertTrue(mempool.add(tx(List.of(a))));
     Recording rec = listen(mempool);
 
     live.remove(a);
@@ -136,7 +136,7 @@ final class MempoolCountTraceTest {
     Mempool mempool = full(a);
     mempool.setMaxAgeSlots(10);
     mempool.setCurrentSlot(0);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 100)));
+    assertTrue(mempool.add(tx(List.of(a))));
     Recording rec = listen(mempool);
 
     mempool.setCurrentSlot(5);
@@ -151,7 +151,7 @@ final class MempoolCountTraceTest {
   void pruneConfirmedOfAHeldTxIsOneRemoval() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = tx(id(1), List.of(a), 100);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     Recording rec = listen(mempool);
 
@@ -167,7 +167,7 @@ final class MempoolCountTraceTest {
   void pruneConfirmedWithSpentInputsIsOneRemoval() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = tx(id(1), List.of(a), 100);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     Recording rec = listen(mempool);
 
@@ -183,7 +183,7 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
     mempool.setReconcileConfirmedSet(true);
-    Mempool.Tx t = tx(id(1), List.of(a), 100);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     Recording rec = listen(mempool);
 
@@ -201,8 +201,8 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x0B), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = tx(id(1), List.of(a), 120);
-    Mempool.Tx t2 = tx(id(2), List.of(b), 80);
+    Mempool.Tx t1 = tx(List.of(a));
+    Mempool.Tx t2 = tx(List.of(b));
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     mempool.remove(List.of(t1.transaction().txId(), t2.transaction().txId()), 100);
@@ -230,7 +230,7 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Map<Transaction.Input, UtxoEntry> live = base(a);
     Mempool mempool = fullOver(live);
-    Mempool.Tx t = tx(id(1), List.of(a), 120);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     mempool.remove(List.of(t.transaction().txId()), 100);
     live.remove(a);
@@ -246,7 +246,7 @@ final class MempoolCountTraceTest {
   void shallowRollbackDoesNotReAdmit() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = tx(id(1), List.of(a), 120);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     mempool.remove(List.of(t.transaction().txId()), 100);
     Recording rec = listen(mempool);
@@ -326,7 +326,7 @@ final class MempoolCountTraceTest {
   void throwingListenerDoesNotBreakRemove() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = full(a);
-    Mempool.Tx t = tx(id(1), List.of(a), 100);
+    Mempool.Tx t = tx(List.of(a));
     assertTrue(mempool.add(t));
     mempool.setCountTrace(
         new Mempool.MempoolCountTrace() {
@@ -346,8 +346,8 @@ final class MempoolCountTraceTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Transaction.Input b = new Transaction.Input(filled(32, 0x0B), 0);
     Mempool mempool = full(a, b);
-    Mempool.Tx t1 = tx(id(1), List.of(a), 100);
-    Mempool.Tx t2 = tx(id(2), List.of(b), 80);
+    Mempool.Tx t1 = tx(List.of(a));
+    Mempool.Tx t2 = tx(List.of(b));
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
 
@@ -416,9 +416,10 @@ final class MempoolCountTraceTest {
     return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
   }
 
-  private static Mempool.Tx tx(byte[] txId, List<Transaction.Input> inputs, int size) {
-    Transaction t = new Transaction(txId, inputs, List.of(out(10_000_000)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), size);
+  /** A tx spending {@code inputs}; its id is its body's hash, its size its CBOR length. */
+  private static Mempool.Tx tx(List<Transaction.Input> inputs) {
+    Transaction t = new Transaction(id(0), inputs, List.of(out(10_000_000)), 0);
+    return MempoolTxs.of(t);
   }
 
   private static Map<Transaction.Input, UtxoEntry> base(Transaction.Input... inputs) {

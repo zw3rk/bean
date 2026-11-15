@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.HOT;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.MEMBER;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.committee;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.filled;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.hotKey;
@@ -30,10 +28,10 @@ import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +46,11 @@ import java.util.Optional;
  */
 final class Ndc5BoundaryFixture {
 
+  // HC29: the mempool admits these transactions from their bytes, so the committee member and its
+  // hot key are test-ring keys whose witnesses are real (Ndc4CommitteeFixture's are bare hashes).
+  static final Credential MEMBER = Credential.keyHash(MempoolTxs.keyHash(0x01));
+  static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
+
   static final long EPOCH_LENGTH = 100L;
 
   /** The epoch the ledger state of the fixture describes. */
@@ -57,8 +60,8 @@ final class Ndc5BoundaryFixture {
   static final long NEXT_EPOCH_SLOT = (STATE_EPOCH + 1) * EPOCH_LENGTH;
 
   static final Credential RETURN_ACCOUNT = Credential.keyHash(filled(28, 0x60));
-  static final byte[] DREP_HASH = filled(28, 0x44);
-  static final byte[] POOL_HASH = filled(28, 0x55);
+  static final byte[] DREP_HASH = MempoolTxs.keyHash(0x44);
+  static final byte[] POOL_HASH = MempoolTxs.keyHash(0x55);
 
   private Ndc5BoundaryFixture() {}
 
@@ -101,7 +104,7 @@ final class Ndc5BoundaryFixture {
   }
 
   static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   static Transaction payment(int seed, Transaction.Input in) {

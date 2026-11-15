@@ -73,8 +73,25 @@ final class Regression_mempool_evicts_expired_promptly {
     return Blake2b.hash256(new byte[] {(byte) n});
   }
 
+  /**
+   * HC29: a held tx's id is the hash of its body, so the fixture's names ({@link #D}, {@link #C1},
+   * ...) are labels: each maps to the real id of the transaction last built under it.
+   */
+  private static final Map<String, byte[]> REAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The real id of the tx built under {@code label} (the label itself when none was built). */
+  private static byte[] real(byte[] label) {
+    byte[] id = REAL.get(HEX.formatHex(label));
+    return id == null ? label : id;
+  }
+
+  private static Mempool.Tx labelled(byte[] label, Mempool.Tx held) {
+    REAL.put(HEX.formatHex(label), held.transaction().txId());
+    return held;
+  }
+
   private static Transaction.Input outputOf(byte[] txId) {
-    return new Transaction.Input(txId, 0);
+    return new Transaction.Input(real(txId), 0);
   }
 
   /** An enterprise key-hash address owned by {@link #SEED}, so a child's spend can be witnessed. */
@@ -114,20 +131,24 @@ final class Regression_mempool_evicts_expired_promptly {
             List.of(),
             validity,
             MultiAsset.EMPTY);
-    return new Mempool.Tx(t, witnessed(txId), 200);
+    return labelled(
+        txId, MempoolTxs.signed(t, Regression_mempool_evicts_expired_promptly::witnessed));
   }
 
-  /** The reward account the withdrawals drain, credential 0xAA…, seeded with exactly 5,000. */
+  /**
+   * The reward account the withdrawals drain, the test-ring key 0xAA (so the withdrawal carries its
+   * real witness), seeded with exactly 5,000.
+   */
   private static byte[] account() {
     byte[] a = new byte[29];
     a[0] = (byte) 0xE0;
-    Arrays.fill(a, 1, 29, (byte) 0xAA);
+    System.arraycopy(MempoolTxs.keyHash(0xAA), 0, a, 1, 28);
     return a;
   }
 
   private static LedgerState rewards() {
     LedgerState ls = new LedgerState();
-    Credential cred = Credential.keyHash(filled(28, 0xAA));
+    Credential cred = Credential.keyHash(MempoolTxs.keyHash(0xAA));
     ls.seedDelegations(Map.of(cred, new byte[28]));
     ls.seedRewards(Map.of(cred, 5_000L));
     return ls;
@@ -154,7 +175,9 @@ final class Regression_mempool_evicts_expired_promptly {
             0L,
             List.of(),
             List.of(new Transaction.Withdrawal(account(), 5_000L)));
-    return new Mempool.Tx(t, witnessed(txId), 200);
+    return labelled(
+        txId,
+        MempoolTxs.builder(t).witnesses(witnessed(MempoolTxs.txId(t))).signRequired().build());
   }
 
   private static final byte[] D = id(4); // expires at EXPIRY
@@ -204,7 +227,7 @@ final class Regression_mempool_evicts_expired_promptly {
   private static List<String> ids(byte[]... txIds) {
     List<String> out = new ArrayList<>();
     for (byte[] t : txIds) {
-      out.add(HEX.formatHex(t));
+      out.add(HEX.formatHex(real(t)));
     }
     return out;
   }
@@ -246,7 +269,7 @@ final class Regression_mempool_evicts_expired_promptly {
     AtomicLong clock = new AtomicLong(EXPIRY - 1);
     Mempool mempool = chained(base(), clock);
     assertFalse(mempool.add(tx(id(80), input(0x0C))), "D is valid until EXPIRY (exclusive)");
-    assertTrue(mempool.hasTx(D), "D held");
+    assertTrue(mempool.hasTx(real(D)), "D held");
     assertEquals(0, mempool.evictExpired(), "nothing expired: the tick removes nothing");
     assertEquals(0, mempool.expiryEvictions());
   }
@@ -348,7 +371,7 @@ final class Regression_mempool_evicts_expired_promptly {
     clock.set(EXPIRY);
 
     assertEquals(0, mempool.evictExpired(), "its removal could flip verdicts outside the graph");
-    assertTrue(mempool.hasTx(W), "kept: the old behaviour, never a wrong removal");
+    assertTrue(mempool.hasTx(real(W)), "kept: the old behaviour, never a wrong removal");
     assertEquals(1, mempool.expiryDeferredRoots());
     assertEquals(0, mempool.evictExpired(), "deferred once: not rescanned on every call");
     assertEquals(1, mempool.expiryDeferredRoots(), "the floor held");
@@ -386,7 +409,8 @@ final class Regression_mempool_evicts_expired_promptly {
     clock.set(EXPIRY);
 
     assertEquals(0, mempool.evictExpired(), "C1 now spends an on-chain output: it stays valid");
-    assertTrue(mempool.hasTx(D) && mempool.hasTx(C1) && mempool.hasTx(C2), "all kept");
+    assertTrue(
+        mempool.hasTx(real(D)) && mempool.hasTx(real(C1)) && mempool.hasTx(real(C2)), "all kept");
     assertEquals(1, mempool.expiryDeferredRoots());
   }
 
@@ -401,7 +425,7 @@ final class Regression_mempool_evicts_expired_promptly {
     clock.set(EXPIRY);
     assertEquals(0, mempool.evictExpired());
     mempool.revalidate();
-    assertTrue(mempool.hasTx(D), "the relaxed revalidate keeps it too");
+    assertTrue(mempool.hasTx(real(D)), "the relaxed revalidate keeps it too");
   }
 
   @Test
@@ -414,7 +438,7 @@ final class Regression_mempool_evicts_expired_promptly {
 
     assertFalse(mempool.add(tx(id(80), input(0x0C))), "BadInputs: D still spends it");
     assertEquals(0, mempool.evictExpired(), "the tick is off too");
-    assertTrue(mempool.hasTx(D));
+    assertTrue(mempool.hasTx(real(D)));
     assertEquals(0, mempool.expiryEvictions());
 
     mempool.revalidate();
@@ -434,11 +458,11 @@ final class Regression_mempool_evicts_expired_promptly {
 
     assertFalse(mempool.add(tx(id(80), input(0x0C))), "the old behaviour: D still spends it");
     assertEquals(0, mempool.evictExpired(), "the tick is inert too");
-    assertTrue(mempool.hasTx(D));
+    assertTrue(mempool.hasTx(real(D)));
     assertEquals(0, mempool.expiryScansForTest(), "not even a scan");
 
     mempool.revalidate();
-    assertFalse(mempool.hasTx(D), "the block's revalidate drops it, as before");
+    assertFalse(mempool.hasTx(real(D)), "the block's revalidate drops it, as before");
   }
 
   @Test
@@ -553,18 +577,18 @@ final class Regression_mempool_evicts_expired_promptly {
       mempool.setEvictExpiredPromptly(prompt);
       byte[] x = id(84);
       assertTrue(mempool.add(tx(x, input(0x0C))), "X");
-      mempool.remove(List.of(x), 305); // drained by a block at 305 the base never folded
+      mempool.remove(List.of(real(x)), 305); // drained by a block at 305 the base never folded
       assertTrue(mempool.add(tx(D, input(0x0C), until(EXPIRY))), "D takes the released input");
       clock.set(EXPIRY);
 
       int readmitted = mempool.reAdmitDrainedAbove(300); // the block at 305 is rolled back
       if (prompt) {
         assertEquals(1, readmitted, "D expired and left first; X is back");
-        assertTrue(mempool.hasTx(x));
-        assertFalse(mempool.hasTx(D));
+        assertTrue(mempool.hasTx(real(x)));
+        assertFalse(mempool.hasTx(real(D)));
       } else {
         assertEquals(0, readmitted, "kill switch: the expired D still owns the input");
-        assertFalse(mempool.hasTx(x));
+        assertFalse(mempool.hasTx(real(x)));
         assertEquals(List.of(), mempool.drainedBufferForTest(), "and X is lost from the buffer");
       }
     }

@@ -170,8 +170,9 @@ final class MempoolEbTxRefsTest {
 
   @Test
   void skipsValidationOnlyTransactionsWithoutRawBytes() {
-    // A validation-only Tx has no raw bytes, so it is not forgeable/servable and does not produce
-    // a reference — the same contract bodyTxs() honours.
+    // A Tx without raw bytes is not forgeable/servable and does not produce a reference — the
+    // same contract bodyTxs() honours. HC29 removed the validation-only constructor; the null
+    // branch is reached only by passing the raw parts as null explicitly, as here.
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Transaction t =
         new Transaction(
@@ -179,7 +180,7 @@ final class MempoolEbTxRefsTest {
             List.of(),
             List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1))),
             0);
-    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), 42);
+    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), null, null, null, null, true, 42);
     mempool.add(tx);
     assertTrue(tx.transactionRef().isEmpty(), "validation-only tx has no reference");
     assertTrue(mempool.transactionRefs().isEmpty(), "validation-only tx is not a reference");

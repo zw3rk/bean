@@ -188,15 +188,18 @@ final class BootstrapWitnessMempoolTest {
     WitnessSet absent = nativeWitnessSet(rawScript, false);
 
     Mempool off = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
-    assertTrue(off.add(new Mempool.Tx(spend.transaction(), explicitEmpty, 100)));
+    assertTrue(off.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), explicitEmpty)));
 
     Mempool enabledEmpty = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
     enabledEmpty.setBootstrapWitnessEnforce(true);
-    assertFalse(enabledEmpty.add(new Mempool.Tx(spend.transaction(), explicitEmpty, 100)));
+    assertFalse(
+        enabledEmpty.add(
+            MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), explicitEmpty)));
 
     Mempool enabledAbsent = new Mempool(scriptBase(scriptHash), null, 1, 1 << 20);
     enabledAbsent.setBootstrapWitnessEnforce(true);
-    assertTrue(enabledAbsent.add(new Mempool.Tx(spend.transaction(), absent, 100)));
+    assertTrue(
+        enabledAbsent.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), absent)));
   }
 
   /**
@@ -235,14 +238,15 @@ final class BootstrapWitnessMempoolTest {
     Map<Transaction.Input, UtxoEntry> malformedBase = bootstrapBase(malformedAddress);
     Mempool malformed = new Mempool(malformedBase, null, 1, 1 << 20);
     assertTrue(
-        malformed.add(new Mempool.Tx(spend.transaction(), malformedWitnesses, 100)),
+        malformed.add(
+            MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
         "gate OFF preserves acceptance even when key 2 and the address are malformed");
 
     Map<Transaction.Input, UtxoEntry> legacyBase = new HashMap<>();
     legacyBase.put(INPUT, new UtxoEntry(1_000, null, MultiAsset.EMPTY));
     Mempool legacy = new Mempool(legacyBase, null, 1, 1 << 20);
     assertTrue(
-        legacy.add(new Mempool.Tx(spend.transaction(), malformedWitnesses, 100)),
+        legacy.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
         "gate OFF preserves acceptance for a legacy null-address UTxO entry");
   }
 
@@ -346,12 +350,12 @@ final class BootstrapWitnessMempoolTest {
         Addresses.decodePaymentAddress(bootstrapAddress(retained.addressRoot(), ATTRIBUTES));
 
     Mempool off = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
-    assertTrue(off.add(new Mempool.Tx(spend.transaction(), decoded, 200)));
+    assertTrue(off.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), decoded)));
 
     Mempool on = new Mempool(bootstrapBase(address), null, 1, 1 << 20);
     on.setBootstrapWitnessEnforce(true);
     assertTrue(
-        on.add(new Mempool.Tx(spend.transaction(), decoded, 200)),
+        on.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), decoded)),
         "pre-PV12 ChainCode decoding hashes the exact bytes without a length restriction");
   }
 
@@ -478,7 +482,7 @@ final class BootstrapWitnessMempoolTest {
             List.of(),
             List.of(),
             List.of());
-    return new Mempool.Tx(spend.transaction(), witnesses, spend.bodyBytes().length + 100);
+    return MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), witnesses);
   }
 
   /** Build, hash, and decode the exact transaction body used by every signature in this suite. */

@@ -22,9 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -66,7 +66,11 @@ final class Regression_perf8_o1_remove {
 
   private static Mempool.Tx tx(byte[] txId, Transaction.Input input, long coin) {
     Transaction t = new Transaction(txId, List.of(input), List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(t);
+  }
+
+  private static String hex(Mempool.Tx tx) {
+    return HEX.formatHex(tx.transaction().txId());
   }
 
   /** The tx-id hexes of a held-set snapshot, in the order it returned them (arrival order). */
@@ -89,27 +93,30 @@ final class Regression_perf8_o1_remove {
     tip.put(c, UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
 
-    assertTrue(mempool.add(tx(id(1), a, 1000)));
-    assertTrue(mempool.add(tx(id(2), b, 1000)));
-    assertTrue(mempool.add(tx(id(3), c, 1000)));
+    // HC29: each tx's id is the hash of its body and its size its CBOR length.
+    Mempool.Tx t1 = tx(id(1), a, 1000);
+    Mempool.Tx t2 = tx(id(2), b, 1000);
+    Mempool.Tx t3 = tx(id(3), c, 1000);
+    assertTrue(mempool.add(t1));
+    assertTrue(mempool.add(t2));
+    assertTrue(mempool.add(t3));
     assertEquals(
-        List.of(HEX.formatHex(id(1)), HEX.formatHex(id(2)), HEX.formatHex(id(3))),
-        idHexes(mempool.snapshot()),
-        "held in arrival order");
-    assertEquals(300, mempool.byteSize());
+        List.of(hex(t1), hex(t2), hex(t3)), idHexes(mempool.snapshot()), "held in arrival order");
+    assertEquals(t1.size() + t2.size() + t3.size(), mempool.byteSize());
 
     // A block confirms the MIDDLE tx: drop it by id (O(1) keyed removal).
-    mempool.remove(List.of(id(2)));
+    mempool.remove(List.of(t2.transaction().txId()));
 
     assertEquals(2, mempool.size());
-    assertFalse(mempool.hasTx(id(2)), "the confirmed tx is gone");
-    assertTrue(mempool.hasTx(id(1)), "an unrelated tx is untouched");
-    assertTrue(mempool.hasTx(id(3)), "an unrelated tx is untouched");
+    assertFalse(mempool.hasTx(t2.transaction().txId()), "the confirmed tx is gone");
+    assertTrue(mempool.hasTx(t1.transaction().txId()), "an unrelated tx is untouched");
+    assertTrue(mempool.hasTx(t3.transaction().txId()), "an unrelated tx is untouched");
     assertEquals(
-        List.of(HEX.formatHex(id(1)), HEX.formatHex(id(3))),
+        List.of(hex(t1), hex(t3)),
         idHexes(mempool.snapshot()),
         "the survivors keep their arrival order across a middle removal");
-    assertEquals(200, mempool.byteSize(), "only the removed tx's bytes are reclaimed");
+    assertEquals(
+        t1.size() + t3.size(), mempool.byteSize(), "only the removed tx's bytes are reclaimed");
   }
 
   @Test
@@ -124,8 +131,10 @@ final class Regression_perf8_o1_remove {
       tip.put(inputs[i], UtxoEntry.ofCoin(1000));
     }
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
+    Mempool.Tx[] txs = new Mempool.Tx[n];
     for (int i = 0; i < n; i++) {
-      assertTrue(mempool.add(tx(id(100 + i), inputs[i], 1000)), "admit tx " + i);
+      txs[i] = tx(id(100 + i), inputs[i], 1000);
+      assertTrue(mempool.add(txs[i]), "admit tx " + i);
     }
     assertEquals(n, mempool.size());
 
@@ -134,9 +143,9 @@ final class Regression_perf8_o1_remove {
     List<String> expectedSurvivors = new ArrayList<>();
     for (int i = 0; i < n; i++) {
       if (i % 3 == 0) {
-        confirmed.add(id(100 + i));
+        confirmed.add(txs[i].transaction().txId());
       } else {
-        expectedSurvivors.add(HEX.formatHex(id(100 + i)));
+        expectedSurvivors.add(hex(txs[i]));
       }
     }
     mempool.remove(confirmed);

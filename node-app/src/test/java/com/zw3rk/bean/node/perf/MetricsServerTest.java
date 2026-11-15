@@ -27,6 +27,7 @@ import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.ConsumerRegistry;
+import com.zw3rk.bean.node.MempoolTxs;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.node.perf.MetricsServer.MempoolGauges;
 import com.zw3rk.bean.observability.Cdf;
@@ -59,10 +60,13 @@ final class MetricsServerTest {
 
   @Test
   void mempoolGaugesSumServedViewSizesNotByteSize() {
-    // Production uses Mempool.Tx.size() on servedView(), never synchronized byteSize().
+    // Production uses Mempool.Tx.size() on servedView(), never synchronized byteSize(). HC29:
+    // a held tx carries its bytes, so its size is its standalone CBOR length.
+    Mempool.Tx small = MempoolTxs.of(MempoolTxs.minimal(1));
+    Mempool.Tx large = MempoolTxs.of(MempoolTxs.minimal(1_000_000_000L));
     assertEquals(
-        100,
-        new Mempool.Tx(null, null, 40).size() + new Mempool.Tx(null, null, 60).size());
+        small.standaloneCbor().orElseThrow().length + large.standaloneCbor().orElseThrow().length,
+        small.size() + large.size());
     assertEquals(0, MempoolGauges.of(null).txs());
     assertEquals(0, MempoolGauges.of(null).bytes());
   }

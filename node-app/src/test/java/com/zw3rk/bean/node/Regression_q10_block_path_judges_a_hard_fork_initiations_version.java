@@ -520,7 +520,7 @@ final class Regression_q10_block_path_judges_a_hard_fork_initiations_version {
   }
 
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(tx);
   }
 
   private static Transaction.Input input(int tag) {

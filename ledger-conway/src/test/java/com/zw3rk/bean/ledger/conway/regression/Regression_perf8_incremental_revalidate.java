@@ -23,10 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -62,8 +62,23 @@ final class Regression_perf8_incremental_revalidate {
     return a;
   }
 
-  private static byte[] id(int n) {
+  /** The fixture's name for tx {@code n}: its id before HC29 made the id the body hash. */
+  private static byte[] label(int n) {
     return Blake2b.hash256(new byte[] {(byte) n});
+  }
+
+  /** HC29: label hex -> the real id (body hash) of the tx last built under that label. */
+  private static final Map<String, byte[]> REAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The real id of tx {@code n} once built, else its label (an input no tx produced). */
+  private static byte[] id(int n) {
+    byte[] label = label(n);
+    return REAL.getOrDefault(HexFormat.of().formatHex(label), label);
+  }
+
+  private static Mempool.Tx labelled(byte[] label, Mempool.Tx held) {
+    REAL.put(HexFormat.of().formatHex(label), held.transaction().txId());
+    return held;
   }
 
   /** A no-credential (bootstrap-header 0x80) output — spendable later without a vkey witness. */
@@ -73,7 +88,7 @@ final class Regression_perf8_incremental_revalidate {
 
   private static Mempool.Tx tx(byte[] txId, List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(txId, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return labelled(txId, MempoolTxs.of(t));
   }
 
   /** A tx with an explicit {@code invalid_hereafter} (validity-interval end). */
@@ -91,7 +106,7 @@ final class Regression_perf8_incremental_revalidate {
             List.of(),
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(invalidAfter)),
             MultiAsset.EMPTY);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return labelled(txId, MempoolTxs.of(t));
   }
 
   private static Transaction.Input in(int seed) {
@@ -121,9 +136,9 @@ final class Regression_perf8_incremental_revalidate {
     Map<Transaction.Input, UtxoEntry> live = base(a, b);
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
 
-    Mempool.Tx t1 = tx(id(1), List.of(a), 1000); // spends A (an on-chain input)
-    Mempool.Tx t2 = tx(id(2), List.of(b), 1000); // spends B — unrelated to the block
-    Mempool.Tx t3 = tx(id(3), List.of(new Transaction.Input(id(1), 0)), 1000); // chained on t1
+    Mempool.Tx t1 = tx(label(1), List.of(a), 1000); // spends A (an on-chain input)
+    Mempool.Tx t2 = tx(label(2), List.of(b), 1000); // spends B — unrelated to the block
+    Mempool.Tx t3 = tx(label(3), List.of(new Transaction.Input(id(1), 0)), 1000); // chained on t1
     assertTrue(mempool.add(t1));
     assertTrue(mempool.add(t2));
     assertTrue(mempool.add(t3));
@@ -149,8 +164,8 @@ final class Regression_perf8_incremental_revalidate {
     Transaction.Input unrelated = in(0x0D);
     Map<Transaction.Input, UtxoEntry> live = base(a, b, unrelated);
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000)));
-    assertTrue(mempool.add(tx(id(2), List.of(b), 1000)));
+    assertTrue(mempool.add(tx(label(1), List.of(a), 1000)));
+    assertTrue(mempool.add(tx(label(2), List.of(b), 1000)));
 
     // A block that spent only inputs no held tx references.
     live.remove(unrelated);
@@ -169,7 +184,8 @@ final class Regression_perf8_incremental_revalidate {
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
     mempool.setCurrentSlot(100);
     assertTrue(
-        mempool.add(txExpiringAt(id(1), a, 200)), "admitted at slot 100 (invalid_hereafter 200)");
+        mempool.add(txExpiringAt(label(1), a, 200)),
+        "admitted at slot 100 (invalid_hereafter 200)");
 
     // The block advanced the tip past invalid_hereafter; its input is still present.
     mempool.setCurrentSlot(250);
@@ -196,12 +212,12 @@ final class Regression_perf8_incremental_revalidate {
 
     List<Mempool.Tx> txs =
         List.of(
-            tx(id(1), List.of(a), 1000), // spends A
-            tx(id(2), List.of(b), 1000), // spends B (independent)
-            tx(id(3), List.of(new Transaction.Input(id(1), 0)), 1000), // chains on t1
-            tx(id(4), List.of(new Transaction.Input(id(3), 0)), 1000), // chains on t3
-            tx(id(5), List.of(e), 1000), // spends E
-            tx(id(6), List.of(new Transaction.Input(id(5), 0)), 1000)); // chains on t5
+            tx(label(1), List.of(a), 1000), // spends A
+            tx(label(2), List.of(b), 1000), // spends B (independent)
+            tx(label(3), List.of(new Transaction.Input(id(1), 0)), 1000), // chains on t1
+            tx(label(4), List.of(new Transaction.Input(id(3), 0)), 1000), // chains on t3
+            tx(label(5), List.of(e), 1000), // spends E
+            tx(label(6), List.of(new Transaction.Input(id(5), 0)), 1000)); // chains on t5
     for (Mempool.Tx t : txs) {
       assertTrue(incremental.add(t), "admit into incremental mempool");
       assertTrue(full.add(t), "admit into oracle mempool");

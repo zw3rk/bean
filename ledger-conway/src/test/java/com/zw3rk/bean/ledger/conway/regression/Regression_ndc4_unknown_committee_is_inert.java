@@ -16,9 +16,6 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.HOT;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.MEMBER;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.STRANGER;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.armed;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.certState;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.committee;
@@ -40,11 +37,11 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,10 +66,16 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ndc4_unknown_committee_is_inert {
 
+  // HC29: the mempool admits these transactions from their bytes, so each credential that
+  // authorises one is a test-ring key whose witness is real (the fixture's are bare hashes).
+  private static final Credential MEMBER = Credential.keyHash(MempoolTxs.keyHash(0x01));
+  private static final Credential STRANGER = Credential.keyHash(MempoolTxs.keyHash(0x02));
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
+
   private static final int PV = 10;
 
-  private static final Credential DREP = Credential.keyHash(Ndc4CommitteeFixture.filled(28, 0x31));
-  private static final Credential STAKE = Credential.keyHash(Ndc4CommitteeFixture.filled(28, 0x32));
+  private static final Credential DREP = Credential.keyHash(MempoolTxs.keyHash(0x31));
+  private static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x32));
 
   private static Cert voteDelegationToDRep() {
     return new Cert.DelegStaking(STAKE, new Cert.Delegatee.Vote(new Cert.DRep.Cred(DREP)));
@@ -194,7 +197,7 @@ final class Regression_ndc4_unknown_committee_is_inert {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   /** (+) Admission: UNKNOWN admits a committee certificate and a committee vote. */

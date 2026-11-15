@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
-import java.util.Arrays;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import java.util.List;
 import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
@@ -40,9 +40,9 @@ import org.junit.jupiter.api.Test;
 final class Regression_sec19_mem26_1_incremental_revalidate_evicts {
 
   private static Cert regOtherStake() {
-    byte[] hash = new byte[28];
-    Arrays.fill(hash, (byte) 0x90);
-    return new Cert.RegStaking(Credential.keyHash(hash), OptionalLong.of(KEY_DEPOSIT));
+    // A test-ring key (HC29): the registration carries its credential's real witness.
+    return new Cert.RegStaking(
+        Credential.keyHash(MempoolTxs.keyHash(0x90)), OptionalLong.of(KEY_DEPOSIT));
   }
 
   @Test

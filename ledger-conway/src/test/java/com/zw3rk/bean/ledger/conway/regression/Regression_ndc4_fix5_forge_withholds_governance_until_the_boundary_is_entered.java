@@ -35,6 +35,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.List;
@@ -139,7 +140,8 @@ final class Regression_ndc4_fix5_forge_withholds_governance_until_the_boundary_i
 
     assertEquals(1, kept.size());
     assertEquals(
-        java.util.HexFormat.of().formatHex(pay.txId()),
+        // HC29: the held tx's id is the hash of its body.
+        java.util.HexFormat.of().formatHex(MempoolTxs.txId(pay)),
         java.util.HexFormat.of().formatHex(kept.get(0).transaction().txId()));
   }
 

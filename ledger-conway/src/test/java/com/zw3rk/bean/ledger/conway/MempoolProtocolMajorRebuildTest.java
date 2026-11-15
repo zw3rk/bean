@@ -44,7 +44,9 @@ import org.junit.jupiter.api.Test;
  */
 final class MempoolProtocolMajorRebuildTest {
 
-  private static final Credential STAKER = Credential.keyHash(filled(28, 0x44));
+  /** A test-ring key, so the withdrawal it authorises carries a real witness (HC29). */
+  private static final Credential STAKER = Credential.keyHash(MempoolTxs.keyHash(0x44));
+
   private static final long COIN = 2_000_000L;
 
   @Test
@@ -229,7 +231,7 @@ final class MempoolProtocolMajorRebuildTest {
             -1,
             List.of(),
             List.of(new Transaction.Withdrawal(account, 0)));
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 200);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static RewardAccountView zero(Set<Credential> registered) {

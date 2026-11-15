@@ -31,13 +31,13 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -94,9 +94,9 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
 
   private static final long POOL_DEPOSIT = 500L;
 
-  private static final Credential STAKER = Credential.keyHash(filled(28, 0x77));
+  private static final Credential STAKER = Credential.keyHash(MempoolTxs.keyHash(0x77));
 
-  private static final byte[] POOL_HASH = filled(28, 0x55);
+  private static final byte[] POOL_HASH = MempoolTxs.keyHash(0x55);
 
   private static final String POOL_HEX = HexFormat.of().formatHex(POOL_HASH);
 
@@ -119,7 +119,7 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   /** A reward-account view whose balance the test fixes; the tracker's view of the parent. */
@@ -144,6 +144,10 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
     public long accountsVersion() {
       return 1L;
     }
+  }
+
+  private static byte[] poolRewardAccount() {
+    return rewardAccount(Credential.keyHash(POOL_HASH));
   }
 
   private static byte[] rewardAccount(Credential c) {
@@ -283,7 +287,8 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
   }
 
   private static boolean contains(List<Mempool.Tx> txs, Transaction tx) {
-    return txs.stream().anyMatch(t -> Arrays.equals(t.transaction().txId(), tx.txId()));
+    // HC29: a held tx's id is the hash of its body, not the typed fixture's id.
+    return txs.stream().anyMatch(t -> Arrays.equals(t.transaction().txId(), MempoolTxs.txId(tx)));
   }
 
   // ---------------------------------------------------------------------------------------------
@@ -376,7 +381,12 @@ final class Regression_b22_forge_signs_nothing_until_the_ledger_crosses {
   }
 
   private static Transaction reRegistration(int seed, Transaction.Input in) {
-    return certifying(seed, in, new Cert.PoolRegister(POOL_HASH, new byte[32], null));
+    // The wire has no empty reward account (HC29 encodes the certificate): the operator's own.
+    return certifying(
+        seed,
+        in,
+        new Cert.PoolRegister(
+            POOL_HASH, new byte[32], null, 0L, 0L, 0.0, poolRewardAccount(), List.of(), List.of()));
   }
 
   /** The three pool-reading kinds, each on its own input. */

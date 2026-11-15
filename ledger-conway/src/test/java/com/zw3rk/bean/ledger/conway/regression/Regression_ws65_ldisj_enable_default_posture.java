@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -101,7 +102,7 @@ final class Regression_ws65_ldisj_enable_default_posture {
     Mempool mempool = new Mempool(utxo, null, -1, 1 << 20);
     mempool.setProtocolMajor(10); // the disjointRefInputs window is PV9-10
 
-    Mempool.Tx tx = new Mempool.Tx(overlapping(1, shared), new WitnessSet(List.of()), 100);
+    Mempool.Tx tx = MempoolTxs.of(overlapping(1, shared));
     assertFalse(
         mempool.add(tx),
         "admission enforces the plan by default: spending ∩ reference is rejected at PV10");
@@ -116,7 +117,7 @@ final class Regression_ws65_ldisj_enable_default_posture {
     Mempool mempool = new Mempool(utxo, null, -1, 1 << 20);
     mempool.setProtocolMajor(10);
 
-    Mempool.Tx tx = new Mempool.Tx(overlapping(2, shared), new WitnessSet(List.of()), 100);
+    Mempool.Tx tx = MempoolTxs.of(overlapping(2, shared));
     assertTrue(
         mempool.add(tx),
         "the kill-switch (-D"

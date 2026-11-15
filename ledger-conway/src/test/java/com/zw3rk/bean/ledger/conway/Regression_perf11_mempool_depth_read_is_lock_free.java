@@ -57,8 +57,12 @@ final class Regression_perf11_mempool_depth_read_is_lock_free {
     Arrays.fill(noCredential, (byte) 0x80);
     Transaction t =
         new Transaction(
-            id, List.of(), List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1))), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+            id,
+            List.of(),
+            // The coin carries n: the id is the body hash, so distinct n are distinct txs.
+            List.of(new Transaction.Output(noCredential, Transaction.Value.ada(1L + n))),
+            0);
+    return MempoolTxs.of(t);
   }
 
   @Test
@@ -94,7 +98,8 @@ final class Regression_perf11_mempool_depth_read_is_lock_free {
     Thread syncReader = new Thread(() -> { mempool.size(); syncDone.set(true); }, "sync-size");
     syncReader.start();
     syncReader.join(1_000);
-    assertFalse(syncDone.get(), "synchronized size() must block — otherwise this test proves nothing");
+    assertFalse(
+        syncDone.get(), "synchronized size() must block — otherwise this test proves nothing");
 
     // The lock-free probe must answer regardless.
     AtomicBoolean lockFreeDone = new AtomicBoolean(false);

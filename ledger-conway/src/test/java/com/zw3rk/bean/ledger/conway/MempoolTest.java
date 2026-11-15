@@ -60,9 +60,18 @@ final class MempoolTest {
     return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
   }
 
-  private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin, int size) {
-    Transaction t = new Transaction(id, inputs, List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), size);
+  /** A tx spending {@code inputs} into one {@code coin} output; its id is its body's hash. */
+  private static Mempool.Tx tx(List<Transaction.Input> inputs, long coin) {
+    return tx(inputs, coin, 0);
+  }
+
+  private static Mempool.Tx tx(List<Transaction.Input> inputs, long coin, long fee) {
+    return MempoolTxs.of(new Transaction(id(0), inputs, List.of(out(coin)), fee));
+  }
+
+  /** Output 0 of {@code parent}, for a chained dependent. */
+  private static Transaction.Input outputOf(Mempool.Tx parent) {
+    return new Transaction.Input(parent.transaction().txId(), 0);
   }
 
   private static byte[] id(int n) {
@@ -128,15 +137,15 @@ final class MempoolTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
 
-    Mempool.Tx t1 = tx(id(1), List.of(a), 1000, 100);
+    Mempool.Tx t1 = tx(List.of(a), 1000);
     assertTrue(mempool.add(t1), "a valid tx spending a tip UTxO is accepted");
 
     // t2 spends t1's output (Input(id1, 0)) — a chained, mempool-dependent tx.
-    Mempool.Tx t2 = tx(id(2), List.of(new Transaction.Input(id(1), 0)), 1000, 100);
+    Mempool.Tx t2 = tx(List.of(outputOf(t1)), 1000);
     assertTrue(mempool.add(t2), "a tx spending a mempool output chains correctly");
 
     assertEquals(2, mempool.size());
-    assertEquals(200, mempool.byteSize());
+    assertEquals(t1.size() + t2.size(), mempool.byteSize());
     assertEquals(2, mempool.snapshot().size());
   }
 
@@ -145,12 +154,11 @@ final class MempoolTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
 
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertTrue(mempool.add(tx(List.of(a), 1000)));
+    // A different transaction (fee 1) over the same input: a double spend, not a duplicate.
+    assertFalse(mempool.add(tx(List.of(a), 999, 1)), "spending an already-spent input is rejected");
     assertFalse(
-        mempool.add(tx(id(2), List.of(a), 1000, 100)),
-        "spending an already-spent input is rejected");
-    assertFalse(
-        mempool.add(tx(id(3), List.of(new Transaction.Input(filled(32, 0xFF), 0)), 1000, 100)),
+        mempool.add(tx(List.of(new Transaction.Input(filled(32, 0xFF), 0)), 1000)),
         "spending an unknown input is rejected");
     assertEquals(1, mempool.size(), "rejections leave the mempool unchanged");
   }
@@ -158,12 +166,13 @@ final class MempoolTest {
   @Test
   void enforcesTheByteBudget() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
-    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 150);
+    Mempool.Tx t1 = tx(List.of(a), 1000);
+    Mempool.Tx t2 = tx(List.of(outputOf(t1)), 1000);
+    // The budget holds the first transaction but not both.
+    Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, t1.size() + t2.size() - 1);
 
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
-    assertFalse(
-        mempool.add(tx(id(2), List.of(new Transaction.Input(id(1), 0)), 1000, 100)),
-        "a tx that would exceed the byte budget is rejected");
+    assertTrue(mempool.add(t1));
+    assertFalse(mempool.add(t2), "a tx that would exceed the byte budget is rejected");
     assertEquals(1, mempool.size());
   }
 
@@ -391,9 +400,9 @@ final class MempoolTest {
             List.of(),
             List.of(
                 new WitnessSet.Redeemer(
-                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[0], 0, 0)));
+                    WitnessSet.Redeemer.Tag.SPEND, 0, new byte[0], new byte[] {0x00}, 0, 0)));
     assertFalse(
-        mempool.add(new Mempool.Tx(t, withRedeemer, 100)),
+        mempool.add(MempoolTxs.of(t, withRedeemer)),
         "a tx carrying a redeemer is refused (phase-2 deferred)");
     assertEquals(0, mempool.size());
   }
@@ -422,7 +431,10 @@ final class MempoolTest {
   /** A full-validation mempool whose single input {@code in} is locked by {@code script}. */
   private Mempool plutusMempool(Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(in, new UtxoEntry(coin, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    utxo.put(
+        in,
+        new UtxoEntry(
+            coin + PLUTUS_FEE, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
     utxo.put(COLLATERAL, UtxoEntry.ofCoin(5_000_000L));
     return new Mempool(utxo, new ProtocolParams(44, 155_381), -1, 1 << 20);
   }
@@ -439,6 +451,12 @@ final class MempoolTest {
     return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
   }
 
+  /**
+   * The fee every Plutus fixture pays: above the {@code ProtocolParams(44, 155_381)} minimum of a
+   * transaction this size (feesOK runs on admission), funded by {@link #plutusMempool}'s input.
+   */
+  private static final long PLUTUS_FEE = 1_000_000L;
+
   private static Mempool.Tx plutusTx(
       byte[] txId, Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
     Transaction t =
@@ -446,7 +464,7 @@ final class MempoolTest {
             txId,
             List.of(in),
             List.of(plutusOut(coin)),
-            0,
+            PLUTUS_FEE,
             0,
             0,
             Certificates.NONE,
@@ -467,7 +485,7 @@ final class MempoolTest {
                     new byte[] {0x00}, // redeemer Data = I 0
                     10_000_000,
                     10_000_000)));
-    return new Mempool.Tx(t, ws, 200);
+    return MempoolTxs.of(t, ws);
   }
 
   @Test
@@ -530,7 +548,7 @@ final class MempoolTest {
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(50)),
             MultiAsset.EMPTY);
     assertFalse(
-        mempool.add(new Mempool.Tx(expired, new WitnessSet(List.of()), 100)),
+        mempool.add(MempoolTxs.of(expired)),
         "invalid_hereafter 50 <= current slot 100 → expired, rejected");
     assertEquals(0, mempool.size());
 
@@ -548,7 +566,7 @@ final class MempoolTest {
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(200)),
             MultiAsset.EMPTY);
     assertTrue(
-        mempool.add(new Mempool.Tx(stillValid, new WitnessSet(List.of()), 100)),
+        mempool.add(MempoolTxs.of(stillValid)),
         "invalid_hereafter 200 > current slot 100 → still valid, admitted");
     assertEquals(1, mempool.size());
   }
@@ -579,7 +597,7 @@ final class MempoolTest {
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(80)),
             MultiAsset.EMPTY);
     assertFalse(
-        mempool.add(new Mempool.Tx(expiredNow, new WitnessSet(List.of()), 100)),
+        mempool.add(MempoolTxs.of(expiredNow)),
         "invalid_hereafter 80 <= wall-clock 100 → expired now, rejected (not judged against tip"
             + " 50)");
     assertEquals(100L, mempool.currentSlot(), "the mempool reports the wall-clock slot");
@@ -595,10 +613,10 @@ final class MempoolTest {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
 
-    assertFalse(mempool.add(tx(id(1), List.of(a), 1000, 100)), "absent input → rejected initially");
+    assertFalse(mempool.add(tx(List.of(a), 1000)), "absent input → rejected initially");
     live.put(a, UtxoEntry.ofCoin(1000)); // a followed block created A on-chain
     assertTrue(
-        mempool.add(tx(id(1), List.of(a), 1000, 100)),
+        mempool.add(tx(List.of(a), 1000)),
         "the post-snapshot output is now spendable against the live base");
   }
 
@@ -610,7 +628,7 @@ final class MempoolTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Map<Transaction.Input, UtxoEntry> live = tipWith(a, 1000);
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertTrue(mempool.add(tx(List.of(a), 1000)));
     assertEquals(1, mempool.size());
 
     live.remove(a); // a block spent A on-chain
@@ -622,7 +640,7 @@ final class MempoolTest {
   void revalidateDropsTransactionsTheNewTipInvalidates() {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertTrue(mempool.add(tx(List.of(a), 1000)));
 
     // The adopted block spent A, so the new tip no longer has it: the tx must drop.
     mempool.revalidate(new HashMap<>());
@@ -800,7 +818,7 @@ final class MempoolTest {
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
     mempool.setMaxAgeSlots(10);
     mempool.setCurrentSlot(0);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)), "admitted at slot 0");
+    assertTrue(mempool.add(tx(List.of(a), 1000)), "admitted at slot 0");
     assertEquals(1, mempool.size());
 
     mempool.setCurrentSlot(100); // 100 slots later — well past the 10-slot TTL
@@ -816,7 +834,7 @@ final class MempoolTest {
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
     mempool.setMaxAgeSlots(10);
     mempool.setCurrentSlot(0);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertTrue(mempool.add(tx(List.of(a), 1000)));
 
     mempool.setCurrentSlot(5); // age 5 < TTL 10
     mempool.revalidate();
@@ -830,7 +848,7 @@ final class MempoolTest {
     Transaction.Input a = new Transaction.Input(filled(32, 0x0A), 0);
     Mempool mempool = new Mempool(tipWith(a, 1000), null, -1, 1 << 20);
     mempool.setCurrentSlot(0);
-    assertTrue(mempool.add(tx(id(1), List.of(a), 1000, 100)));
+    assertTrue(mempool.add(tx(List.of(a), 1000)));
 
     mempool.setCurrentSlot(1_000_000);
     mempool.revalidate();

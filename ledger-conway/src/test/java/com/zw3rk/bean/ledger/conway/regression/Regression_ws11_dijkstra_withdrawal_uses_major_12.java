@@ -21,12 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
@@ -43,7 +43,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ws11_dijkstra_withdrawal_uses_major_12 {
 
-  private static final Credential STAKER = Credential.keyHash(filled(28, 0x44));
+  private static final Credential STAKER = Credential.keyHash(MempoolTxs.keyHash(0x44));
   private static final long COIN = 2_000_000L;
 
   @Test
@@ -81,7 +81,7 @@ final class Regression_ws11_dijkstra_withdrawal_uses_major_12 {
             List.of(),
             List.of(new Transaction.Withdrawal(account, 0)));
     assertTrue(
-        mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 200)),
+        mempool.add(MempoolTxs.signedOf(tx)),
         "Dijkstra removed WdrlNotDelegatedToDRep; major 12 must admit this withdrawal");
   }
 

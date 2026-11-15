@@ -70,17 +70,20 @@ final class MempoolLockFreeSnapshotTest {
     return new Transaction.Output(noCredential, Transaction.Value.ada(coin));
   }
 
-  /** A validation-only tx (no raw bytes) a relaxed mempool admits on witness validity alone. */
-  private static Mempool.Tx tx(byte[] txId, int size) {
-    Transaction t = new Transaction(txId, List.of(), List.of(out(1000)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), size);
+  /**
+   * Tx {@code n}: no inputs, so a relaxed mempool admits it on witness validity alone. Its output
+   * carries {@code n} so distinct {@code n} are distinct transactions (the id is the body hash).
+   */
+  private static Mempool.Tx tx(int n) {
+    Transaction t = new Transaction(id(n), List.of(), List.of(out(1000L + n)), 0);
+    return MempoolTxs.of(t);
   }
 
   @Test
   @DisplayName("forgeSnapshot() returns lock-free while a writer holds the mempool monitor")
   void forgeSnapshotDoesNotBlockWhileTheMonitorIsHeld() throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
-    assertTrue(mempool.add(tx(id(1), 100)), "seed tx accepted");
+    assertTrue(mempool.add(tx(1)), "seed tx accepted");
     assertEquals(1, mempool.forgeSnapshot().size(), "the committed tx is published to the forge");
 
     CountDownLatch monitorHeld = new CountDownLatch(1);
@@ -150,11 +153,11 @@ final class MempoolLockFreeSnapshotTest {
   @DisplayName("the forge snapshot is immutable (a consistent point-in-time view)")
   void forgeSnapshotIsImmutable() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
-    assertTrue(mempool.add(tx(id(7), 100)));
+    assertTrue(mempool.add(tx(7)));
     List<Mempool.Tx> snap = mempool.forgeSnapshot();
     assertThrows(
         UnsupportedOperationException.class,
-        () -> snap.add(tx(id(8), 100)),
+        () -> snap.add(tx(8)),
         "the published snapshot must be unmodifiable");
   }
 
@@ -163,15 +166,17 @@ final class MempoolLockFreeSnapshotTest {
   void forgeSnapshotReflectsCommittedMutations() {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     assertEquals(0, mempool.forgeSnapshot().size(), "empty before any admit");
-    assertTrue(mempool.add(tx(id(1), 100)));
-    assertTrue(mempool.add(tx(id(2), 100)));
+    Mempool.Tx t1 = tx(1);
+    Mempool.Tx t2 = tx(2);
+    assertTrue(mempool.add(t1));
+    assertTrue(mempool.add(t2));
     assertEquals(2, mempool.forgeSnapshot().size(), "both committed adds are visible");
-    mempool.remove(List.of(id(1)));
+    mempool.remove(List.of(t1.transaction().txId()));
     assertEquals(1, mempool.forgeSnapshot().size(), "the removed tx is gone");
     assertTrue(
         HexFormat.of()
             .formatHex(mempool.forgeSnapshot().get(0).transaction().txId())
-            .equals(HexFormat.of().formatHex(id(2))),
+            .equals(HexFormat.of().formatHex(t2.transaction().txId())),
         "the surviving tx is the one that was not removed");
   }
 
@@ -205,10 +210,10 @@ final class MempoolLockFreeSnapshotTest {
                   Deque<byte[]> mine = new ArrayDeque<>();
                   int n = 0;
                   while (System.nanoTime() < deadline) {
-                    byte[] txId = id(base + (n++));
-                    if (mempool.add(tx(txId, 100))) {
+                    Mempool.Tx held = tx(base + (n++));
+                    if (mempool.add(held)) {
                       addCount.incrementAndGet();
-                      mine.addLast(txId);
+                      mine.addLast(held.transaction().txId());
                     }
                     if (mine.size() > window) {
                       mempool.remove(List.of(mine.removeFirst()));

@@ -66,9 +66,18 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
     return new Transaction.Output(noCredential, Transaction.Value.ada(coin));
   }
 
+  /** Tx {@code n}; the coin carries n: the id is the body hash, so distinct n are distinct txs. */
+  private static Transaction typed(int n) {
+    return new Transaction(id(n), List.of(), List.of(out(1000L + n)), 0);
+  }
+
   private static Mempool.Tx tx(int n) {
-    Transaction t = new Transaction(id(n), List.of(), List.of(out(1000)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return MempoolTxs.of(typed(n));
+  }
+
+  /** The real id of tx {@code n} (HC29: the hash of its body). */
+  private static byte[] txId(int n) {
+    return MempoolTxs.txId(typed(n));
   }
 
   private static long allocatedBytes() {
@@ -90,9 +99,14 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
     }
     assertEquals(PRELOAD, mempool.forgeSnapshot().size());
 
+    // Built before the window: encoding and decoding a tx's bytes (HC29) is not the publish.
+    List<Mempool.Tx> appended = new java.util.ArrayList<>(APPENDS);
+    for (int i = 0; i < APPENDS; i++) {
+      appended.add(tx(PRELOAD + i));
+    }
     long before = allocatedBytes();
     for (int i = 0; i < APPENDS; i++) {
-      assertTrue(mempool.add(tx(PRELOAD + i)), "appended");
+      assertTrue(mempool.add(appended.get(i)), "appended");
     }
     long perAppend = (allocatedBytes() - before) / APPENDS;
 
@@ -118,11 +132,11 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
 
     // A removal cannot share a prefix — it must rebuild, and it must not leave the drained tx
     // visible to the forge.
-    mempool.remove(List.of(id(10), id(20), id(30)));
+    mempool.remove(List.of(txId(10), txId(20), txId(30)));
     List<byte[]> afterRemove = new ArrayList<>();
     for (int i = 0; i < 50; i++) {
       if (i != 10 && i != 20 && i != 30) {
-        afterRemove.add(id(i));
+        afterRemove.add(txId(i));
       }
     }
     assertSnapshotMatches(mempool, afterRemove);
@@ -133,7 +147,7 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
     }
     List<byte[]> afterReAppend = new ArrayList<>(afterRemove);
     for (int i = 50; i < 60; i++) {
-      afterReAppend.add(id(i));
+      afterReAppend.add(txId(i));
     }
     assertSnapshotMatches(mempool, afterReAppend);
   }
@@ -154,14 +168,14 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
     }
     assertEquals(10, held.size(), "the earlier view must not have grown");
     for (int i = 0; i < 10; i++) {
-      assertArrayEqualsHex(id(i), held.get(i).transaction().txId(), "element " + i + " changed");
+      assertArrayEqualsHex(txId(i), held.get(i).transaction().txId(), "element " + i + " changed");
     }
   }
 
   private static List<byte[]> expected(int from, int toExclusive) {
     List<byte[]> ids = new ArrayList<>();
     for (int i = from; i < toExclusive; i++) {
-      ids.add(id(i));
+      ids.add(txId(i));
     }
     return ids;
   }

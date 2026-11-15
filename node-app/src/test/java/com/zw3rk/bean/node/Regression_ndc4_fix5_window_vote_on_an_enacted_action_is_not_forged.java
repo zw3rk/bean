@@ -71,7 +71,7 @@ final class Regression_ndc4_fix5_window_vote_on_an_enacted_action_is_not_forged 
       new LedgerPoint(EPOCHS.firstSlotOf(E + 1), Ws39SettledFixtures.hashFor(2));
   private static final long FORGE_SLOT = N.slot() + 5;
 
-  private static final byte[] DREP_HASH = filled(28, 0x44);
+  private static final byte[] DREP_HASH = MempoolTxs.keyHash(0x44);
   private static final Credential RETURN_ACCOUNT = Credential.keyHash(filled(28, 0x60));
 
   /** The action that expires at the boundary, the one that survives, and a parameter change. */
@@ -197,7 +197,7 @@ final class Regression_ndc4_fix5_window_vote_on_an_enacted_action_is_not_forged 
     Transaction child = proposalChainedOnParent(0x53, inChild);
     for (Transaction tx : List.of(voteA, voteB, child)) {
       assertTrue(
-          mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)),
+          mempool.add(MempoolTxs.signedOf(tx)),
           "fixture: valid against the tabled set");
     }
     assertEquals(3, mempool.forgeSnapshot().size());
@@ -214,7 +214,7 @@ final class Regression_ndc4_fix5_window_vote_on_an_enacted_action_is_not_forged 
 
     List<byte[]> kept = forged(mempool);
     assertEquals(1, kept.size(), "only the vote on the surviving action is signed");
-    assertTrue(Arrays.equals(voteB.txId(), kept.get(0)));
+    assertTrue(Arrays.equals(MempoolTxs.txId(voteB), kept.get(0)));
     assertEquals(
         3,
         mempool.size(),
@@ -232,7 +232,7 @@ final class Regression_ndc4_fix5_window_vote_on_an_enacted_action_is_not_forged 
     for (Transaction tx :
         List.of(
             voteOn(0x51, inA, A), voteOn(0x52, inB, B), proposalChainedOnParent(0x53, inChild))) {
-      assertTrue(mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)));
+      assertTrue(mempool.add(MempoolTxs.signedOf(tx)));
     }
     committee.enteredEpoch(E + 1);
 

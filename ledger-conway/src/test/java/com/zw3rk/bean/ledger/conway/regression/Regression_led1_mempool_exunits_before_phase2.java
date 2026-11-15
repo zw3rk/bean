@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -104,7 +105,10 @@ final class Regression_led1_mempool_exunits_before_phase2 {
       long maxExUnitsMem,
       long maxExUnitsSteps) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
-    utxo.put(in, new UtxoEntry(coin, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
+    utxo.put(
+        in,
+        new UtxoEntry(
+            coin + PLUTUS_FEE, Credential.scriptHash(script.scriptHash()), MultiAsset.EMPTY));
     // AR2-02: upstream's feesOK runs the collateral family for any redeemers-bearing tx, so a
     // Plutus fixture without collateral is one no stock node would admit. Pledged here so this test
     // keeps measuring ExUnits-before-phase-2 ordering rather than tripping over an invalid tx.
@@ -117,6 +121,12 @@ final class Regression_led1_mempool_exunits_before_phase2 {
             44, 155_381, 0, 0, 0, 0, Ratio.ZERO, 0, 0, 0, maxExUnitsMem, maxExUnitsSteps);
     return new Mempool(utxo, pparams, -1, 1 << 20);
   }
+
+  /**
+   * The fee every Plutus fixture pays: above the {@code minFeeA = 44, minFeeB = 155_381} minimum of
+   * a transaction this size (HC29: feesOK runs on admission), funded by the script input.
+   */
+  private static final long PLUTUS_FEE = 1_000_000L;
 
   /** A tx spending {@code in} (script-locked), carrying {@code script} + a SPEND redeemer. */
   private static Mempool.Tx plutusTx(
@@ -131,7 +141,7 @@ final class Regression_led1_mempool_exunits_before_phase2 {
             txId,
             List.of(in),
             List.of(out(coin)),
-            0,
+            PLUTUS_FEE,
             0,
             0,
             com.zw3rk.bean.ledger.conway.Certificates.NONE,
@@ -152,7 +162,7 @@ final class Regression_led1_mempool_exunits_before_phase2 {
                     new byte[] {0x00}, // redeemer Data = I 0
                     exUnitsMem,
                     exUnitsSteps)));
-    return new Mempool.Tx(t, ws, 200);
+    return MempoolTxs.of(t, ws);
   }
 
   @Test

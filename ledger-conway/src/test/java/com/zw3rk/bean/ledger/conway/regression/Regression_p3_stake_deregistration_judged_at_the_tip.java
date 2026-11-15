@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -76,7 +77,7 @@ final class Regression_p3_stake_deregistration_judged_at_the_tip {
   private static final long INPUT = 11_000_000L;
   private static final ProtocolParams PP = new ProtocolParams(0, 0, KEY_DEPOSIT, 0);
 
-  private static final Credential STAKE = Credential.keyHash(filled(28, 0x33));
+  private static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x33));
 
   // ---------------------------------------------------------------------------------------------
   // (−) the deregistration the tip no longer allows
@@ -319,7 +320,7 @@ final class Regression_p3_stake_deregistration_judged_at_the_tip {
   }
 
   private static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static WitnessSet noWits() {

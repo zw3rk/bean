@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -56,10 +57,10 @@ final class Ndc4DelegFixture {
   static final long INPUT = 2_000_000_000L;
   static final long SLOT = 500L * 86_400 + 17;
 
-  static final Credential STAKE = Credential.keyHash(filled(28, 0x33));
-  static final Credential DREP = Credential.keyHash(filled(28, 0x44));
-  static final byte[] POOL = filled(28, 0x77);
-  static final byte[] OTHER_POOL = filled(28, 0x78);
+  static final Credential STAKE = Credential.keyHash(MempoolTxs.keyHash(0x33));
+  static final Credential DREP = Credential.keyHash(MempoolTxs.keyHash(0x44));
+  static final byte[] POOL = MempoolTxs.keyHash(0x77);
+  static final byte[] OTHER_POOL = MempoolTxs.keyHash(0x78);
 
   private Ndc4DelegFixture() {}
 
@@ -222,8 +223,12 @@ final class Ndc4DelegFixture {
   }
 
   static Cert regPool(byte[] poolId) {
+    // HC29 encodes the certificate, and the wire has no empty reward account: the operator's own.
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    System.arraycopy(poolId, 0, rewardAccount, 1, 28);
     return new Cert.PoolRegister(
-        poolId, filled(32, 0x44), null, 0, 0, 0.0, null, List.of(), List.of());
+        poolId, filled(32, 0x44), null, 0, 0, 0.0, rewardAccount, List.of(), List.of());
   }
 
   static Cert retire(byte[] poolId) {
@@ -296,7 +301,7 @@ final class Ndc4DelegFixture {
   }
 
   static Mempool.Tx held(Transaction tx) {
-    return new Mempool.Tx(tx, noWits(), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   static ConwayBlockBody.BlockTransaction blockTx(Transaction tx, boolean valid) {

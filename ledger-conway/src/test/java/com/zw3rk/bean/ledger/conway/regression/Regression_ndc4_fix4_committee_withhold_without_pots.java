@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.ledger.conway.regression;
 
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.HOT;
-import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.MEMBER;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.committee;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.gov;
 import static com.zw3rk.bean.ledger.conway.regression.Ndc4CommitteeFixture.hotKey;
@@ -30,12 +28,13 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +51,11 @@ import org.junit.jupiter.api.Test;
  * ledgerEpoch < forgeEpoch} whether or not pots are held.
  */
 final class Regression_ndc4_fix4_committee_withhold_without_pots {
+
+  // HC29: the mempool admits these transactions from their bytes, so each credential that
+  // authorises one is a test-ring key whose witness is real (the fixture's are bare hashes).
+  private static final Credential MEMBER = Credential.keyHash(MempoolTxs.keyHash(0x01));
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
 
   private static final long EPOCH_LENGTH = 100L;
   private static final long STATE_EPOCH = 4L;
@@ -73,7 +77,7 @@ final class Regression_ndc4_fix4_committee_withhold_without_pots {
     mempool.requireCertState();
     mempool.setProtocolMajor(10);
     mempool.setEpochOfSlot(slot -> slot / EPOCH_LENGTH);
-    assertTrue(mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)), "fixture");
+    assertTrue(mempool.add(MempoolTxs.signedOf(tx)), "fixture");
     return mempool;
   }
 

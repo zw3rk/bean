@@ -123,11 +123,12 @@ final class Regression_dijkstra_tx_diffusion_reencode_arity {
 
   @Test
   void validationOnlyTxServesNothing() {
-    // A validation-only Tx (no raw bytes) cannot be served over N2N.
+    // A Tx without raw bytes cannot be served over N2N. HC29 removed the validation-only
+    // constructor; the null branch is reached only by passing the raw parts as null explicitly.
     Transaction t =
         new Transaction(
             new byte[32], List.of(new Transaction.Input(filled(32, 0x0A), 0)), List.of(), 0);
-    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), null, null, null, null, true, 100);
     assertTrue(tx.standaloneCbor().isEmpty(), "validation-only tx carries no raw standalone CBOR");
   }
 

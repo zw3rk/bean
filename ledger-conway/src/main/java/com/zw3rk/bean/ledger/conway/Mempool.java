@@ -182,6 +182,10 @@ public final class Mempool {
    * there is none; {@code standalone} is {@code null} for a validation-only tx; the {@code valid}
    * flag is the transaction's phase-2 validity.
    *
+   * <p>HC29: there is no constructor without the raw parts. Admission's fee and size rule (upstream
+   * {@code feesOK}, unconditional), the auxiliary-data hash and the script-integrity check read
+   * them, so a candidate built without them skipped all three.
+   *
    * <p><b>Defensive copy:</b> the {@code byte[]} components are copied on construction (compact
    * constructor) and on access (the {@code rawBody()}/{@code rawWitnessSet()}/{@code
    * rawAuxiliaryData()} accessors return clones), so the record is effectively immutable and no
@@ -322,14 +326,6 @@ public final class Mempool {
           valid,
           size,
           LedgerValidator.WithdrawalRule.EXACT_DRAIN);
-    }
-
-    /**
-     * Validation-only construction without raw bytes — for paths/tests that never forge or serve
-     * this tx (so {@link #standaloneCbor()} returns empty).
-     */
-    public Tx(Transaction transaction, WitnessSet witnessSet, int size) {
-      this(transaction, witnessSet, null, null, null, null, true, size);
     }
 
     /**

@@ -91,8 +91,38 @@ final class Regression_e42_forward_rollback_skips_revalidate {
     return Blake2b.hash256(new byte[] {(byte) n});
   }
 
+  /**
+   * HC29: a held tx's id is the hash of its body, so the fixture's names ({@link #B}, {@link #C},
+   * ...) are labels: each maps to the real id of the transaction last built under it. ({@link #A}
+   * is already a real id: the hash of {@link #CONFIRMED_BODY}, which its typed tx encodes to.)
+   */
+  private static final Map<String, byte[]> REAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The real id of the tx built under {@code label} (the label itself when none was built). */
+  private static byte[] real(byte[] label) {
+    byte[] id = REAL.get(HEX.formatHex(label));
+    return id == null ? label : id;
+  }
+
+  /** The size of the tx last built under a label: the mempool's byte accounting is real now. */
+  private static final Map<String, Integer> SIZE = new java.util.concurrent.ConcurrentHashMap<>();
+
+  private static long sizeOf(byte[]... labels) {
+    long sum = 0;
+    for (byte[] l : labels) {
+      sum += SIZE.get(HEX.formatHex(l));
+    }
+    return sum;
+  }
+
+  private static Mempool.Tx labelled(byte[] label, Mempool.Tx held) {
+    REAL.put(HEX.formatHex(label), held.transaction().txId());
+    SIZE.put(HEX.formatHex(label), held.size());
+    return held;
+  }
+
   private static Transaction.Input outputOf(byte[] txId) {
-    return new Transaction.Input(txId, 0);
+    return new Transaction.Input(real(txId), 0);
   }
 
   /** An enterprise key-hash address owned by {@link #SEED}, so a child's spend can be witnessed. */
@@ -128,22 +158,26 @@ final class Regression_e42_forward_rollback_skips_revalidate {
             List.of(),
             validity,
             MultiAsset.EMPTY);
-    return new Mempool.Tx(t, witnessed(txId), 200);
+    return labelled(
+        txId, MempoolTxs.signed(t, Regression_e42_forward_rollback_skips_revalidate::witnessed));
   }
 
-  /** The reward account the withdrawal drains, credential 0xAA…, seeded with exactly 5,000. */
+  /**
+   * The reward account the withdrawal drains, the test-ring key 0xAA (so the withdrawal carries
+   * its real witness), seeded with exactly 5,000.
+   */
   private static final byte[] ACCOUNT = account();
 
   private static byte[] account() {
     byte[] a = new byte[29];
     a[0] = (byte) 0xE0;
-    Arrays.fill(a, 1, 29, (byte) 0xAA);
+    System.arraycopy(MempoolTxs.keyHash(0xAA), 0, a, 1, 28);
     return a;
   }
 
   private static LedgerState rewards() {
     LedgerState ls = new LedgerState();
-    Credential cred = Credential.keyHash(filled(28, 0xAA));
+    Credential cred = Credential.keyHash(MempoolTxs.keyHash(0xAA));
     ls.seedDelegations(Map.of(cred, new byte[28]));
     ls.seedRewards(Map.of(cred, 5_000L));
     return ls;
@@ -168,7 +202,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
             0L,
             List.of(),
             List.of(new Transaction.Withdrawal(ACCOUNT, 5_000L)));
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 200);
+    return labelled(txId, MempoolTxs.signedOf(t));
   }
 
   /** The Conway body the new block carries: spends input 0x0A into one owned output. */
@@ -290,7 +324,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
   private static List<String> ids(byte[]... txIds) {
     List<String> out = new ArrayList<>();
     for (byte[] t : txIds) {
-      out.add(HEX.formatHex(t));
+      out.add(HEX.formatHex(real(t)));
     }
     return out;
   }
@@ -445,7 +479,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
 
     // Pin the shared outcome too, so a change that breaks both paths alike still fails here.
     assertEquals(ids(B, C, W, E), fast.heldAfterFlush(), "A drained, D expired at T, order kept");
-    assertEquals(4 * 200L, fast.bytesAfterFlush());
+    assertEquals(sizeOf(B, C, W, E), fast.bytesAfterFlush());
     assertEquals(pointOf(T), fast.readiness(), "re-armed at the new tip");
     assertFalse(fast.reorgAfter());
     assertFalse(fast.forwardAfter());
@@ -490,7 +524,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
   @DisplayName("(3) a forward rollback that re-admits something still revalidates")
   void aForwardRollbackThatReAdmitsStillRevalidates() {
     Mempool mempool = heldMempool(base());
-    mempool.remove(List.of(E), T_SLOT + 10); // drained by a block above the rollback point
+    mempool.remove(List.of(real(E)), T_SLOT + 10); // drained by a block above the rollback point
     mempool.publishRevalidatedAt(pointOf(P));
     MempoolPruneBlockSink sink = new MempoolPruneBlockSink(mempool);
     try (BlockSink.AdoptionScope scope = sink.adoptionScope()) {
@@ -572,7 +606,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
       long before = mempool.revalidationPasses();
       sink.endReorgBatch(); // no block applied
       assertEquals(before + 1, mempool.revalidationPasses(), "the owed pass ran at the flush");
-      assertFalse(ids(mempool).contains(HEX.formatHex(D)), "D expired, as the old path would");
+      assertFalse(ids(mempool).contains(HEX.formatHex(real(D))), "D expired, as the old path would");
       assertEquals(pointOf(P), mempool.revalidatedAt(), "re-armed at the same point");
     }
   }
@@ -795,7 +829,7 @@ final class Regression_e42_forward_rollback_skips_revalidate {
     // already dropped it.
     Map<String, List<Mempool.Tx>> conflicts =
         Map.of("rollback", List.of(tx(id(23), List.of(input(0x0C)))));
-    String spend = "rollback:" + HEX.formatHex(id(23)).substring(0, 8) + "=";
+    String spend = "rollback:" + HEX.formatHex(real(id(23))).substring(0, 8) + "=";
     Bracketed fast = bracketedAdoption(dir.resolve("skip"), true, conflicts, false);
     Bracketed slow = bracketedAdoption(dir.resolve("full"), false, conflicts, false);
     assertEquals(List.of(spend + "false"), fast.verdicts(), "skip: D still spends 0x0C");

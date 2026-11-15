@@ -351,7 +351,7 @@ final class ScriptPurposePlanTest {
     Mempool mempool = new Mempool(utxo, new ProtocolParams(0, 0), -1, 1 << 20);
     mempool.setScriptPlanEnforce(true);
     assertTrue(
-        !mempool.add(new Mempool.Tx(tx, new WitnessSet(List.of()), 100)),
+        !mempool.add(MempoolTxs.of(tx)),
         "full-validation mempool rejects through LedgerValidator.applyTransaction");
 
     LedgerValidator followed = new LedgerValidator(new HashMap<>(utxo));

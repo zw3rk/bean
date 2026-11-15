@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -52,7 +53,7 @@ final class Regression_ws11_recheck_treasury_and_drep_withdrawal {
   private static final long TREASURY = 1_000L;
   private static final ProtocolParams PP = new ProtocolParams(0, 0);
 
-  private static final Credential STAKER = Credential.keyHash(filled(28, 0x33));
+  private static final Credential STAKER = Credential.keyHash(MempoolTxs.keyHash(0x33));
 
   @Test
   void aTreasuryChangeDropsTheHeldTxOnIncrementalRevalidationAndAtForge() {
@@ -121,7 +122,7 @@ final class Regression_ws11_recheck_treasury_and_drep_withdrawal {
   }
 
   private static Mempool.Tx treasuryTx(int id, Transaction.Input in, long declared) {
-    return new Mempool.Tx(body(id, in, Certificates.NONE, List.of(), declared), wits(), 200);
+    return MempoolTxs.signedOf(body(id, in, Certificates.NONE, List.of(), declared));
   }
 
   private static Mempool.Tx voteTx(int id, Transaction.Input in) {
@@ -135,22 +136,15 @@ final class Regression_ws11_recheck_treasury_and_drep_withdrawal {
             List.of(
                 new Cert.DelegStaking(
                     STAKER, new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain()))));
-    return new Mempool.Tx(body(id, in, certs, List.of(), -1), wits(), 200);
+    return MempoolTxs.signedOf(body(id, in, certs, List.of(), -1));
   }
 
   private static Mempool.Tx withdrawTx(int id, Transaction.Input in) {
     byte[] account = new byte[29];
     account[0] = (byte) 0xE0;
     System.arraycopy(STAKER.hash(), 0, account, 1, 28);
-    return new Mempool.Tx(
-        body(
-            id,
-            in,
-            Certificates.NONE,
-            List.of(new Transaction.Withdrawal(account, 0)),
-            -1),
-        wits(),
-        200);
+    return MempoolTxs.signedOf(
+        body(id, in, Certificates.NONE, List.of(new Transaction.Withdrawal(account, 0)), -1));
   }
 
   private static Transaction body(

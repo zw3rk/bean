@@ -169,7 +169,7 @@ final class Regression_adr08_adr18_exact_arithmetic {
     Mempool mempool = new Mempool(utxo, limits(1_000, 2_000), -1, 1 << 20);
 
     assertTrue(
-        !mempool.add(new Mempool.Tx(tx, redeemers(Long.MAX_VALUE, 1, Long.MAX_VALUE, 1), 200)),
+        !mempool.add(MempoolTxs.of(tx, redeemers(Long.MAX_VALUE, 1, Long.MAX_VALUE, 1))),
         "the submission seam must reject the wrapped aggregate before phase-2");
     assertEquals(0, mempool.size());
     assertTrue(utxo.containsKey(spent), "a rejected submission must leave tip state unchanged");

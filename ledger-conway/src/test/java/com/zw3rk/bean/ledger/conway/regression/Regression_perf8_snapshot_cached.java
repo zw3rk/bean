@@ -23,11 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -53,8 +54,23 @@ final class Regression_perf8_snapshot_cached {
     return a;
   }
 
-  private static byte[] id(int n) {
+  /** The fixture's name for tx {@code n}: its id before HC29 made the id the body hash. */
+  private static byte[] label(int n) {
     return Blake2b.hash256(new byte[] {(byte) n});
+  }
+
+  /** HC29: label hex -> the real id (body hash) of the tx last built under that label. */
+  private static final Map<String, byte[]> REAL = new java.util.concurrent.ConcurrentHashMap<>();
+
+  /** The real id of tx {@code n} once built, else its label (an input no tx produced). */
+  private static byte[] id(int n) {
+    byte[] label = label(n);
+    return REAL.getOrDefault(HexFormat.of().formatHex(label), label);
+  }
+
+  private static Mempool.Tx labelled(byte[] label, Mempool.Tx held) {
+    REAL.put(HexFormat.of().formatHex(label), held.transaction().txId());
+    return held;
   }
 
   private static Transaction.Output out(long coin) {
@@ -63,7 +79,7 @@ final class Regression_perf8_snapshot_cached {
 
   private static Mempool.Tx tx(byte[] txId, Transaction.Input input, long coin) {
     Transaction t = new Transaction(txId, List.of(input), List.of(out(coin)), 0);
-    return new Mempool.Tx(t, new WitnessSet(List.of()), 100);
+    return labelled(txId, MempoolTxs.of(t));
   }
 
   @Test
@@ -74,7 +90,7 @@ final class Regression_perf8_snapshot_cached {
     tip.put(a, UtxoEntry.ofCoin(1000));
     tip.put(b, UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(tip, null, -1, 1 << 20);
-    assertTrue(mempool.add(tx(id(1), a, 1000)));
+    assertTrue(mempool.add(tx(label(1), a, 1000)));
 
     List<Mempool.Tx> s1 = mempool.snapshot();
     List<Mempool.Tx> s2 = mempool.snapshot();
@@ -83,7 +99,7 @@ final class Regression_perf8_snapshot_cached {
     assertEquals(1, s1.size());
 
     // Accepting a tx invalidates the cache.
-    assertTrue(mempool.add(tx(id(2), b, 1000)));
+    assertTrue(mempool.add(tx(label(2), b, 1000)));
     List<Mempool.Tx> s3 = mempool.snapshot();
     assertNotSame(s1, s3, "an accept invalidates the cached snapshot");
     assertEquals(2, s3.size());
@@ -103,7 +119,7 @@ final class Regression_perf8_snapshot_cached {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(a, UtxoEntry.ofCoin(1000));
     Mempool mempool = new Mempool(live, null, -1, 1 << 20);
-    assertTrue(mempool.add(tx(id(1), a, 1000)));
+    assertTrue(mempool.add(tx(label(1), a, 1000)));
 
     List<Mempool.Tx> before = mempool.snapshot();
     assertEquals(1, before.size());
