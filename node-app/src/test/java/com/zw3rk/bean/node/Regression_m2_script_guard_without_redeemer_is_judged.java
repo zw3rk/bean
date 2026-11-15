@@ -104,6 +104,9 @@ final class Regression_m2_script_guard_without_redeemer_is_judged {
 
   private static final TxLevelProjection W41 = DijkstraTxLevels.of(LeiosPrototype.W42);
 
+  /** The unarmed generation: a replay, tool or test decoding Dijkstra data without --leios. */
+  private static final TxLevelProjection UNARMED = DijkstraTxLevels.of(LeiosPrototype.NONE);
+
   @AfterEach
   void restore() {
     TxLevelProjection.resetForTesting();
@@ -181,6 +184,61 @@ final class Regression_m2_script_guard_without_redeemer_is_judged {
         List.of(),
         phase1(block(List.of(DijkstraSubTxWire.tx3(plain, vkeyOnlyWitness(plain))))),
         "the unguarded fold is the same");
+  }
+
+  /**
+   * (-) FR-M2: the claim did not depend on the generation being W42 only by accident. Unarmed
+   * ({@link LeiosPrototype#NONE}) the script guard was dropped on the Conway path; it is claimed
+   * and judged in every generation, and a key guard still is not.
+   */
+  @Test
+  void anUnarmedProjectionClaimsAndRefusesAScriptGuardToo() {
+    byte[] script = body(guards(1, WELLFORMED.scriptHash()));
+    byte[] key = body(guards(0, keyHash()));
+    byte[] witness = vkeyOnlyWitness(script);
+    assertTrue(UNARMED.claimsRawParts(script, witness), "claimed unarmed");
+    assertTrue(UNARMED.judgesRawParts(script, witness), "judged unarmed");
+    assertFalse(UNARMED.claimsRawParts(key, vkeyOnlyWitness(key)), "a key guard stays Conway");
+    ConwayBlockBody blockBody =
+        ConwayBlockBody.decodeNonSegregated(
+            blockBody(List.of(DijkstraSubTxWire.tx3(script, witness))), 12, UNARMED);
+    assertFalse(blockBody.transactions().get(0).decoded(), "kept undecoded, not dropped");
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(UNARMED);
+    BlockValidator validator = new BlockValidator(seededView(), null, -1, true);
+    validator.setLeiosPrototype(LeiosPrototype.NONE);
+    List<String> divergences = validator.divergences(SLOT, blockBody);
+    assertEquals(1, divergences.size(), divergences.toString());
+    String id = HexFormat.of().formatHex(Blake2b.hash256(body(guards(1, WELLFORMED.scriptHash()))));
+    assertTrue(divergences.get(0).startsWith(id), divergences.get(0));
+    assertFalse(divergences.get(0).contains("NOT JUDGED"), divergences.get(0));
+  }
+
+  /** (+) FR-M2: unarmed, a witnessed native-script guard is accepted like the W42 case. */
+  @Test
+  void anUnarmedWitnessedNativeScriptGuardIsAccepted() {
+    byte[] nativeScript =
+        new CborWriter().writeArrayHeader(2).writeUInt(0).writeBytes(keyHash()).toByteArray();
+    byte[] preimage = new byte[nativeScript.length + 1];
+    System.arraycopy(nativeScript, 0, preimage, 1, nativeScript.length);
+    byte[] body = body(guards(1, Blake2b.hash224(preimage)));
+    byte[] witness =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeEncoded(vkeyWitnesses(Blake2b.hash256(body)))
+            .writeUInt(1)
+            .writeArrayHeader(1)
+            .writeEncoded(nativeScript)
+            .toByteArray();
+    ConwayBlockBody blockBody =
+        ConwayBlockBody.decodeNonSegregated(
+            blockBody(List.of(DijkstraSubTxWire.tx3(body, witness))), 12, UNARMED);
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(UNARMED);
+    BlockValidator validator = new BlockValidator(seededView(), null, -1, true);
+    validator.setLeiosPrototype(LeiosPrototype.NONE);
+    assertEquals(List.of(), validator.divergences(SLOT, blockBody));
   }
 
   // ---- fixtures -------------------------------------------------------------------------------

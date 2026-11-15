@@ -43,7 +43,9 @@ import java.util.OptionalLong;
  * sending them through this decoder does not re-judge history. {@link #claimsRawParts} claims every
  * such body, and also a single-level transaction the Conway decoder already refused whose only
  * novelty is a guarding redeemer (from prototype-2026w36) or Plutus V4 witness scripts (from
- * rc-2026w41). {@link #judgesRawParts} keeps the witness novelty on the W41 judge.
+ * rc-2026w41), and a single-level body whose {@code guards} (key 14) hold a script guard {@code [1,
+ * scriptHash]} (M2, in every generation). {@link #judgesRawParts} keeps the witness novelty on the
+ * W41 judge and judges the script guard.
  *
  * <p><b>The generation.</b> {@link #INSTANCE} decodes under this process's armed {@code
  * LeiosPrototype} ({@link LeiosPrototype#active()}), read at every call: it is the instance the
@@ -139,7 +141,8 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * A body {@link #foldsAsLevels} routes (keys 23 to 27), or a single-level transaction whose only
+   * A body {@link #foldsAsLevels} routes (keys 23 to 27), a single-level body holding a script
+   * guard in key 14 ({@link #scriptGuardClaim}, every generation), or a single-level transaction whose only
    * Dijkstra novelty is in its witness set, beside a body of Conway's keys alone (0 to 22) and a
    * witness set of keys this generation reads. From {@link LeiosPrototype#W42} that novelty is a
    * guarding redeemer ({@code redeemer_tag} 6) or Plutus V4 witness scripts (key 8). Such a
@@ -164,7 +167,8 @@ public final class DijkstraTxLevels implements TxLevelProjection {
   }
 
   /**
-   * Phase 1 judges a body {@link #foldsAsLevels} routes, and from {@link LeiosPrototype#W42} the
+   * Phase 1 judges a body {@link #foldsAsLevels} routes, a script guard in key 14 (every
+   * generation, {@link #scriptGuardClaim}), and from {@link LeiosPrototype#W42} the
    * same witness novelty {@link #claimsRawParts} folds. Before W41 a guarding redeemer is folded
    * and not judged: {@code requireTypedWitnessSet} still defers the untyped guard, and reporting
    * that deferral would refuse a block the chain already adopted.
@@ -205,14 +209,15 @@ public final class DijkstraTxLevels implements TxLevelProjection {
    * A single-level body of Conway's keys whose {@code guards} (key 14) hold a script guard {@code
    * [1, scriptHash]} (M2). The Conway reader drops that element, so the guard script would be
    * neither required nor run; upstream requires and runs it (see {@link
-   * DijkstraTx#hasScriptGuard}). From {@link LeiosPrototype#W42} only, as the witness novelty
-   * above; a body or witness set with a key this generation does not read is not claimed here: it
-   * stays a refusal.
+   * DijkstraTx#hasScriptGuard}). In every generation, {@link LeiosPrototype#NONE} included: the
+   * node never decodes a Dijkstra block without {@code --leios} (the intake refuses it), but a
+   * replay, tool or test that decodes Dijkstra data unarmed must not drop the guard either. A body
+   * or witness set with a key this generation does not read is not claimed here: it stays a
+   * refusal.
    */
   private boolean scriptGuardClaim(byte[] rawBody, byte[] rawWitnessSet) {
     LeiosPrototype generation = generation();
-    return generation.atLeast(LeiosPrototype.W42)
-        && (rawWitnessSet == null || witnessKeysThisGenerationReads(rawWitnessSet, generation))
+    return (rawWitnessSet == null || witnessKeysThisGenerationReads(rawWitnessSet, generation))
         && DijkstraTx.hasScriptGuard(rawBody)
         && conwayBodyKeysOnly(rawBody);
   }
