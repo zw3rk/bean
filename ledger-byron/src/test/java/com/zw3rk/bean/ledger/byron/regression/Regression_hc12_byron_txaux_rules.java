@@ -122,7 +122,8 @@ final class Regression_hc12_byron_txaux_rules {
         .writeUInt(0) // ssc
         .writeUInt(0) // dlg
         .writeEncoded(upd)
-        .writeUInt(0) // extra
+        .writeArrayHeader(1) // extra: [{}], the empty ExtraBodyData (HC49)
+        .writeMapHeader(0)
         .toByteArray();
   }
 
@@ -252,9 +253,14 @@ final class Regression_hc12_byron_txaux_rules {
     byte[] magic = word32(PREPROD_MAGIC);
     byte[] under = address(attributes(new long[] {2, 7}, new byte[][] {magic, new byte[127]}), 0);
     byte[] at = address(attributes(new long[] {2, 7}, new byte[][] {magic, new byte[128]}), 0);
-    // Attribute 1 (the derivation path) is known: its length does not count.
+    // Attribute 1 (the derivation path) is known: its length does not count. Its value is the CBOR
+    // of one canonical byte string (300 bytes in all), as upstream decodes it (HC49).
     byte[] longPath =
-        address(attributes(new long[] {1, 2}, new byte[][] {new byte[300], magic}), 0);
+        address(
+            attributes(
+                new long[] {1, 2},
+                new byte[][] {new CborWriter().writeBytes(new byte[297]).toByteArray(), magic}),
+            0);
     assertEquals(
         Verdict.PASS,
         judge(c, decodeOne(tx(List.of(under), 1, noAttributes())), 10_000_000, false).verdict());
