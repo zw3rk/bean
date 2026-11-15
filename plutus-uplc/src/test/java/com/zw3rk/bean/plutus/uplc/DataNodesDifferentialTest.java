@@ -46,7 +46,42 @@ final class DataNodesDifferentialTest {
     return Builtins.evaluateBuiltin(fn, List.of(args));
   }
 
+  /**
+   * Byte-backed Data in non-canonical encodings (review F3): non-minimal integer heads, tag-2/3
+   * bignums for small values, chunked byte strings, an indefinite map, definite lists, the tag-102
+   * form of a small Constr, and a definite Constr field array.
+   */
+  private static final String[] NON_CANONICAL = {
+    "1805",
+    "190005",
+    "1a00000005",
+    "3804",
+    "c24105",
+    "c34104",
+    "5f42010241" + "03ff",
+    "bf0102ff",
+    "bf4101a0ff",
+    "820102",
+    "80",
+    "9f01ff",
+    "d8668200" + "80",
+    "d86682019f01ff",
+    "d87981" + "01",
+    "d905008240" + "41ff",
+    "a201020304",
+    "5f41ff" + "ff"
+  };
+
+  private static Gen nonCanonicalLeaf(Random r) {
+    byte[] b = java.util.HexFormat.of().parseHex(NON_CANONICAL[r.nextInt(NON_CANONICAL.length)]);
+    var d = new UplcAst.Const.DataValue(b);
+    return new Gen(d, d.cbor());
+  }
+
   private static Gen leaf(Random r) {
+    if (r.nextInt(4) == 0) {
+      return nonCanonicalLeaf(r);
+    }
     if (r.nextBoolean()) {
       BigInteger n =
           switch (r.nextInt(4)) {
@@ -70,16 +105,21 @@ final class DataNodesDifferentialTest {
 
   /** A random Data value; {@code pool} supplies earlier values to share. */
   private static Gen gen(Random r, int depth, List<Gen> pool) {
+    return gen(r, depth, pool, 5);
+  }
+
+  /** As above with at most {@code width - 1} children per level (deep chains use 2). */
+  private static Gen gen(Random r, int depth, List<Gen> pool, int width) {
     if (!pool.isEmpty() && r.nextInt(4) == 0) {
       return pool.get(r.nextInt(pool.size()));
     }
     if (depth == 0 || r.nextInt(3) == 0) {
       return leaf(r);
     }
-    int n = r.nextInt(5);
+    int n = r.nextInt(width);
     List<Gen> kids = new ArrayList<>();
     for (int i = 0; i < n * (r.nextInt(3) == 0 ? 2 : 1); i++) {
-      kids.add(gen(r, depth - 1, pool));
+      kids.add(gen(r, depth - 1, pool, width));
     }
     Gen g;
     switch (r.nextInt(3)) {
@@ -124,8 +164,23 @@ final class DataNodesDifferentialTest {
     for (Gen k : kids) {
       xs.add(nodes ? k.node() : new UplcAst.Const.DataValue(k.ref()));
     }
+    if (nodes && CONS.get().nextBoolean()) {
+      return consed(xs, BuiltinData.NIL_DATA); // review F3: mkCons-built children
+    }
     return new UplcAst.Const.ProtoList(UplcAst.Type.DATA, xs);
   }
+
+  /** The element list built by {@code mkCons} onto {@code nil}, as a script builds it. */
+  private static UplcAst.Const.ProtoList consed(List<UplcAst.Const> xs, UplcAst.Const nil) {
+    UplcAst.Const list = nil;
+    for (int i = xs.size() - 1; i >= 0; i--) {
+      list = eval(UplcAst.BuiltinFunction.MK_CONS, xs.get(i), list);
+    }
+    return (UplcAst.Const.ProtoList) list;
+  }
+
+  /** The mkCons choice's own random source, so the shape stream stays reproducible. */
+  private static final ThreadLocal<Random> CONS = ThreadLocal.withInitial(() -> new Random(7L));
 
   private static UplcAst.Const.ProtoList pairList(List<Gen> kids, boolean nodes) {
     List<UplcAst.Const> xs = new ArrayList<>();
@@ -136,6 +191,9 @@ final class DataNodesDifferentialTest {
           new UplcAst.Const.ProtoPair(
               nodes ? k.node() : new UplcAst.Const.DataValue(k.ref()),
               nodes ? v.node() : new UplcAst.Const.DataValue(v.ref())));
+    }
+    if (nodes && CONS.get().nextBoolean()) {
+      return consed(xs, BuiltinData.NIL_PAIR_DATA);
     }
     return new UplcAst.Const.ProtoList(BuiltinData.PAIR_OF_DATA, xs);
   }
@@ -155,7 +213,9 @@ final class DataNodesDifferentialTest {
     List<Gen> pool = new ArrayList<>();
     List<Gen> all = new ArrayList<>();
     for (int i = 0; i < SAMPLES; i++) {
-      Gen g = gen(r, 1 + r.nextInt(5), pool);
+      // Mostly shallow and bushy; one in eight a deep, narrow chain (review F3: depth > 5).
+      Gen g =
+          r.nextInt(8) == 0 ? gen(r, 8 + r.nextInt(8), pool, 3) : gen(r, 1 + r.nextInt(5), pool);
       all.add(g);
       var node = g.node();
       var bytes = new UplcAst.Const.DataValue(g.ref());
@@ -194,7 +254,45 @@ final class DataNodesDifferentialTest {
           "pair " + i + ": node/bytes");
       // A rebuilt copy is equal without sharing any instance.
       assertTrue(equalsData(rebuild(a.node()), a.node()), "pair " + i + ": rebuilt copy");
+      // A near miss: the copy with one deep leaf replaced, judged against the byte oracle.
+      UplcAst.Const.DataValue miss = mutate(a.node(), r);
+      assertEquals(
+          BuiltinData.dataStructEquals(miss.cbor(), a.ref()),
+          equalsData(miss, a.node()),
+          "pair " + i + ": near miss");
+      assertEquals(
+          BuiltinData.dataStructEquals(miss.cbor(), a.ref()),
+          equalsData(a.node(), miss),
+          "pair " + i + ": near miss (flipped)");
     }
+  }
+
+  /** A copy of {@code d} with one leaf, chosen along a random path, replaced by another. */
+  private static UplcAst.Const.DataValue mutate(UplcAst.Const.DataValue d, Random r) {
+    List<UplcAst.Const> kids = d.isNode() ? DataNodes.spine(d.children().elements()) : List.of();
+    if (kids.isEmpty()) {
+      Gen other = leaf(r);
+      return BuiltinData.dataStructEquals(other.ref(), d.cbor())
+          ? (UplcAst.Const.DataValue)
+              eval(UplcAst.BuiltinFunction.I_DATA, UplcAst.Const.IntegerValue.of(-987_654_321L))
+          : other.node();
+    }
+    int at = r.nextInt(kids.size());
+    List<UplcAst.Const> copy = new ArrayList<>(kids);
+    UplcAst.Const c = copy.get(at);
+    copy.set(
+        at,
+        c instanceof UplcAst.Const.ProtoPair(var k, var v)
+            ? (r.nextBoolean()
+                ? new UplcAst.Const.ProtoPair(mutate((UplcAst.Const.DataValue) k, r), v)
+                : new UplcAst.Const.ProtoPair(k, mutate((UplcAst.Const.DataValue) v, r)))
+            : mutate((UplcAst.Const.DataValue) c, r));
+    var list = new UplcAst.Const.ProtoList(d.children().elementType(), copy);
+    return switch (d.kind()) {
+      case UplcAst.Const.DataValue.CONSTR -> UplcAst.Const.DataValue.constrNode(d.tag(), list);
+      case UplcAst.Const.DataValue.MAP -> UplcAst.Const.DataValue.mapNode(list);
+      default -> UplcAst.Const.DataValue.listNode(list);
+    };
   }
 
   /** Destructuring a node gives what decoding its encoding gives. */
