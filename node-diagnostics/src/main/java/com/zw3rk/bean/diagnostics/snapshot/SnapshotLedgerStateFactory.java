@@ -130,6 +130,38 @@ public final class SnapshotLedgerStateFactory {
       long snapshotSlotCoeffInverse,
       long snapshotMaxLovelaceSupply,
       int undoDepthK) {
+    return build(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        snapshotNetworkSupported,
+        genesis,
+        resume,
+        snapshotSlotCoeffInverse,
+        snapshotMaxLovelaceSupply,
+        undoDepthK,
+        undoDepthK);
+  }
+
+  /**
+   * As above, with the network's <b>genesis</b> {@code securityParam} passed separately from the
+   * undo depth. The undo log may be floored deeper than k (NDC-B15: the governance tracker keeps
+   * 2160), but every stability computation -- here the leadership-settlement window {@code
+   * ceil(3k/f)} -- must use the genesis k, as upstream's {@code computeStabilityWindow} does.
+   *
+   * @param genesisSecurityParamK the network's genesis k (108 magic-164, 432 Preview, 2160 mainnet)
+   */
+  public static LedgerStateTracker build(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      boolean snapshotNetworkSupported,
+      Optional<GenesisBootstrap> genesis,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      long snapshotSlotCoeffInverse,
+      long snapshotMaxLovelaceSupply,
+      int undoDepthK,
+      int genesisSecurityParamK) {
     if (resume.isPresent()
         && snapshotStateBytes != null
         && snapshotUtxo != null
@@ -151,9 +183,9 @@ public final class SnapshotLedgerStateFactory {
                 epochs.shelleyEpochLength(),
                 snapshotMaxLovelaceSupply,
                 undoDepthK);
-        // CON-15: the same k that bounded the store — the leadership-settlement window
+        // CON-15: the GENESIS k (never the floored undo depth) — the leadership-settlement window
         // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
-        tracker.setSecurityParamK(undoDepthK);
+        tracker.setSecurityParamK(genesisSecurityParamK);
         return tracker;
       } catch (RuntimeException e) {
         LOG.log(
@@ -182,9 +214,9 @@ public final class SnapshotLedgerStateFactory {
                 bootstrap.epochLength(),
                 bootstrap.maxLovelaceSupply(),
                 undoDepthK);
-        // CON-15: the same k that bounded the store — the leadership-settlement window
+        // CON-15: the GENESIS k (never the floored undo depth) — the leadership-settlement window
         // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
-        tracker.setSecurityParamK(undoDepthK);
+        tracker.setSecurityParamK(genesisSecurityParamK);
         return tracker;
       } catch (RuntimeException e) {
         // Fail closed: --shelley-genesis was supplied, so a seed failure is a boot failure, not a
@@ -321,9 +353,9 @@ public final class SnapshotLedgerStateFactory {
               epochs.shelleyEpochLength(),
               snapshotMaxLovelaceSupply,
               undoDepthK);
-      // CON-15: the same k that bounded the store — the leadership-settlement window
+      // CON-15: the GENESIS k (never the floored undo depth) — the leadership-settlement window
       // is `ceil(3k/f)` from the genesis Praos parameters, not `3/10 · epochLength`.
-      tracker.setSecurityParamK(undoDepthK);
+      tracker.setSecurityParamK(genesisSecurityParamK);
       return tracker;
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "live ledger-state tracker disabled: " + e);

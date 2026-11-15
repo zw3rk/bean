@@ -1778,6 +1778,10 @@ public final class FullNodeMain {
     // NDC-B15: the undo log must be at least as deep as the governance tracker's history (2160 on
     // every network — on preview where k = 432 a retirement-only branch at depth (432, 2160]
     // otherwise loses its certificate history while governance and UTxO history are retained).
+    // The genesis k is kept for every stability computation (leadership-settlement window
+    // ceil(3k/f)): only the undo depth is floored. Raising the settlement window to 3*2160/f made
+    // it longer than a preview/magic-164 epoch, so the settled frontier never reached epoch+1.
+    final int genesisK = undoDepthK;
     undoDepthK = Math.max(undoDepthK, ConsensusConstants.MAINNET_SECURITY_PARAM_K);
     Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
         snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
@@ -1809,7 +1813,8 @@ public final class FullNodeMain {
             resume,
             snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
             MAX_LOVELACE_SUPPLY,
-            undoDepthK);
+            undoDepthK,
+            genesisK);
     seedSnapshotDonation(tracker, snapshotStateBytes, resume.isPresent());
     return tracker;
   }
