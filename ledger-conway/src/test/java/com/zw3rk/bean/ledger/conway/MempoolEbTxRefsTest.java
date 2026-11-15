@@ -169,21 +169,27 @@ final class MempoolEbTxRefsTest {
   }
 
   @Test
-  void skipsValidationOnlyTransactionsWithoutRawBytes() {
-    // A Tx without raw bytes is not forgeable/servable and does not produce a reference — the
-    // same contract bodyTxs() honours. HC29 removed the validation-only constructor; the null
-    // branch is reached only by passing the raw parts as null explicitly, as here.
-    Mempool mempool = Mempool.witnessesValid(1 << 20);
+  void aTxWithoutARawBodyIsRefusedSoNoReferenceIsMissing() {
+    // HC29: the raw body is mandatory (feesOK always runs), so a Tx cannot lack one and the
+    // "validation-only tx has no reference" case no longer exists. A null raw body is refused at
+    // construction, and every admitted tx has a reference over its real body id.
     Transaction t =
         new Transaction(
             Blake2b.hash256(new byte[] {1}),
             List.of(),
             List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1))),
             0);
-    Mempool.Tx tx = new Mempool.Tx(t, new WitnessSet(List.of()), null, null, null, null, true, 42);
-    mempool.add(tx);
-    assertTrue(tx.transactionRef().isEmpty(), "validation-only tx has no reference");
-    assertTrue(mempool.transactionRefs().isEmpty(), "validation-only tx is not a reference");
+    Mempool.Tx real = MempoolTxs.of(t);
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Mempool.Tx(
+                real.transaction(), real.witnessSet(), null, null, null, null, true, 42));
+
+    assertArrayEquals(
+        Blake2b.hash256(real.rawBody()),
+        real.transactionRef().orElseThrow().txId(),
+        "the reference is over the real body");
   }
 
   @Test

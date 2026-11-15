@@ -546,8 +546,8 @@ final class Regression_mempool_evicts_expired_promptly {
         new Mempool.Tx(
             top,
             witnessed(top.txId()),
-            null,
-            null,
+            MempoolTxs.of(top).rawBody(),
+            MempoolTxs.of(top).rawWitnessSet(),
             null,
             null,
             true,

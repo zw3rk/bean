@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Constructor;
@@ -55,6 +56,59 @@ final class Regression_hc29_no_validation_only_mempool_tx {
       assertTrue(params.size() >= 8, "a constructor without the raw parts: " + c);
       assertEquals(byte[].class, params.get(2), "the third parameter is the raw body: " + c);
     }
+  }
+
+  /**
+   * (-) A Tx with a null raw body cannot be constructed through any constructor arity, so none can
+   * reach mempool.add / readd / admit, where feesOK, the aux-hash and the script-integrity check
+   * would otherwise have been skipped.
+   */
+  @Test
+  void aNullRawBodyIsRefusedAtConstruction() {
+    Transaction t = payment(new Transaction.Input(filled(32, 0x0A), 0), FEE);
+    WitnessSet ws = new WitnessSet(List.of());
+    IllegalArgumentException e =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> new Mempool.Tx(t, ws, null, null, null, null, true, 42));
+    assertTrue(e.getMessage().contains("raw transaction body"), e.getMessage());
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Mempool.Tx(
+                t,
+                ws,
+                null,
+                null,
+                null,
+                null,
+                true,
+                42,
+                LedgerValidator.WithdrawalRule.EXACT_DRAIN));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new Mempool.Tx(
+                t,
+                ws,
+                null,
+                null,
+                null,
+                null,
+                true,
+                42,
+                LedgerValidator.WithdrawalRule.EXACT_DRAIN,
+                List.of(),
+                null));
+  }
+
+  /** (+) Control: the same parts with real raw bytes construct and are admitted by feesOK. */
+  @Test
+  void aRealRawBodyConstructsAndIsAdmitted() {
+    Transaction.Input in = new Transaction.Input(filled(32, 0x0A), 0);
+    Mempool.Tx real = MempoolTxs.of(payment(in, FEE));
+    assertTrue(real.rawBody().length > 0);
+    assertTrue(feeMempool(in).add(real));
   }
 
   /** (-) A candidate built as the tests now build it runs feesOK: an underpaying one is refused. */

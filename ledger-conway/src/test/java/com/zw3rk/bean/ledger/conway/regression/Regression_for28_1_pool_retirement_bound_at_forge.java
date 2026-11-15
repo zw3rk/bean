@@ -215,7 +215,7 @@ final class Regression_for28_1_pool_retirement_bound_at_forge {
     return new Mempool.Tx(
         parent,
         new WitnessSet(List.of()),
-        null,
+        MempoolTxs.of(parent).rawBody(),
         null,
         null,
         null,

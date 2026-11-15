@@ -238,8 +238,14 @@ public final class Mempool {
 
     /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
     public Tx {
+      // HC29: a Tx without its raw body would skip feesOK, the aux-hash and the script-integrity
+      // check at admission. Refuse it at construction so no such value can reach admission.
+      if (rawBody == null) {
+        throw new IllegalArgumentException(
+            "Mempool.Tx requires the raw transaction body bytes (HC29: feesOK always runs)");
+      }
       forgeFacts = forgeFacts == null ? new TxForgeFacts() : forgeFacts;
-      rawBody = rawBody == null ? null : rawBody.clone();
+      rawBody = rawBody.clone();
       rawWitnessSet = rawWitnessSet == null ? null : rawWitnessSet.clone();
       rawAuxiliaryData = rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
       standalone = standalone == null ? null : standalone.clone();
