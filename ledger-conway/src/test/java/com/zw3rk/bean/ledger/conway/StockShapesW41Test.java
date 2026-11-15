@@ -21,11 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zw3rk.bean.cbor.CborException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -214,20 +211,26 @@ final class StockShapesW41Test {
     }
   }
 
-  /** The inline goldens are the upstream files, when the checkout is on this machine. */
+  /**
+   * The inline goldens are the upstream files, pinned by the sha256 recorded from them, so this
+   * runs on every host and needs no checkout. The files are IntersectMBO/ouroboros-consensus {@code
+   * ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19/Result_Dijkstra_EmptyPParams}
+   * at {@code 5cc95f4caf294751318f8637ab2fb60d5de6eb29} (rc-2026w41, 206 bytes) and at {@code
+   * cbd100331abaf65d20e9362c75039db0ff50c080} (w40a, 182 bytes).
+   */
   @Test
   void theInlineGoldensAreTheUpstreamFiles() throws Exception {
-    Path root =
-        Path.of(
-            System.getProperty("user.home"),
-            "Projects/iohk/bean-agent-work/leios-w41-upstream/_wt");
-    String file =
-        "ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19/"
-            + "Result_Dijkstra_EmptyPParams";
-    Path w41 = root.resolve("ouroboros-consensus-5cc95f4c").resolve(file);
-    Path w36 = root.resolve("ouroboros-consensus-cbd10033").resolve(file);
-    assumeTrue(Files.exists(w41) && Files.exists(w36), "the upstream checkout is not here");
-    assertEquals(W41_GOLDEN, hex(Files.readAllBytes(w41)));
-    assertEquals(W36_GOLDEN, hex(Files.readAllBytes(w36)));
+    assertEquals(
+        "08b842dc127d5a475e31667365024e9d39e6524c9cb0e3ffddf7be553ce17810",
+        sha256(W41_GOLDEN),
+        "Result_Dijkstra_EmptyPParams @ 5cc95f4c");
+    assertEquals(
+        "260a8e86d070214dfe5099dec55ce444346d404e7b6997b76c85f7dde8f58c2b",
+        sha256(W36_GOLDEN),
+        "Result_Dijkstra_EmptyPParams @ cbd10033");
+  }
+
+  private static String sha256(String golden) throws Exception {
+    return hex(MessageDigest.getInstance("SHA-256").digest(HEX.parseHex(golden)));
   }
 }

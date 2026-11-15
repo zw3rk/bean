@@ -31,14 +31,12 @@ import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -76,13 +74,6 @@ final class Regression_lf4_w41_header_codec {
 
   private static final int CONWAY = BlockHeader.CONWAY_ERA;
   private static final int DIJKSTRA = BlockHeader.DIJKSTRA_ERA;
-
-  /** The upstream checkout the goldens were copied from, when it is on this machine. */
-  private static final Path UPSTREAM_GOLDENS =
-      Path.of(
-          System.getProperty("user.home"),
-          "Projects/iohk/bean-agent-work/leios-w41-upstream/_wt/ouroboros-consensus-5cc95f4c",
-          "ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2");
 
   @AfterEach
   void restoreTheProcessRules() {
@@ -262,13 +253,25 @@ final class Regression_lf4_w41_header_codec {
     assertEquals(2345, conway.bodySize());
   }
 
+  /**
+   * The vendored goldens are the upstream files, pinned by the sha256 recorded from them, so this
+   * runs on every host and needs no checkout: IntersectMBO/ouroboros-consensus {@code
+   * ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_Conway} and {@code
+   * Header_Dijkstra} at {@code 5cc95f4caf294751318f8637ab2fb60d5de6eb29} (the vendoring README
+   * records the same values).
+   */
   @Test
-  void theVendoredGoldensAreTheUpstreamFilesWhenTheCheckoutIsPresent() throws IOException {
-    Assumptions.assumeTrue(
-        Files.isDirectory(UPSTREAM_GOLDENS), "the upstream checkout is not on this machine");
-    for (String name : List.of("Header_Conway", "Header_Dijkstra")) {
-      assertArrayEquals(Files.readAllBytes(UPSTREAM_GOLDENS.resolve(name)), golden(name), name);
-    }
+  void theVendoredGoldensAreTheUpstreamFiles() throws Exception {
+    assertEquals(
+        "557650ca8e7d2e3312d0e62199b99b5d1633550b3e29b6be529020f5cf7c4eac",
+        HexFormat.of()
+            .formatHex(MessageDigest.getInstance("SHA-256").digest(golden("Header_Conway"))),
+        "Header_Conway @ 5cc95f4c");
+    assertEquals(
+        "127bbb537d226f77d72560a08294ed0ac1ef6ff50d83e7da317809f189fba963",
+        HexFormat.of()
+            .formatHex(MessageDigest.getInstance("SHA-256").digest(golden("Header_Dijkstra"))),
+        "Header_Dijkstra @ 5cc95f4c");
   }
 
   // ─────────────────────────── Conway: exactly 10 fields under w41 ───────────────────────────

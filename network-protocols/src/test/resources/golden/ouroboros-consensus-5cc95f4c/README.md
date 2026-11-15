@@ -16,5 +16,5 @@ Each file is a node-to-node `Header` of the Cardano block: `[era index, #6.24(he
 Conway (era index 6) with a 10-field `header_body` and Dijkstra (era index 7) with the
 12-field Leios `header_body`. Upstream's golden test writes them with the w41 header
 encoders (`Cardano/Protocol/Praos/BlockHeader.hs` and `Cardano/Protocol/Leios/BlockHeader.hs`,
-cardano-ledger `505fa722`). `Regression_lf4_w41_header_codec` reads them; when the upstream
-checkout is present it also checks that these copies equal it.
+cardano-ledger `505fa722`). `Regression_lf4_w41_header_codec` reads them and pins each copy
+to the sha256 above, so a changed byte fails on every host.
