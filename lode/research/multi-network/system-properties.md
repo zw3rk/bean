@@ -368,7 +368,7 @@ Most Leios and forge tunables are default-off or shadow/monitor; the Note column
 
 | Property | Site | Freeze | Cat | Note |
 |---|---|---|---|---|
-| `cardano.bean.byron.address.enforce` | `ByronTx.java` (`ADDRESS_ENFORCE_PROPERTY`, `addressEnforced()`) | LIVE | (i) | Default ON since 2026-11-15 (ZD M1 count, then flip): a Byron TxOut address that is not a CRC-valid Byron address with upstream's canonical attributes (HC49) fails the block decode, as upstream's `decodeFull` of the address does. Zero refusals on the Mithril-certified mainnet Byron chunks 0-207 (2,400,911 txs) and preprod Byron chunks 0-4 with the switch on. `false` (trimmed, case-insensitive) is the escape hatch back to count and log; any other value keeps the refusal. |
+| `cardano.bean.byron.address.enforce` | `ByronTx.java` (`ADDRESS_ENFORCE_PROPERTY`, `addressEnforced()`) | LIVE | (i) | Default ON since 2026-11-15 (ZD M1 count, then flip): a Byron TxOut address that fails the checks bean shares with upstream's address decode (`decodeCrcProtected`: definite tag-24 payload, matching CRC, definite 28-byte root, HC49 canonical attributes, address type 0 or 2) fails the block decode, as upstream's decode does. Zero refusals on the Mithril-certified mainnet Byron chunks 0-207 (2,400,911 txs) and preprod Byron chunks 0-4 with the switch on. `false` (trimmed, case-insensitive) is the escape hatch back to count and log; any other value keeps the refusal. |
 
 ### ledger-conway
 

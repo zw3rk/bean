@@ -174,14 +174,23 @@ final class Regression_hc49b_byron_extra_and_address_attributes {
     }
   }
 
-  /** (+) Canonical derivation paths and address types decode; the count-only path judges no type set. */
+  /**
+   * (+) Canonical derivation paths and the address types 0 and 2 decode. L1 (integration review):
+   * a canonical Word8 type other than 0 or 2 is refused too, as {@code DecCBOR AddrType} refuses
+   * it ({@code AddrSpendingData.hs:108-113}); see {@code Regression_l1_byron_address_type_and_
+   * definite_lengths}.
+   */
   @Test
   void canonicalDerivationPathsAndAddressTypesDecode() {
     assertAccepted("a1014140"); // empty path
     assertAccepted("a10142410a"); // a one-byte path
-    for (String type : new String[] {"00", "02", "1818", "18ff"}) {
+    for (String type : new String[] {"00", "02"}) {
       byte[] address = address("a0", type);
       assertDoesNotThrow(() -> ByronAddress.decode(address), type);
+    }
+    for (String type : new String[] {"1818", "18ff"}) {
+      byte[] address = address("a0", type);
+      assertThrows(IllegalArgumentException.class, () -> ByronAddress.decode(address), type);
     }
   }
 }

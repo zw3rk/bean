@@ -98,9 +98,13 @@ public record ByronTx(
    * block on a CRC or payload mismatch (cardano-ledger {@code a8202cd7f3}, {@code
    * eras/byron/ledger/impl/src/Cardano/Chain/UTxO/Tx.hs:216-219}, {@code
    * Cardano/Chain/Common/Address.hs:167-176}, {@code Cardano/Chain/Common/CBOR.hs:125-140}). The
-   * check here is a subset of that decode, so it never refuses what the node accepts. With HC49 the
-   * decode also holds the address to upstream's canonical attributes ({@code decodeMapSkel}, a
-   * canonical Word32 magic and derivation path, a canonical Word8 type).
+   * checks here are ones that decode makes, so they refuse nothing the node accepts: a definite
+   * two-element array, a tag-24 definite payload byte string, a matching CRC, a definite
+   * three-element payload, a definite 28-byte root, attributes as {@code decodeMapSkel} reads them
+   * (HC49: definite map, strictly increasing Word8 keys, definite byte-string values, a canonical
+   * Word32 magic and derivation path), and a canonical Word8 address type of 0 or 2 (L1). They are
+   * not claimed to be every rule of that decode; one it makes and bean does not would make bean
+   * accept more, never refuse more.
    *
    * <p>Default ON since 2026-11-15 (ZD M1 "count first, then flip"): with the switch on, the
    * Mithril-certified mainnet Byron chunks 0-207 (2,400,911 transactions) and the preprod Byron

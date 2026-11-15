@@ -70,9 +70,10 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
   }
 
   /**
-   * As {@link #decode(byte[])} without HC49's canonicity rules: the CRC and the {@code [root,
-   * attributes, addrType]} structure are checked, the attributes need only be a map from a Word8
-   * key to a byte string (any length form, any key order) and the address type any unsigned
+   * As {@link #decode(byte[])} without HC49's canonicity rules and L1's definite-length and
+   * address-type rules: the CRC and the {@code [root, attributes, addrType]} structure are checked,
+   * the payload and root may be indefinite byte strings, the attributes need only be a map from a
+   * Word8 key to a byte string (any length form, any key order) and the address type any unsigned
    * integer up to 255. For {@link ByronTxRules#addressFacts} only, so that the network-magic and
    * unknown-attribute rules still judge an address whose sole fault is its canonicity (HC12 × HC49);
    * such an address is still refused by {@link #decode(byte[])}.
@@ -91,7 +92,10 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       }
       // The tag-24 payload stays a slice of the input: the CRC and the field decode below
       // both read it without copying it to a byte[] first.
-      MemorySegment payload = r.readCborInCbor(); // tag-24 bstr content
+      // L1: upstream reads the payload with decodeNestedCborBytes = tag 24 >> decodeBytes, which is
+      // definite-only below decoder version 12 (Byron decodes at byronProtVer = 1).
+      MemorySegment payload =
+          canonical ? r.readCborInCborDefinite() : r.readCborInCbor(); // tag-24 bstr content
       long crc = r.readUInt();
       if (r.hasRemaining()) {
         // A Byron address is exactly the 2-element array; trailing bytes are not part of it. Left
@@ -111,7 +115,10 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       if (p.readArrayHeader() != 3) {
         throw new IllegalArgumentException("Byron address payload must be a 3-element array");
       }
-      byte[] root = CborSegments.bytes(p.readByteString());
+      // L1: the root is an AbstractHash, read as a ShortByteString by decodeByteArray: definite-only
+      // below decoder version 12 (Cardano/Crypto/Hashing.hs:155-165).
+      byte[] root =
+          CborSegments.bytes(canonical ? p.readByteStringDefinite() : p.readByteString());
       if (root.length != 28) {
         throw new IllegalArgumentException(
             "Byron address root must be 28 bytes, got " + root.length);
@@ -156,7 +163,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       if (r.readArrayHeader() != 2) {
         throw new IllegalArgumentException("Byron address must be a 2-element array");
       }
-      MemorySegment payload = r.readCborInCbor();
+      MemorySegment payload = r.readCborInCborDefinite(); // L1: definite only, as decode
       long crc = r.readUInt();
       if (r.hasRemaining()) {
         throw new IllegalArgumentException("trailing bytes after a Byron address");
@@ -173,7 +180,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       if (p.readArrayHeader() != 3) {
         throw new IllegalArgumentException("Byron address payload must be a 3-element array");
       }
-      MemorySegment root = p.readByteString();
+      MemorySegment root = p.readByteStringDefinite(); // L1: definite only, as decode
       if (root.byteSize() != 28) {
         throw new IllegalArgumentException(
             "Byron address root must be 28 bytes, got " + root.byteSize());
@@ -261,13 +268,19 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
    * The address type, read as upstream's {@code decodeWord8Canonical} (Chain/Common/
    * AddrSpendingData.hs:108-113, identical at {@code a8202cd7f3} and {@code
    * cardano-ledger-conway-1.22.1.0}): the shortest head, at most 255. {@code 18 00} for 0 is refused.
-   * Which types exist is not judged here (this path only counts addresses).
+   * L1: the {@code DecCBOR AddrType} instance then accepts only tag 0 ({@code ATVerKey}) and 2
+   * ({@code ATRedeem}); any other tag fails the decode with {@code DecoderErrorUnknownTag "AddrType"}
+   * (tag 1, once scripts, never appeared on chain), so 1 and 3..255 are refused here too.
    */
   private static int readCanonicalWord8(CborReader p) {
     int head = p.peekHeadByte();
     long value = p.readUInt();
     if (value > 255 || head > 0x18 || (head == 0x18 && value < 24)) {
       throw new IllegalArgumentException("Byron address type must be a canonical Word8");
+    }
+    if (value != 0 && value != 2) {
+      throw new IllegalArgumentException(
+          "Byron address type must be 0 (ATVerKey) or 2 (ATRedeem), was " + value);
     }
     return (int) value;
   }
