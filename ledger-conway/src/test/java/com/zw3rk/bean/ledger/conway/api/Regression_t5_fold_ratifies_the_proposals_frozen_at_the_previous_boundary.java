@@ -281,7 +281,14 @@ final class Regression_t5_fold_ratifies_the_proposals_frozen_at_the_previous_bou
           identity,
           nextBlockNo,
           Optional.ofNullable(tip),
-          new LedgerAccountingProvider.Point(epoch * EPOCH_SLOTS + 1L + ordinal, hash),
+          new LedgerAccountingProvider.Point(
+              // HC18: past the randomness stabilisation window, so every epoch has its reward
+              // update, as an epoch of a live chain does.
+              epoch * EPOCH_SLOTS
+                  + LedgerAccountingGenesisSeedCodecTest.PULSER_WAITS_THROUGH
+                  + 1L
+                  + ordinal,
+              hash),
           epoch,
           protocolMajor,
           0,

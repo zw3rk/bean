@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
@@ -151,14 +152,20 @@ class Regression_def07_treasury_withdrawal_bounds {
 
   @Test
   void applyEnactedTreasuryWithdrawalsGuardsAgainstNegativeTreasury() {
+    // HC42: the guard is the one EPOCH rule's: it judges what is PAID (a registered target) and is
+    // fail-closed on the strict (indexer) ledger; the lenient ledger floors like the Dijkstra path.
     LedgerState ls = new LedgerState();
     ls.seedPots(new Pots(1_000_000L, 0L, 0L));
+    ls.setStrictTreasury(true);
     byte[] acct = filled(29, 0xE0);
+    byte[] hash = new byte[28];
+    Arrays.fill(hash, (byte) 0xE0);
+    ls.seedRegisteredStake(java.util.Set.of(Credential.keyHash(hash)));
 
     IllegalStateException ex =
         assertThrows(
             IllegalStateException.class,
             () -> ls.applyEnactedTreasuryWithdrawals(List.of(acct), List.of(1_500_000L)));
-    assertTrue(ex.getMessage().contains("exceeds available treasury"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("exceed the treasury"), ex.getMessage());
   }
 }

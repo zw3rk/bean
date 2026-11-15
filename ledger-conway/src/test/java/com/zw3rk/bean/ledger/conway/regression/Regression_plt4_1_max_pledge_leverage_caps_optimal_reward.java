@@ -118,11 +118,22 @@ final class Regression_plt4_1_max_pledge_leverage_caps_optimal_reward {
     assertEquals(base.tau(), rhoStaged.tau());
   }
 
+  /**
+   * A null key 38 carries no ratio, but it is present: upstream decodes it as {@code SJust
+   * (MaxPledgeLeverage SNothing)} and enacting it clears the cap (HC3; this test once pinned it as
+   * an absent key).
+   */
   @Test
-  void enactedKey38NullDecodesAsUnset() {
+  void enactedKey38NullDecodesAsAnExplicitClear() {
     byte[] update = new CborWriter().writeMapHeader(1).writeUInt(38).writeNull().toByteArray();
     EnactedParamUpdate fields = EnactedParamUpdate.decode(update);
     assertEquals(Optional.empty(), fields.maxPledgeLeverage());
+    assertTrue(fields.maxPledgeLeverageCleared());
+    assertTrue(fields.touchesRewardParams());
+    RewardParams capped =
+        new RewardParams(
+            Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.of(3, 10), 500, Ratio.ZERO, Ratio.of(2, 1));
+    assertNull(fields.overlay(capped).maxPledgeLeverage());
   }
 
   /** A Dijkstra-length served array: entries 0..34 as plain uints, the leverage ratio at 35. */

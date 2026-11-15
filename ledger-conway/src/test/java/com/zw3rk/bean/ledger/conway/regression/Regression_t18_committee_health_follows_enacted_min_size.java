@@ -304,7 +304,9 @@ final class Regression_t18_committee_health_follows_enacted_min_size {
         99,
         committee,
         x -> dvt(),
-        x -> pvt());
+        x -> pvt(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   /** Elected, healthy at the entering minimum, three active members. */

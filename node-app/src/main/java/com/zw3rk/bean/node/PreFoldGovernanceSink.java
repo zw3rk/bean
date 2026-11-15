@@ -92,9 +92,20 @@ final class PreFoldGovernanceSink implements BlockSink {
     }
   }
 
+  /**
+   * Roll governance back, and with it the monitor's pre-block capture of any later block (HC17):
+   * the capture ran inside this sink's fold, so a composite that rewinds this sink after a later
+   * sink threw must undo it here — the monitor, last in the fan-out, is not rewound then.
+   */
   @Override
   public void rollbackTo(LedgerPoint point) {
-    governance.rollbackTo(point);
+    try {
+      governance.rollbackTo(point);
+    } finally {
+      if (monitor != null) {
+        monitor.rewindPreBlockCapture(point);
+      }
+    }
   }
 
   @Override

@@ -157,6 +157,14 @@ public final class PParamUpdateGrammar {
 
     /** A bounded ratio field, reduced; the denominator is positive. */
     default void ratio(long key, BigInteger numerator, BigInteger denominator) {}
+
+    /**
+     * A {@code StrictMaybe} field (keys 38 and 53) that the update sets to {@code null}: {@code
+     * decodeNullStrictMaybe} reads it as {@code SNothing} and the field setter wraps it in {@code
+     * SJust} ({@code Core/PParams.hs:295-298, :376-377} at {@code a8202cd7f3}), so the update is
+     * present and clears the parameter. It is not an absent key (HC3).
+     */
+    default void unset(long key) {}
   }
 
   /** The kinds of bounded ratio ({@code BaseTypes.hs:484-486, :504-510, :560-562}). */
@@ -268,6 +276,7 @@ public final class PParamUpdateGrammar {
       case 38 -> {
         if (r.peekMajorType() == 7) {
           r.readNull();
+          sink.unset(key);
         } else {
           ratio(r, rules, sink, key, Bounds.NON_NEGATIVE);
         }
@@ -279,6 +288,7 @@ public final class PParamUpdateGrammar {
       case 53 -> { // perasBootstrapRound: decodeNullStrictMaybe decodeWord32 (:1072-1079)
         if (r.peekMajorType() == 7) {
           nullValue(r);
+          sink.unset(key);
         } else {
           sink.word(key, word(r, 32, "Word32"));
         }

@@ -160,6 +160,7 @@ final class Regression_t3_rewards_before_babbage_read_the_registrations_at_the_p
         late.block(4L, 10L, null).boundaries().getFirst();
     PreBabbageRewardChain early = throughEpoch2(major, false);
     early.block(3L, 10L, null, early.tx(null, 0L, registration(REWARD_ACCOUNT)));
+    early.block(3L, PULSER_WAITS_THROUGH + 200L, null); // HC18: epoch 3's pulser starts here
     LedgerAccountingProvider.BoundaryResult twin =
         early.block(4L, 10L, null).boundaries().getFirst();
 

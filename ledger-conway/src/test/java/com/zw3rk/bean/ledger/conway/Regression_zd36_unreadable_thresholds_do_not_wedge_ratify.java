@@ -113,7 +113,16 @@ final class Regression_zd36_unreadable_thresholds_do_not_wedge_ratify {
   private static Outcome ratify(
       List<Proposal> ordered, Function<byte[], DRepVotingThresholds> dvtOf) {
     GovRelation parent = GovRelation.ROOT.withEnacted(RatifyRules.Purpose.PPARAMS, id(0x09));
-    return RatifyLoop.ratify(ordered, pparams(), parent, 100, HEALTHY, dvtOf, x -> pvtHalf());
+    return RatifyLoop.ratify(
+        ordered,
+        pparams(),
+        parent,
+        100,
+        HEALTHY,
+        dvtOf,
+        x -> pvtHalf(),
+        unusedPParams -> false,
+        Long.MAX_VALUE);
   }
 
   /** The thresholds of any parameters whose minPoolCost (index 13) is 600 do not read. */

@@ -1021,20 +1021,24 @@ final class LedgerStateTest {
   @Test
   void ar411aTreasuryWithdrawalTotalDoesNotOverflowToASilentNoOp() {
     // Two coins each ≥ 2^63 wrap a plain long sum to ≤ 0; the old `total <= 0 -> return` then made
-    // this huge withdrawal silently do nothing. It is malformed (Σ ≫ maxLovelaceSupply), so the
-    // overflow-safe behaviour is a no-op — BUT reached via a BigInteger sum, not a wrapped long.
+    // this huge withdrawal silently do nothing. It is malformed (Σ ≫ maxLovelaceSupply). HC42: it
+    // now fails closed (RATIFY cannot have enacted it) — and still moves nothing, never a wrapped
+    // debit.
     LedgerState s = new LedgerState();
     s.seedPots(new com.zw3rk.bean.ledger.conway.Pots(100L, 0L, 0L));
     byte[] acct = new byte[29];
     acct[0] = (byte) 0xE0;
     java.util.Arrays.fill(acct, 1, 29, (byte) 0x11);
-    s.applyEnactedTreasuryWithdrawals(
-        java.util.List.of(acct, acct.clone()),
-        java.util.List.of(Long.MAX_VALUE, Long.MAX_VALUE)); // sum overflows a long to a negative
+    assertThrows(
+        ArithmeticException.class,
+        () ->
+            s.applyEnactedTreasuryWithdrawals(
+                java.util.List.of(acct, acct.clone()),
+                java.util.List.of(Long.MAX_VALUE, Long.MAX_VALUE))); // sum overflows a long
     assertEquals(
         100L,
         s.pots().orElseThrow().treasury(),
-        "an overflowing (malformed) withdrawal total is a no-op, not a wrapped debit");
+        "an overflowing (malformed) withdrawal total moves nothing, never a wrapped debit");
 
     // A valid in-range withdrawal to a registered account debits the treasury.
     LedgerState s2 = new LedgerState();

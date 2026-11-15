@@ -166,7 +166,7 @@ final class LedgerAccountingRewardPulserTest {
   }
 
   /**
-   * The genesis of the shared fixture waits 2160 * 4 / 0.05 = 172 800 slots, the test chain's 800;
+   * Mainnet's k waits 2160 * 4 / 0.05 = 172 800 slots, the test chain's 800;
    * a coefficient that does not divide rounds up ({@code ceiling}, {@code
    * Shelley/StabilityWindow.hs:32-35}).
    */

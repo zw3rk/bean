@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import static com.zw3rk.bean.ledger.conway.api.LedgerAccountingGenesisSeedCodecTest.PULSER_WAITS_THROUGH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -121,6 +122,8 @@ final class Regression_p12_byron_boundary_pays_no_reward_update {
     chain.apply(1L, 1, 21_600L);
     chain.apply(2L, 1, 43_200L);
     chain.apply(3L, 2, 64_800L);
+    // HC18: a block after the randomness stabilisation window starts epoch 3's reward pulser.
+    chain.apply(3L, 2, 64_800L + PULSER_WAITS_THROUGH + 1L);
 
     LedgerAccountingProvider.ApplyResult next = chain.apply(4L, 2, 151_200L);
 
@@ -142,7 +145,7 @@ final class Regression_p12_byron_boundary_pays_no_reward_update {
   @Test
   void aShelleyBoundaryPaysTheTreasuryTax() {
     Chain chain = new Chain(new LedgerAccountingProvider.EpochSchedule(0L, 0L, 86_400L, 86_400L));
-    chain.apply(0L, 2, 100L);
+    chain.apply(0L, 2, PULSER_WAITS_THROUGH + 1L); // HC18: after the window, so epoch 0 pulses
 
     LedgerAccountingProvider.ApplyResult next = chain.apply(1L, 2, 86_400L);
 

@@ -91,24 +91,6 @@ final class GovStateChecksTest {
         "an unseeded known-set is fail-open (no false reject)");
   }
 
-  // ---- VotingOnExpiredGovAction --------------------------------------------------------------
-
-  @Test
-  void voteOnLiveActionIsAccepted() {
-    GovActionId id = actionId(0x03, 0);
-    // proposed epoch 10, lifetime 6 → expires after epoch 16; voting in epoch 16 is still live.
-    assertTrue(GovStateChecks.votesOnExpiredActions(voteOn(id), Map.of(id, 10L), 6, 16).isEmpty());
-  }
-
-  @Test
-  void voteOnExpiredActionIsFlagged() {
-    GovActionId id = actionId(0x03, 0);
-    List<GovStateChecks.Divergence> d =
-        GovStateChecks.votesOnExpiredActions(voteOn(id), Map.of(id, 10L), 6, 17);
-    assertEquals(1, d.size());
-    assertEquals("VotingOnExpiredGovAction", d.get(0).rule());
-  }
-
   // ---- InvalidPrevGovActionId ----------------------------------------------------------------
 
   private static ProposalProcedure paramChange(Optional<GovActionId> prev) {

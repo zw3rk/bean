@@ -1100,18 +1100,43 @@ public final class LedgerState implements RewardAccountView {
       }
       return;
     }
+    // HC45: judge every delta before anything moves. Upstream's DELEG keeps each credential's
+    // accumulated MIR non-negative and the total within the pot, in unbounded Coin
+    // (Shelley/Rules/Deleg.hs:374-400, 447-463). Bean credits a MIR when it is folded, not at the
+    // boundary (the timing residual above), so a later negative delta can meet a balance already
+    // spent: it takes at most what the account holds (never a negative balance), and the pot gets
+    // back exactly what was taken. A sum beyond long range fails closed (ArithmeticException).
+    Map<Credential, Long> applied = new java.util.LinkedHashMap<>();
     long net = 0;
     for (Map.Entry<Credential, Long> e : mir.rewardDeltas().entrySet()) {
-      mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
-      net += e.getValue();
+      long delta = e.getValue();
+      if (delta < 0) {
+        long held = Math.max(0L, rewardBalances.getOrDefault(e.getKey(), 0L));
+        long taken = delta == Long.MIN_VALUE ? held : Math.min(-delta, held);
+        if (taken != -delta) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "MIR: a delta of "
+                  + delta
+                  + " meets a reward balance of "
+                  + held
+                  + "; floored at zero (σ's balance has drifted from the chain's)");
+        }
+        delta = -taken;
+      }
+      applied.put(e.getKey(), delta);
+      net = Math.addExact(net, delta);
     }
     // The source pot decreases by the net credited (a Shelley MIR is all-positive; Allegra+ deltas
     // may net differently, but the pot always changes by exactly the distributed net).
-    if (mir.fromReserves()) {
-      setPots(new Pots(pots.treasury(), pots.reserves() - net, pots.fees()));
-    } else {
-      setPots(new Pots(pots.treasury() - net, pots.reserves(), pots.fees()));
+    Pots after =
+        mir.fromReserves()
+            ? new Pots(pots.treasury(), Math.subtractExact(pots.reserves(), net), pots.fees())
+            : new Pots(Math.subtractExact(pots.treasury(), net), pots.reserves(), pots.fees());
+    for (Map.Entry<Credential, Long> e : applied.entrySet()) {
+      mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
     }
+    setPots(after);
   }
 
   // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
@@ -4237,11 +4262,12 @@ public final class LedgerState implements RewardAccountView {
    * and this applies them directly, the way {@link #returnEnactedProposalDeposits} already applies
    * an enacted deposit return.
    *
-   * <p>Routing an unregistered target through {@link #creditRewardOrTreasury} is what keeps ADA
-   * conserved in bean's own books: the coin is debited from the treasury with the total and then
-   * returns to it, so the net movement is zero rather than the amount vanishing. Debiting without
-   * crediting would have been the worse half-fix — a correct treasury with the withdrawn ADA gone
-   * from the ledger entirely.
+   * <p>HC42: the payout itself is {@link #applyEnactedWithdrawals}, the one EPOCH rule both orders
+   * share: a registered target is paid and the treasury is debited by exactly what was paid; an
+   * unregistered target's coin never leaves the treasury (ADA stays conserved in bean's own books);
+   * a treasury that has drifted below the payout floors and logs, or fails under {@link
+   * #setStrictTreasury strict}. A coin or per-account sum beyond {@code long} range fails closed
+   * ({@link #mergeEnactedWithdrawals}).
    *
    * <p>Reversible: the pots write and each reward credit record their inverse, so a reorg across
    * the boundary restores both.
@@ -4250,35 +4276,53 @@ public final class LedgerState implements RewardAccountView {
     if (rewardAccounts == null || coins == null || rewardAccounts.size() != coins.size()) {
       return; // structurally absent or malformed: nothing enacted, nothing to move
     }
-    // AR4-11a: sum in BigInteger. Two coins each ≥ 2^63 wrap a plain long to ≤ 0, and the old
-    // `total <= 0 -> return` then made a huge withdrawal silently do NOTHING (treasury not debited,
-    // accounts not credited). Real coins sum well inside a long (Σ ≤ maxLovelaceSupply ≪ 2^63), so
-    // an overflowing total is a malformed/adversarial enacted action — treat it as "nothing to
-    // move" overflow-safely, never as a silent zero-debit of a real withdrawal set.
-    java.math.BigInteger total = java.math.BigInteger.ZERO;
-    for (Long c : coins) {
-      total = total.add(java.math.BigInteger.valueOf(c == null ? 0 : c));
-    }
-    if (total.signum() <= 0 || total.bitLength() > 63) {
-      return;
-    }
-    long totalLong = total.longValueExact();
-    if (pots != null) {
-      if (pots.treasury() < totalLong) {
-        throw new IllegalStateException(
-            "enacted treasury withdrawal exceeds available treasury: "
-                + totalLong
-                + " > "
-                + pots.treasury());
-      }
-      setPots(new Pots(pots.treasury() - totalLong, pots.reserves(), pots.fees()));
-    }
+    // HC42: one rule with the Dijkstra-order path. Upstream has a single applyEnactedWithdrawals
+    // (Conway/Rules/Epoch.hs:213-246): it debits only what it pays to registered accounts, and it
+    // honours this ledger's strictTreasury posture like that path does. The old total-first debit
+    // threw on any drift (even for unclaimed targets) and silently skipped a total above 2^63.
+    java.util.Map<Credential, Long> byCredential = new java.util.LinkedHashMap<>();
+    mergeEnactedWithdrawals(byCredential, rewardAccounts, coins);
+    applyEnactedWithdrawals(byCredential);
+  }
+
+  /**
+   * Add one enacted {@code TreasuryWithdrawals}' targets into {@code into}, keyed by the account's
+   * credential with the network id stripped (upstream's {@code ensWithdrawals}, {@code
+   * Enact.hs:97-103}: {@code Map.unionWith (<>)} over the actions enacted at a boundary).
+   *
+   * <p>Fails closed, before the caller touches any ledger state, on a coin that reads negative (a
+   * Word64 at or above {@code 2^63}) or a per-credential sum that leaves {@code long} range: RATIFY
+   * bounds every enacted withdrawal by the treasury ({@code Ratify.hs:292-295}), so neither can
+   * come from a ratified action.
+   *
+   * <p>A reward account that does not name a credential (wrong length or header) fails closed the
+   * same way (HC43).
+   *
+   * @throws IllegalStateException on such a coin or account
+   * @throws ArithmeticException on such a sum
+   */
+  public static void mergeEnactedWithdrawals(
+      java.util.Map<Credential, Long> into, List<byte[]> rewardAccounts, List<Long> coins) {
     for (int i = 0; i < rewardAccounts.size(); i++) {
-      long coin = coins.get(i) == null ? 0 : coins.get(i);
-      if (coin <= 0) {
-        continue;
+      long coin = coins.get(i) == null ? 0L : coins.get(i);
+      if (coin < 0) {
+        throw new IllegalStateException(
+            "enacted treasury withdrawal of "
+                + Long.toUnsignedString(coin)
+                + " lovelace is beyond any treasury: RATIFY could not have enacted it");
       }
-      creditRewardOrTreasury(Addresses.rewardAccountCredential(rewardAccounts.get(i)), coin);
+      Credential c = Addresses.rewardAccountCredential(rewardAccounts.get(i));
+      if (c == null) {
+        // HC43: upstream's keys are decoded RewardAccounts (Enact.hs:97-103) and cannot be
+        // malformed. A null key used to be merged and then skipped as "unclaimed", stranding the
+        // coin in the treasury with no signal: this state is not the chain's.
+        byte[] account = rewardAccounts.get(i);
+        throw new IllegalStateException(
+            "enacted treasury withdrawal to a malformed reward account "
+                + (account == null ? "null" : HEX.formatHex(account))
+                + ": no ratified action names one");
+      }
+      into.merge(c, coin, Math::addExact); // a wrapped sum would credit the wrong amount
     }
   }
 

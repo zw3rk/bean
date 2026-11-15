@@ -1268,6 +1268,13 @@ public final class GenesisStakingReplay {
         Long coin = tw.coins().get(i);
         if (c != null && coin != null && coin > 0) {
           withdrawals.merge(c, coin, Math::addExact);
+        } else if (c == null) {
+          // HC43: upstream's keys are decoded RewardAccounts (Enact.hs:97-103), never malformed.
+          System.getLogger(GenesisStakingReplay.class.getName())
+              .log(
+                  System.Logger.Level.WARNING,
+                  "replay: enacted treasury withdrawal to a malformed reward account; the coin"
+                      + " stays in the treasury — the replayed state diverged from the chain");
         }
       }
     }

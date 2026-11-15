@@ -114,7 +114,7 @@ final class PreConwayUpdateFold {
     String shelley =
         fixture
             .shelleyJson()
-            .replace("\"securityParam\": 2160,", "\"securityParam\": 20,")
+            .replace("\"securityParam\": 432,", "\"securityParam\": 20,")
             .replace(
                 "\"updateQuorum\": 5,",
                 "\"updateQuorum\": 5, \"genDelegs\": "

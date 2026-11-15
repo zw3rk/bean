@@ -85,6 +85,50 @@ public final class RewardsCalculator {
   public static final int AGGREGATED_REWARDS_MAJOR = 3;
 
   /**
+   * HC18: whether an epoch has a reward update at all. RUPD runs at the tick of every block and
+   * answers {@code RewardsTooEarly -> pure SNothing} while the block's slot is at or below the
+   * epoch's first slot plus the randomness stabilisation window {@code ceiling (4k / f)}; any later
+   * block starts the pulser (or completes it, past twice the window), cardano-ledger {@code
+   * a8202cd7f3} {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Rupd.hs:101-105,
+   * :112-116, :121-123}, run from TICK at the block's slot ({@code Shelley/Rules/Tick.hs:273-275}).
+   * Slots only grow, so the pulser started iff the epoch's LAST block lies past the window. With no
+   * pulser NEWEPOCH applies nothing ({@code ru = SNothing -> pure es0}, {@code
+   * Conway/Rules/NewEpoch.hs:168-169}; Shelley {@code NewEpoch.hs:159}): the fee pot is not
+   * consumed, there is no expansion and no reward, and the next SNAP freezes the whole pot.
+   *
+   * @param lastBlockSlot the slot of the last block folded in the epoch, or {@code Long.MIN_VALUE}
+   *     when the epoch has none
+   * @param epochFirstSlot the epoch's first slot
+   * @param randomnessWindow {@code ceiling (4k / f)}, positive
+   */
+  /**
+   * The randomness stabilisation window {@code ceiling (4k / f)}, exact ({@code
+   * computeRandomnessStabilisationWindow}, cardano-ledger {@code a8202cd7f3} {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/StabilityWindow.hs:28-35}).
+   */
+  public static long randomnessStabilisationWindow(long securityParam, Ratio activeSlotCoeff) {
+    if (securityParam <= 0) {
+      throw new IllegalArgumentException("securityParam must be positive: " + securityParam);
+    }
+    if (activeSlotCoeff.numerator().signum() <= 0) {
+      throw new IllegalArgumentException("activeSlotCoeff must be positive: " + activeSlotCoeff);
+    }
+    BigInteger fourK = BigInteger.valueOf(securityParam).shiftLeft(2);
+    return new Ratio(fourK.multiply(activeSlotCoeff.denominator()), activeSlotCoeff.numerator())
+        .ceiling()
+        .longValueExact();
+  }
+
+  public static boolean rewardPulserStarted(
+      long lastBlockSlot, long epochFirstSlot, long randomnessWindow) {
+    if (randomnessWindow <= 0) {
+      throw new IllegalArgumentException(
+          "randomness stabilisation window must be positive: " + randomnessWindow);
+    }
+    return lastBlockSlot > Math.addExact(epochFirstSlot, randomnessWindow);
+  }
+
+  /**
    * {@link #compute(StakeSnapshot, Map, Map, Pots, long, RewardParams, long, long, long, int, Set)}
    * by the rules of Babbage and later: every reward is computed whoever is registered, and every
    * reward of a credential is paid.

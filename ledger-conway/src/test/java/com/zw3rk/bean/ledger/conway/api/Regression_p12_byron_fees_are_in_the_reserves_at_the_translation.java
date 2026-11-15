@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway.api;
 
+import static com.zw3rk.bean.ledger.conway.api.LedgerAccountingGenesisSeedCodecTest.PULSER_WAITS_THROUGH;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -76,6 +77,8 @@ final class Regression_p12_byron_fees_are_in_the_reserves_at_the_translation {
     assertEquals(0L, translated.treasury(), "casTreasury = Coin 0");
     assertEquals(GENESIS_RESERVES + BYRON_FEE, translated.reserves(), "max supply less the UTxO");
 
+    // HC18: a block after the randomness stabilisation window starts epoch 1's reward pulser.
+    chain.apply(1L, 2, 21_600L + PULSER_WAITS_THROUGH + 1L, List.of());
     LedgerAccountingProvider.ApplyResult next = chain.apply(2L, 2, 108_000L, List.of());
 
     long tax =

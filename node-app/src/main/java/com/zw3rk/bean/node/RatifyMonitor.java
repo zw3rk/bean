@@ -1732,6 +1732,42 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * HC17: undo what {@link #captureGovernanceBeforeCrossingBlock} recorded for a block after {@code
+   * point} — the capture gate, the pre-block governance, the pre-block parameter array and the
+   * staged lifetime — so the same block, folded again, captures again. The capture runs inside the
+   * governance sink's fold ({@link PreFoldGovernanceSink}), whose undo window also holds the
+   * dormant epoch it counted; when a sink after it throws, the follow composite rewinds only the
+   * sinks that saw the block, which never include this monitor (the last one). The governance sink
+   * calls this from its own {@code rollbackTo}, or the retried block would find the gate closed and
+   * lose its dormant epoch for good. The same resets {@link #rollbackTo} makes, and only those:
+   * idempotent, and a no-op for a point in the captured epoch.
+   */
+  public synchronized void rewindPreBlockCapture(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    long epoch = epochs.epochOf(point.slot());
+    if (stagedLifetime != null && stagedLifetime.epoch() > epoch) {
+      currentGovActionLifetime = stagedLifetime.prior();
+      currentDRepActivity = stagedLifetime.priorDRepActivity();
+      stagedLifetime = null;
+    }
+    if (capturedThroughEpoch > epoch) {
+      capturedThroughEpoch = epoch;
+    }
+    if (pendingEpoch > epoch) {
+      pendingEpoch = Long.MIN_VALUE;
+      pendingGov = null;
+      pendingDelegation = null;
+      pendingBase = null;
+      pendingCommitteeHotKeys = null;
+    }
+    if (preBlockPParams != null && preBlockPParams.epoch() > epoch) {
+      preBlockPParams = null;
+    }
+  }
+
+  /**
    * Dijkstra SNAP runs after the deposit returns, and the enacted-id query runs before that tick.
    * Re-read stake into the freeze already stored for {@code epoch} without replacing its pre-block
    * governance. No-op when that freeze was not taken from a pre-block snapshot.
@@ -2300,6 +2336,8 @@ public final class RatifyMonitor implements BlockSink {
             Long coin = tw.coins().get(i);
             if (c != null && coin != null && coin > 0) {
               withdrawals.merge(c, coin, Math::addExact);
+            } else if (c == null) {
+              warnMalformedWithdrawalAccount(id, tw.rewardAccounts().get(i));
             }
           }
         }
@@ -2312,6 +2350,21 @@ public final class RatifyMonitor implements BlockSink {
     }
     withdrawalsAnsweredEpoch = epoch;
     return java.util.Collections.unmodifiableMap(withdrawals);
+  }
+
+  /**
+   * HC43: an enacted withdrawal to a reward account that names no credential. Upstream's keys are
+   * decoded RewardAccounts and cannot be malformed ({@code Enact.hs:97-103}), so this state is not
+   * the chain's; the coin stays in σ's treasury, and this says so instead of staying silent.
+   */
+  private static void warnMalformedWithdrawalAccount(GovActionId id, byte[] account) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "RATIFY-monitor: enacted treasury withdrawal of "
+            + id
+            + " names a malformed reward account "
+            + (account == null ? "null" : java.util.HexFormat.of().formatHex(account))
+            + "; the coin stays in the treasury — governance state diverged from the chain");
   }
 
   /** The update maps of the ParameterChange actions among {@code ids}, read from the live gov. */
@@ -2482,6 +2535,8 @@ public final class RatifyMonitor implements BlockSink {
             Long coin = tw.coins().get(i);
             if (c != null && coin != null && coin > 0) {
               withdrawals.merge(c, coin, Math::addExact);
+            } else if (c == null) {
+              warnMalformedWithdrawalAccount(id, tw.rewardAccounts().get(i));
             }
           }
         }
