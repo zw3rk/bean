@@ -151,7 +151,7 @@ final class Regression_mempool_evicts_expired_promptly {
             MultiAsset.EMPTY,
             List.of(),
             -1,
-            0L,
+            -1, // current_treasury_value: none (0 would declare one, G3)
             List.of(),
             List.of(new Transaction.Withdrawal(account(), 5_000L)));
     return new Mempool.Tx(t, witnessed(txId), 200);

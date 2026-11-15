@@ -81,12 +81,10 @@ public final class LedgerValidator implements AdmissionRules {
   private final Map<Transaction.Input, UtxoEntry> utxo;
   private final ProtocolParams pparams; // null => skip the fee/size/min-UTxO checks
   private final int networkId; // -1 => skip the network-id check
-  // GOV: resolves a referenced gov-action id to its tabled action (the live GovState), for the
-  // DisallowedVoters vote check. Defaults to "unknown" — when the action can't be resolved the
-  // check
-  // defers (lenient), so an incomplete view can never cause a false reject. Only votes on actions
-  // it
-  // positively resolves are checked.
+  // GOV: resolves a referenced gov-action id to its tabled action when no GovState is pinned, for
+  // the vote checks. Defaults to "unknown". On chain data an unresolved action defers (an
+  // incomplete view never refuses a followed block) unless the state is required; an admission
+  // validator (enforceRegistrationRules) refuses a vote it cannot resolve (G2).
   private final java.util.function.Function<Governance.GovActionId, Optional<Governance.GovAction>>
       govActionResolver;
   private GovState govState;
@@ -450,20 +448,30 @@ public final class LedgerValidator implements AdmissionRules {
         lastEnforcedCause = rule.name(); // WS64 forensics — see the field javadoc
         throw violation;
       }
-      monitoredDivergences.merge(rule, 1L, Long::sum);
-      monitoredDetails
-          .computeIfAbsent(rule, ignored -> new ArrayList<>())
-          .add(slotAttributed(rule, violation.getMessage()));
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "[ledger] ⚠ "
-              + rule
-              + " divergence: "
-              + violation.getMessage()
-              + " (monitor-only; -D"
-              + rule.property()
-              + "=true enforces)");
+      recordMonitoredDivergence(rule, violation);
     }
+  }
+
+  /**
+   * Count and log a block-path divergence of {@code rule} without refusing the block: what {@link
+   * #blockMonitored} does for a rule that is not enforced, and what a verdict that rests on an
+   * incomplete record gets even when the rule is (see the GOV_PREV_ACTION call in {@link
+   * #requireGovernanceProposals}).
+   */
+  private void recordMonitoredDivergence(MonitoredRule rule, ValidationException violation) {
+    monitoredDivergences.merge(rule, 1L, Long::sum);
+    monitoredDetails
+        .computeIfAbsent(rule, ignored -> new ArrayList<>())
+        .add(slotAttributed(rule, violation.getMessage()));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ "
+            + rule
+            + " divergence: "
+            + violation.getMessage()
+            + (blockEnforced.contains(rule)
+                ? " (counted, not refused: the verdict rests on bean's tabled set)"
+                : " (monitor-only; -D" + rule.property() + "=true enforces)"));
   }
 
   /**
@@ -479,10 +487,16 @@ public final class LedgerValidator implements AdmissionRules {
     OptionalLong treasuryInEpoch(long epoch);
   }
 
-  /** null => the treasury rule is not judged (unknown is not a mismatch). */
+  /**
+   * null => the treasury is unknown: chain data leaves the rule unjudged, an admission validator
+   * refuses a declaration (G3).
+   */
   private TreasuryView treasury;
 
-  /** Wire the treasury {@link #requireTreasuryValue} compares against; null leaves it inert. */
+  /**
+   * Wire the treasury {@link #requireTreasuryValue} compares against; null is "unknown" (inert on
+   * chain data, refused on an admission validator, G3).
+   */
   public void setTreasury(TreasuryView treasury) {
     this.treasury = treasury;
   }
@@ -595,12 +609,16 @@ public final class LedgerValidator implements AdmissionRules {
     }
   }
 
-  /** Null: nobody supplied one, and {@link #requireHardForkSuccessor} refuses nothing. */
+  /**
+   * Null: nobody supplied one. {@link #requireHardForkSuccessor} then refuses only a non-successor
+   * of a tabled parent, and an admission validator also refuses what it cannot judge (G1).
+   */
   private HardForkBase hardForkBase;
 
   /**
    * Supply the enacted protocol version and hard-fork root (see {@link HardForkBase}), or {@code
-   * null} when they are not known. Unset, a {@code HardForkInitiation} is accepted as before.
+   * null} when they are not known. Unset, a {@code HardForkInitiation} is judged only against a
+   * tabled parent, and refused on an admission validator otherwise (G1).
    */
   public void setHardForkBase(HardForkBase base) {
     this.hardForkBase = base;
@@ -618,14 +636,29 @@ public final class LedgerValidator implements AdmissionRules {
    * known</b> (the roots can be known without it, and the guardrails are then not judged). Both are
    * read from one state. An absent view is not "genesis" and not "no guardrails": prev-action
    * chaining then judges only what no root can change, and the guardrails are not judged.
+   *
+   * <p>{@code ownTallyRoots} (GOV_PREV_ACTION R1): the purposes whose root only bean's own RATIFY
+   * tally vouches for (it differs from the root an exact source — a snapshot's {@code pRoots} —
+   * gave). A wrong tally there would make "no parent beside an enacted root" refuse a block the
+   * network accepted, so the block path counts that verdict for those purposes instead of refusing
+   * it; admission is strict regardless. Empty: every root is exact.
    */
   public record EnactedGovView(
-      GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+      GovStateChecks.PrevRoots roots,
+      Optional<byte[]> guardrailScriptHash,
+      java.util.Set<RatifyRules.Purpose> ownTallyRoots) {
 
     public EnactedGovView {
       java.util.Objects.requireNonNull(roots, "roots");
       guardrailScriptHash =
           guardrailScriptHash == null ? null : guardrailScriptHash.map(byte[]::clone);
+      ownTallyRoots =
+          ownTallyRoots == null ? java.util.Set.of() : java.util.Set.copyOf(ownTallyRoots);
+    }
+
+    /** Every root exact (from a snapshot, or a test). */
+    public EnactedGovView(GovStateChecks.PrevRoots roots, Optional<byte[]> guardrailScriptHash) {
+      this(roots, guardrailScriptHash, java.util.Set.of());
     }
   }
 
@@ -1128,8 +1161,9 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * As above, with a governance-action resolver (the live {@link GovState}) so the GOV {@code
-   * DisallowedVoters} check can look up each voted action's type. Pass {@code id ->
-   * Optional.empty()} (the default of the other constructors) to defer all vote checks.
+   * DisallowedVoters} check can look up each voted action's type. {@code id -> Optional.empty()}
+   * (the default of the other constructors) leaves the vote checks unjudged on chain data; an
+   * admission validator refuses the votes it cannot resolve (G2).
    */
   public LedgerValidator(
       Map<Transaction.Input, UtxoEntry> utxo,
@@ -1337,6 +1371,25 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>Armed with nothing pinned, the rules are inert unless {@link #requireCertState} made missing
    * parent state fail closed, the same posture {@link #requireGovernanceProposals} takes.
+   *
+   * <p>The arming also makes three GOV/LEDGER rules fail closed where their state is unknown
+   * (G1-G3): an unjudged {@code HardForkInitiation} ({@link #requireHardForkSuccessor}), a vote on
+   * an action no governance state resolves ({@link #requireVoteActionsAndBootstrap}) and an
+   * uncompared {@code current_treasury_value} ({@link #requireTreasuryValue}) are refused rather
+   * than admitted and forged. So an armed mempool wired without a governance source refuses every
+   * vote, and one without a treasury view (a node whose ledger state holds no pots) refuses every
+   * treasury declaration (F4). Production wiring has both: {@code
+   * StatefulValidationWiring.wireGovernanceValidation} sets the source and arms {@link
+   * #requireGovState} together, and the treasury view is the ledger state tracker's pots.
+   *
+   * <p>The same holds for the parent rule ({@code InvalidPrevGovActionId}, every purpose): an armed
+   * validator treats its governance state as the tabled set, and refuses a proposal whose parent it
+   * cannot place without the governance state or the enacted roots ({@link EnactedGovView}). Known
+   * residual, where a verdict can differ from upstream's only if bean's own record is behind: a
+   * from-genesis node resumed from a checkpoint whose parameters were already lifted to 9.0 at the
+   * Conway translation does not know that version was assumed (configuration-triggered devnets
+   * only). The enacted roots are withheld while the RATIFY monitor's chain is stale (a skipped
+   * boundary), so then every purposed proposal is refused here.
    */
   public void enforceRegistrationRules() {
     this.registrationRules = true;
@@ -3478,16 +3531,25 @@ public final class LedgerValidator implements AdmissionRules {
    * chainAccountState ^. casTreasuryL}. That treasury changes only at an epoch boundary: donations
    * wait in {@code utxosDonation} until the EPOCH rule moves them.
    *
-   * <p>Not judged when the transaction declares nothing, when no {@link TreasuryView} is wired, or
-   * when the view does not hold the treasury of the block's epoch. The last case matters at a
-   * boundary: bean's ledger state crosses it only while it applies the first block of the new
-   * epoch, so while that block is validated the state still holds the old epoch's treasury.
+   * <p>When the treasury is not known — no {@link TreasuryView} wired, no slot-to-epoch map for a
+   * block's slot, or a view that does not hold the treasury of the epoch asked for — the
+   * declaration cannot be compared. G3: an admission validator ({@link #enforceRegistrationRules}:
+   * the mempool and the forge re-check) refuses it, so a declaration nobody compared is neither
+   * admitted nor forged; the mempool re-judges a later submission once the treasury is known. Chain
+   * data is left unjudged there: bean's ledger state crosses a boundary only while it applies the
+   * first block of the new epoch, so while that block is validated without a boundary view the
+   * state still holds the old epoch's treasury, and a gap in bean's own record must not refuse a
+   * block the network accepted.
    *
    * @param slot the block's slot, or empty at admission (then the current treasury is used)
    */
   private void requireTreasuryValue(Transaction tx, OptionalLong slot) {
-    if (!tx.currentTreasuryValuePresent() || treasury == null) {
-      return; // SNothing, or no treasury wired
+    if (!tx.currentTreasuryValuePresent()) {
+      return; // SNothing
+    }
+    if (treasury == null) {
+      requireTreasuryKnownForAdmission(tx);
+      return; // no treasury wired
     }
     // The declared value is the raw bits of a Word64 (2^63 or more reads negative): equality with
     // the actual treasury (always far below 2^63) is a bit comparison, and it is printed unsigned.
@@ -3495,15 +3557,18 @@ public final class LedgerValidator implements AdmissionRules {
     long epoch = -1;
     if (slot.isPresent()) {
       if (epochOfSlot == null) {
+        requireTreasuryKnownForAdmission(tx);
         return; // the block's epoch is unknown, so its treasury is too
       }
       epoch = epochOfSlot.applyAsLong(slot.getAsLong());
     }
     OptionalLong actual = treasury.treasuryInEpoch(epoch);
-    if (actual.isPresent()) {
-      noteJudged(MonitoredRule.TREASURY_VALUE);
+    if (actual.isEmpty()) {
+      requireTreasuryKnownForAdmission(tx);
+      return; // the view does not hold that epoch's treasury
     }
-    if (actual.isPresent() && actual.getAsLong() != declared) {
+    noteJudged(MonitoredRule.TREASURY_VALUE);
+    if (actual.getAsLong() != declared) {
       throw new ValidationException(
           "current_treasury_value "
               + Long.toUnsignedString(declared)
@@ -3512,6 +3577,23 @@ public final class LedgerValidator implements AdmissionRules {
               + " (ConwayTreasuryValueMismatch) in tx "
               + id(tx),
           new ConwayApplyTxErr.TreasuryValueMismatch(actual.getAsLong(), declared));
+    }
+  }
+
+  /**
+   * G3: an admission validator does not admit a {@code current_treasury_value} it could not compare
+   * ({@code ConwayTreasuryValueMismatch} unjudged). Inert on chain data; see {@link
+   * #requireTreasuryValue}.
+   */
+  private void requireTreasuryKnownForAdmission(Transaction tx) {
+    if (registrationRules) {
+      throw new ValidationException(
+          "treasury unknown: ConwayTreasuryValueMismatch cannot be checked for"
+              + " current_treasury_value "
+              + Long.toUnsignedString(tx.currentTreasuryValue())
+              + " in tx "
+              + id(tx)
+              + " (G3, fail-closed admission)");
     }
   }
 
@@ -4745,13 +4827,47 @@ public final class LedgerValidator implements AdmissionRules {
     // NDC-3: proposalsAddAction, the last test of a proposal (Gov.hs:564-566).
     try {
       final int index = proposalIndex;
+      // G1 follow-up (every purpose, as H1 for a hard fork): an admission validator treats the
+      // governance state it holds as the tabled set (as G2 does for votes), and refuses a proposal
+      // whose parent the rule cannot place, for want of the state or the enacted roots, rather than
+      // admit and forge what upstream may refuse with InvalidPrevGovActionId. Chain data unchanged.
+      final boolean admission = gate == armedGate && registrationRules;
       gate.judge(
           MonitoredRule.GOV_PREV_ACTION,
-          () ->
-              settle(
-                  MonitoredRule.GOV_PREV_ACTION,
-                  GovTxRules.prevActionChains(
-                      tx, index, govState, enactedGovView, govStateRequired, prevCursor)));
+          () -> {
+            GovTxRules.Verdict verdict =
+                GovTxRules.prevActionChains(
+                    tx, index, govState, enactedGovView, govStateRequired || admission, prevCursor);
+            if (!admission
+                && verdict.refusal() != null
+                && (parentNotTabled(tx, index, proposal)
+                    || noParentBesideAnOwnTallyRoot(proposal))) {
+              // Block path (GOV_PREV_ACTION is enforced by default): "the parent is neither the
+              // root nor tabled" rests on bean's tabled set being complete, which chain data must
+              // not depend on (a restored or pruned record would refuse a block the network
+              // accepted). Counted and logged, never refused; so is "no parent beside a root" when
+              // only bean's own RATIFY tally vouches for that root (R1, EnactedGovView
+              // .ownTallyRoots). No parent beside an exact root, or a parent tabled under another
+              // lineage (refused with or without roots), is refused.
+              recordMonitoredDivergence(MonitoredRule.GOV_PREV_ACTION, verdict.refusal());
+              return;
+            }
+            if (admission
+                && !verdict.judged()
+                && RatifyRules.purposeOf(proposal.action()).isPresent()
+                && !chainsOnTheKnownHardForkRoot(proposal)) {
+              throw new ValidationException(
+                  (govState == null ? "governance state" : "enacted governance roots")
+                      + " unknown: InvalidPrevGovActionId cannot be checked for the "
+                      + proposal.action().getClass().getSimpleName()
+                      + " proposal "
+                      + index
+                      + " in tx "
+                      + id(tx)
+                      + " (fail-closed admission)");
+            }
+            settle(MonitoredRule.GOV_PREV_ACTION, verdict);
+          });
     } catch (ValidationException prevActionFailure) {
       firstFailure = collectProposalFailure(firstFailure, extras, prevActionFailure);
     }
@@ -4862,7 +4978,9 @@ public final class LedgerValidator implements AdmissionRules {
    *   <li>otherwise the version of the {@code HardForkInitiation} the previous action names, when
    *       one is tabled;
    *   <li>otherwise none: the proposal is not judged by this rule ({@code InvalidPrevGovActionId}
-   *       is another test).
+   *       is another test). H1: that test needs the governance state and the enacted roots ({@link
+   *       EnactedGovView}); an admission validator that lacks either refuses the proposal here
+   *       instead of admitting it unjudged.
    * </ul>
    *
    * <p><b>Which state "tabled" reads.</b> The two revisions differ: the pin looks the previous
@@ -4873,9 +4991,28 @@ public final class LedgerValidator implements AdmissionRules {
    * revision accepts), so it refuses only what both refuse: {@link #govState} is folded after a
    * transaction is judged ({@link #recordGovernanceEffects}).
    *
-   * <p><b>When it is silent.</b> Without a {@link HardForkBase}, and with one whose major is not
-   * {@link #protocolMajor}: the version and the rules are then of two instants, and a version one
-   * hard fork behind would refuse the proposal that follows the hard fork.
+   * <p><b>Without a usable base</b> — none supplied, or one whose major is not {@link
+   * #protocolMajor} (the version and the rules are then of two instants, and a version one hard
+   * fork behind would refuse the proposal that follows the hard fork) — the enacted version is
+   * unknown. G1: two consequences, both strict where they can be.
+   *
+   * <ul>
+   *   <li>A proposal chained on a tabled {@code HardForkInitiation} that does not follow that
+   *       parent is refused on every path. Upstream refuses it whatever the enacted version is:
+   *       with this predicate against the parent, or against the enacted version when the parent is
+   *       the enacted root (the enacted version is then the parent's) or the major is beyond the
+   *       next, or with {@code InvalidPrevGovActionId} when the parent is no longer tabled. The one
+   *       assumption (F3): the enacted hard-fork root's version is the ledger's protocol version.
+   *       That holds on every chain whose hard forks are governance actions (mainnet, preview,
+   *       preprod). A configuration-triggered hard fork ({@code Test*HardForkAtEpoch}) moves the
+   *       version without moving the root; a false refusal then also needs bean's state to still
+   *       table the enacted root, which RATIFY's prune removes.
+   *   <li>Anything else cannot be judged. A validator armed for the admission rules ({@link
+   *       #enforceRegistrationRules}: the mempool and the forge re-check, never chain data) refuses
+   *       it, so an unjudged {@code HardForkInitiation} is neither admitted nor forged. It stays
+   *       out until a base of the right instant is known (the held set is re-judged then). Chain
+   *       data is not refused on a gap in bean's own record: there the proposal is left unjudged.
+   * </ul>
    *
    * <p><b>A base marked {@link HardForkBase#boundaryPending}</b> keeps the two comparisons and
    * leaves out the major bound. A proposal that names this state's root, or a parent tabled in it,
@@ -4887,25 +5024,59 @@ public final class LedgerValidator implements AdmissionRules {
    * the old one is the next.
    */
   private void requireHardForkSuccessor(Transaction tx, Governance.ProposalProcedure proposal) {
-    HardForkBase base = hardForkBase;
-    if (base == null
-        || base.enacted().major() != protocolMajor
-        || !(proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork)) {
+    if (!(proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork)) {
       return;
     }
+    HardForkBase base = hardForkBase;
+    boolean baseKnown = base != null && base.enacted().major() == protocolMajor;
     Governance.ProtocolVersion proposed = hardFork.protocolVersion();
     Optional<Governance.GovActionId> previous = hardFork.prevActionId();
+    Governance.ProtocolVersion tabledParent =
+        previous
+            .flatMap(this::tabledBefore)
+            .filter(Governance.GovAction.HardForkInitiation.class::isInstance)
+            .map(parent -> ((Governance.GovAction.HardForkInitiation) parent).protocolVersion())
+            .orElse(null);
     Governance.ProtocolVersion followed;
-    if (previous.equals(base.root())
+    if (!baseKnown) {
+      // G1: the enacted version is unknown. A non-successor of a tabled parent is refused whatever
+      // it is (see above); anything else is unjudged, which an admission validator refuses.
+      if (tabledParent == null || pvCanFollow(tabledParent, proposed)) {
+        if (registrationRules) {
+          throw new ValidationException(
+              "enacted protocol version unknown: ProposalCantFollow cannot be checked for the"
+                  + " hard-fork initiation proposing "
+                  + Long.toUnsignedString(proposed.major())
+                  + "."
+                  + proposed.exactMinor()
+                  + " in tx "
+                  + id(tx)
+                  + " (G1, fail-closed admission)");
+        }
+        return;
+      }
+      followed = tabledParent;
+    } else if (previous.equals(base.root())
         || (!base.boundaryPending() && majorBeyondNext(base.enacted(), proposed))) {
       followed = base.enacted();
     } else {
-      followed =
-          previous
-              .flatMap(this::tabledBefore)
-              .filter(Governance.GovAction.HardForkInitiation.class::isInstance)
-              .map(parent -> ((Governance.GovAction.HardForkInitiation) parent).protocolVersion())
-              .orElse(null);
+      followed = tabledParent;
+      if (followed == null && registrationRules && !prevActionJudged(tx, proposal, previous)) {
+        // H1: the parent is neither the enacted root nor a tabled action, so this rule names no
+        // version and upstream refuses the proposal as InvalidPrevGovActionId (Gov.hs:564-566 at
+        // a8202cd7f3) — a test that cannot run here without the enacted roots or the governance
+        // state (GovTxRules.prevActionChains answers UNJUDGED). An admission validator refuses it
+        // rather than admit and forge it.
+        throw new ValidationException(
+            "enacted governance roots unknown: InvalidPrevGovActionId cannot be checked for the"
+                + " hard-fork initiation proposing "
+                + Long.toUnsignedString(proposed.major())
+                + "."
+                + proposed.exactMinor()
+                + " in tx "
+                + id(tx)
+                + " (G1/H1, fail-closed admission)");
+      }
     }
     if (followed == null || pvCanFollow(followed, proposed)) {
       return;
@@ -4929,6 +5100,75 @@ public final class LedgerValidator implements AdmissionRules {
             proposed.exactMinor(),
             followed.major(),
             followed.exactMinor()));
+  }
+
+  /**
+   * R1: {@code proposal} has no parent, and its purpose's root is one only bean's own RATIFY tally
+   * vouches for ({@link EnactedGovView#ownTallyRoots}): the "no parent beside an enacted root"
+   * refusal would rest on that tally.
+   */
+  private boolean noParentBesideAnOwnTallyRoot(Governance.ProposalProcedure proposal) {
+    EnactedGovView view = enactedGovView;
+    if (view == null || proposal.action().prevActionId().isPresent()) {
+      return false;
+    }
+    return RatifyRules.purposeOf(proposal.action())
+        .map(view.ownTallyRoots()::contains)
+        .orElse(false);
+  }
+
+  /**
+   * The parent of {@code proposals[index]} is named, and is neither tabled in the governance state
+   * nor proposed earlier in the same transaction: a "dangling" parent, whose refusal rests on the
+   * tabled set's completeness.
+   */
+  private boolean parentNotTabled(
+      Transaction tx, int index, Governance.ProposalProcedure proposal) {
+    Optional<Governance.GovActionId> prev = proposal.action().prevActionId();
+    if (prev.isEmpty()) {
+      return false;
+    }
+    Governance.GovActionId id = prev.get();
+    boolean ownEarlier =
+        Arrays.equals(id.txId(), tx.txId()) && id.index() >= 0 && id.index() < index;
+    return !ownEarlier && (govState == null || govState.proposal(id).isEmpty());
+  }
+
+  /**
+   * Whether {@code proposal} is a {@code HardForkInitiation} whose parent is the enacted hard-fork
+   * root of a usable {@link HardForkBase}: that base places it (upstream {@code mPrev ==
+   * grHardForkL}) without the {@link EnactedGovView}, the hard-fork lineage's root being exactly
+   * the base's.
+   */
+  private boolean chainsOnTheKnownHardForkRoot(Governance.ProposalProcedure proposal) {
+    HardForkBase base = hardForkBase;
+    return proposal.action() instanceof Governance.GovAction.HardForkInitiation hardFork
+        && base != null
+        && !base.boundaryPending()
+        && base.enacted().major() == protocolMajor
+        && hardFork.prevActionId().equals(base.root());
+  }
+
+  /**
+   * H1: whether {@code GovTxRules.prevActionChains} can judge the parent of {@code proposal}
+   * (upstream {@code InvalidPrevGovActionId}) on this validator: it needs the governance state,
+   * and, for a parent that is not one of this transaction's earlier proposals, the enacted roots.
+   */
+  private boolean prevActionJudged(
+      Transaction tx,
+      Governance.ProposalProcedure proposal,
+      Optional<Governance.GovActionId> previous) {
+    if (govState == null) {
+      return false;
+    }
+    if (enactedGovView != null) {
+      return true;
+    }
+    int index = tx.governanceProposals().indexOf(proposal);
+    return previous.isPresent()
+        && Arrays.equals(previous.get().txId(), tx.txId())
+        && previous.get().index() >= 0
+        && previous.get().index() < index;
   }
 
   /**
@@ -4987,11 +5227,12 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * GOV {@code DisallowedVoters}: a voter may vote only on a gov action its role is permitted to
    * vote on (cardano-ledger {@code checkVotersAreValid} / {@code voting*ThresholdInternal}). The
-   * role×action matrix is a function of the action alone, so this is enforced only for votes on
-   * actions bean can <em>resolve</em> via the live GovState ({@link #govActionResolver}); a vote on
-   * an unresolved action is deferred (bean does not yet make the {@code GovActionsDoNotExist} /
-   * completeness judgement), so an incomplete governance view can never cause a false reject. A
-   * no-op when the tx casts no votes or no resolver is configured.
+   * role×action matrix is a function of the action alone, so this judges every vote whose action
+   * resolves. A vote on an unresolved action never reaches it on an admission validator or with the
+   * state required: {@link #requireVoteActionsAndBootstrap} refuses it first ({@code
+   * GovActionsDoNotExist}, or the state is unavailable; G2). Only chain data judged without a
+   * required governance state leaves it unjudged, so an incomplete record never refuses a followed
+   * block. A no-op when the tx casts no votes.
    *
    * <p>This is the last test of the vote group. {@code GovActionsDoNotExist} and {@code
    * DisallowedVotesDuringBootstrap} come before it, and {@code VotingOnExpiredGovAction} between
@@ -5029,7 +5270,8 @@ public final class LedgerValidator implements AdmissionRules {
    * The first two tests of the vote group, in the order {@code conwayGovTransition} runs them
    * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:605-607}; the same lines in
    * {@code cardano-ledger-conway-1.22.1.0}): {@code GovActionsDoNotExist} when the governance state
-   * is required (a vote on an action bean cannot resolve is otherwise deferred), then {@code
+   * is required or the validator is an admission validator (G2: one without any governance state
+   * refuses the vote as unjudgeable; chain data without a required state defers), then {@code
    * DisallowedVotesDuringBootstrap} while {@link #protocolMajor} is the bootstrap major. They run
    * before {@code VotingOnExpiredGovAction} ({@link #requireVotesNotExpired}), which runs before
    * the role matrix ({@link #requireDisallowedVoters}), so a transaction with several of these
@@ -5042,7 +5284,26 @@ public final class LedgerValidator implements AdmissionRules {
       Governance.Voter voter = entry.getKey();
       for (Governance.GovActionId actionId : entry.getValue().keySet()) {
         Optional<Governance.GovAction> action = votedAction(tx, actionId);
-        if (action.isEmpty() && govStateRequired) {
+        if (action.isEmpty() && !govStateRequired && registrationRules && govState == null) {
+          // G2: an admission validator (the mempool, the forge re-check) without the governance
+          // state cannot tell an unknown action from one it does not hold, so it cannot judge
+          // GovActionsDoNotExist, DisallowedVotesDuringBootstrap or DisallowedVoters. It refuses
+          // the vote rather than admit (and forge) one every stock node may refuse.
+          throw new ValidationException(
+              "governance state unavailable: GovActionsDoNotExist / DisallowedVoters cannot be"
+                  + " checked for the vote on "
+                  + HEX.formatHex(actionId.txId())
+                  + "#"
+                  + actionId.index()
+                  + " in tx "
+                  + id(tx)
+                  + " (G2, fail-closed admission)");
+        }
+        if (action.isEmpty() && (govStateRequired || registrationRules)) {
+          // GOV GovActionsDoNotExist: the action is neither in the governance state the vote is
+          // judged against nor proposed by this transaction (Gov.hs:604-605 at a8202cd7f3). An
+          // admission validator judges it against the state it holds (G2); chain data only when
+          // the state is required, so an incomplete record never refuses a followed block.
           throw new ValidationException(
               "governance action does not exist (GovActionsDoNotExist) in tx " + id(tx),
               new ConwayApplyTxErr.GovActionsDoNotExist(

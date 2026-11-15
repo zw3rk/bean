@@ -477,18 +477,46 @@ final class GovernanceBoot {
     // HardForkInitiation's version against one source: the served protocol version, which every
     // enact sink above keeps current with and without -Dcardano.bean.ratify.enact and which the
     // block path's major is read from, and this monitor's enacted hard-fork root.
-    if (sqs != null) {
+    //
+    // G1 follow-up F1: a from-genesis boot serves no snapshot state. Its enacted parameters are the
+    // seed's own chain (conway-genesis + the shelley-genesis version, lifted to 9.0 at the Conway
+    // translation and advanced by this monitor's candidate at every boundary,
+    // adoptCandidatePParams),
+    // so that chain is the version source. Unwired, its mempool refused every HardForkInitiation as
+    // unjudged for its whole run.
+    //
+    // M1: a chain behind a skipped or abandoned boundary is not a base (unknown until a tallied
+    // boundary repairs it). L1: nor is a from-genesis version assumed at the Conway translation,
+    // until the monitor has enacted a hard fork (a chain with a hard-fork root).
+    java.util.function.Supplier<byte[]> enactedPParams =
+        sqs != null ? sqs::protocolParametersCbor : seed.currentPParams();
+    final RatifyMonitor monitorForBase = ratifyMonitor;
+    final boolean versionAssumed = sqs == null && seed.conwayVersionAssumed();
+    if (enactedPParams != null) {
       wireHardForkBase(
           blockValidatorForEnact,
           mempoolForEnact,
-          sqs::protocolParametersCbor,
-          ratifyMonitor::enactedChain);
+          enactedPParams,
+          ratifyMonitor::enactedChain,
+          chain ->
+              monitorForBase.enactedChainStale()
+                  || (versionAssumed && chain.relation().hardFork().isEmpty()));
       // NDC-3/NDC-4: the prev-action roots and the constitution's guardrails, of the same chain.
+      // H1: on the from-genesis arm too. A base without the roots admitted a proposal whose parent
+      // is neither the root nor tabled (InvalidPrevGovActionId upstream). From conway-genesis the
+      // guardrails are not known, so only the roots are judged.
+      // GOV_PREV_ACTION is enforced on the block path: roots of a chain that may be behind the
+      // network's (M1) are not known, so a stale chain answers no view (admission then refuses,
+      // the block path leaves the parent unjudged).
+      // R1: the boot seed's relation is the exact one (a snapshot's pRoots; genesis from genesis);
+      // a root the monitor enacted since is its own tally's.
       wireEnactedGovView(
           blockValidatorForEnact,
           mempoolForEnact,
-          sqs::protocolParametersCbor,
-          ratifyMonitor::enactedChain);
+          enactedPParams,
+          ratifyMonitor::enactedChain,
+          chain -> monitorForBase.enactedChainStale(),
+          seed.initialRelation());
     }
     return ratifyMonitor;
   }
@@ -500,11 +528,51 @@ final class GovernanceBoot {
    * the hard-fork root of {@code enactedChain}. The same source for both, so that admission, the
    * forge re-check and the block path cannot disagree about a proposal.
    *
-   * <p>The source answers {@code null}, "unknown", and the GOV successor test then refuses nothing,
-   * unless the two are of one instant ({@link RatifyMonitor.EnactedChain#standsAt}). The monitor
+   * <p>The two must be of one instant ({@link RatifyMonitor.EnactedChain#standsAt}). The monitor
    * advances its chain at a boundary before the enact sinks serve that boundary's version, and a
    * root one boundary ahead of the version would refuse the valid proposal chained on the action
-   * just enacted. Unknown, too, when either supplier has nothing or the array is unreadable.
+   * just enacted. In that window the chain's own version, published with its root, is the pair
+   * (G1): the enact sinks are about to serve exactly it, and the mempool's rebuild inside the sink
+   * (after its major moved) judges a held proposal chained on the action just enacted rather than
+   * refuse it as unjudged.
+   *
+   * <p>That fallback is bounded to the window (F2): it is taken only when the chain's version is
+   * one legal step ahead of the served one ({@code pvCanFollow(served, chain)}, the shape of a
+   * boundary that enacted one hard fork, the only shape the window has: a hard fork is a delaying
+   * action, so one boundary enacts at most one). Any other disagreement — a served version ahead of
+   * the chain, or more than one step behind it, which needs a writer other than the enact sinks
+   * (the one-shot enactor, a TRUST-resume freeze, a rollback ordering fault) — keeps the
+   * served-version cross-check and answers unknown. Inside the bound the cross-check is dropped:
+   * the pair answered is still one instant's (one volatile {@link RatifyMonitor.EnactedChain}), and
+   * the served version is the one that pair's own enactment is about to serve.
+   *
+   * <p>The source answers {@code null}, "unknown", outside that bound, when the chain does not know
+   * its version, when either supplier has nothing, or when the array is unreadable; the block path
+   * then judges a proposal only against a tabled parent, and the mempool and the forge re-check
+   * refuse what they cannot judge (G1). Known bounded gaps, each a refusal or an eviction, never an
+   * admission: a rollback undo whose pre-boundary parameters were not captured publishes a chain of
+   * unknown version (unknown until that boundary is re-crossed or the next one is enacted), and at
+   * the Conway to Dijkstra crossing a rebuild driven by the tip's era (major 12) that runs before
+   * this monitor's sink pairs a major-11 base with major 12 (held proposals evicted once, at that
+   * block; new ones refused until the sink runs in the same block's application).
+   *
+   * <p>What the cross-checks cannot catch (G1 follow-up). On a from-genesis boot the version
+   * holder, the chain and the mempool's major are all written by this monitor's sink, so their
+   * agreement proves nothing about the network. Two cases are therefore made unknown by the
+   * caller's {@code untrusted} predicate: a chain behind a boundary the monitor skipped or whose
+   * enactment it abandoned (M1, {@link RatifyMonitor#enactedChainStale}, until a tallied boundary),
+   * and a from-genesis version only assumed at the Conway translation (L1, {@link
+   * RatifySeed#conwayVersionAssumed}, until the chain has a hard-fork root). Beyond those the base
+   * is only as good as the monitor's ratification, on either arm (with the flag off the served
+   * version follows the monitor too). The roots a proposal's parent is judged against come from
+   * {@link #wireEnactedGovView}, wired beside this on both arms; without them an admission
+   * validator refuses a proposal whose parent this rule cannot place (H1).
+   *
+   * <p>L2: on a from-genesis node the block path consuming this base is the MONITOR-mode validator,
+   * which never refuses chain data on it. {@code -Dcardano.bean.multipeer.ledgerGate=enforce}
+   * refuses a branch on any phase-1 divergence whatever that mode is, so with it a wrong
+   * monitor-derived base (M1, L1 above) can refuse a valid branch; making {@code enforce} the
+   * default (C5) depends on this base being right.
    *
    * <p>It is read under the mempool's monitor, so neither supplier may take a lock whose holder
    * calls into the mempool (see {@link RatifyMonitor#enactedChain()}). Either consumer may be
@@ -515,6 +583,20 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    wireHardForkBase(blockValidator, mempool, servedPParams, enactedChain, chain -> false);
+  }
+
+  /**
+   * As above; {@code untrusted} names a chain that is not a base whatever the served version says
+   * (M1: behind a skipped boundary; L1: an assumed Conway-translation version), so the source
+   * answers unknown for it.
+   */
+  static void wireHardForkBase(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted) {
     java.util.function.Supplier<LedgerValidator.HardForkBase> base =
         () -> {
           try {
@@ -524,15 +606,23 @@ final class GovernanceBoot {
             // root that is no longer the root, which upstream refuses as InvalidPrevGovActionId.
             RatifyMonitor.EnactedChain chain = enactedChain.get();
             byte[] served = servedPParams.get();
-            if (chain == null || served == null) {
+            if (chain == null || served == null || untrusted.test(chain)) {
               return null;
             }
             Governance.ProtocolVersion version = Enact.protocolVersionOf(served);
-            return chain.standsAt(version)
-                ? new LedgerValidator.HardForkBase(version, chain.relation().hardFork())
-                : null;
+            if (chain.standsAt(version)) {
+              return new LedgerValidator.HardForkBase(version, chain.relation().hardFork());
+            }
+            // G1: between the chain's advance and the sink serving its version, the chain's own
+            // (version, root) pair; never the new root beside the old served version. F2: only
+            // while the chain is one legal step ahead of what is served (see above).
+            return chain
+                .version()
+                .filter(own -> oneHardForkAhead(version, own))
+                .map(own -> new LedgerValidator.HardForkBase(own, chain.relation().hardFork()))
+                .orElse(null);
           } catch (RuntimeException unreadable) {
-            return null; // unknown rather than a guess: nothing is refused on it
+            return null; // unknown rather than a guess (G1: admission refuses an unjudged HFI)
           }
         };
     if (blockValidator != null) {
@@ -541,6 +631,20 @@ final class GovernanceBoot {
     if (mempool != null) {
       mempool.setHardForkBaseSource(base);
     }
+  }
+
+  /**
+   * F2: whether {@code ahead} is the version one hard fork after {@code served} — upstream's {@code
+   * pvCanFollow} (cardano-ledger {@code a8202cd7f3}, {@code Shelley/PParams.hs:301-309}): the next
+   * major with minor 0, or the same major with the next minor.
+   */
+  static boolean oneHardForkAhead(
+      Governance.ProtocolVersion served, Governance.ProtocolVersion ahead) {
+    if (ahead.major() == served.major() + 1 && ahead.exactMinor().signum() == 0) {
+      return true;
+    }
+    return ahead.major() == served.major()
+        && ahead.exactMinor().equals(served.exactMinor().add(java.math.BigInteger.ONE));
   }
 
   /**
@@ -560,8 +664,38 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    wireEnactedGovView(blockValidator, mempool, servedPParams, enactedChain, chain -> false);
+  }
+
+  /** As above; {@code untrusted} names a chain whose roots are not known (M1: a stale chain). */
+  static void wireEnactedGovView(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted) {
+    wireEnactedGovView(blockValidator, mempool, servedPParams, enactedChain, untrusted, null);
+  }
+
+  /**
+   * As above; {@code exactRoots} is the relation an exact source gave (R1, see {@link
+   * #enactedGovViewSource(java.util.function.Supplier, java.util.function.Supplier,
+   * com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation)}).
+   */
+  static void wireEnactedGovView(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      java.util.function.Predicate<RatifyMonitor.EnactedChain> untrusted,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exactRoots) {
+    java.util.function.Supplier<LedgerValidator.EnactedGovView> source =
+        enactedGovViewSource(servedPParams, enactedChain, exactRoots);
     java.util.function.Supplier<LedgerValidator.EnactedGovView> view =
-        enactedGovViewSource(servedPParams, enactedChain);
+        () -> {
+          RatifyMonitor.EnactedChain chain = enactedChain.get();
+          return chain != null && untrusted.test(chain) ? null : source.get();
+        };
     if (blockValidator != null) {
       blockValidator.setEnactedGovViewSource(view);
     }
@@ -570,10 +704,48 @@ final class GovernanceBoot {
     }
   }
 
+  /** R1: the purposes whose root in {@code relation} differs from {@code exact}'s. */
+  static java.util.Set<com.zw3rk.bean.ledger.conway.RatifyRules.Purpose> ownTallyRoots(
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation relation,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exact) {
+    if (exact == null) {
+      return java.util.Set.of();
+    }
+    java.util.Set<com.zw3rk.bean.ledger.conway.RatifyRules.Purpose> own =
+        java.util.EnumSet.noneOf(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.class);
+    if (!relation.pparams().equals(exact.pparams())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.PPARAMS);
+    }
+    if (!relation.hardFork().equals(exact.hardFork())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.HARD_FORK);
+    }
+    if (!relation.committee().equals(exact.committee())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.COMMITTEE);
+    }
+    if (!relation.constitution().equals(exact.constitution())) {
+      own.add(com.zw3rk.bean.ledger.conway.RatifyRules.Purpose.CONSTITUTION);
+    }
+    return own;
+  }
+
   /** The source {@link #wireEnactedGovView} hands both consumers. */
   static java.util.function.Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource(
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain) {
+    return enactedGovViewSource(servedPParams, enactedChain, null);
+  }
+
+  /**
+   * As above, marking each root's provenance (GOV_PREV_ACTION R1): a root that differs from {@code
+   * exactRoots} (the boot seed's relation: a snapshot's {@code pRoots}, or genesis on a
+   * from-genesis boot) was enacted by this node's own RATIFY tally, and goes into {@link
+   * LedgerValidator.EnactedGovView#ownTallyRoots}. A rollback across that enactment makes it exact
+   * again. {@code null} marks every root exact.
+   */
+  static java.util.function.Supplier<LedgerValidator.EnactedGovView> enactedGovViewSource(
+      java.util.function.Supplier<byte[]> servedPParams,
+      java.util.function.Supplier<RatifyMonitor.EnactedChain> enactedChain,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation exactRoots) {
     return () -> {
       try {
         RatifyMonitor.EnactedChain chain = enactedChain.get();
@@ -584,7 +756,8 @@ final class GovernanceBoot {
         return chain.standsAt(Enact.protocolVersionOf(served))
             ? new LedgerValidator.EnactedGovView(
                 com.zw3rk.bean.ledger.conway.GovStateChecks.PrevRoots.of(chain.relation()),
-                chain.guardrails() == null ? null : chain.guardrails().script())
+                chain.guardrails() == null ? null : chain.guardrails().script(),
+                ownTallyRoots(chain.relation(), exactRoots))
             : null;
       } catch (RuntimeException unreadable) {
         return null; // unknown rather than a guess: those two rules judge less
@@ -659,6 +832,13 @@ final class GovernanceBoot {
    *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
    *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
    *     constitution of)
+   * @param conwayVersionAssumed L1: the seed's protocol version at the Conway translation is
+   *     assumed, not known. A from-genesis fold learns no pre-Conway update, so a genesis that
+   *     states a major below 9 is lifted to 9.0 there ({@link #atConwayTranslationMajor}), which is
+   *     the version a PPUP-triggered translation has (mainnet, preview, preprod) but not what
+   *     upstream keeps on a configuration-triggered one ({@code cppProtocolVersion =
+   *     bppProtocolVersion}, cardano-ledger {@code a8202cd7f3} {@code Conway/PParams.hs:1118}). The
+   *     version becomes known with the first hard fork the monitor enacts.
    */
   record RatifySeed(
       EpochSchedule epochs,
@@ -673,7 +853,43 @@ final class GovernanceBoot {
           adoptOutcome,
       LiveCommittee committee,
       long committeeMinSize,
-      RatifyMonitor.Guardrails bootGuardrails) {
+      RatifyMonitor.Guardrails bootGuardrails,
+      boolean conwayVersionAssumed) {
+
+    /**
+     * Without the L1 mark: the seed's protocol version is the chain's own (a snapshot's served
+     * version, or a genesis that states a major of at least 9).
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          false);
+    }
 
     /** Without the constitution's guardrails: they are not known to the monitor. */
     RatifySeed(
@@ -1866,7 +2082,24 @@ final class GovernanceBoot {
         "conway-genesis",
         committee::adopt,
         committee,
-        conway.committeeMinSize());
+        conway.committeeMinSize(),
+        null,
+        // L1: read before the fold lifts the holder at the Conway translation.
+        protocolMajorBelowConway(genesisPParams.get()));
+  }
+
+  /**
+   * L1: whether {@code pp} states a protocol major below 9, the first Conway major: a fold from such
+   * a genesis assumes the Conway translation's version ({@link RatifySeed#conwayVersionAssumed}).
+   * Unreadable counts as assumed.
+   */
+  static boolean protocolMajorBelowConway(byte[] pp) {
+    try {
+      return pp == null
+          || Enact.protocolVersionOf(pp).major() < VoteDelegationState.CONWAY_GENESIS_MAJOR;
+    } catch (RuntimeException unreadable) {
+      return true;
+    }
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */

@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -194,10 +195,14 @@ final class NdcGovFixtures {
         tx, filled(10, 0), noWits(), filled(10, 0), null, true);
   }
 
-  /** A full-validation mempool over {@code inputs}. */
+  /**
+   * A full-validation mempool over {@code inputs}, with an (empty) governance state: an admission
+   * validator without one cannot place a proposal's parent and refuses it (G1 follow-up).
+   */
   static Mempool mempool(Transaction.Input... inputs) {
     Mempool mempool = new Mempool(utxo(inputs), new ProtocolParams(0, 0), -1, 1 << 20);
     mempool.setEpochOfSlot(slot -> slot / EPOCH_SLOTS);
+    mempool.setGovStateSource(() -> GovState.EMPTY);
     return mempool;
   }
 

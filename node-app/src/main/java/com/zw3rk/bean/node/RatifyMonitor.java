@@ -501,6 +501,121 @@ public final class RatifyMonitor implements BlockSink {
     this.boundarySink = sink;
   }
 
+  /**
+   * G1 follow-up M1: the first epoch whose boundary this monitor skipped (a missing prior pulser, a
+   * tally that threw) or whose enactment it abandoned, and no later tallied boundary (or sidecar),
+   * nor a rollback below it, has repaired; {@code Long.MAX_VALUE} when none. From there the network
+   * may have enacted what this chain does not show, and every consumer of its version is written by
+   * this monitor alone (on a from-genesis boot the version holder, the chain and the mempool's
+   * major), so their agreement proves nothing. The semantics of {@code LiveCommittee}'s stale mark.
+   * Volatile: read lock-free under the mempool's monitor ({@link #enactedChainStale}).
+   */
+  private volatile long chainStaleFromEpoch = Long.MAX_VALUE;
+
+  /**
+   * M1: whether the enacted chain may be behind the network's: a boundary since was skipped or its
+   * enactment abandoned, and none has repaired it. Lock-free.
+   */
+  boolean enactedChainStale() {
+    return chainStaleFromEpoch != Long.MAX_VALUE;
+  }
+
+  /**
+   * M1: the first stale epoch ({@link #chainStaleFromEpoch}), or -1 when the chain is not stale.
+   */
+  long enactedChainStaleFromEpoch() {
+    long from = chainStaleFromEpoch;
+    return from == Long.MAX_VALUE ? -1L : from;
+  }
+
+  /**
+   * R2: the status line of this monitor's health, one per boundary it enters (and on an abandoned
+   * enactment). While the chain is stale the node refuses, at admission and at the forge, every
+   * HardForkInitiation (the hard-fork base is unknown) and every chained proposal whose parent it
+   * does not hold tabled (the enacted roots are withheld); the line says so, and how to recover, so
+   * an operator sees why governance transactions stop being carried.
+   */
+  String healthLine(long epoch, String entry) {
+    long from = enactedChainStaleFromEpoch();
+    return from < 0
+        ? String.format(
+            java.util.Locale.ROOT,
+            "⚖️  RATIFY-monitor health epoch %d (%s): enacted chain current; missing-pulser epochs"
+                + " %d, skipped enactments %d",
+            epoch,
+            entry,
+            missingPulserEpochs,
+            skippedEnactments)
+        : String.format(
+            java.util.Locale.ROOT,
+            "⚖️  RATIFY-monitor health epoch %d (%s): enacted chain STALE since epoch %d — the"
+                + " hard-fork base and the enacted roots are unknown, so the mempool and the forge"
+                + " refuse every HardForkInitiation and every chained proposal whose parent they"
+                + " do not hold tabled, until a tallied boundary, a rollback below it, a restart"
+                + " from a sidecar checkpoint or a refold; missing-pulser epochs %d, skipped"
+                + " enactments %d",
+            epoch,
+            entry,
+            from,
+            missingPulserEpochs,
+            skippedEnactments);
+  }
+
+  private void logHealth(long epoch, String entry) {
+    LOG.log(
+        enactedChainStale() ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        healthLine(epoch, entry));
+  }
+
+  /**
+   * R2: the Prometheus text of this monitor's health, read lock-free (volatile fields only), so a
+   * scrape never waits on a boundary fold.
+   */
+  String healthPrometheus() {
+    long from = enactedChainStaleFromEpoch();
+    return "# HELP bean_ratify_monitor_chain_stale 1 while the RATIFY monitor's enacted chain may"
+        + " be behind the network's (a skipped or abandoned boundary not yet repaired): the"
+        + " hard-fork base and the enacted roots are unknown, and every HardForkInitiation and"
+        + " every chained proposal whose parent is not tabled is refused at admission and at the"
+        + " forge.\n"
+        + "# TYPE bean_ratify_monitor_chain_stale gauge\n"
+        + "bean_ratify_monitor_chain_stale "
+        + (from < 0 ? 0 : 1)
+        + "\n# HELP bean_ratify_monitor_chain_stale_from_epoch The first stale epoch, -1 when"
+        + " the chain is current.\n"
+        + "# TYPE bean_ratify_monitor_chain_stale_from_epoch gauge\n"
+        + "bean_ratify_monitor_chain_stale_from_epoch "
+        + from
+        + "\n# HELP bean_ratify_monitor_missing_pulser_epochs_total Boundaries that enacted"
+        + " nothing because no pulser was frozen for the epoch before (persists until a restart"
+        + " from a sidecar checkpoint or a refold).\n"
+        + "# TYPE bean_ratify_monitor_missing_pulser_epochs_total counter\n"
+        + "bean_ratify_monitor_missing_pulser_epochs_total "
+        + missingPulserEpochs
+        + "\n# HELP bean_ratify_monitor_skipped_enactments_total Boundaries whose tally threw,"
+        + " and enactments abandoned after every retry.\n"
+        + "# TYPE bean_ratify_monitor_skipped_enactments_total counter\n"
+        + "bean_ratify_monitor_skipped_enactments_total "
+        + skippedEnactments
+        + "\n";
+  }
+
+  /** R2: the previous registration, so a second boot in one JVM (a test) does not double it. */
+  private static com.zw3rk.bean.node.perf.MetricsSections.Registration healthRegistration;
+
+  /** R2: export {@link #healthPrometheus} of {@code monitor}; a no-op without one. */
+  static synchronized void exportHealth(RatifyMonitor monitor) {
+    if (monitor == null) {
+      return;
+    }
+    if (healthRegistration != null) {
+      healthRegistration.close();
+    }
+    healthRegistration =
+        com.zw3rk.bean.node.perf.MetricsSections.shared()
+            .register("ratify-monitor", monitor::healthPrometheus);
+  }
+
   /** How {@link #enterEpoch(long, Entry)} was reached. */
   private enum Entry {
     TALLIED,
@@ -515,6 +630,20 @@ public final class RatifyMonitor implements BlockSink {
    * stale mark before the epoch is published.
    */
   private void enterEpoch(long epoch, Entry how) {
+    switch (how) {
+      case SKIPPED -> chainStaleFromEpoch = Math.min(chainStaleFromEpoch, epoch);
+      case TALLIED -> {
+        if (epoch >= chainStaleFromEpoch) {
+          chainStaleFromEpoch = Long.MAX_VALUE;
+        }
+      }
+      case ROLLED_BACK -> {
+        if (epoch < chainStaleFromEpoch) {
+          chainStaleFromEpoch = Long.MAX_VALUE;
+        }
+      }
+    }
+    logHealth(epoch, how.name().toLowerCase(java.util.Locale.ROOT));
     lastMonitoredEpoch = epoch;
     BoundarySink sink = boundarySink;
     if (sink != null) {
@@ -1172,13 +1301,13 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   private long lastMonitoredEpoch = Long.MIN_VALUE;
-  private long skippedEnactments;
+  private volatile long skippedEnactments; // R2: written under the lock, read by the metrics
 
   /**
    * Epochs that enacted nothing because the pulser for the previous epoch was never frozen. One per
    * such epoch, not per block. The skipped boundary itself is {@link #skippedEnactments}.
    */
-  private long missingPulserEpochs;
+  private volatile long missingPulserEpochs; // R2: as skippedEnactments
 
   /**
    * Pulser inputs frozen when this monitor entered an epoch, consumed at the next boundary.
@@ -2526,6 +2655,8 @@ public final class RatifyMonitor implements BlockSink {
       }
       pendingEnact = null;
       skippedEnactments++;
+      chainStaleFromEpoch = Math.min(chainStaleFromEpoch, p.epoch()); // M1: consumers disagree
+      logHealth(p.epoch(), "enactment abandoned");
       LOG.log(
           System.Logger.Level.ERROR,
           String.format(

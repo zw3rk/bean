@@ -176,6 +176,8 @@ final class ValidationStage {
               + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
     }
     reportParamSchedules(bootConfig, bootStorage, ledgerContext, ratifyMonitor);
+    // R2 (G1 follow-up): the monitor's health as metrics; its status line is logged per boundary.
+    RatifyMonitor.exportHealth(ratifyMonitor);
     // B4 (count only): with B1 holding every update the refold enacted, the mempool's admission
     // verdicts are also counted against B1's parameters. Shadow only. Independent of the
     // parameter-schedule report above, which returns early on a boot without either schedule: the

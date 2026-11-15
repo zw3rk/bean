@@ -166,24 +166,25 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
   }
 
   /**
-   * (+) The same parent is not judged while the tabled set is not declared authoritative: "not
-   * tabled" is only a verdict on a complete set, as an unresolvable vote target is for the voter
-   * rules. Nothing is counted.
+   * (-) Owner flip (2026-11-14, G1 follow-up): an admission validator treats the governance state
+   * it holds as the tabled set (as G2 does for vote targets), so the same untabled parent is
+   * refused without {@code requireGovState}. It was admitted and forged before, and upstream
+   * refuses it. Chain data still does not judge it ({@link
+   * #chainDataWithUnknownRootsAndAnUntabledParentIsNotJudged}).
    */
   @Test
-  void anUntabledParentIsNotJudgedWhileTheTabledSetIsNotAuthoritative() {
+  void anUntabledParentIsRefusedAtAdmissionWithoutTheAuthoritativeFlag() {
     GovActionId nowhere = new GovActionId(id(0x74), 0);
-    LedgerValidator v = admission(roots());
-    assertDoesNotThrow(
-        () ->
-            v.applyTransaction(
-                proposing(
-                    1,
-                    input(1),
-                    proposalWithAnchor(
-                        RETURN_ACCOUNT, parameterChange(Optional.of(nowhere), Optional.empty()))),
-                noWits()));
-    assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_PREV_ACTION));
+    Transaction tx =
+        proposing(
+            1,
+            input(1),
+            proposalWithAnchor(
+                RETURN_ACCOUNT, parameterChange(Optional.of(nowhere), Optional.empty())));
+
+    assertInstanceOf(
+        ConwayApplyTxErr.InvalidPrevGovActionId.class,
+        refusal(admission(roots()), tx).structuredError().orElseThrow());
   }
 
   /**
@@ -206,6 +207,9 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator counting = blockValidator(input(1));
     counting.setGovState(tabled());
     counting.setEnactedGovView(roots());
+    // Enforced by default since 2026-11-14 (GOV_PREV_ACTION flip): the count-only arm is the
+    // kill-switch.
+    counting.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, false);
     counting.beginBlock();
     assertDoesNotThrow(() -> counting.applyBlockTransaction(inBlock(tx), 10));
     assertEquals(1, counting.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
@@ -364,10 +368,31 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
                 noWits()));
   }
 
-  /** (+) Roots unknown and a parent that could be the root: not judged, not counted. */
+  /**
+   * (-) Owner flip (2026-11-14, G1 follow-up): roots unknown and a parent that could be the root
+   * cannot be judged, so an admission validator refuses rather than admit and forge it.
+   */
   @Test
-  void unknownRootsAndAnUntabledParentAreNotJudged() {
-    LedgerValidator v = admission(null);
+  void unknownRootsAndAnUntabledParentAreRefusedAtAdmission() {
+    ValidationException refused =
+        refusal(
+            admission(null),
+            proposing(
+                1,
+                input(1),
+                proposal(
+                    RETURN_ACCOUNT,
+                    parameterChange(Optional.of(new GovActionId(id(0x76), 0)), Optional.empty()))));
+    assertTrue(
+        refused.getMessage().contains("InvalidPrevGovActionId cannot be checked"),
+        refused.getMessage());
+  }
+
+  /** (+) Chain data with roots unknown and an untabled parent: not judged, not refused. */
+  @Test
+  void chainDataWithUnknownRootsAndAnUntabledParentIsNotJudged() {
+    LedgerValidator v = blockValidator(input(1));
+    v.setGovState(tabled());
     assertDoesNotThrow(
         () ->
             v.applyTransaction(
@@ -394,21 +419,24 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_PREV_ACTION));
   }
 
-  /** (+) Without a governance state nothing is judged. */
+  /**
+   * (-) Owner flip (2026-11-14, G1 follow-up): without a governance state an admission validator
+   * cannot judge the parent and refuses the proposal.
+   */
   @Test
-  void aValidatorWithNoGovernanceStateDoesNotJudge() {
+  void anAdmissionValidatorWithNoGovernanceStateRefuses() {
     LedgerValidator v = admissionValidator(input(1));
     v.setEnactedGovView(roots());
-    assertDoesNotThrow(
-        () ->
-            v.applyTransaction(
-                proposing(
-                    1,
-                    input(1),
-                    proposal(
-                        RETURN_ACCOUNT,
-                        parameterChange(Optional.of(TABLED_CONSTITUTION), Optional.empty()))),
-                noWits()));
+    ValidationException refused =
+        refusal(
+            v,
+            proposing(
+                1,
+                input(1),
+                proposal(
+                    RETURN_ACCOUNT,
+                    parameterChange(Optional.of(TABLED_CONSTITUTION), Optional.empty()))));
+    assertTrue(refused.getMessage().contains("governance state unknown"), refused.getMessage());
   }
 
   /** (+) A validator not armed for the registration rules (chain data) does not judge. */
@@ -431,7 +459,10 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
 
   // ---- the block path ----------------------------------------------------------------------
 
-  /** The block path counts the refusal as GOV_PREV_ACTION and applies the transaction. */
+  /**
+   * With the kill-switch the block path counts the refusal as GOV_PREV_ACTION and applies the
+   * transaction; by default (the 2026-11-14 flip) it refuses it.
+   */
   @Test
   void theBlockPathCountsTheProposalAndEnforcesItOnlyWhenTheRuleIsOn() {
     Transaction tx =
@@ -445,6 +476,9 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator counting = blockValidator(input(1));
     counting.setGovState(tabled());
     counting.setEnactedGovView(roots());
+    // Enforced by default since 2026-11-14 (GOV_PREV_ACTION flip): the count-only arm is the
+    // kill-switch.
+    counting.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, false);
     counting.beginBlock();
     assertDoesNotThrow(() -> counting.applyBlockTransaction(inBlock(tx), 10));
     assertEquals(1, counting.monitoredDivergenceCount(MonitoredRule.GOV_PREV_ACTION));
@@ -453,8 +487,7 @@ final class Regression_ndc3_prev_action_must_chain_in_its_own_purpose {
     LedgerValidator enforcing = blockValidator(input(1));
     enforcing.setGovState(tabled());
     enforcing.setEnactedGovView(roots());
-    enforcing.setBlockEnforce(MonitoredRule.GOV_PREV_ACTION, true);
-    enforcing.beginBlock();
+    enforcing.beginBlock(); // the default enforces
     ValidationException refused =
         assertThrows(
             ValidationException.class, () -> enforcing.applyBlockTransaction(inBlock(tx), 10));

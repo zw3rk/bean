@@ -214,7 +214,26 @@ public enum MonitoredRule {
    * purpose or an action of the same purpose already in the proposal graph, an earlier proposal of
    * the same transaction included ({@code Governance/Proposals.hs:297-333} byte-identical at both
    * revisions, raised at {@code Conway/Rules/Gov.hs:564-566} at cardano-ledger {@code a8202cd7f3};
-   * tag {@code :576-578}). Count-only on the block path.
+   * tag {@code :576-578}).
+   *
+   * <p>Enforced by default on the block path (owner decision 2026-11-14, "fix and flip"; real-data
+   * soaks counted zero divergences: preview, preprod and mainnet replays, see the system-properties
+   * row). It refuses only what it can judge, from the transaction and bean's record:
+   *
+   * <ul>
+   *   <li>a parent tabled under another purpose (or an earlier proposal of the transaction of
+   *       another purpose) is refused with or without the enacted roots — an action id fixes its
+   *       purpose, so no state of the network places it;
+   *   <li>no parent beside an enacted root is refused only with the roots known (a leg across an
+   *       epoch boundary, or a stale RATIFY chain, has none) and only for a root an exact source
+   *       gave (a snapshot's {@code pRoots}); a root only bean's own RATIFY tally vouches for
+   *       ({@code EnactedGovView.ownTallyRoots}) is counted, never refused (R1);
+   *   <li>a named parent that is neither the root nor tabled nor an earlier proposal of the
+   *       transaction rests on the tabled set being complete: counted, never refused.
+   * </ul>
+   *
+   * Admission is strict regardless. {@code -Dcardano.bean.govPrevAction.blockEnforce=false} is the
+   * kill-switch back to count-only.
    */
   GOV_PREV_ACTION("cardano.bean.govPrevAction.blockEnforce"),
 
@@ -314,7 +333,8 @@ public enum MonitoredRule {
           WITHDRAWALS_DELEGATED,
           REF_SCRIPT_BLOCK_CAP,
           INVALID_TX_RULES,
-          SCRIPT_WELL_FORMED);
+          SCRIPT_WELL_FORMED,
+          GOV_PREV_ACTION);
 
   private final String property;
 

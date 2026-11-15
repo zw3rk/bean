@@ -191,6 +191,12 @@ final class DijkstraParamUpdateGateTest {
     mempool.requireCertState();
     mempool.setGovStateSource(() -> GovState.EMPTY);
     mempool.requireGovState();
+    // The enacted roots, as production wires them (GovernanceBoot.wireEnactedGovView): an
+    // admission validator refuses a proposal whose parent it cannot place without them.
+    mempool.setEnactedGovViewSource(
+        () ->
+            new com.zw3rk.bean.ledger.conway.LedgerValidator.EnactedGovView(
+                com.zw3rk.bean.ledger.conway.GovStateChecks.PrevRoots.GENESIS, null));
     mempool.setDijkstraTip(() -> true);
     assertEquals(12, mempool.protocolMajor(), "a Dijkstra tip decodes at major 12");
     return mempool;
