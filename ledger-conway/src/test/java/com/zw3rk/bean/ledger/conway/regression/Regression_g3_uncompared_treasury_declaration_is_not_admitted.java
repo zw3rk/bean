@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -236,8 +237,9 @@ final class Regression_g3_uncompared_treasury_declaration_is_not_admitted {
         List.of());
   }
 
+  /** HC29: held as decoded from its bytes, with a vkey witness for every key its body requires. */
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static List<String> ids(List<Mempool.Tx> txs) {

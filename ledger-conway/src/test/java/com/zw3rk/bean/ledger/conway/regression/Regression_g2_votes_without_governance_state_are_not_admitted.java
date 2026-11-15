@@ -32,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -70,10 +71,11 @@ final class Regression_g2_votes_without_governance_state_are_not_admitted {
 
   private static final GovActionId ACTION = new GovActionId(id(0xA1), 0);
 
+  // Test-ring keys (HC29): the vote each casts carries a real witness.
   private static final Governance.Voter SPO =
-      new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+      new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
   private static final Governance.Voter DREP =
-      new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xCC));
+      new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0xCC));
 
   private static final Governance.GovAction NEW_CONSTITUTION =
       new Governance.GovAction.NewConstitution(Optional.empty());
@@ -279,8 +281,9 @@ final class Regression_g2_votes_without_governance_state_are_not_admitted {
         new Governance.TxGovernance(List.of(), Map.of(voter, Map.of(ACTION, Governance.Vote.YES))));
   }
 
+  /** HC29: held as decoded from its bytes, with a vkey witness for every key its body requires. */
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
   }
 
   private static List<String> ids(List<Mempool.Tx> txs) {

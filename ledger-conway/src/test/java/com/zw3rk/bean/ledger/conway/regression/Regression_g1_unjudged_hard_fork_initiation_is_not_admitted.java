@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
@@ -36,6 +37,7 @@ import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LedgerValidator.HardForkBase;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -262,7 +264,7 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
             hardForkProposal(AT_ROOT, 10, 1),
             hardForkProposal(Optional.of(new GovActionId(id(20), 0)), 10, 2));
 
-    assertTrue(mempool.add(wrap(chained)));
+    assertTrue(mempool.add(selfReferencing(chained)));
   }
 
   // ── (+) the valid neighbours ────────────────────────────────────────────────────────────────
@@ -385,8 +387,24 @@ final class Regression_g1_unjudged_hard_fork_initiation_is_not_admitted {
         new Governance.TxGovernance(List.of(proposals), Map.of()));
   }
 
+  /** HC29: held as decoded from its bytes, with a vkey witness for every key its body requires. */
   private static Mempool.Tx wrap(Transaction tx) {
-    return new Mempool.Tx(tx, new WitnessSet(List.of()), 100);
+    return MempoolTxs.signedOf(tx);
+  }
+
+  /**
+   * HC29: a held tx with the real bytes of {@code tx}'s body but {@code tx}'s own typed id. Only for
+   * a transaction whose later proposal names an earlier proposal of the same transaction: that
+   * parent's id is the transaction's own id, a hash fixed point no real body can name, so the
+   * parent rule is exercised on the typed id while admission still runs feesOK over the bytes.
+   */
+  private static Mempool.Tx selfReferencing(Transaction tx) {
+    WitnessSet none = new WitnessSet(List.of());
+    byte[] rawBody = MempoolTxs.body(tx);
+    byte[] rawWitnessSet = MempoolTxs.witnessSet(none);
+    byte[] standalone = TxEnvelope.conway(rawBody, rawWitnessSet, true, null);
+    return new Mempool.Tx(
+        tx, none, rawBody, rawWitnessSet, null, standalone, true, standalone.length);
   }
 
   private static List<String> ids(List<Mempool.Tx> txs) {
