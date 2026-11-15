@@ -44,6 +44,51 @@ com.zw3rk.bean.plutus.uplc.UplcDifferentialProperties
 # -- Gated on optional native/soak inputs.
 com.zw3rk.bean.node.NetworkReadTimeoutSoak
 
+# -- Unit suites first seen skipping by the first CI run that reached this gate (GitHub Actions
+# -- 43733831403, 2026-11-15: ubuntu, no -D inputs, no local data, no live peers). Each reason is
+# -- the suite's own skip condition. Earlier runs stopped at a failing test task before the gate.
+#
+# -- Opt-in benchmarks and measurements, not gates: they print numbers and assert nothing about
+# -- them, and run only when their switch is set (BEAN_BENCH=1, BEAN_BENCH_VFLOOD=<sizes>,
+# -- BEAN_PERF=1, B4_BENCH=1, BEAN_CERTIFY_MEASURE=<mode>, BEAN_MEASURE_EQUALSDATA=true).
+# -- TxSubmission2InboundThroughputTest skips only its intake-rate case; its other case runs.
+com.zw3rk.bean.consensus.leios.LeiosVoteFloodCostBench
+com.zw3rk.bean.ledger.conway.MempoolPhase2MonitorBench
+com.zw3rk.bean.ledger.conway.MempoolPruneConfirmedMonitorBench
+com.zw3rk.bean.ledger.conway.MempoolRebuildMonitorBench
+com.zw3rk.bean.ledger.conway.MempoolRegistrationRulesCostBench
+com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2InboundThroughputTest
+com.zw3rk.bean.node.B4AdmissionBenchTest
+com.zw3rk.bean.node.sync.CertifiedImportCostLocalMeasurement
+com.zw3rk.bean.plutus.uplc.EqualsDataScalingMeasurement
+
+# -- Gated on real mainnet Mithril chunks (public CDN, ~15-50 MB each, never committed):
+# -- "opt-in: set -Dcardano.bean.mithril.realdata.dir=<dir>", "no -Dbean.evidence.dir", and the
+# -- replayed epoch-659 mark distribution "no BEAN_H1_SIGMA=<h1-sigma.json>". The committed
+# -- synthetic and excerpt cases are the always-on gate; Regression_x30 skips only its real-chunk
+# -- cases.
+com.zw3rk.bean.node.mithril.CsdMarkEpoch659CertifiedRootGateTest
+com.zw3rk.bean.node.mithril.IncrementalTrioDigesterMainnetByronEbbLocalTest
+com.zw3rk.bean.node.mithril.IncrementalTrioDigesterMainnetRealDataTest
+com.zw3rk.bean.node.mithril.history.HistoryBackfillLocalGateTest
+com.zw3rk.bean.node.sync.Regression_c7_blockfetch_bytes_rebuild_the_certified_chunk_in_every_era
+com.zw3rk.bean.node.sync.Regression_x30_peer_tool_refuses_a_byron_body_swapped_under_its_header
+
+# -- Gated on local state, captures or secrets that are never committed: a copy of the real preview
+# -- UTxO store (WS18B_REAL_STORE_DIR; the synthetic case runs), bean's cert-shadow capture with the
+# -- reference node's GetLeiosCommittee answer (LEIOS_ORACLE_DIR), real pool key sets
+# -- (BEAN_POOLKEYS_CORPUS).
+com.zw3rk.bean.consensus.leios.LeiosCertOracleCheck
+com.zw3rk.bean.diagnostics.snapshot.Regression_tables_v2_rebuilds_a_swapped_datum_hash
+com.zw3rk.bean.node.forge.PoolKeysForgeBindingCorpusDiagnostic
+
+# -- Live network: reads the public preview Mithril aggregator, opt-in with BEAN_MITHRIL_LIVE=1.
+com.zw3rk.bean.node.mithril.CertifiedRootsLiveTest
+
+# -- Host-specific: "darwin-only: proc_pid_rusage resident vs phys-footprint". The Linux runner
+# -- runs the suite's other cases.
+com.zw3rk.bean.node.ProcessMemoryTest
+
 # -- BEAN-AR2-30: integrationTest suites. Until `make integration-check` existed these ran in no
 # -- target at all, so nothing here was ever counted and no skip of theirs was ever declared. The
 # -- entries below were observed by actually running the suite, not predicted; declare further ones
