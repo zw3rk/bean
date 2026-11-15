@@ -393,7 +393,8 @@ final class BuiltinValue {
     if (head >= 0x58 && head <= 0x5b && definiteLength(b, head) > ASSET_KEY_MAX) {
       throw new CekMachine.CekException("unValueData: " + what + " exceeds 32 bytes");
     }
-    return BuiltinCbor.decodeCborByteString(b, new int[] {0});
+    // L1: the leaf cache (keyed by the leaf's array) decodes a shared leaf once, not per use.
+    return BuiltinCbor.decodeCborByteStringConst(b).bytes();
   }
 
   private static long definiteLength(byte[] b, int head) {
@@ -413,7 +414,7 @@ final class BuiltinValue {
     if (d.isNode()) {
       throw new IllegalArgumentException("expected an integer, got a " + nodeKind(d) + " node");
     }
-    return BuiltinCbor.decodeCborInteger(d.cbor(), new int[] {0});
+    return BuiltinCbor.decodeCborIntegerConst(d.cbor()).value(); // L1: leaf cache
   }
 
   private static String nodeKind(UplcAst.Const.DataValue d) {
