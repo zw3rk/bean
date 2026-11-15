@@ -56,6 +56,12 @@ import org.junit.jupiter.api.Timeout;
  */
 final class RejectDifferentialHarnessIT {
 
+  /**
+   * A 29-byte testnet enterprise address ({@code 0x60}, zero key hash) as CBOR bytes: an output
+   * address the decoder can read (HC2 refuses the 1-byte {@code 41 00} these fixtures carried).
+   */
+  private static final String OUT_ADDR = "581d60" + "00".repeat(28);
+
   /** The proof-of-concept check registered into the harness. */
   private static final List<Check> CHECKS =
       List.of(Check.of(StrictMintQuantityCheck.ID, StrictMintQuantityCheck::inspect));
@@ -96,7 +102,7 @@ final class RejectDifferentialHarnessIT {
                 ("a4"
                         + "00 81 82 5820"
                         + " 0000000000000000000000000000000000000000000000000000000000000000 00"
-                        + "01 81 82 4100 1a000dbba0"
+                        + "01 81 82 " + OUT_ADDR + " 1a000dbba0"
                         + "02 1a000186a0"
                         + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
                         + "      a1 4141 1b8000000000000000")
@@ -189,7 +195,7 @@ final class RejectDifferentialHarnessIT {
             ("a4"
                     + "00 81 82 5820"
                     + " 0000000000000000000000000000000000000000000000000000000000000000 00"
-                    + "01 81 82 4100 1a000dbba0"
+                    + "01 81 82 " + OUT_ADDR + " 1a000dbba0"
                     + "02 1a000186a0"
                     + "09 a1 581c 11111111111111111111111111111111111111111111111111111111"
                     + "      a1 4141 "

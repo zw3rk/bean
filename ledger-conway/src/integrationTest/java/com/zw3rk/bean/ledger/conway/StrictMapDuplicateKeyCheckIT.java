@@ -58,6 +58,12 @@ import org.junit.jupiter.api.Timeout;
  */
 final class StrictMapDuplicateKeyCheckIT {
 
+  /**
+   * A 29-byte testnet enterprise address ({@code 0x60}, zero key hash) as CBOR bytes: an output
+   * address the decoder can read (HC2 refuses the 1-byte {@code 41 00} these fixtures carried).
+   */
+  private static final String OUT_ADDR = "581d60" + "00".repeat(28);
+
   /** The B3 check registered into the harness — nothing else, so a divergence is attributable. */
   private static final List<Check> CHECKS =
       List.of(Check.of(StrictMapDuplicateKeyCheck.ID, StrictMapDuplicateKeyCheck::inspect));
@@ -112,7 +118,8 @@ final class StrictMapDuplicateKeyCheckIT {
   void aDuplicateInsideAnOutputValueIsRejectedByTheDecoder() {
     // The duplicate lives in an output value's multiasset, not the mint — proving the output-
     // navigation path reaches the same node-dup-rejecting decoder.
-    byte[] duplicated = outputBody("a2 00 4100 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
+    byte[] duplicated =
+        outputBody("a2 00 " + OUT_ADDR + " 01 82 1a000f4240 a1" + P1 + "a2 4141 01 4141 02");
 
     Result result = RejectDifferentialHarness.runBodies(List.of(duplicated), CHECKS);
 
@@ -194,7 +201,7 @@ final class StrictMapDuplicateKeyCheckIT {
     return hex(
         "a4"
             + "00 81 82 5820 0000000000000000000000000000000000000000000000000000000000000000 00"
-            + "01 81 82 4100 1a000dbba0"
+            + "01 81 82 " + OUT_ADDR + " 1a000dbba0"
             + "02 1a000186a0"
             + "09"
             + multiasset);

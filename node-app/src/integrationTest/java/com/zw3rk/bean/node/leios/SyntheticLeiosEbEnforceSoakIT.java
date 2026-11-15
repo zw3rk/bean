@@ -406,7 +406,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
       // the
       // first tombstoned, so the closure is rejected and the CertRB parks in enforce.
       byte[] first = adversarialTx(SEED, 1_000_000, 170_000);
-      byte[] second = adversarialTxTo(SEED, filled(29, 0x22), 900_000, 270_000);
+      byte[] second = adversarialTxTo(SEED, enterpriseAddress(0x22), 900_000, 270_000);
       parkFixture(store, List.of(first, second), noSettledFrontier())
           .assertParks("a certified EB that double-spends an input");
     }
@@ -439,7 +439,7 @@ final class SyntheticLeiosEbEnforceSoakIT {
       // The EB spends an input NOT present in the (empty) live base — a stand-in for "already spent
       // by
       // the ahead settled runs". Off-frontier this is BadInputsUTxO ⇒ PARK.
-      byte[] tx = adversarialTxTo(SEED, filled(29, 0x11), 1_000_000, 170_000);
+      byte[] tx = adversarialTxTo(SEED, enterpriseAddress(0x11), 1_000_000, 170_000);
 
       // (a) frontier AT/ABOVE the CertRB slot ⇒ the #131 skip folds it, NO park (enforce
       // realign-safe).
@@ -935,6 +935,16 @@ final class SyntheticLeiosEbEnforceSoakIT {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);
     return a;
+  }
+
+  /**
+   * A 29-byte testnet enterprise key address (header {@code 0x60}) whose key hash is {@code b}
+   * repeated: an output address the decoder can read (HC2 refuses one upstream cannot).
+   */
+  private static byte[] enterpriseAddress(int b) {
+    byte[] address = filled(29, b);
+    address[0] = 0x60;
+    return address;
   }
 
   /** A Conway-shaped tx_body {0: set[input], 1: [output], 2: fee}. */

@@ -123,6 +123,16 @@ final class LeiosT2ProductionIT {
     return a;
   }
 
+  /**
+   * A 29-byte testnet enterprise key address (header {@code 0x60}) whose key hash is {@code b}
+   * repeated: an output address the decoder can read (HC2 refuses one upstream cannot).
+   */
+  private static byte[] enterpriseAddress(int b) {
+    byte[] address = filled(29, b);
+    address[0] = 0x60;
+    return address;
+  }
+
   private static byte[] standaloneTx(byte[] inputId) {
     byte[] body =
         new com.zw3rk.bean.cbor.CborWriter()
@@ -136,7 +146,7 @@ final class LeiosT2ProductionIT {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(enterpriseAddress(0x10))
             .writeUInt(1)
             .writeUInt(5000)
             .writeUInt(2)
