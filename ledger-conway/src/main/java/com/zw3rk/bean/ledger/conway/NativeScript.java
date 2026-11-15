@@ -50,9 +50,49 @@ public sealed interface NativeScript {
 
   record Signature(byte[] keyHash) implements NativeScript {}
 
-  record All(List<NativeScript> scripts) implements NativeScript {}
+  record All(List<NativeScript> scripts) implements NativeScript {
+    public All {
+      NativeScriptTrees.requireChildren(scripts);
+    }
 
-  record Any(List<NativeScript> scripts) implements NativeScript {}
+    // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
+    @Override
+    public boolean equals(Object o) {
+      return NativeScriptTrees.equal(this, o);
+    }
+
+    @Override
+    public int hashCode() {
+      return NativeScriptTrees.hash(this);
+    }
+
+    @Override
+    public String toString() {
+      return NativeScriptTrees.render(this);
+    }
+  }
+
+  record Any(List<NativeScript> scripts) implements NativeScript {
+    public Any {
+      NativeScriptTrees.requireChildren(scripts);
+    }
+
+    // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
+    @Override
+    public boolean equals(Object o) {
+      return NativeScriptTrees.equal(this, o);
+    }
+
+    @Override
+    public int hashCode() {
+      return NativeScriptTrees.hash(this);
+    }
+
+    @Override
+    public String toString() {
+      return NativeScriptTrees.render(this);
+    }
+  }
 
   /**
    * {@code script_n_of_k = (3, n : int64, [* native_script])}. The threshold {@code required} is a
@@ -63,7 +103,27 @@ public sealed interface NativeScript {
    * satisfied — both exactly as cardano-ledger {@code evalTimelock} computes ({@code m <=
    * satisfiedCount}); neither is rejected at decode.
    */
-  record MOf(long required, List<NativeScript> scripts) implements NativeScript {}
+  record MOf(long required, List<NativeScript> scripts) implements NativeScript {
+    public MOf {
+      NativeScriptTrees.requireChildren(scripts);
+    }
+
+    // CBOR-DEPTH: iterative, not the recursive record defaults (NativeScriptTrees).
+    @Override
+    public boolean equals(Object o) {
+      return NativeScriptTrees.equal(this, o);
+    }
+
+    @Override
+    public int hashCode() {
+      return NativeScriptTrees.hash(this);
+    }
+
+    @Override
+    public String toString() {
+      return NativeScriptTrees.render(this);
+    }
+  }
 
   record InvalidBefore(long slot) implements NativeScript {}
 

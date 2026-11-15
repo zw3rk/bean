@@ -51,7 +51,6 @@ import java.util.zip.CRC32;
 final class LedgerSnapshotCodec {
 
   private static final BigInteger TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
-  private static final int MAX_CANONICAL_DEPTH = 512;
   private static final Comparator<byte[]> CANONICAL_BYTES =
       Comparator.<byte[]>comparingInt(bytes -> bytes.length).thenComparing(Arrays::compareUnsigned);
   private static final Comparator<LedgerSnapshotReader.Asset> PUBLIC_ASSET_ORDER =
@@ -798,17 +797,27 @@ final class LedgerSnapshotCodec {
   }
 
   /**
-   * Decode one complete CBOR value to semantics and encode those semantics canonically. Child bytes
-   * passed to {@code writeEncoded} below are newly produced canonical encodings, never source
-   * slices; the original representation is therefore not propagated.
+   * Decode one complete CBOR value to semantics and encode those semantics canonically: definite
+   * heads, minimal integers (a bignum tag 2/3 becomes the integer it holds), byte strings in one
+   * chunk, maps in source order with every entry. The original representation is not propagated.
+   *
+   * <p>CBOR-DEPTH (review F7): iterative and uncapped. Upstream bounds an inline datum or a native
+   * reference script by the transaction that created it, not by a nesting depth (a datum level is
+   * one byte), so the old recursion's cap of 512 refused snapshots holding valid UTxO entries. Two
+   * linear passes: {@link #walkSemantic} validates the item and records every container's element
+   * count (an indefinite container's is known only at its break), then writes the canonical bytes
+   * in pre-order with those counts. Neither pass recurses, and neither copies a subtree per level.
    */
-  private static byte[] canonicalItem(byte[] source, String label) {
+  static byte[] canonicalItem(byte[] source, String label) {
     try {
       MemorySegment segment = MemorySegment.ofArray(source);
+      LongCounts counts = new LongCounts();
       CborReader reader = new CborReader(segment);
-      byte[] canonical = canonicalItem(reader, segment, 0);
+      walkSemantic(reader, segment, counts, null);
       requireConsumed(reader, label);
-      return canonical;
+      CborWriter writer = new CborWriter();
+      walkSemantic(new CborReader(segment), segment, counts, writer);
+      return writer.toByteArray();
     } catch (DecodeException e) {
       throw e;
     } catch (RuntimeException e) {
@@ -816,168 +825,210 @@ final class LedgerSnapshotCodec {
     }
   }
 
-  private static byte[] canonicalItem(CborReader reader, MemorySegment source, int depth) {
-    if (depth > MAX_CANONICAL_DEPTH) {
-      throw new DecodeException("semantic CBOR nesting exceeds " + MAX_CANONICAL_DEPTH);
+  /**
+   * In-place validation of one semantic-CBOR item: the same accept/refuse shape as {@link
+   * #canonicalItem(byte[], String)} (datum grammar: no text strings, bignum tags 2 and 3 wrap a
+   * byte string), walking the source without re-encoding it. Iterative and uncapped (CBOR-DEPTH):
+   * an on-chain inline datum nests one level per byte.
+   */
+  static void validateSemanticItem(byte[] source, String label) {
+    try {
+      MemorySegment segment = MemorySegment.ofArray(source);
+      CborReader reader = new CborReader(segment);
+      walkSemantic(reader, segment, null, null);
+      requireConsumed(reader, label);
+    } catch (DecodeException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new DecodeException("malformed " + label + " CBOR: " + safeMessage(e), e);
     }
+  }
+
+  /** A growable list of longs: the element count of each container, in pre-order. */
+  private static final class LongCounts {
+    private long[] values = new long[16];
+    private int size;
+    private int next;
+
+    int open() {
+      if (size == values.length) {
+        values = Arrays.copyOf(values, values.length * 2);
+      }
+      values[size] = 0;
+      return size++;
+    }
+
+    void set(int slot, long value) {
+      values[slot] = value;
+    }
+
+    long take() {
+      return values[next++];
+    }
+  }
+
+  /** An open array, map or tag of {@link #walkSemantic}. */
+  private static final class SemanticFrame {
+    static final int ARRAY = 0;
+    static final int MAP = 1;
+    static final int TAG = 2;
+
+    final int kind;
+    final boolean indefinite;
+    long remaining; // items (an array) or pairs (a map) still to read, when definite
+    boolean expectValue; // a map: the key of a pair is read, its value is next
+    long items; // items (an array) or pairs (a map) read so far
+    final int slot; // this container's entry in the counts, or -1
+
+    SemanticFrame(int kind, long count, int slot) {
+      this.kind = kind;
+      this.indefinite = count < 0;
+      this.remaining = count;
+      this.slot = slot;
+    }
+
+    /** Whether another item of this container follows; reads the break of an indefinite one. */
+    boolean another(CborReader reader) {
+      switch (kind) {
+        case TAG -> {
+          if (remaining == 0) {
+            return false;
+          }
+          remaining = 0;
+          return true;
+        }
+        case MAP -> {
+          if (expectValue) {
+            expectValue = false;
+            return true;
+          }
+          if (indefinite ? reader.tryReadBreak() : remaining == 0) {
+            return false;
+          }
+          remaining--;
+          items++;
+          expectValue = true;
+          return true;
+        }
+        default -> {
+          if (indefinite ? reader.tryReadBreak() : remaining == 0) {
+            return false;
+          }
+          remaining--;
+          items++;
+          return true;
+        }
+      }
+    }
+  }
+
+  /**
+   * One semantic-CBOR item over an explicit stack, in the reads (and so the refusals) of the
+   * recursive walk this replaced: a definite container reads exactly its count of items, an
+   * indefinite one reads items until its break, and a map's break is tried only before a key. With
+   * {@code writer} null this validates, and records each container's element count into {@code
+   * counts} when that is non-null. With a writer it writes the canonical encoding, taking the
+   * counts a validating pass recorded over the same bytes.
+   */
+  private static void walkSemantic(
+      CborReader reader, MemorySegment source, LongCounts counts, CborWriter writer) {
+    java.util.ArrayDeque<SemanticFrame> stack = new java.util.ArrayDeque<>();
+    boolean item = true; // the top-level item comes first
+    while (true) {
+      if (item) {
+        SemanticFrame opened = semanticItem(reader, source, counts, writer);
+        if (opened != null) {
+          stack.push(opened);
+        }
+      }
+      SemanticFrame top = stack.peek();
+      if (top == null) {
+        return;
+      }
+      item = top.another(reader);
+      if (!item) {
+        stack.pop();
+        if (writer == null && counts != null && top.slot >= 0) {
+          counts.set(top.slot, top.items);
+        }
+      }
+    }
+  }
+
+  /** Read one item; a container's head opens a frame for its contents. */
+  private static SemanticFrame semanticItem(
+      CborReader reader, MemorySegment source, LongCounts counts, CborWriter writer) {
     int major = reader.peekMajorType();
-    CborWriter writer = new CborWriter();
-    return switch (major) {
-      case 0, 1 -> writer.writeInteger(reader.readBigInteger()).toByteArray();
-      case 2 -> writer.writeBytes(CborSegments.bytes(reader.readByteString())).toByteArray();
+    switch (major) {
+      case 0, 1 -> {
+        BigInteger value = reader.readBigInteger();
+        if (writer != null) {
+          writer.writeInteger(value);
+        }
+        return null;
+      }
+      case 2 -> {
+        MemorySegment bytes = reader.readByteString();
+        if (writer != null) {
+          writer.writeBytes(CborSegments.bytes(bytes));
+        }
+        return null;
+      }
       case 3 ->
           throw new DecodeException(
               "text strings are outside Plutus-data/native-script semantic CBOR");
-      case 4 -> {
-        long count = reader.readArrayHeader();
-        List<byte[]> children = new ArrayList<>();
-        if (count < 0) {
-          while (!reader.tryReadBreak()) {
-            children.add(canonicalItem(reader, source, depth + 1));
+      case 4, 5 -> {
+        long count = major == 4 ? reader.readArrayHeader() : reader.readMapHeader();
+        int kind = major == 4 ? SemanticFrame.ARRAY : SemanticFrame.MAP;
+        if (writer != null) {
+          long canonicalCount = counts.take();
+          if (major == 4) {
+            writer.writeArrayHeader(canonicalCount);
+          } else {
+            writer.writeMapHeader(canonicalCount);
           }
-        } else {
-          for (long i = 0; i < count; i++) {
-            children.add(canonicalItem(reader, source, depth + 1));
-          }
+          return new SemanticFrame(kind, count, -1);
         }
-        writer.writeArrayHeader(children.size());
-        children.forEach(writer::writeEncoded);
-        yield writer.toByteArray();
-      }
-      case 5 -> {
-        // A Plutus-data map is an ORDERED list of pairs that may repeat a key (plutus-core
-        // PlutusCore.Data: Map [(Data, Data)], decodeMap reads the pairs in source order with no
-        // uniqueness check). Keep the source order and every entry: sorting produced a different
-        // Plutus value, and refusing a repeated key refused a valid on-chain datum (L-SNAP).
-        long count = reader.readMapHeader();
-        List<CanonicalMapEntry> entries = new ArrayList<>();
-        if (count < 0) {
-          while (!reader.tryReadBreak()) {
-            entries.add(
-                new CanonicalMapEntry(
-                    canonicalItem(reader, source, depth + 1),
-                    canonicalItem(reader, source, depth + 1)));
-          }
-        } else {
-          for (long i = 0; i < count; i++) {
-            entries.add(
-                new CanonicalMapEntry(
-                    canonicalItem(reader, source, depth + 1),
-                    canonicalItem(reader, source, depth + 1)));
-          }
-        }
-        writer.writeMapHeader(entries.size());
-        entries.forEach(entry -> writer.writeEncoded(entry.key()).writeEncoded(entry.value()));
-        yield writer.toByteArray();
+        return new SemanticFrame(kind, count, counts == null ? -1 : counts.open());
       }
       case 6 -> {
         long tag = reader.readTag();
         if (tag == 2 || tag == 3) {
           // An empty magnitude is 0, as cborg's uintegerFromBytes reads it (L-SNAP).
           byte[] magnitude = CborSegments.bytes(reader.readByteString());
-          BigInteger unsigned = new BigInteger(1, magnitude);
-          BigInteger value = tag == 2 ? unsigned : BigInteger.valueOf(-1).subtract(unsigned);
-          yield writer.writeInteger(value).toByteArray();
+          if (writer != null) {
+            BigInteger unsigned = new BigInteger(1, magnitude);
+            writer.writeInteger(tag == 2 ? unsigned : BigInteger.valueOf(-1).subtract(unsigned));
+          }
+          return null;
         }
-        byte[] child = canonicalItem(reader, source, depth + 1);
-        yield writer.writeTag(tag).writeEncoded(child).toByteArray();
+        if (writer != null) {
+          writer.writeTag(tag);
+        }
+        return new SemanticFrame(SemanticFrame.TAG, 1, -1);
       }
       case 7 -> {
         int initial = source.get(ValueLayout.JAVA_BYTE, reader.position()) & 0xFF;
         if (initial == 0xF4 || initial == 0xF5) {
-          yield writer.writeBool(reader.readBool()).toByteArray();
+          boolean value = reader.readBool();
+          if (writer != null) {
+            writer.writeBool(value);
+          }
+          return null;
         }
         if (initial == 0xF6) {
           reader.readNull();
-          yield writer.writeNull().toByteArray();
+          if (writer != null) {
+            writer.writeNull();
+          }
+          return null;
         }
         throw new DecodeException(
             "unsupported semantic CBOR simple/float value 0x" + Integer.toHexString(initial));
       }
       default -> throw new DecodeException("unknown CBOR major type " + major);
-    };
-  }
-
-  /**
-   * In-place validation of one semantic-CBOR item: the same accept/refuse shape as {@link
-   * #canonicalItem(CborReader, MemorySegment, int)} (datum grammar: no text strings, bignum tags 2
-   * and 3 wrap a byte string, depth-bounded), but walking the source without re-encoding it into a
-   * {@code CborWriter} / {@code ArrayList} / {@code byte[]} at every node.
-   */
-  private static void validateSemanticItem(byte[] source, String label) {
-    try {
-      MemorySegment segment = MemorySegment.ofArray(source);
-      CborReader reader = new CborReader(segment);
-      validateSemanticItem(reader, segment, 0);
-      requireConsumed(reader, label);
-    } catch (DecodeException e) {
-      throw e;
-    } catch (RuntimeException e) {
-      throw new DecodeException("malformed " + label + " CBOR: " + safeMessage(e), e);
     }
   }
-
-  private static void validateSemanticItem(CborReader reader, MemorySegment source, int depth) {
-    if (depth > MAX_CANONICAL_DEPTH) {
-      throw new DecodeException("semantic CBOR nesting exceeds " + MAX_CANONICAL_DEPTH);
-    }
-    int major = reader.peekMajorType();
-    switch (major) {
-      case 0, 1 -> reader.readBigInteger();
-      case 2 -> reader.readByteString();
-      case 3 ->
-          throw new DecodeException(
-              "text strings are outside Plutus-data/native-script semantic CBOR");
-      case 4 -> {
-        long count = reader.readArrayHeader();
-        if (count < 0) {
-          while (!reader.tryReadBreak()) {
-            validateSemanticItem(reader, source, depth + 1);
-          }
-        } else {
-          for (long i = 0; i < count; i++) {
-            validateSemanticItem(reader, source, depth + 1);
-          }
-        }
-      }
-      case 5 -> {
-        long count = reader.readMapHeader();
-        if (count < 0) {
-          while (!reader.tryReadBreak()) {
-            validateSemanticItem(reader, source, depth + 1);
-            validateSemanticItem(reader, source, depth + 1);
-          }
-        } else {
-          for (long i = 0; i < count; i++) {
-            validateSemanticItem(reader, source, depth + 1);
-            validateSemanticItem(reader, source, depth + 1);
-          }
-        }
-      }
-      case 6 -> {
-        long tag = reader.readTag();
-        if (tag == 2 || tag == 3) {
-          reader.readByteString();
-        } else {
-          validateSemanticItem(reader, source, depth + 1);
-        }
-      }
-      case 7 -> {
-        int initial = source.get(ValueLayout.JAVA_BYTE, reader.position()) & 0xFF;
-        if (initial == 0xF4 || initial == 0xF5) {
-          reader.readBool();
-        } else if (initial == 0xF6) {
-          reader.readNull();
-        } else {
-          throw new DecodeException(
-              "unsupported semantic CBOR simple/float value 0x" + Integer.toHexString(initial));
-        }
-      }
-      default -> throw new DecodeException("unknown CBOR major type " + major);
-    }
-  }
-
-  private record CanonicalMapEntry(byte[] key, byte[] value) {}
 
   private record DecodedValue(long lovelace, List<LedgerSnapshotReader.Asset> assets) {}
 

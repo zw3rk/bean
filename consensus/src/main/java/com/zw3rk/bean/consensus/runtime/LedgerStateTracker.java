@@ -1449,6 +1449,12 @@ public final class LedgerStateTracker
   private final java.util.concurrent.atomic.AtomicReference<BoundaryViewHandle[]> boundaryViews =
       new java.util.concurrent.atomic.AtomicReference<>(new BoundaryViewHandle[0]);
 
+  /**
+   * Test seam (package-private): run inside {@link #tickedView}'s dry run, after the transition and
+   * before its undo. Null in production.
+   */
+  volatile Runnable dryRunFaultForTest;
+
   /** True while {@link #tickedView} runs its transition, which is undone. Under this monitor. */
   private boolean dryRunning;
 
@@ -1537,7 +1543,9 @@ public final class LedgerStateTracker
    * those would invert the order the fold takes them in.
    *
    * @return empty when there is no schedule, the state is not seeded, the slot is not past a
-   *     boundary this tracker has yet to cross, the journal is off, or the transition threw
+   *     boundary this tracker has yet to cross, the journal is off, or the transition threw an
+   *     exception. An {@link Error} in the dry run is reported to {@code NodeFatal} and rethrown:
+   *     its undo may not have completed, so the live state is not known to be the chain's.
    */
   @Override
   public Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
@@ -1615,11 +1623,18 @@ public final class LedgerStateTracker
     afterEpochTick = e -> {};
     epochBoundaryObserver = null;
     Optional<TickedLedgerView> view;
+    Error broken = null;
     dryRunning = true;
     try {
       view =
           ledgerState.dryRun(
-              () -> advanceEpochTo(request.slot(), request.dijkstraBlock()),
+              () -> {
+                advanceEpochTo(request.slot(), request.dijkstraBlock());
+                Runnable fault = dryRunFaultForTest;
+                if (fault != null) {
+                  fault.run();
+                }
+              },
               () -> {
                 Map<TickedLedgerView.VrfQuery, Optional<String>> owners =
                     new java.util.LinkedHashMap<>();
@@ -1652,6 +1667,13 @@ public final class LedgerStateTracker
               + "): the dry run threw and was undone: "
               + failed);
       view = Optional.empty();
+    } catch (Error failed) {
+      // DEEP-STACK review F1: the dry run moved the LIVE state, and an Error can have cut its undo
+      // short (LedgerState.dryRun undoes in a finally, and that finally is not safe against an
+      // Error of its own). Nothing proves the state is the one the chain folded, so the Error is
+      // node-wide below, after the epoch check — never a verdict a gate could turn into INVALID.
+      broken = failed;
+      view = Optional.empty();
     } finally {
       dryRunning = false;
       enactedIdsForEpoch = enactedIds;
@@ -1661,6 +1683,19 @@ public final class LedgerStateTracker
       decisionLog = log;
       afterEpochTick = afterTick;
       epochBoundaryObserver = observer;
+    }
+    if (broken != null) {
+      long now = ledgerState.currentEpoch();
+      com.zw3rk.bean.network.mux.NodeFatal.fail(
+          Thread.currentThread().getName()
+              + " (dry run of the epoch transition into epoch "
+              + target
+              + "; after the undo the state is in epoch "
+              + now
+              + (now == from ? ", as before" : ", NOT " + from)
+              + ")",
+          broken);
+      throw broken;
     }
     if (ledgerState.currentEpoch() != from) {
       // The undo is the journal a reorg across a boundary relies on. If it did not put the epoch

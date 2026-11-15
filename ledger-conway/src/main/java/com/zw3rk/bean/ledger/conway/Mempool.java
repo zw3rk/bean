@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.security.MessageDigest;
@@ -1317,6 +1318,53 @@ public final class Mempool {
   /** NET-11 test seam (package-private, for tests). */
   long preDecodeAttempts() {
     return preDecodeAttempts.get();
+  }
+
+  /**
+   * DEEP-STACK: how many candidates overflowed the thread stack while they were DECODED (the
+   * standalone decode, the strict-wire check and the witness pre-verification). Read by {@link
+   * #decodeStackOverflows()}.
+   */
+  private final AtomicLong decodeStackOverflows = new AtomicLong();
+
+  /** DEEP-STACK: candidates refused because their decode overflowed the thread stack. */
+  public long decodeStackOverflows() {
+    return decodeStackOverflows.get();
+  }
+
+  /**
+   * DEEP-STACK: one candidate's decode overflowed the thread stack. Its decode is a pure function
+   * of its bytes — it runs before the candidate touches any mempool structure, off the monitor or
+   * under it before {@code admitInternal}'s first write — so the overflow is that transaction's,
+   * not the node's: the candidate is refused as malformed (a TxSubmission2 peer takes the reject
+   * penalty) and the node goes on. An {@link Error} in the stateful part of admission stays
+   * node-wide ({@code MempoolTxConsumer.admitNodeWide}, WS81 item 4).
+   *
+   * <p>No upstream-valid transaction within {@link #MAX_TX_BYTES} should reach this: the decode
+   * walks are iterative (CBOR-DEPTH). So it is logged loudly, as a bean defect to report, on the
+   * first overflow and then once per power of two, so a peer repeating it cannot flood the log.
+   */
+  private RuntimeException decodeOverflowed(StackOverflowError deep, int txBytes) {
+    long n = decodeStackOverflows.incrementAndGet();
+    try {
+      if ((n & (n - 1)) == 0) {
+        StackTraceElement[] frames = deep.getStackTrace();
+        LOG.log(
+            System.Logger.Level.ERROR,
+            "[mempool] DEEP-STACK: a "
+                + txBytes
+                + "-byte transaction overflowed the thread stack while it was decoded (at "
+                + (frames.length > 0 ? frames[0] : "an unknown frame")
+                + "); refused as malformed, the node goes on. Total so far: "
+                + n
+                + ". This is a bean defect: report this line with the transaction bytes.",
+            n == 1 ? deep : null);
+      }
+    } catch (Throwable logFailed) {
+      // The refusal below stands even when the log line cannot be written.
+    }
+    return new CborException(
+        "transaction nesting overflowed the decoder's stack (StackOverflowError)", deep);
   }
 
   /**
@@ -3753,6 +3801,8 @@ public final class Mempool {
           preDecoded = decoded;
         } catch (RuntimeException e) {
           preDecodeError = e;
+        } catch (StackOverflowError deep) {
+          preDecodeError = decodeOverflowed(deep, standaloneTxCbor.length); // DEEP-STACK
         }
       }
       final boolean fSampledDijkstra = sampledDijkstra;
@@ -3901,6 +3951,16 @@ public final class Mempool {
             standaloneTxCbor,
             null,
             new Rejected("malformed transaction: " + e.getMessage()),
+            TxObserver.Verdict.MALFORMED);
+      } catch (StackOverflowError deep) {
+        // DEEP-STACK: nothing is written before this decode but the TTL eviction, which is
+        // complete, so the candidate is refused exactly as the pre-decode refuses it.
+        return observed(
+            standaloneTxCbor,
+            null,
+            new Rejected(
+                "malformed transaction: "
+                    + decodeOverflowed(deep, standaloneTxCbor.length).getMessage()),
             TxObserver.Verdict.MALFORMED);
       }
     }
