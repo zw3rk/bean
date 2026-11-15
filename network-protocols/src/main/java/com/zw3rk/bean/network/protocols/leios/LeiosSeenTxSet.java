@@ -22,14 +22,29 @@ import java.util.Map;
 
 /**
  * The Leios <b>reuse set</b> {@code S} (CIP-0164 §9; M8.2): the set of transaction hashes already
- * seen (and validated) in Endorser Blocks, so the node can skip re-validating them when the same
- * transactions reappear in a later certified EB. Re-validating whole transaction sequences against
- * multiple divergent ledger states is the protocol's central cost; this set is the work-reuse
- * shortcut.
+ * applied by a <b>committed</b> Endorser Block on the chain its owner follows, so the node can skip
+ * re-applying them when the same transactions reappear in a later certified EB. Re-validating whole
+ * transaction sequences against multiple divergent ledger states is the protocol's central cost;
+ * this set is the work-reuse shortcut.
+ *
+ * <p><b>DC27 — tied to the chain, not to the hash alone.</b> A hash-only set that is marked as soon
+ * as a transaction is applied loses that transaction when the apply is discarded: a speculative
+ * apply that never commits, or one a rollback / fork switch abandons, leaves the hash behind, and a
+ * later apply on the original base skips a transaction that base never received. So, like the live
+ * fold's {@code LeiosEbReuseSet} (node-app), every mark carries the slot of the block whose commit
+ * applied it, and the owner keeps the set on its chain:
+ *
+ * <ul>
+ *   <li><b>marked only after the commit sticks</b> — {@link #markSeen(long, byte[])} / {@link
+ *       #markAllSeen(long, EndorserBlock)} are the caller's commit step; {@code
+ *       LeiosEbApplicator.applyEb} only reads the set;
+ *   <li><b>rolled back with its chain</b> — {@link #rollbackTo(long)} drops every mark made above
+ *       the rollback slot, so a re-apply on the original base applies those transactions again.
+ * </ul>
  *
  * <p><b>Mutable, confined</b>: mutable state is permitted only when it stays confined to one owner,
- * so this type is not thread-safe and callers must guard it externally. Pure, freeze-independent —
- * it keys on transaction hashes only.
+ * so this type is not thread-safe and callers must guard it externally. One set describes one
+ * chain; a speculative branch that is not the owner's chain must not mark it.
  */
 public final class LeiosSeenTxSet {
 
@@ -41,11 +56,12 @@ public final class LeiosSeenTxSet {
   public static final int MAX_SEEN_TXS = 65_536;
 
   /**
-   * Insertion-ordered FIFO with drop-oldest eviction: the reuse set only needs recent EBs (an old
-   * entry evicted here is simply re-validated on reappearance — a bounded extra cost, never a
-   * correctness loss).
+   * Hash → the slot of the commit that applied it. Insertion-ordered FIFO with drop-oldest
+   * eviction: the reuse set only needs recent EBs (an old entry evicted here is simply re-applied
+   * on reappearance — a bounded extra cost on a chain that carries a re-reference, never a skip of
+   * a transaction the base lacks).
    */
-  private final LinkedHashMap<ByteBuffer, Boolean> seen;
+  private final LinkedHashMap<ByteBuffer, Long> seen;
 
   private final int maxSeen;
 
@@ -67,42 +83,58 @@ public final class LeiosSeenTxSet {
     this.seen =
         new LinkedHashMap<>(capacity) {
           @Override
-          protected boolean removeEldestEntry(Map.Entry<ByteBuffer, Boolean> eldest) {
+          protected boolean removeEldestEntry(Map.Entry<ByteBuffer, Long> eldest) {
             return size() > LeiosSeenTxSet.this.maxSeen;
           }
         };
   }
 
   /**
-   * Record a transaction hash as seen; returns {@code true} if it was newly added. The binary
-   * {@code byte[]} path (T145): no hex {@code String} is allocated on the hot probe path.
+   * Record that the commit of the block at {@code slot} applied {@code txHash}; returns {@code
+   * true} if it was newly added. A hash already marked keeps its earlier slot (the commit that
+   * first applied it), so a rollback above that slot does not drop it. The binary {@code byte[]}
+   * path (T145): no hex {@code String} is allocated on the hot probe path.
    */
-  public boolean markSeen(byte[] txHash) {
-    return seen.put(ByteBuffer.wrap(txHash.clone()), Boolean.TRUE) == null;
+  public boolean markSeen(long slot, byte[] txHash) {
+    return seen.putIfAbsent(ByteBuffer.wrap(txHash.clone()), slot) == null;
   }
 
   /**
-   * Record a transaction hash as seen, borrowing the caller's buffer position (T145): reads the
+   * {@link #markSeen(long, byte[])} borrowing the caller's buffer position (T145): reads the
    * remaining bytes without allocating a hex {@code String}. The bytes are copied; the buffer's
    * position is unchanged.
    */
-  public boolean markSeen(ByteBuffer txHash) {
+  public boolean markSeen(long slot, ByteBuffer txHash) {
     ByteBuffer copy = ByteBuffer.allocate(txHash.remaining());
     copy.put(txHash.duplicate());
     copy.flip();
-    return seen.put(copy, Boolean.TRUE) == null;
+    return seen.putIfAbsent(copy, slot) == null;
   }
 
-  /** Mark every transaction an EB references as seen. */
-  public void markAllSeen(EndorserBlock eb) {
+  /**
+   * Mark every transaction {@code eb} references as applied by the commit of the block at {@code
+   * slot} — call once the state {@code LeiosEbApplicator.applyEb} returned for {@code eb} is
+   * committed. A reference the apply skipped was already marked and keeps its earlier slot.
+   */
+  public void markAllSeen(long slot, EndorserBlock eb) {
     for (EndorserBlock.TxRef ref : eb.references()) {
-      markSeen(ref.txHash());
+      markSeen(slot, ref.txHash());
     }
   }
 
   /**
-   * Whether a transaction hash has already been seen (so its validation can be reused). The binary
-   * {@code byte[]} path (T145): a {@link ByteBuffer#wrap} view, no hex {@code String}.
+   * Undo every mark made above {@code slot}: the commits that made them belong to the part of the
+   * chain a rollback (or fork switch) to {@code slot} abandons, so their transactions are no longer
+   * applied and must be applied again if a later apply references them.
+   */
+  public void rollbackTo(long slot) {
+    seen.values().removeIf(markedAt -> markedAt > slot);
+  }
+
+  /**
+   * Whether a transaction hash has been applied by a committed EB on this chain (so it is not
+   * applied again). The binary {@code byte[]} path (T145): a {@link ByteBuffer#wrap} view, no hex
+   * {@code String}.
    */
   public boolean seen(byte[] txHash) {
     return seen.containsKey(ByteBuffer.wrap(txHash));

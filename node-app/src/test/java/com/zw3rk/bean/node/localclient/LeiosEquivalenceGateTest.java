@@ -242,6 +242,7 @@ final class LeiosEquivalenceGateTest {
       Object eb1 = dual.registerEb(txEbHash(0x01), "rb0");
       applyEb(forks, eb1, reuse, eb(txShared), bytes(txShared), 10);
       dual.certify(txEbHash(0x01));
+      reuse.markAllSeen(10, eb(txShared)); // DC27: marked once EB1's certification commits it
       Object rb1 = dual.baseFork(LeiosRbFields.announcing(txEbHash(0x01), 1, true), eb1, "rb1");
 
       // EB2 references txShared (already seen -> skipped) AND txT (new). Only txT is applied.
@@ -298,7 +299,9 @@ final class LeiosEquivalenceGateTest {
               new LedgerHandleTxApplier(10));
       assertArrayEquals(tx2.output(0), after.get(tx2.bodyId(), 0).orElseThrow(), "tx2 live");
       assertTrue(after.get(tx1.bodyId(), 0).isEmpty(), "tx1's output consumed by tx2");
-      assertEquals(2, reuse.size(), "both recorded seen, in order");
+      assertEquals(0, reuse.size(), "DC27: the apply itself marks nothing");
+      reuse.markAllSeen(10, eb(tx1, tx2));
+      assertEquals(2, reuse.size(), "both recorded seen once committed");
     }
   }
 
@@ -337,7 +340,7 @@ final class LeiosEquivalenceGateTest {
         settled(dir.resolve("s"), addr, new Funds(Map.of(hex(seed), 1_000_000L)))) {
       LedgerHandle base = LedgerHandle.base(s);
       LeiosSeenTxSet reuse = new LeiosSeenTxSet();
-      reuse.markSeen(tx1.id()); // already validated in an earlier EB
+      reuse.markSeen(9, tx1.id()); // already applied by an earlier committed EB
       // An EB whose only reference is the already-seen tx applies NOTHING -> same handle.
       LedgerHandle after =
           LeiosEbApplicator.applyEb(base, eb(tx1), Map.of(), reuse, new LedgerHandleTxApplier(10));

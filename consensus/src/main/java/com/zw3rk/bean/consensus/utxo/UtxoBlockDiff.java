@@ -101,18 +101,28 @@ public final class UtxoBlockDiff {
    * --leios-wire none} opens no Leios protocol, so it never fetches — see {@code
    * lode/research/leios/from-genesis-utxo-eb-gap.md}).
    *
-   * <p>The RB's own transactions are folded first (in tx order), then the EB's transactions (in
-   * reference order), all newest-wins into one net diff — so an output created by the RB and spent
-   * by an EB tx (or vice versa) nets to a {@code Tombstone}, exactly as the layered lookup resolves
-   * it. Each EB transaction arrives in its standalone wire form, which is also what our own forge
-   * publishes (N27); {@link #applyEndorserTx} still reads a bare body too (the #129 unit vectors).
-   * Below W42 a 4-element entry whose {@code is_valid} is {@code false} is rejected (P2b). Under
-   * W42 that entry is a {@code block_transaction} and the flag takes the collateral path. A
-   * CertRB's wire body is empty (ouroboros-consensus {@code 840e789b} {@code Forker.hs:632-633}):
-   * the closure is applied to the unticked parent before {@code tickThenApply}. {@code
-   * CollateralFeeRecorder} prices collateral in this sink's order (ranking-block transactions, then
-   * closure entries). In MONITOR a non-empty CertRB is folded RB-first, the accepted count-first
-   * trade-off.
+   * <p><b>G16 — the closure first, then the ranking block.</b> The EB's transactions are folded
+   * first (in reference order), then the RB's own transactions (in tx order), all newest-wins into
+   * one net diff. This is upstream's order: ouroboros-consensus {@code 840e789b} {@code
+   * Storage/LedgerDB/Forker.hs:676-687} ({@code ApplyVal}) resolves and applies the closure onto
+   * the parent state ({@code resolveAndApplyLeiosClosure}), then {@code tickThenApply}s the block
+   * onto the state after the closure, and returns {@code prependDiffs lcaClosureDiff blockDiff};
+   * the reapply arm ({@code :602-622}, {@code tickThenReapply ... lsAfterEB}) is the same, as is
+   * {@code 27fa649} {@code :651-662}. So an output an EB-closure transaction creates and a
+   * ranking-block transaction spends nets to a {@code Tombstone} — folding the RB first let the
+   * EB's later {@code Present} overwrite that spend and resurrect the output. The reverse
+   * dependency (an EB entry spending an output this RB creates) cannot occur on a chain upstream
+   * accepts: the closure is resolved against the parent, which does not hold the RB's outputs, so
+   * the fold leaves the RB's output {@code Present}, as a closure that never saw it would. The σ
+   * fold ({@code LedgerStateTracker}), the governance fold ({@code GovernanceTracker}) and the
+   * accounting provider already fold in this order. Each EB transaction arrives in its standalone
+   * wire form, which is also what our own forge publishes (N27); {@link #applyEndorserTx} still
+   * reads a bare body too (the #129 unit vectors). Below W42 a 4-element entry whose {@code
+   * is_valid} is {@code false} is rejected (P2b). Under W42 that entry is a {@code
+   * block_transaction} and the flag takes the collateral path. A CertRB's wire body is empty
+   * ({@code Forker.hs:632-633}), so for it the order changes nothing; it matters for a non-empty
+   * body folded with a closure. {@code CollateralFeeRecorder} prices collateral in this sink's
+   * order (closure entries, then ranking-block transactions).
    *
    * <p><b>#172-B — whole-closure refusal under W42.</b> This overload delegates to {@link
    * #of(ConwayBlockBody, List, TxLevelProjection, LeiosPrototype)} with {@link
@@ -151,9 +161,8 @@ public final class UtxoBlockDiff {
       TxLevelProjection levels,
       LeiosPrototype prototype) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
-    for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
-      applyTx(bt, diff, levels);
-    }
+    // G16: the closure onto the parent first, then the ranking block's own transactions
+    // (ouroboros-consensus 840e789b Forker.hs:676-687, prependDiffs lcaClosureDiff blockDiff).
     boolean w42 = prototype.atLeast(LeiosPrototype.W42);
     for (byte[] ebTx : endorserBlockTxBodies) {
       if (w42) {
@@ -174,6 +183,9 @@ public final class UtxoBlockDiff {
             System.Logger.Level.WARNING,
             "utxo-fold: skipping EB tx that failed to decode/apply: " + notApplicable);
       }
+    }
+    for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
+      applyTx(bt, diff, levels);
     }
     return diff;
   }

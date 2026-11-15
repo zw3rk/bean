@@ -106,8 +106,8 @@ final class LeiosPolicyTest {
   @Test
   void seenTxSetTracksAndDeduplicates() {
     LeiosSeenTxSet s = new LeiosSeenTxSet();
-    assertTrue(s.markSeen(h(1)));
-    assertFalse(s.markSeen(h(1))); // already present
+    assertTrue(s.markSeen(1, h(1)));
+    assertFalse(s.markSeen(1, h(1))); // already present
     assertTrue(s.seen(h(1)));
     assertFalse(s.seen(h(2)));
     assertEquals(1, s.size());
@@ -119,7 +119,7 @@ final class LeiosPolicyTest {
     EndorserBlock eb =
         new EndorserBlock(
             List.of(new EndorserBlock.TxRef(h(1), 10), new EndorserBlock.TxRef(h(2), 20)));
-    s.markAllSeen(eb);
+    s.markAllSeen(1, eb);
     assertEquals(2, s.size());
     assertTrue(s.seen(h(1)));
     assertTrue(s.seen(h(2)));

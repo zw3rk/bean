@@ -213,6 +213,7 @@ final class LeiosPipelineTest {
           LeiosEbApplicator.applyEb(
               forks.handle(parentEb), ebParent, bytes, reuse, new LedgerHandleTxApplier(SLOT));
       forks.replace(parentEb, parentApplied);
+      reuse.markAllSeen(SLOT, ebParent); // DC27: marked once the parent's apply is committed
       assertEquals(1, parentApplied.depth(), "parent fork has tx1's layer");
       assertEquals(1, reuse.size(), "tx1 recorded as seen");
 

@@ -124,8 +124,10 @@ final class LeiosEbTxTest {
     assertEquals(900_000L, after.get(produced), "the produced output entered the UTxO");
     assertEquals(1, after.size());
 
-    // Work reuse: re-applying the same EB with the same reuse set is a no-op (already applied) —
+    // Work reuse: once that apply is committed (DC27: the caller marks the reuse set at the
+    // committing block's slot), re-applying the same EB with the same reuse set is a no-op —
     // and crucially does not try to spend the now-absent input again.
+    reuse.markAllSeen(1, eb);
     Map<Transaction.Input, Long> again = LeiosEbTx.applyEb(after, eb, fetched, reuse);
     assertEquals(after, again, "an already-applied EB does not re-apply (reuse set)");
   }

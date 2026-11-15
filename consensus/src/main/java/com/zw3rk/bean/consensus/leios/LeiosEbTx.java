@@ -190,7 +190,8 @@ public final class LeiosEbTx {
    * @param base the UTxO to extend
    * @param eb the EB whose transactions to apply
    * @param txBytesByHash the fetched tx bytes, keyed by lowercase-hex {@code tx_hash}
-   * @param reuse transactions already applied in an earlier EB (updated in place)
+   * @param reuse transactions a committed EB on this chain already applied — read only; the caller
+   *     marks it once the result is committed (DC27, {@link LeiosEbApplicator#applyEb})
    * @return the UTxO after applying the EB's not-yet-seen transactions
    */
   public static Map<Transaction.Input, Long> applyEb(
