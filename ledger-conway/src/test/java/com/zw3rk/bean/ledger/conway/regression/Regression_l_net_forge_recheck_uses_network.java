@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -70,17 +71,28 @@ final class Regression_l_net_forge_recheck_uses_network {
   }
 
   private static Mempool.Tx packed(int tag, Transaction.Input in, byte[] address) {
-    Transaction tx =
-        new Transaction(
-            filled(32, 0x40 + tag),
-            List.of(in),
-            List.of(new Transaction.Output(address, Transaction.Value.ada(1_000_000L))),
-            0,
-            0,
-            0,
-            Certificates.NONE,
-            new Transaction.Collateral(List.of(), null, 0));
-    return MempoolTxs.of(tx);
+    return MempoolTxs.of(transaction(tag, in, address));
+  }
+
+  /**
+   * A held tx paying to a malformed address: its raw parts are the encoding of the typed
+   * transaction, not decoded, because the decoder refuses such an output (HC2). The forge re-check
+   * is the last gate if one is ever held.
+   */
+  private static Mempool.Tx packedMalformed(int tag, Transaction.Input in, byte[] address) {
+    return MempoolTxs.undecoded(transaction(tag, in, address), new WitnessSet(List.of()));
+  }
+
+  private static Transaction transaction(int tag, Transaction.Input in, byte[] address) {
+    return new Transaction(
+        filled(32, 0x40 + tag),
+        List.of(in),
+        List.of(new Transaction.Output(address, Transaction.Value.ada(1_000_000L))),
+        0,
+        0,
+        0,
+        Certificates.NONE,
+        new Transaction.Collateral(List.of(), null, 0));
   }
 
   private static Mempool wired(Transaction.Input in, int networkId) {
@@ -94,7 +106,7 @@ final class Regression_l_net_forge_recheck_uses_network {
   void malformedOutputIsDroppedAtForgeOnAWiredNetwork() {
     Transaction.Input in = input(1);
     Mempool mempool = wired(in, 0);
-    Mempool.Tx bad = packed(1, in, new byte[] {0x60, 1, 2});
+    Mempool.Tx bad = packedMalformed(1, in, new byte[] {0x60, 1, 2});
     assertTrue(
         Mempool.retainForgeable(List.of(), List.of(bad), null, mempool.forgeValidationState())
             .isEmpty(),
@@ -124,7 +136,7 @@ final class Regression_l_net_forge_recheck_uses_network {
   void noNetworkTestModeIsUnchanged() {
     Transaction.Input in = input(4);
     Mempool mempool = wired(in, -1);
-    Mempool.Tx bad = packed(4, in, new byte[] {0x60, 1, 2});
+    Mempool.Tx bad = packedMalformed(4, in, new byte[] {0x60, 1, 2});
     assertEquals(
         List.of(bad),
         Mempool.retainForgeable(List.of(), List.of(bad), null, mempool.forgeValidationState()));

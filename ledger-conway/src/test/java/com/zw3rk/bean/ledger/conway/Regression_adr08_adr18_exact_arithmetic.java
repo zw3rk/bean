@@ -42,8 +42,11 @@ final class Regression_adr08_adr18_exact_arithmetic {
     return new Transaction.Input(filled(32, value), 0);
   }
 
+  /** An output to a 29-byte testnet enterprise address (header 0x60), one the decoder reads. */
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0), Transaction.Value.ada(coin));
+    byte[] address = filled(29, 0);
+    address[0] = 0x60;
+    return new Transaction.Output(address, Transaction.Value.ada(coin));
   }
 
   private static WitnessSet redeemers(
