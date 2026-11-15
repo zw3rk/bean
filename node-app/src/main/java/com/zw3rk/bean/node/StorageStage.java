@@ -80,6 +80,25 @@ final class StorageStage {
   /** C5-PP B2: the file in the db directory that keeps the PPARAMS-UNKNOWN marks. */
   static final String PPARAMS_UNKNOWN_FILE = "pparams-unknown.tsv";
 
+  /** The current boot's PPARAMS-UNKNOWN {@code /metrics} section (C5-PP B2). */
+  private static com.zw3rk.bean.node.perf.MetricsSections.Registration paramsUncertaintyMetrics;
+
+  /**
+   * Register this boot's PPARAMS-UNKNOWN section; the previous boot's section is released first,
+   * as {@code FoldSinkStage} does for its cert counters, so a second boot in one JVM does not
+   * render the first one's validator beside its own.
+   */
+  private static void registerParamsUncertaintyMetrics(BlockValidator blockValidator) {
+    synchronized (StorageStage.class) {
+      if (paramsUncertaintyMetrics != null) {
+        paramsUncertaintyMetrics.close();
+      }
+      paramsUncertaintyMetrics =
+          com.zw3rk.bean.node.perf.MetricsSections.shared()
+              .register("pparams-unknown", blockValidator::protocolParamsUncertaintyMetrics);
+    }
+  }
+
   /**
    * C5-PP N4: the db the PPARAMS-UNKNOWN marks belong to: the network magic, the shelley genesis
    * file's hash, and the boot's anchor (the snapshot point, or the origin from genesis). A file
@@ -497,8 +516,7 @@ final class StorageStage {
       blockValidator.persistProtocolParamsUncertainty(
           dbDir.resolve(PPARAMS_UNKNOWN_FILE),
           pparamsUnknownIdentity(target.magic(), shelleyGenesisFile, basePoint));
-      com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register("pparams-unknown", blockValidator::protocolParamsUncertaintyMetrics);
+      registerParamsUncertaintyMetrics(blockValidator);
     }
 
     // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
