@@ -330,37 +330,39 @@ final class Regression_hc12_byron_txaux_rules {
     assertEquals(Verdict.PASS, judge(c, tx, 0, true).verdict());
   }
 
+  // HC12 (c) round 3: the candidate-superset behaviour these three tests pinned (a proposed value
+  // made its check abstain; a second proposal widened the set) is replaced by real adoption
+  // tracking (Regression_hc12c_byron_update_adoption). A genesis without the update system's facts
+  // (this file's three-argument Genesis) cannot follow adoptions: its parameters stand until a
+  // block carries a proposal or a vote, and are unknown from then on.
+
+  /** Take a block through the context the way the fold does. */
+  private static void apply(Context c, byte[] block) {
+    ByronTx.Body body = ByronTx.decodeBlock(block);
+    c.leaveBlock(c.enterBlock(block), block, body.updatePayload());
+  }
+
   @Test
-  void aProposedParameterMakesTheChecksItDecidesAbstain() {
+  void withoutTheUpdateSystemAProposalForgetsTheParameters() {
     Context c = context(PREPROD_MAGIC, NetworkMagicSetting.REQUIRES_MAGIC);
-    c.observeUpdatePayload(update(65_536L, new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO}));
-    assertTrue(c.parametersKnown(), c.describe());
-    assertTrue(c.describe().contains("maxTxSize=[4096, 65536]"), c.describe());
-
-    List<byte[]> outs = new ArrayList<>();
-    for (int i = 0; i < 100; i++) {
-      outs.add(addressWithMagic(PREPROD_MAGIC));
-    }
-    ByronTx big = decodeOne(tx(outs, 1, noAttributes()));
-    // 4096 < size <= 65536: too large under genesis, not under the proposal.
-    assertEquals(Verdict.ABSTAIN, judge(c, big, 10_000_000, false).verdict());
-    // A zero fee: below the genesis policy, at the proposed 0 + 0 * size.
+    apply(
+        c,
+        block(
+            tx(List.of(addressWithMagic(PREPROD_MAGIC)), 1, noAttributes()),
+            update(65_536L, new BigInteger[] {BigInteger.ZERO, BigInteger.ZERO})));
+    assertFalse(c.parametersKnown(), c.describe());
+    assertTrue(c.describe().contains("lacks the update system"), c.describe());
     assertEquals(Verdict.ABSTAIN, judge(c, preprodTx(), 0, false).verdict());
-
-    c.observeUpdatePayload(update(4_000L, null));
-    List<byte[]> huge = new ArrayList<>();
-    for (int i = 0; i < 1500; i++) {
-      huge.add(addressWithMagic(PREPROD_MAGIC));
-    }
-    ByronTx tooBig = decodeOne(tx(huge, 1, noAttributes()));
-    assertTrue(tooBig.auxSize() > 65_536);
-    assertEquals(Verdict.FAIL, judge(c, tooBig, 10_000_000, false).verdict());
   }
 
   @Test
   void anUnreadableUpdatePayloadForgetsTheParameters() {
     Context c = context(PREPROD_MAGIC, NetworkMagicSetting.REQUIRES_MAGIC);
-    c.observeUpdatePayload(new CborWriter().writeUInt(0).toByteArray());
+    apply(
+        c,
+        block(
+            tx(List.of(addressWithMagic(PREPROD_MAGIC)), 1, noAttributes()),
+            new CborWriter().writeUInt(0).toByteArray()));
     assertFalse(c.parametersKnown());
     assertTrue(c.describe().contains("parameters=unknown"), c.describe());
     assertEquals(Verdict.ABSTAIN, judge(c, preprodTx(), 0, false).verdict());
@@ -369,7 +371,7 @@ final class Regression_hc12_byron_txaux_rules {
   @Test
   void anEmptyUpdatePayloadChangesNothing() {
     Context c = context(PREPROD_MAGIC, NetworkMagicSetting.REQUIRES_MAGIC);
-    c.observeUpdatePayload(emptyUpdate());
+    apply(c, block(tx(List.of(addressWithMagic(PREPROD_MAGIC)), 1, noAttributes()), emptyUpdate()));
     assertTrue(c.parametersKnown());
     assertEquals(Verdict.FAIL, judge(c, preprodTx(), 0, false).verdict());
   }

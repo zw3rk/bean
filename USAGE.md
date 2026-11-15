@@ -88,8 +88,10 @@ nix develop -c gradle :node-app:genesisReplay -PgenesisHeap=10g -PgenesisArgs="\
 ```
 
 `--to-chunk` defaults to the digest list's last chunk; `--chunks N` still caps the replay at chunks
-`0..N-1`. The Byron transaction rules (HC12: size, minimum fee, attributes, network magic) judge with
-the Byron genesis's `blockVersionData`. The network-magic check uses the known network's
+`0..N-1`. The Byron transaction rules (HC12: size, minimum fee, attributes, network magic) judge each
+transaction under the parameters adopted at its block: the run follows the Byron update system
+(proposals, votes, endorsements, the epoch-boundary adoption) from the Byron genesis's
+`blockVersionData`, and the report line lists every adoption. The network-magic check uses the known network's
 `RequiresNetworkMagic` (mainnet `RequiresNoMagic`, preprod/preview `RequiresMagic`; the from-genesis
 and turbo sync tools use the same); `--requires-network-magic RequiresNoMagic|RequiresMagic`
 overrides it, and for another network without it the check refuses only what both settings refuse. The run prints `byron rules (HC12): judged=… abstained=… refused=…`; a refusal

@@ -21,10 +21,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.math.RoundingMode;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.TreeSet;
 
 /**
  * HC12 (c): the parameter checks of the Byron transaction rules that a UTxO fold can judge, beside
@@ -50,19 +47,37 @@ import java.util.TreeSet;
  * updateUTxOTxWitness}, {@code :373-406}, under {@code whenTxValidation}), with the protocol
  * parameters <em>adopted</em> at the block ({@code Chain/Block/Validation.hs:427-432}).
  *
- * <p><b>Where the parameters come from, and when the rule abstains.</b> The genesis's {@code
- * blockVersionData} is the first value of {@code maxTxSize} and {@code txFeePolicy}. An update
- * proposal can change either; it takes effect only once it is adopted at an epoch boundary, and the
- * adoption depends on votes, endorsements and the delegation state ({@code
- * Chain/Update/Validation/Interface.hs}), which this fold does not follow. So the rule keeps, per
- * parameter, every value it may be in force: the genesis value and the value of every proposal any
- * block carried (each adopted value is one of those). A check is <b>judged</b> when every candidate
- * gives the same verdict, and <b>abstains</b> otherwise, so the rule refuses only what every
- * possible parameter set refuses. It also abstains when it lacks a fact it needs: no genesis
- * parameters, an update payload it cannot read (from then on), an input whose address is not known
- * (the redeem exemption), the node configuration's {@code RequiresNetworkMagic} (the magic check
- * then refuses only what both settings refuse), an output address that does not decode (that is
- * {@link ByronTx#ADDRESS_ENFORCE_PROPERTY}'s rule) or transaction attributes that are not a map.
+ * <p><b>Where the parameters come from.</b> The genesis's {@code blockVersionData} is the first
+ * value of {@code maxTxSize} and {@code txFeePolicy}; an update proposal changes them once the
+ * update system adopts it at an epoch boundary. {@link Context} follows that system ({@link
+ * ByronUpdates}: registration, votes, confirmation, endorsements, the stability windows and the
+ * bump at the epoch boundary) block by block, so each transaction is judged under the parameters
+ * the node had adopted at its block: one value each, and every check that has its facts gives a
+ * plain verdict.
+ *
+ * <p><b>When the rule abstains</b> (accepts and counts), exactly:
+ *
+ * <ul>
+ *   <li>the size and fee checks, when the parameters are not known: the fold has no genesis
+ *       parameters; it started from a checkpoint (which holds no update state); the genesis lacks
+ *       the update system's facts ({@code protocolConsts.k}, {@code bootStakeholders}, {@code
+ *       heavyDelegation}, {@code updateImplicit}, {@code softforkRule}) and a block carried a
+ *       proposal or a vote; a block's header, delegation or update payload did not read; or a block
+ *       broke an update or delegation rule the node refuses it for ({@link
+ *       ByronUpdates#anomaly()}), after which the node's state is not defined. Each sets the
+ *       parameters unknown for the rest of the chain ({@link Context#forget}), with its reason;
+ *   <li>the fee check, when an input's address is not known (a coin-only seed, a checkpoint, or an
+ *       output whose address does not decode) and the fee is below the minimum: the input may be a
+ *       redeem one, which pays none;
+ *   <li>the size check, for a transaction not read from a block (its size is not known);
+ *   <li>the fee check, when the minimum fee's product leaves {@code [0, 2^64)} ({@link
+ *       #minFeeVerdict});
+ *   <li>the network-magic check, when the node configuration's {@code RequiresNetworkMagic} is not
+ *       known (it then refuses only what both settings refuse);
+ *   <li>an output address that does not decode (refusing it is {@link
+ *       ByronTx#ADDRESS_ENFORCE_PROPERTY}'s decision), and transaction attributes that are not a
+ *       map.
+ * </ul>
  */
 public final class ByronTxRules {
 
@@ -70,11 +85,11 @@ public final class ByronTxRules {
 
   /** One check's, or one transaction's, outcome. */
   public enum Verdict {
-    /** Every parameter set the rule considers possible accepts it. */
+    /** Every check had its facts and accepts it under the adopted parameters. */
     PASS,
-    /** The rule lacks a fact, or the possible parameter sets disagree: accepted, counted. */
+    /** A check lacks a fact it needs (see the class comment): accepted, counted. */
     ABSTAIN,
-    /** Every possible parameter set refuses it. */
+    /** A check refuses it under the adopted parameters, as the node does. */
     FAIL
   }
 
@@ -119,8 +134,32 @@ public final class ByronTxRules {
    */
   public record FeePolicy(long summand, BigInteger multiplierNano) {}
 
-  /** The genesis facts the rule judges with: the protocol magic and {@code blockVersionData}. */
-  public record Genesis(long protocolMagic, long maxTxSize, FeePolicy feePolicy) {}
+  /**
+   * The genesis facts the rule judges with: the protocol magic, {@code blockVersionData}'s {@code
+   * maxTxSize} and {@code txFeePolicy}, and the facts the update system starts from.
+   *
+   * @param updateSystem the update system's genesis ({@link ByronUpdates.Genesis}, whose parameters
+   *     carry the same {@code maxTxSize} and {@code txFeePolicy}), or {@code null} when the genesis
+   *     document does not state them readably
+   */
+  public record Genesis(
+      long protocolMagic, long maxTxSize, FeePolicy feePolicy, ByronUpdates.Genesis updateSystem) {
+
+    /**
+     * The genesis facts without the update system's: the parameters are the genesis values until a
+     * block carries a proposal or a vote, and unknown from then on.
+     */
+    public Genesis(long protocolMagic, long maxTxSize, FeePolicy feePolicy) {
+      this(protocolMagic, maxTxSize, feePolicy, null);
+    }
+
+    /** The parameters at the chain's start. */
+    ByronUpdates.Params params() {
+      return updateSystem != null
+          ? updateSystem.params()
+          : new ByronUpdates.Params(maxTxSize, feePolicy, 0, 0);
+    }
+  }
 
   /** A transaction's verdict and, for {@link Verdict#FAIL}, the first failed check. */
   public record Judgement(Verdict verdict, String failure) {}
@@ -152,16 +191,20 @@ public final class ByronTxRules {
 
   /**
    * The parameters the rule judges with along one chain: the network's magic and setting, and the
-   * values of {@code maxTxSize} and {@code txFeePolicy} that may be in force. Mutable; confined to
-   * the fold's thread.
+   * protocol parameters adopted at the current block, followed through the update system ({@link
+   * ByronUpdates}). Mutable; confined to the fold's thread.
+   *
+   * <p>Per block, in the node's order: {@link #enterBlock} (the chain tick at the block's slot: the
+   * epoch transition and the delegation activations), then the block's transactions under {@link
+   * #params()}, then {@link #leaveBlock} (the block's certificates, proposal, votes and
+   * endorsement).
    */
   public static final class Context {
     private final long protocolMagic;
     private final NetworkMagicSetting networkMagic; // null: not known
-    private final TreeSet<Long> maxTxSizes = new TreeSet<>();
-    private final Set<FeePolicy> feePolicies = new LinkedHashSet<>();
+    private final ByronUpdates.Params genesisParams;
+    private ByronUpdates updates; // null: the genesis lacks the update system's facts
     private boolean parametersKnown = true;
-    private long proposals;
     private String forgotten;
 
     /**
@@ -170,19 +213,44 @@ public final class ByronTxRules {
     public Context(Genesis genesis, NetworkMagicSetting networkMagic) {
       this.protocolMagic = genesis.protocolMagic();
       this.networkMagic = networkMagic;
-      maxTxSizes.add(genesis.maxTxSize());
-      feePolicies.add(genesis.feePolicy());
+      this.genesisParams = genesis.params();
+      this.updates =
+          genesis.updateSystem() == null ? null : new ByronUpdates(genesis.updateSystem());
     }
 
-    /** Whether the possible values of the parameters are still known (see {@link #forget}). */
+    private Context(Context o) {
+      this.protocolMagic = o.protocolMagic;
+      this.networkMagic = o.networkMagic;
+      this.genesisParams = o.genesisParams;
+      this.updates = o.updates == null ? null : o.updates.copy();
+      this.parametersKnown = o.parametersKnown;
+      this.forgotten = o.forgotten;
+    }
+
+    /** An independent copy (a rollback point): applying blocks to one leaves the other as is. */
+    public Context copy() {
+      return new Context(this);
+    }
+
+    /** Whether the parameters in force are known (see {@link #forget}). */
     public boolean parametersKnown() {
       return parametersKnown;
     }
 
+    /** The adopted parameters at the current block; meaningful while {@link #parametersKnown}. */
+    public ByronUpdates.Params params() {
+      return updates == null ? genesisParams : updates.adopted();
+    }
+
+    /** Every adoption since genesis, in order (empty without the update system's facts). */
+    public List<ByronUpdates.Adoption> adoptions() {
+      return updates == null ? List.of() : updates.history();
+    }
+
     /**
-     * Stop judging by the parameters: the fold no longer knows every proposal its chain carried (it
-     * started from a checkpoint, or met an update payload it cannot read). The size and fee checks
-     * abstain from then on.
+     * Stop judging by the parameters: the fold no longer knows the update state the node holds (it
+     * started from a checkpoint, met a block it cannot read, or a block the node refuses). The size
+     * and fee checks abstain from then on.
      */
     public void forget(String why) {
       if (parametersKnown) {
@@ -192,66 +260,77 @@ public final class ByronTxRules {
     }
 
     /**
-     * Take a block's update payload ({@code [proposal?, votes]}, {@code
-     * Chain/Update/Payload.hs:93-98}) into account: a proposal's {@code maxTxSize} and {@code
-     * txFeePolicy}, when it names them, become possible values ({@code
-     * Chain/Update/Proposal.hs:157-173}, {@code Chain/Update/ProtocolParametersUpdate.hs:135-152}).
-     * A payload this reader cannot read makes the parameters unknown ({@link #forget}); the node
-     * would not have decoded the block.
+     * The chain tick at a block's slot, before its transactions are judged. Returns the block's
+     * place for {@link #leaveBlock}, or {@code null} when the parameters are not known (then or any
+     * more).
      */
-    public void observeUpdatePayload(byte[] payload) {
-      if (!parametersKnown || payload == null) {
-        return;
+    public ByronUpdates.Place enterBlock(byte[] rawBlock) {
+      if (!parametersKnown) {
+        return null;
       }
+      if (updates == null) {
+        return new ByronUpdates.Place(false, -1, -1); // nothing to tick without the update system
+      }
+      final ByronUpdates.Place place;
       try {
-        readUpdatePayload(payload);
-      } catch (RuntimeException unreadable) {
-        forget("an update payload this fold cannot read (" + unreadable.getMessage() + ")");
+        place = ByronUpdates.readPlace(rawBlock, updates.epochSlots());
+      } catch (IllegalArgumentException unreadable) {
+        forget(unreadable.getMessage());
+        return null;
       }
+      updates.tick(place.slot());
+      return checked(place);
     }
 
-    private void readUpdatePayload(byte[] payload) {
-      CborReader r = new CborReader(MemorySegment.ofArray(payload));
-      require(r.readArrayHeader() == 2, "Update.Payload is not a 2-element array");
-      long maybe = r.readArrayHeader();
-      require(maybe == 0 || maybe == 1, "the payload's proposal is not a Maybe");
-      if (maybe == 1) {
-        require(r.readArrayHeader() == 7, "a Proposal is not a 7-element array");
-        r.skipValue(); // protocol version
-        require(r.readArrayHeader() == 14, "a ProtocolParametersUpdate is not 14 fields");
-        Long maxTxSize = null;
-        FeePolicy fee = null;
-        for (int field = 0; field < 14; field++) {
-          long present = r.readArrayHeader();
-          require(present == 0 || present == 1, "a parameter update field is not a Maybe");
-          if (present == 0) {
-            continue;
-          }
-          if (field == 4) { // ppuMaxTxSize :: Maybe Natural
-            BigInteger v = r.readBigInteger();
-            require(v.signum() >= 0, "ppuMaxTxSize is negative");
-            maxTxSize = v.bitLength() < 63 ? v.longValueExact() : Long.MAX_VALUE;
-          } else if (field == 12) { // ppuTxFeePolicy :: Maybe TxFeePolicy
-            fee = readFeePolicy(r);
-          } else {
-            r.skipValue();
-          }
-        }
-        for (int i = 0; i < 5; i++) {
-          r.skipValue(); // software version, metadata, attributes, issuer, signature
-        }
-        if (maxTxSize != null || fee != null) {
-          proposals++;
-          if (maxTxSize != null) {
-            maxTxSizes.add(maxTxSize);
-          }
-          if (fee != null) {
-            feePolicies.add(fee);
-          }
-        }
+    /**
+     * A block's certificates, update payload and endorsement, after its transactions.
+     *
+     * @param place what {@link #enterBlock} returned for this block
+     * @param updatePayload the block's update payload as {@link ByronTx.Body} carries it ({@code
+     *     null} for a boundary block)
+     */
+    public void leaveBlock(ByronUpdates.Place place, byte[] rawBlock, byte[] updatePayload) {
+      if (!parametersKnown || place == null) {
+        return;
       }
-      r.skipValue(); // votes: they change no parameter
-      require(!r.hasRemaining(), "trailing bytes after an update payload");
+      if (updates == null) {
+        if (updatePayload != null && !emptyUpdatePayload(updatePayload)) {
+          forget(
+              "a block carries an update proposal or vote, and the genesis lacks the update"
+                  + " system's facts to follow it");
+        }
+        return;
+      }
+      if (place.boundary()) {
+        updates.endBoundary(place.slot());
+        return;
+      }
+      final ByronUpdates.Signal signal;
+      try {
+        signal = ByronUpdates.readSignal(rawBlock);
+      } catch (IllegalArgumentException unreadable) {
+        forget(unreadable.getMessage());
+        return;
+      }
+      updates.applyBlock(place.slot(), signal);
+      checked(place);
+    }
+
+    private ByronUpdates.Place checked(ByronUpdates.Place place) {
+      if (updates.anomaly() != null) {
+        forget("a block the node refuses: " + updates.anomaly());
+        return null;
+      }
+      return place;
+    }
+
+    private static boolean emptyUpdatePayload(byte[] payload) {
+      try {
+        List<Object> read = ByronUpdates.readUpdatePayload(MemorySegment.ofArray(payload));
+        return read.get(0) == null && ((List<?>) read.get(1)).isEmpty();
+      } catch (RuntimeException unreadable) {
+        return false;
+      }
     }
 
     /** What the rule judges with, for a report line. */
@@ -260,23 +339,25 @@ public final class ByronTxRules {
       sb.append("protocolMagic=")
           .append(protocolMagic)
           .append(" networkMagic=")
-          .append(networkMagic == null ? "unknown" : networkMagic)
-          .append(" proposals=")
-          .append(proposals);
+          .append(networkMagic == null ? "unknown" : networkMagic);
+      if (updates != null) {
+        sb.append(' ').append(updates.counts());
+      } else {
+        sb.append(" updateSystem=none");
+      }
       if (!parametersKnown) {
-        return sb.append(" parameters=unknown (").append(forgotten).append(')').toString();
+        sb.append(" parameters=unknown (").append(forgotten).append(')');
+      } else {
+        sb.append(" adopted=")
+            .append(
+                updates == null ? ByronUpdates.ProtocolVersion.INITIAL : updates.adoptedVersion())
+            .append(' ')
+            .append(params());
       }
-      sb.append(" maxTxSize=").append(maxTxSizes).append(" txFeePolicy=[");
-      boolean first = true;
-      for (FeePolicy p : feePolicies) {
-        sb.append(first ? "" : ", ")
-            .append(p.summand())
-            .append("+")
-            .append(new java.math.BigDecimal(p.multiplierNano(), 9).stripTrailingZeros())
-            .append("*s");
-        first = false;
+      for (ByronUpdates.Adoption a : adoptions()) {
+        sb.append("\n  adopted at ").append(a);
       }
-      return sb.append(']').toString();
+      return sb.toString();
     }
   }
 
@@ -286,7 +367,7 @@ public final class ByronTxRules {
    * must be one ({@code Chain/Common/TxSizeLinear.hs:70-79}; Haskell's {@code round} rounds half to
    * even).
    */
-  private static FeePolicy readFeePolicy(CborReader r) {
+  static FeePolicy readFeePolicy(CborReader r) {
     require(r.readArrayHeader() == 2, "a TxFeePolicy is not a 2-element array");
     require(r.readUInt() == 0, "a TxFeePolicy tag is not 0");
     CborReader in = new CborReader(r.readCborInCbor());
@@ -463,18 +544,17 @@ public final class ByronTxRules {
     }
     // The size and fee checks need the parameters and the size of the [tx, witnesses] item.
     boolean parameters = context != null && context.parametersKnown && tx.auxSize() >= 0;
+    ByronUpdates.Params params = parameters ? context.params() : null;
     // validateTxAux: the size.
     long size = tx.auxSize();
     if (!parameters) {
       abstained = true;
-    } else if (size > context.maxTxSizes.last()) {
+    } else if (size > params.maxTxSize()) {
       return fail(
           "TxValidationTxTooLarge: "
               + size
-              + " bytes, above every possible maxTxSize "
-              + context.maxTxSizes);
-    } else if (size > context.maxTxSizes.first()) {
-      abstained = true;
+              + " bytes, above the adopted maxTxSize "
+              + params.maxTxSize());
     }
     // validateTxAux: the minimum fee.
     if (fee == null) {
@@ -483,7 +563,7 @@ public final class ByronTxRules {
       if (!parameters) {
         abstained = true;
       } else {
-        Verdict feeVerdict = feeVerdict(context, size, fee);
+        Verdict feeVerdict = minFeeVerdict(params.txFeePolicy(), size, fee);
         if (feeVerdict == Verdict.FAIL && allInputsRedeem == null) {
           abstained = true; // it may be a redeem transaction, which pays no minimum fee
         } else if (feeVerdict == Verdict.FAIL) {
@@ -492,7 +572,7 @@ public final class ByronTxRules {
                   + fee
                   + " for "
                   + size
-                  + " bytes is below the minimum of every possible txFeePolicy");
+                  + " bytes is below the minimum of the adopted txFeePolicy");
         } else {
           abstained |= feeVerdict == Verdict.ABSTAIN;
         }
@@ -522,23 +602,6 @@ public final class ByronTxRules {
       return validWithMagic ? Verdict.PASS : Verdict.FAIL;
     }
     return validWithoutMagic || validWithMagic ? Verdict.ABSTAIN : Verdict.FAIL;
-  }
-
-  /** The minimum-fee check over every possible fee policy. */
-  private static Verdict feeVerdict(Context context, long size, BigInteger fee) {
-    boolean anyPass = false;
-    boolean anyFail = false;
-    boolean anyUnknown = false;
-    for (FeePolicy policy : context.feePolicies) {
-      Verdict v = minFeeVerdict(policy, size, fee);
-      anyPass |= v == Verdict.PASS;
-      anyFail |= v == Verdict.FAIL;
-      anyUnknown |= v == Verdict.ABSTAIN;
-    }
-    if (anyFail && !anyPass && !anyUnknown) {
-      return Verdict.FAIL;
-    }
-    return anyPass && !anyFail && !anyUnknown ? Verdict.PASS : Verdict.ABSTAIN;
   }
 
   /**

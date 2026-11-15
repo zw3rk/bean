@@ -20,10 +20,15 @@ import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.byron.ByronAddress;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.byron.ByronTxRules;
+import com.zw3rk.bean.ledger.byron.ByronUpdates;
 import java.math.BigInteger;
+import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * The Byron genesis funding — the source of a network's <b>initial UTxO</b> for a from-genesis
@@ -42,9 +47,10 @@ import java.util.Map;
  * the redeem-address + genesis-TxId derivation ({@code Blake2b224(SHA3-256(...))}) lives in {@code
  * ByronGenesisUtxo} and is wired into the genesis UTxO by {@code GenesisUtxo.fromByronGenesis}.
  *
- * @param txRules the protocol magic and the {@code blockVersionData} {@code maxTxSize} and {@code
- *     txFeePolicy} the Byron transaction rules start from (HC12, {@link ByronTxRules}), or {@code
- *     null} when the document does not state them readably (the rules then abstain)
+ * @param txRules the protocol magic, the {@code blockVersionData} {@code maxTxSize} and {@code
+ *     txFeePolicy} the Byron transaction rules start from, and the update system's genesis facts
+ *     they follow adoptions with (HC12, {@link ByronTxRules}, {@link ByronUpdates}), or {@code
+ *     null} when the document does not state the parameters readably (the rules then abstain)
  */
 public record ByronGenesis(
     long protocolMagic,
@@ -107,10 +113,87 @@ public record ByronGenesis(
         || a.compareTo(BigInteger.valueOf(ByronTx.MAX_LOVELACE)) > 0) {
       return null;
     }
+    long maxTx = maxTxSize.bitLength() < 63 ? maxTxSize.longValueExact() : Long.MAX_VALUE;
+    ByronTxRules.FeePolicy policy = new ByronTxRules.FeePolicy(a.longValueExact(), multiplier);
     return new ByronTxRules.Genesis(
-        protocolMagic,
-        maxTxSize.bitLength() < 63 ? maxTxSize.longValueExact() : Long.MAX_VALUE,
-        new ByronTxRules.FeePolicy(a.longValueExact(), multiplier));
+        protocolMagic, maxTx, policy, updateSystem(root, bvd, maxTx, policy));
+  }
+
+  /**
+   * The facts the Byron update system starts from (HC12 (c), {@link ByronUpdates}): {@code
+   * protocolConsts.k}, the genesis keys ({@code bootStakeholders}, cardano-ledger a8202cd7f3 {@code
+   * Byron/Chain/Genesis/Data.hs:93}), the genesis delegation ({@code heavyDelegation}: each entry's
+   * {@code issuerPk} delegates to its {@code delegatePk}, keyed by the issuer's key hash, {@code
+   * Genesis/Delegation.hs}), and {@code blockVersionData}'s {@code updateImplicit} (the proposal
+   * TTL) and {@code softforkRule.minThd} ({@code Update/ProtocolParameters.hs:146-160}). {@code
+   * null} when one is absent or does not read as the node reads it.
+   */
+  private static ByronUpdates.Genesis updateSystem(
+      Map<?, ?> root, Map<?, ?> bvd, long maxTxSize, ByronTxRules.FeePolicy policy) {
+    try {
+      if (!(root.get("protocolConsts") instanceof Map<?, ?> consts)
+          || !(root.get("bootStakeholders") instanceof Map<?, ?> stakeholders)
+          || !(root.get("heavyDelegation") instanceof Map<?, ?> delegation)
+          || !(bvd.get("softforkRule") instanceof Map<?, ?> softfork)) {
+        return null;
+      }
+      BigInteger k = wholeOrNull(consts.get("k"));
+      BigInteger ttl = wholeOrNull(bvd.get("updateImplicit"));
+      BigInteger minThd = wholeOrNull(softfork.get("minThd"));
+      if (k == null
+          || ttl == null
+          || minThd == null
+          || k.signum() <= 0
+          || k.bitLength() > 31
+          || ttl.signum() < 0
+          || ttl.bitLength() > 63
+          || minThd.signum() < 0
+          || minThd.compareTo(BigInteger.valueOf(1_000_000_000_000_000L)) > 0) {
+        return null;
+      }
+      Set<String> keys = new TreeSet<>();
+      for (Object key : stakeholders.keySet()) {
+        keys.add(hash28(String.valueOf(key)));
+      }
+      Map<String, String> delegates = new LinkedHashMap<>();
+      for (Map.Entry<?, ?> e : delegation.entrySet()) {
+        if (!(e.getValue() instanceof Map<?, ?> cert)) {
+          return null;
+        }
+        String delegator = ByronUpdates.keyHash(base64(cert.get("issuerPk")));
+        if (!delegator.equals(hash28(String.valueOf(e.getKey())))) {
+          return null; // the node's GenesisDelegation keys each certificate by its issuer's hash
+        }
+        delegates.put(delegator, ByronUpdates.keyHash(base64(cert.get("delegatePk"))));
+      }
+      return new ByronUpdates.Genesis(
+          k.longValueExact(),
+          keys,
+          delegates,
+          new ByronUpdates.Params(
+              maxTxSize, policy, ttl.longValueExact(), minThd.longValueExact()));
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
+  }
+
+  /** A key hash as the genesis writes it: 28 bytes of lower-case hex. */
+  private static String hash28(String hex) {
+    byte[] bytes = HexFormat.of().parseHex(hex);
+    if (bytes.length != 28) {
+      throw new IllegalArgumentException("a key hash is 28 bytes");
+    }
+    return HexFormat.of().formatHex(bytes);
+  }
+
+  /** A verification key as the genesis writes it: base64 (either alphabet) of 64 bytes. */
+  private static byte[] base64(Object v) {
+    String text = String.valueOf(v);
+    try {
+      return Base64.getDecoder().decode(text);
+    } catch (IllegalArgumentException notStandard) {
+      return Base64.getUrlDecoder().decode(text);
+    }
   }
 
   /** A JSON number or numeric string that is a whole number, else {@code null}. */

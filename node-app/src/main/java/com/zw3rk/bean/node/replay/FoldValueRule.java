@@ -89,11 +89,11 @@ import java.util.Set;
  * <p>The Byron minimum fee is judged, beside this rule, by {@code ByronTxRules} (HC12 (c)), with
  * the size, attribute and network-magic checks of {@code validateTxAux} and {@code validateTx}:
  * {@code fee >= a + ceiling(b * size)} of the {@code txFeePolicy} in force, waived when every input
- * is a redeem (AVVM) address. Its parameters are the Byron genesis's {@code blockVersionData} and
- * every value an update proposal on the chain named; the fold does not follow which proposal was
- * adopted, so a check whose possible values disagree abstains (counted, accepted), and so does one
- * the fold lacks a fact for (no genesis parameters, a start from a checkpoint, an input whose
- * address it does not hold). A Shelley-era minimum fee is still not judged.
+ * is a redeem (AVVM) address. Its parameters are the ones the Byron update system adopted at the
+ * transaction's block, followed from the genesis's {@code blockVersionData} ({@code ByronUpdates});
+ * a check abstains (counted, accepted) only where the fold lacks a fact for it (no genesis
+ * parameters, a start from a checkpoint, an input whose address it does not hold; {@code
+ * ByronTxRules} lists them). A Shelley-era minimum fee is still not judged.
  */
 final class FoldValueRule {
 

@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.byron.ByronTxRules;
+import com.zw3rk.bean.ledger.byron.ByronUpdates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -131,8 +132,9 @@ public final class MultiEraReplay {
       new java.util.concurrent.atomic.AtomicReference<>();
 
   // HC12 (c): the Byron size, minimum-fee, attribute and network-magic rules (ByronTxRules). The
-  // parameters are installed from the Byron genesis (installByronTxRules); without them the checks
-  // that need them abstain. The redeem outpoints are the outputs to a redeem (AVVM) address the
+  // parameters are installed from the Byron genesis (installByronTxRules) and follow the update
+  // system's adoptions block by block (ByronUpdates); without them the checks that need them
+  // abstain. The redeem outpoints are the outputs to a redeem (AVVM) address the
   // fold holds, for the redeem exemption from the minimum fee; byronAddressesKnown turns false when
   // an output enters the fold without its address (a checkpoint, a coin-only seed), and an input
   // outside the set is then not known to be a non-redeem one.
@@ -967,6 +969,9 @@ public final class MultiEraReplay {
       }
       throw e;
     }
+    // HC12 (c): the chain tick at the block's slot (the epoch transition adopts a stable candidate)
+    // comes before the block's transactions, which are judged under the parameters it leaves.
+    ByronUpdates.Place place = byronRules == null ? null : byronRules.enterBlock(rawBlock);
     for (ByronTx tx : body.txs()) {
       byronTxApplied++;
       java.math.BigInteger in = java.math.BigInteger.ZERO;
@@ -1019,8 +1024,7 @@ public final class MultiEraReplay {
         }
       }
       // HC12 (c): validateTxAux's size and minimum fee, validateTx's attributes and network magic
-      // (ByronTxRules), with the parameters in force before this block's update payload: a
-      // proposal takes effect at an epoch boundary at the earliest.
+      // (ByronTxRules), under the parameters adopted at this block (ByronUpdates).
       ByronTxRules.Judgement verdict =
           ByronTxRules.judge(
               byronRules,
@@ -1041,7 +1045,7 @@ public final class MultiEraReplay {
       }
     }
     if (byronRules != null) {
-      byronRules.observeUpdatePayload(body.updatePayload());
+      byronRules.leaveBlock(place, rawBlock, body.updatePayload());
     }
   }
 
@@ -1186,17 +1190,18 @@ public final class MultiEraReplay {
 
   /**
    * Byron transactions accepted because at least one check of {@link ByronTxRules} abstained: it
-   * lacked a fact (the genesis parameters, an input's address, the network-magic setting) or the
-   * possible parameter values disagreed. Counted, never refused.
+   * lacked a fact (the genesis parameters, the update state after a checkpoint start or an
+   * unreadable block, an input's address, the network-magic setting; {@link ByronTxRules} lists
+   * them). Counted, never refused.
    */
   public long byronRuleAbstained() {
     return byronRuleAbstained;
   }
 
   /**
-   * Byron transactions that fail a check of {@link ByronTxRules} under every parameter value that
-   * may be in force: too large, below the minimum fee, too many unknown attributes, or an output of
-   * the wrong network. 0 for a valid chain.
+   * Byron transactions that fail a check of {@link ByronTxRules} under the parameters adopted at
+   * their block: too large, below the minimum fee, too many unknown attributes, or an output of the
+   * wrong network. 0 for a valid chain.
    */
   public long byronRuleViolations() {
     return byronRuleViolations;
