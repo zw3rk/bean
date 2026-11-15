@@ -225,6 +225,95 @@ final class DataNodes {
   }
 
   /**
+   * {@link #equal} visiting at most {@code budget[0]} node pairs (decremented in place): {@code
+   * null} when the budget runs out before an answer. For a comparison nothing charged for (the tier
+   * shadow comparator, F2): equality of two independently built shared trees walks every path,
+   * exponentially many in the depth.
+   */
+  static Boolean equalWithin(UplcAst.Const.DataValue a, UplcAst.Const.DataValue b, long[] budget) {
+    try {
+      return boundedAt(a, b, budget, 0);
+    } catch (BudgetSpent e) {
+      return null;
+    }
+  }
+
+  private static final class BudgetSpent extends RuntimeException {
+    BudgetSpent() {
+      super(null, null, false, false);
+    }
+  }
+
+  private static boolean boundedAt(
+      UplcAst.Const.DataValue a, UplcAst.Const.DataValue b, long[] budget, int depth) {
+    if (a == b) {
+      return true;
+    }
+    if (--budget[0] < 0 || depth > BuiltinCbor.MAX_DATA_DEPTH) {
+      throw new BudgetSpent();
+    }
+    if (!a.isNode() && !b.isNode()) {
+      return BuiltinCbor.dataEqualsOnePass(a.cbor(), b.cbor());
+    }
+    int ka = classify(a);
+    if (ka != classify(b)) {
+      return false;
+    }
+    List<UplcAst.Const> xs;
+    List<UplcAst.Const> ys;
+    switch (ka) {
+      case 1 -> {
+        UplcAst.Const.ProtoPair pa = unConstr(a);
+        UplcAst.Const.ProtoPair pb = unConstr(b);
+        if (!((UplcAst.Const.IntegerValue) pa.fst())
+            .value()
+            .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())) {
+          return false;
+        }
+        xs = ((UplcAst.Const.ProtoList) pa.snd()).elements();
+        ys = ((UplcAst.Const.ProtoList) pb.snd()).elements();
+      }
+      case 2 -> {
+        xs = unMap(a).elements();
+        ys = unMap(b).elements();
+      }
+      case 3 -> {
+        xs = unList(a).elements();
+        ys = unList(b).elements();
+      }
+      default -> {
+        return false;
+      }
+    }
+    if (xs.size() != ys.size()) {
+      return false;
+    }
+    List<UplcAst.Const> as = spine(xs);
+    List<UplcAst.Const> bs = spine(ys);
+    for (int i = 0; i < as.size(); i++) {
+      if (as.get(i) instanceof UplcAst.Const.ProtoPair(var xk, var xv)) {
+        var yp = (UplcAst.Const.ProtoPair) bs.get(i);
+        if (!boundedAt(
+                (UplcAst.Const.DataValue) xk, (UplcAst.Const.DataValue) yp.fst(), budget, depth + 1)
+            || !boundedAt(
+                (UplcAst.Const.DataValue) xv,
+                (UplcAst.Const.DataValue) yp.snd(),
+                budget,
+                depth + 1)) {
+          return false;
+        }
+      } else if (!boundedAt(
+          (UplcAst.Const.DataValue) as.get(i),
+          (UplcAst.Const.DataValue) bs.get(i),
+          budget,
+          depth + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Whether {@code d} may be encoded to compare it with {@code other}: bytes need no encoding. At
    * the top, a node only when it is small and no larger than {@code other}, so the encoding is
    * within what {@code equalsData} was charged ({@code min_size}; both sizes were measured for the

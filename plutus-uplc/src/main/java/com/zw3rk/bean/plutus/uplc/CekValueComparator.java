@@ -174,9 +174,19 @@ public final class CekValueComparator {
       // compared structurally, never encoded (HC9).
       case UplcAst.Const.DataValue x -> {
         var y = (UplcAst.Const.DataValue) b;
-        yield x.isNode() || y.isNode()
-            ? DataNodes.equal(x, y)
-            : Arrays.equals(x.cbor(), y.cbor());
+        if (!x.isNode() && !y.isNode()) {
+          yield Arrays.equals(x.cbor(), y.cbor());
+        }
+        // F2: two independently built shared trees are equal by structure only, which can take
+        // time exponential in their depth; walk at most the comparator's remaining pair budget.
+        long[] budget = {Math.max(0L, (long) maxPairs - pairs)};
+        Boolean eq = DataNodes.equalWithin(x, y, budget);
+        pairs = (int) Math.min(maxPairs + 1L, maxPairs - budget[0]); // the walk's visits count
+        if (eq == null) {
+          undecided = true;
+          yield true;
+        }
+        yield eq;
       }
       case UplcAst.Const.Bls12_381_G1_Element x ->
           Arrays.equals(x.compressed(), ((UplcAst.Const.Bls12_381_G1_Element) b).compressed());
