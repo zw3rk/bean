@@ -55,4 +55,7 @@
 # instead of being counted (net +22 after that conversion).
 # Raised 163 -> 165 on 2026-11-14: CLI output, not library code: FullNodeMain prints the registry-generated
 # `bean-node --help` option list (1), and cli/ManPageGenerator is the build-time man-page generator main (1).
-165
+# Raised 165 -> 167 on 2026-11-15 (integration of hc/rules): CLI output, not library code:
+# replay/GenesisReplayMain prints the HC12 Byron-rule summary line (judged/abstained/refused) and one
+# line per Byron update event of the run (+2 call sites), the from-genesis scan's own result output.
+167
