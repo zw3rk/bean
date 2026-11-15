@@ -111,6 +111,14 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
   private final LedgerPoint base;
   private final BlockSink orderingSink;
 
+  /**
+   * F5: opened around the re-fold, which reapplies the adopted chain. The Leios certificate gate
+   * does not act on verdicts inside it, as upstream's {@code ReapplyVal} skips the certificate
+   * check: the σ tracker sits at the tip, past the committees of the re-folded CertRBs. A no-op by
+   * default (no Leios fold sink). It returns the action that closes the scope.
+   */
+  private volatile java.util.function.Supplier<Runnable> reapplyScope = () -> () -> {};
+
   public DeepReanchorRederive(
       SnapshotUtxoLsm overlay,
       BlockSink utxoSink,
@@ -154,6 +162,13 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
     this.coreSink = coreSink;
     this.chainDb = chainDb;
     this.base = base;
+  }
+
+  /** F5: the scope the re-fold runs in ({@link #reapplyScope}); {@code null} keeps the no-op. */
+  void setReapplyScope(java.util.function.Supplier<Runnable> scope) {
+    if (scope != null) {
+      this.reapplyScope = scope;
+    }
   }
 
   /**
@@ -232,7 +247,13 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
           chainDb.tip().map(t -> new LedgerPoint(t.slotNo(), t.hash()));
       utxoReset.accept(base); // drop the multi-fork UTxO sink's volatile window back to the base
       overlay.reset(base); // truncate the settled overlay runs + return the query view to the base
-      long folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
+      long folded;
+      Runnable endReapply = reapplyScope.get();
+      try {
+        folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
+      } finally {
+        endReapply.run();
+      }
       Optional<String> shortfall = foldShortfall(coreSink, target);
       if (shortfall.isPresent()) {
         // SettledSinkReplay degrades to a partial fold (it stops at the first block that fails to

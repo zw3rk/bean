@@ -534,6 +534,117 @@ final class LeiosCertEmbedTest {
     assertEquals(2, embed.fullEmbeddedCount());
   }
 
+  // ---- F5: the forge never embeds a proven certificate its own fold sinks would refuse ----
+
+  /** (+) Under the self-check, a proven certificate that verifies against the ledger embeds. */
+  @Test
+  void f5AProvenCertificateThatPassesTheSelfCheckIsEmbedded() {
+    Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    r.svc.setEmbedSelfCheck(r.counting(r.ledger));
+    Optional<byte[]> cert = r.svc.certifyFor(1011, r.rbHash, 1000, P0_HEX);
+    assertTrue(cert.isPresent(), r.svc.status());
+    assertEquals(1, r.verifyCalls.get(), "the proven certificate was checked once");
+    assertEquals(CertVerdict.VALID, r.ledger.verifyShadow(cert.get(), r.rbHash, 1000));
+    assertEquals(0, r.svc.embedSelfRefusedCount());
+    assertEquals(1, r.svc.certEmbed().provenEmbeddedCount());
+  }
+
+  /**
+   * (−) A proven certificate the self-check does not call VALID (INVALID, UNVERIFIABLE, or over the
+   * embed budget) is not embedded: the forge falls back to a plain RB instead of forging a CertRB
+   * that its own adoption would refuse, which would leave the chain store ahead of the ledger.
+   */
+  @Test
+  void f5AProvenCertificateThatFailsTheSelfCheckIsNotEmbedded() {
+    // Without the check (observe-only posture, or no wiring) the same rig embeds: the control.
+    Rig control = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    assertTrue(control.svc.certifyFor(1011, control.rbHash, 1000, P0_HEX).isPresent());
+
+    long slot = 1011;
+    for (EbFoldingBlockSink.CertVerifier check :
+        List.of(
+            verdict(CertVerdict.INVALID, 0),
+            verdict(CertVerdict.UNVERIFIABLE, 0),
+            EbFoldingBlockSink.CertVerifier.NOT_WIRED,
+            verdict(CertVerdict.VALID, 600))) {
+      Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+      r.svc.setEmbedSelfCheck(check);
+      assertTrue(r.svc.certifyFor(slot, r.rbHash, 1000, P0_HEX).isEmpty(), r.svc.status());
+      assertEquals(1, r.svc.embedSelfRefusedCount());
+      assertEquals(0, r.svc.certEmbed().provenEmbeddedCount());
+      assertEquals(1, r.svc.certEmbed().plainCount());
+      assertTrue(r.svc.status().contains("last-skip=self-check-"), r.svc.status());
+    }
+  }
+
+  /**
+   * R2-1 (−): the production judge ({@link LeiosProducerService#ledgerSelfCheck}) never waits for a
+   * committee to be built inside the embed budget. Here building it blocks (as on the tracker
+   * monitor): the forge returns a plain RB well within the budget, counted as cold-committee on the
+   * shared observation, and the committee is built off the forge thread. (+) Once built, the next
+   * slot embeds.
+   */
+  @Test
+  void f5AColdCommitteeIsNotWaitedForAndIsBuiltForTheNextSlot() throws Exception {
+    Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    java.util.concurrent.CountDownLatch trackerFree = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicInteger builds = new java.util.concurrent.atomic.AtomicInteger();
+    LeiosLedgerCertVerifier blocking =
+        new LeiosLedgerCertVerifier(
+            LeiosTestStake.DEVNET_EPOCHS,
+            e -> {
+              builds.incrementAndGet();
+              try {
+                trackerFree.await();
+              } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+              }
+              return Optional.of(
+                  new LeiosLedgerCertVerifier.EpochCommittee(
+                      r.state.committee(), r.state.committeeKeys(), 3, 4));
+            });
+    LeiosCertObservation shared = new LeiosCertObservation();
+    r.svc.setCertObservation(shared);
+    r.svc.setEmbedSelfCheckIfWarm(LeiosProducerService.ledgerSelfCheck(blocking));
+
+    long t0 = System.nanoTime();
+    assertTrue(r.svc.certifyFor(1011, r.rbHash, 1000, P0_HEX).isEmpty(), r.svc.status());
+    long ms = (System.nanoTime() - t0) / 1_000_000;
+    assertTrue(ms < 1_000, "the forge did not wait for the committee: " + ms + " ms");
+    assertEquals(
+        1, r.svc.embedSelfRefusedCount(LeiosCertObservation.SelfCheckRefusal.COLD_COMMITTEE));
+    assertTrue(shared.statusLine().contains("self-check-refused=1[cold-committee=1]"),
+        shared.statusLine());
+    assertTrue(
+        shared.prometheus().contains(
+            "bean_leios_cert_self_check_refused_total{reason=\"cold-committee\"} 1\n"),
+        shared.prometheus());
+
+    // A second cold slot while the build is still blocked: refused again, no second build queued.
+    assertTrue(r.svc.certifyFor(1012, r.rbHash, 1000, P0_HEX).isEmpty());
+    trackerFree.countDown();
+    long deadline = System.nanoTime() + 5_000_000_000L;
+    while (blocking.verifyShadowIfWarm(new byte[0], r.rbHash, 1000).isEmpty()
+        && System.nanoTime() < deadline) {
+      Thread.sleep(10);
+    }
+    assertEquals(1, builds.get(), "one off-thread build");
+
+    Optional<byte[]> cert = r.svc.certifyFor(1013, r.rbHash, 1000, P0_HEX);
+    assertTrue(cert.isPresent(), r.svc.status());
+    assertEquals(2, r.svc.embedSelfRefusedCount());
+  }
+
+  /** R2-1: without a ledger verifier the production judge refuses every proven certificate. */
+  @Test
+  void f5TheProductionJudgeWithoutALedgerVerifierRefuses() {
+    Rig r = new Rig(0, LeiosCertEmbed.proven(), true).ready();
+    r.svc.setEmbedSelfCheckIfWarm(LeiosProducerService.ledgerSelfCheck(null));
+    assertTrue(r.svc.certifyFor(1011, r.rbHash, 1000, P0_HEX).isEmpty());
+    assertEquals(
+        1, r.svc.embedSelfRefusedCount(LeiosCertObservation.SelfCheckRefusal.UNVERIFIABLE));
+  }
+
   private static EbFoldingBlockSink.CertVerifier verdict(CertVerdict v, long sleepMs) {
     return new EbFoldingBlockSink.CertVerifier() {
       @Override

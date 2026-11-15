@@ -43,7 +43,6 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
-import com.zw3rk.bean.node.BlockHierarchyJudge;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
@@ -65,9 +64,9 @@ import org.junit.jupiter.api.Test;
  * {@code W42.judgesRawParts == true}), and applied like any other Dijkstra transaction: its body is
  * folded into the block's sequential UTxO overlay, reward-account overlay, certificate/gov state,
  * and phase-2 working UTxO view so that later transactions in the same block (or leg) do not suffer
- * cascading false divergences. The folded-only monitor ({@link
- * BlockHierarchyJudge#w36GuardPhase1MonitoredCount()}) stays quiet for it: there is no unjudged
- * guard left to monitor.
+ * cascading false divergences. A phase-1 refusal of it is a divergence like any other
+ * (W4-C303-9/10): the retired W36 count-only arm is gone, and a projection that claims such a
+ * transaction without judging it ({@link #claimedButNotJudged}) still has it judged.
  */
 final class Regression_z_w36guard_folded_in_block_validator {
 
@@ -144,7 +143,6 @@ final class Regression_z_w36guard_folded_in_block_validator {
 
   @Test
   void w42SingleLevelGuardedTxIsJudgedAndFoldedIntoSubsequentBlockValidationAndPhase2() {
-    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
     byte[] body1 = guardedRegisteringBody();
     byte[] wit1 = guardingWitness(body1);
     assertTrue(W42.claimsRawParts(body1, wit1), "W42 fold claims the single-level guarded tx");
@@ -165,10 +163,6 @@ final class Regression_z_w36guard_folded_in_block_validator {
         List.of(),
         validator.divergences(SLOT, block),
         "tx1 must fold UTxO, reward accounts, and certState for tx2");
-    assertEquals(
-        0L,
-        BlockHierarchyJudge.w36GuardPhase1MonitoredCount(),
-        "valid tx1 must not trigger a monitored Phase-1 divergence");
     assertEquals(
         List.of(),
         validator.phase2Divergences(block),
@@ -251,21 +245,16 @@ final class Regression_z_w36guard_folded_in_block_validator {
             List.of(DijkstraSubTxWire.tx3(missingInputBody, guardingWitness(missingInputBody))),
             List.of());
 
-    // Default mode: no folded-only monitor fires on W42 (the guard is judged, not merely folded),
-    // so the missing input diverges as a judged transaction.
-    BlockHierarchyJudge.resetW36GuardPhase1MonitoredCountForTest();
+    // Default mode: the guard is judged, not merely folded, so the missing input diverges.
     List<String> countedDiv = validatorWithConservedSetup().divergences(SLOT, missingInputBlock);
     assertEquals(1, countedDiv.size(), "Missing input in judged tx must diverge");
     assertTrue(
         countedDiv.get(0).contains("input not found in UTxO"),
         "Expected BadInputsUTxO divergence, got: " + countedDiv.get(0));
-    assertEquals(0L, BlockHierarchyJudge.w36GuardPhase1MonitoredCount());
 
-    String prev = System.getProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP);
-    try {
-      System.setProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP, "true");
-
-      // 0. Valid W36 guarded tx passes Phase-1 against CertState.EMPTY (including when
+    // The rules below bind by default (W4-C303-9/10: there is no opt-in switch any more).
+    {
+      // 0. Valid W42 guarded tx passes Phase-1 against CertState.EMPTY (including when
       //    cardano.bean.script-plan.enforce=true, W4-C303-14).
       byte[] validBody =
           guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, INPUT_B, OUT);
@@ -341,13 +330,103 @@ final class Regression_z_w36guard_folded_in_block_validator {
       assertTrue(
           feeDiv.get(0).contains("below min-fee"),
           "Expected FeeTooSmallUTxO divergence from guard ExUnits, got: " + feeDiv.get(0));
-    } finally {
-      if (prev == null) {
-        System.clearProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP);
-      } else {
-        System.setProperty(BlockHierarchyJudge.W36_GUARD_BLOCK_ENFORCE_PROP, prev);
-      }
     }
+  }
+
+  // ---- W4-C303-9/10: claimed by the folds, so judged -------------------------------------------
+
+  /**
+   * (−) W4-C303-9/10: a projection that claims the guarded transaction for the folds but does not
+   * judge it (the retired W36 split) used to send it through a count-only phase 1 — the refusal was
+   * logged and counted, the block never refused, the transaction applied. Upstream BBODY runs
+   * LEDGERS over every transaction it applies (cardano-ledger {@code 9df9f98c} {@code
+   * Dijkstra/Rules/Bbody.hs:382-389}), so the refusal now diverges and an enforcing validator
+   * refuses the block.
+   */
+  @Test
+  void aTransactionTheFoldsClaimButTheProjectionDoesNotJudgeIsStillJudged() {
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(claimedButNotJudged());
+    byte[] body =
+        guardedRegisteringBody(V3_SUCCEEDS.scriptHash(), REF_V3_GUARD, MISSING_INPUT, OUT);
+    ConwayBlockBody missingInput =
+        block(List.of(DijkstraSubTxWire.tx3(body, guardingWitness(body))), List.of());
+    assertFalse(missingInput.transactions().get(0).decoded(), "kept as raw parts");
+
+    List<String> div = validatorWithConservedSetup().divergences(SLOT, missingInput);
+    assertEquals(1, div.size(), "the claimed transaction's phase-1 refusal diverges: " + div);
+    assertTrue(div.get(0).contains("input not found in UTxO"), div.get(0));
+    BlockValidator enforcing = validatorWithConservedSetup();
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> enforcing.check(SLOT, missingInput));
+    assertTrue(refused.getMessage().contains("input not found in UTxO"), refused.getMessage());
+  }
+
+  /**
+   * (+) The same split projection: a valid claimed transaction is judged, accepted and applied, so
+   * the next transaction of the block spends its output and unregisters the credential it
+   * registered.
+   */
+  @Test
+  void aValidTransactionTheFoldsClaimIsJudgedAndAppliedForTheNextTransaction() {
+    TxLevelProjection.resetForTesting();
+    TxLevelProjection.arm(claimedButNotJudged());
+    byte[] body1 = guardedRegisteringBody();
+    byte[] tx1 = DijkstraSubTxWire.tx3(body1, guardingWitness(body1));
+    byte[] tx2 = spendWithdrawAndUnregister(Blake2b.hash256(body1), 0);
+    ConwayBlockBody block = block(List.of(tx1, tx2), List.of());
+
+    assertEquals(List.of(), validator().divergences(SLOT, block));
+    assertDoesNotThrow(() -> validator().check(SLOT, block));
+  }
+
+  /**
+   * The retired W36 split: exactly {@link #W42} except that phase 1 judges only what folds as
+   * levels, so the single-level guarded transaction is claimed by the folds and not judged.
+   */
+  private static TxLevelProjection claimedButNotJudged() {
+    return new TxLevelProjection() {
+      @Override
+      public boolean isHierarchy(byte[] rawBody) {
+        return W42.isHierarchy(rawBody);
+      }
+
+      @Override
+      public List<TxLevelProjection.TxLevel> levelsOf(byte[] rawBody) {
+        return W42.levelsOf(rawBody);
+      }
+
+      @Override
+      public boolean foldsAsLevels(byte[] rawBody) {
+        return W42.foldsAsLevels(rawBody);
+      }
+
+      @Override
+      public boolean judgesRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+        return W42.foldsAsLevels(rawBody);
+      }
+
+      @Override
+      public boolean claimsRawParts(byte[] rawBody, byte[] rawWitnessSet) {
+        return W42.claimsRawParts(rawBody, rawWitnessSet);
+      }
+
+      @Override
+      public List<WitnessSet.Redeemer> subTransactionRedeemers(byte[] rawBody) {
+        return W42.subTransactionRedeemers(rawBody);
+      }
+
+      @Override
+      public void requireEraDecodes(
+          byte[] rawBody, byte[] rawWitnessSet, RuntimeException conwayRefusal) {
+        W42.requireEraDecodes(rawBody, rawWitnessSet, conwayRefusal);
+      }
+
+      @Override
+      public com.zw3rk.bean.ledger.conway.TxAdmissionSeam admissionSeam() {
+        return W42.admissionSeam();
+      }
+    };
   }
 
   // ---- fixtures -------------------------------------------------------------------------------

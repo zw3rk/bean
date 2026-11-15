@@ -2038,9 +2038,8 @@ public final class BlockValidator {
         List<Transaction> btTxs = BlockHierarchyJudge.judgedTransactions(bt, levels, generation);
         judgedPerBt.add(btTxs);
         transactions.addAll(btTxs);
-        if (!BlockHierarchyJudge.isFoldedOnly(bt, levels)) {
-          certJudgedTransactions.addAll(btTxs);
-        }
+        // W4-C303-9/10: every transaction the folds apply is judged, certificates included.
+        certJudgedTransactions.addAll(btTxs);
       }
     }
     // FS-J2: null unless the leg starts in an epoch the state behind the wired views has not
@@ -2322,7 +2321,6 @@ public final class BlockValidator {
     int judgedCursor = 0;
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        boolean foldedOnly = BlockHierarchyJudge.isFoldedOnly(bt, levels);
         for (Transaction tx : judgedPerBt.get(judgedCursor++)) {
           boolean keyWithdrawal = false;
           for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
@@ -2345,14 +2343,12 @@ public final class BlockValidator {
               withdrawing.add(c);
             }
           }
-          if (!foldedOnly) {
-            for (Cert cert : tx.certificates().certs()) {
-              if (cert instanceof Cert.PoolRegister registration) {
-                vrfQueries.add(
-                    new TickedLedgerView.VrfQuery(
-                        HEX.formatHex(registration.vrfKeyHash()),
-                        HEX.formatHex(registration.poolId())));
-              }
+          for (Cert cert : tx.certificates().certs()) {
+            if (cert instanceof Cert.PoolRegister registration) {
+              vrfQueries.add(
+                  new TickedLedgerView.VrfQuery(
+                      HEX.formatHex(registration.vrfKeyHash()),
+                      HEX.formatHex(registration.poolId())));
             }
           }
           if (bt.valid()) {

@@ -638,9 +638,6 @@ INSTANCE (mutable), (ii). W42\-5\-R1/R2 D2: the W42 total (top plus every sub\-t
 \fBcardano.bean.blockExUnits.blockEnforce\fR
 INSTANCE (mutable), (ii). Z\-BLOCKEXU / IF\-BLOCKEXU\-4: Alonzo/Conway/Dijkstra BBODY TooManyExUnits over the block's top\-level transactions. Enforced when =true or when enforce && cardano.bean.ratify.enact=true; =false is the kill\-switch back to count\-only — enforcement rollout posture
 .TP
-\fBcardano.bean.w36Guard.blockEnforce\fR
-LIVE, (ii). W36GUARD\-1 / W4\-C303\-10: phase\-1 validation on folded\-only W36 tag\-6 guarded transactions on the block path. Off by default (counted and logged via w36GuardPhase1MonitoredCount); =true refuses the block — enforcement rollout posture
-.TP
 \fBcardano.bean.pastHorizon.blockEnforce\fR
 LIVE, (ii). X67 / W4\-S304\-1: Plutus validity\-interval TimeTranslationPastHorizon on the block path when no explicit ForecastHorizon is attached. Off by default (counted in O(1) via pastHorizonMonitoredCount); =true enforces the per\-block horizon — enforcement rollout posture
 .SS NETWORK\-PROTOCOLS
@@ -749,10 +746,10 @@ LIVE (boot), (i). Default 5. A CardanoStakeDistribution is signed only once the 
 LIVE (boot), (ii). Leios\-only EB validation gate mode
 .TP
 \fBcardano.bean.leios.cert.enforce\fR
-FROZEN, (ii). L\-CERT: act on the certificate verdict — reject a CertRB whose certificate is not VALID against bean's ledger committee (INVALID or UNVERIFIABLE). Default OFF: observe\-only (owner decision 2026\-09\-27), verdicts counted on the leios\-cert status line, certified closure always folds. Gate for turning on: C4 (real magic\-164 CertRB fixture + verified\-ratio soak)
+LIVE (boot), (ii). L\-CERT / F5: act on the certificate verdict — refuse a freshly applied CertRB whose certificate is not VALID against bean's ledger committee (INVALID, or UNVERIFIABLE: no committee or no known announcing parent), as upstream Forker.applyBlock (ouroboros\-consensus 1f2984cc Forker.hs:641\-667). Default ON (owner 2026\-11\-14); false (trimmed, case\-insensitive) observes only: verdicts counted on the leios\-cert status line and the certified closure folds. Not acted on while the node reapplies its own chain (boot replays before FinishStage arms the shared LeiosCertEnforceGate, and the deep re\-anchor re\-derive), as upstream ReapplyVal skips the check. Only boots with \-\-leios (LF1)
 .TP
 \fBcardano.bean.leios.cert.structural.enforce\fR
-FROZEN, (ii). L\-CERT R3: reject a block whose header and body disagree about Leios (upstream blockMatchesHeader: leios_certified must match the body's certificate, and a body carries a certificate XOR transactions). Default OFF: counted as malformed and applied as before
+LIVE (boot), (ii). L\-CERT R3 / F5: reject a block whose header and body disagree about Leios (upstream blockMatchesHeader: leios_certified must match the body's certificate, and a body carries a certificate XOR transactions). Production default ON; false counts the mismatch as malformed and applies the block. Like cardano.bean.leios.cert.enforce, not acted on while the node reapplies its own chain (LeiosCertEnforceGate). The sink's own field default stays opt\-in for test compositions. Only boots with \-\-leios (LF1)
 .TP
 \fBcardano.bean.phase2.enforce\fR
 LIVE (boot) ×2, (ii). plus the Mempool INSTANCE reader above — 4 total readers of this one key across the codebase; all consistent (same key, same semantics) but worth knowing before touching it
@@ -861,9 +858,6 @@ LIVE, (ii). must equal the network's enacted protocol major (see its own javadoc
 .TP
 \fBcardano.bean.forge.scheduleBuildThreads\fR
 LIVE, (i). thread\-pool sizing, a machine property not a chain property
-.TP
-\fBcardano.bean.w36guard.phase1Enforce\fR
-LIVE, (ii). W36GUARD\-1 / W4\-C303\-10: companion switch for enforcing phase\-1 checks on folded\-only W36 tag\-6 guarded transactions on the block path (default off = count\-only)
 .TP
 \fBcardano.bean.n2c.maxWholeUtxoBytes\fR
 LIVE, (i). Z\-UTXOWHOLE: hard byte ceiling (default 64 MiB) on N2C GetUTxOWhole / GetUTxOByAddress responses before throwing WholeUtxoCapExceededException

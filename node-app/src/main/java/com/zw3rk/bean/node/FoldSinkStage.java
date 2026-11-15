@@ -355,8 +355,11 @@ final class FoldSinkStage {
     // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
     // and the latched first occurrence are what make that impossible to miss again.
     final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
-    // L-CERT observe-only record, shared by every fold sink (see LeiosCertObservation).
+    // L-CERT verdict record, shared by every fold sink (see LeiosCertObservation).
     final LeiosCertObservation certObservation = new LeiosCertObservation();
+    // F5: one enforcement gate for every fold sink, armed by FinishStage after the boot replays.
+    final com.zw3rk.bean.node.leios.LeiosCertEnforceGate certEnforceGate =
+        com.zw3rk.bean.node.leios.LeiosCertEnforceGate.afterBootReplay();
     // Hoisted out of the leios-wire block below (which only names the interface type) so the
     // vote-time closure-validate wiring further down can reach the concrete Gate B instance and
     // call its memo-free validateForVote(...). Stays null off the Leios wire.
@@ -442,12 +445,13 @@ final class FoldSinkStage {
       // ZD18 / F5 (decision 2026-11-10): the fold path never decides. Upstream applies a certified
       // closure with ValidateNone (Shelley/Ledger/Leios.hs:209-251): no phase 1 and no phase 2 at
       // the fold, the quorum certificate is the sole authority. The DISAGREEMENT counts stay as
-      // the monitor; the real gate is the certificate check (cert.enforce, still count-first).
+      // the monitor; the real gate is the certificate check (cert.enforce, on by default, F5).
       LOG.log(
           System.Logger.Level.INFO,
           "🔐 Leios fold path: Gate B never decides a certified closure — the certificate is the"
               + " authority (upstream applies it with ValidateNone); verdicts are DISAGREEMENT"
-              + " counts, and the cert.enforce flip waits on bean_leios_cert_local_invalid_total");
+              + " counts; the certificate verdict refuses a CertRB unless"
+              + " -Dcardano.bean.leios.cert.enforce=false");
       // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
       // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
       // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
@@ -492,8 +496,10 @@ final class FoldSinkStage {
       // constant τ, and at a boundary it is the wrong one for a CertRB whose parent is in the
       // epoch before.
       //
-      // Observe-only (owner decision 2026-09-27): verdicts are counted on the status line and the
-      // certified closure folds regardless; only -Dcardano.bean.leios.cert.enforce acts on them.
+      // F5 (owner 2026-11-14): a freshly applied CertRB without a VALID certificate is refused, as
+      // upstream Forker.applyBlock; -Dcardano.bean.leios.cert.enforce=false observes only. The
+      // boot replays reapply the adopted chain first, so the shared gate arms after them
+      // (FinishStage), as upstream's ReapplyVal skips the check.
       final LeiosLedgerCertVerifier ledgerCertVerifier =
           ledgerCertVerifier(
               ledgerStateTracker,
@@ -521,8 +527,18 @@ final class FoldSinkStage {
         ledgerCertVerifier.setSeatEvidenceBook(seatEvidenceBook);
       }
       certObservationReport.set(certObservation);
+      if (liveCertVerifier == EbFoldingBlockSink.CertVerifier.NOT_WIRED
+          && EbFoldingBlockSink.liveCertEnforce()) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 Leios cert: no ledger committee to verify certificates against, and certificate"
+                + " enforcement is on: every followed CertRB will be refused"
+                + " (-Dcardano.bean.leios.cert.enforce=false observes only)");
+      }
       utxoFoldSink.setCertVerifier(liveCertVerifier);
       utxoFoldSink.setCertObservation(certObservation);
+      utxoFoldSink.setCertEnforce(EbFoldingBlockSink.liveCertEnforce());
+      utxoFoldSink.setCertEnforceGate(certEnforceGate);
       // F5: upstream blockMatchesHeader — header bit == body certificate, certificate XOR txs.
       utxoFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
       // F5: the five verdict counters as bean_leios_cert_*_total (they were status-line only).
@@ -557,6 +573,8 @@ final class FoldSinkStage {
         // state
         sigmaFoldSink.setCertVerifier(liveCertVerifier);
         sigmaFoldSink.setCertObservation(certObservation); // one verdict, counted once
+        sigmaFoldSink.setCertEnforce(EbFoldingBlockSink.liveCertEnforce());
+        sigmaFoldSink.setCertEnforceGate(certEnforceGate); // SAME gate: armed once, for all three
         sigmaFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
         // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
@@ -592,6 +610,8 @@ final class FoldSinkStage {
         governanceFoldSink.setClosureDivergence(closureDivergence);
         governanceFoldSink.setCertVerifier(liveCertVerifier);
         governanceFoldSink.setCertObservation(certObservation);
+        governanceFoldSink.setCertEnforce(EbFoldingBlockSink.liveCertEnforce());
+        governanceFoldSink.setCertEnforceGate(certEnforceGate);
         governanceFoldSink.setCertStructuralEnforce(EbFoldingBlockSink.liveStructuralEnforce());
         governanceFoldSink.setClosureRepairQueue(closureRepair);
         governanceFoldSink.setClosurePrefetcher(closurePrefetchPool);

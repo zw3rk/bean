@@ -170,6 +170,16 @@ final class FinishStage {
     if (foldedUtxoSink instanceof EbFoldingBlockSink liveFold) {
       liveFold.armDeferredClosureStall();
     }
+    // F5: the replays above reapplied the adopted chain without acting on certificate verdicts
+    // (upstream ReapplyVal skips the check); the follow applies fresh blocks, so arm the shared
+    // gate. Every sink is armed, though they share one gate, so none is left behind.
+    for (BlockSink fold :
+        java.util.Arrays.asList(
+            foldedUtxoSink, foldSinks.foldedLedgerStateSink(), foldSinks.foldedGovernanceSink())) {
+      if (fold instanceof EbFoldingBlockSink eb) {
+        eb.certEnforceGate().armLive();
+      }
+    }
 
     // #204: every replay path above has now finished, so this is the first instant at which the
     // chain store and the derived state can legitimately agree. Seed the forge's

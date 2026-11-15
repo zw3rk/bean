@@ -179,6 +179,10 @@ final class Regression_lcert_verify_eb_certificates {
   void ruleB_underMonitorIsCountedAndTheBlockAppliesAsBefore() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+    // F5: MONITOR needs both switches off now. With the certificate check on (the default) a block
+    // claiming leios_certified without a certificate is refused even with the structural check off
+    // (Regression_f5_reapply_exemption_and_structural_escape).
+    sink.setCertEnforce(false);
 
     SyntheticLeiosBlocks.Built blk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());
@@ -460,7 +464,12 @@ final class Regression_lcert_verify_eb_certificates {
     // OPPOSITE — body-only on an unverifiable certificate. bean's committee is not proven equal to
     // the network's, so under the default MONITOR every node folds the certified closure as the
     // integration head did before L-CERT, and only counts the verdict.
+    //
+    // F5 (owner 2026-11-14): ENFORCE is the default now; MONITOR is the explicit escape hatch
+    // (-Dcardano.bean.leios.cert.enforce=false), pinned here. The default refusal is pinned by
+    // unverifiableCertificateIsRejectedUnderEnforce and Regression_f5_cert_verdict_enforced_by_default.
     Scenario sc = scenarioWith(CANNOT_VERIFY);
+    sc.sink().setCertEnforce(false);
     sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
     sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
 
@@ -473,11 +482,16 @@ final class Regression_lcert_verify_eb_certificates {
     // Not merged into UNOBTAINABLE: there bean lacks the data but the certificate's authority is
     // established; here bean has the data and no basis to trust it. Conflating them hides a node
     // silently applying attacker-chosen transactions behind a data-availability counter.
+    // F5: under the default ENFORCE the CertRB is refused; the verdict is counted before that.
     Scenario sc = scenarioWith(CANNOT_VERIFY);
     LeiosClosureDivergence divergence = new LeiosClosureDivergence();
     sc.sink().setClosureDivergence(divergence);
     sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
-    sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
+    assertThrows(
+        LeiosCertValidationException.class,
+        () ->
+            sc.sink()
+                .applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block()));
 
     assertEquals(
         1, sc.sink().certObservation().noCommitteeCount(), "own counter, incremented");
@@ -518,7 +532,26 @@ final class Regression_lcert_verify_eb_certificates {
     //
     // OWNER DECISION 2026-09-27: observe-only. An unwired sink now folds like any other under
     // MONITOR and counts the certificate as no-committee; it used to apply body-only.
+    //
+    // F5 (owner 2026-11-14): ENFORCE is the default, so an unwired sink refuses the CertRB and
+    // folds nothing; under the explicit observe-only posture it still folds and counts.
+    Scenario refused = scenarioWith(EbFoldingBlockSink.CertVerifier.NOT_WIRED);
+    refused
+        .sink()
+        .applyBlock(
+            new LedgerPoint(100L, refused.announcer().headerHash()), refused.announcer().block());
+    assertThrows(
+        LeiosCertValidationException.class,
+        () ->
+            refused
+                .sink()
+                .applyBlock(
+                    new LedgerPoint(120L, refused.certRb().headerHash()),
+                    refused.certRb().block()));
+    assertEquals(0, refused.rec().closures.size(), "enforce: nothing folds on an unchecked cert");
+
     Scenario sc = scenarioWith(EbFoldingBlockSink.CertVerifier.NOT_WIRED);
+    sc.sink().setCertEnforce(false);
     sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
     sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
 
