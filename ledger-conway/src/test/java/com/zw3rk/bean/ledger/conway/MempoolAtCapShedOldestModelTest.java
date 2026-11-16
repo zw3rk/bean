@@ -60,7 +60,6 @@ final class MempoolAtCapShedOldestModelTest {
   private static final HexFormat HEX = HexFormat.of();
   private static final long COIN = 1_000L;
   private static final int CAP = 4;
-  private static final byte[] NO_WITS = new CborWriter().writeMapHeader(0).toByteArray();
 
   @Test
   void incrementalShedMatchesTheReferenceModelUnderRandomSequences() {
@@ -289,7 +288,7 @@ final class MempoolAtCapShedOldestModelTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential()) // no-credential output — spendable with no witness
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)
@@ -298,7 +297,7 @@ final class MempoolAtCapShedOldestModelTest {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
-        .writeEncoded(NO_WITS)
+        .writeEncoded(MempoolTxs.spenderWitnessSet(body))
         .writeBool(true)
         .writeNull()
         .toByteArray();

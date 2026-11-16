@@ -110,30 +110,35 @@ final class AdmissionSeamWiringTest {
   // ---- requireOutputRules reaches a SUB level, with the members the mirror never had ----------
 
   @Test
-  void theStructuralAddressRuleReachesASubLevel() {
+  void aMalformedSubLevelAddressIsRefusedExactlyAsASingleLevelOne() {
     // A pointer address whose slot is wider than 32 bits: the network nibble is right, the shape is
-    // not (decodePtr, Address.hs at a8202cd7f3, bounds it from decoder version 9). It was a 29-byte
-    // type-0 header (type 0 needs 1 + 28 + 28 bytes), but the output decoder refuses that itself now
-    // (HC2 residual: the decoded output's address must read as upstream's fromCborBothAddr reads
-    // it), before any rule runs; the era's pointer bound is still the rule's. Conway's admission set
-    // has rejected this since DEF-03 / W-2; the mirror never carried it, so a malformed address was
-    // admissible at a hierarchy level while the identical single-level transaction was rejected.
-    // Merging the mirror closed that gap.
+    // not (decodePtr, Address.hs at a8202cd7f3, bounds it from decoder version 9). It was the
+    // structural address rule's vector (Conway's admission set has rejected it since DEF-03 / W-2;
+    // the mirror never carried it, so it was admissible at a hierarchy level while the identical
+    // single-level transaction was rejected). F4 (owner decision 2026-11-16) moves that verdict
+    // into the output decoder: a Dijkstra output's address is decoded as upstream decodes it at
+    // version 12, so no Shelley address the rule refuses gets past the decode any more, at either
+    // level. What stays pinned here is the equality the old test was for: the sub level refuses
+    // it exactly as the single level does. The seam's other output rules reaching a sub level are
+    // pinned by Regression_dijkstra_subtx_path_runs_utxo_rules (min-UTxO / wrong network).
     byte[] malformed = Arrays.copyOf(ADDRESS, 29 + 7);
     malformed[0] = (byte) (0x40 | (ADDRESS[0] & 0x0f));
     System.arraycopy(
         new byte[] {(byte) 0x90, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0, 0, 0}, 0, malformed, 29, 7);
     byte[] sub = wrap(subTransactionBody(SUB_IN, 0, malformed, COIN));
-    byte[] tx = wrap(parentBody(ADDRESS, COIN, 0, List.of(sub)));
+    byte[] hierarchy = wrap(parentBody(ADDRESS, COIN, 0, List.of(sub)));
+    byte[] singleLevel = wrap(parentBody(malformed, COIN, 0, List.of()));
 
-    ValidationException rejected =
-        assertThrows(
-            ValidationException.class,
-            () -> validator().validate(DijkstraTx.decodeTransaction(tx)),
-            "a malformed sub-level output address must be rejected exactly as it is single-level");
-    assertTrue(
-        rejected.getMessage().contains("malformed output address"),
-        "expected the structural address rejection, was: " + rejected.getMessage());
+    for (byte[] tx : List.of(hierarchy, singleLevel)) {
+      RuntimeException rejected =
+          assertThrows(
+              RuntimeException.class,
+              () -> validator().validate(DijkstraTx.decodeTransaction(tx)),
+              "a malformed output address must be rejected at the sub level as at the top level");
+      assertTrue(
+          String.valueOf(rejected.getMessage()).contains("does not decode"),
+          "expected the output decoder's address refusal, was: " + rejected);
+    }
   }
 
   // ---- (+) the well-formed hierarchy is untouched --------------------------------------------
@@ -175,14 +180,14 @@ final class AdmissionSeamWiringTest {
   }
 
   /**
-   * A parent body {0: inputs, 1: outputs, 2: fee 0[, 13: collateral], 23: sub_transactions} — fee 0
-   * keeps aggregate conservation trivial (each level's input coin == its output coin).
+   * A parent body {0: inputs, 1: outputs, 2: fee 0[, 13: collateral][, 23: sub_transactions]} —
+   * fee 0 keeps aggregate conservation trivial (each level's input coin == its output coin).
    */
   private static byte[] parentBody(
       byte[] outAddr, long coin, int collateralCount, List<byte[]> subs) {
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(collateralCount > 0 ? 5 : 4)
+            .writeMapHeader((collateralCount > 0 ? 5 : 4) - (subs.isEmpty() ? 1 : 0))
             .writeUInt(0)
             .writeTag(258)
             .writeArrayHeader(1)
@@ -204,9 +209,11 @@ final class AdmissionSeamWiringTest {
         w.writeArrayHeader(2).writeBytes(collateralIn(i)).writeUInt(0);
       }
     }
-    w.writeUInt(23).writeTag(258).writeArrayHeader(subs.size());
-    for (byte[] sub : subs) {
-      w.writeEncoded(sub);
+    if (!subs.isEmpty()) { // no subs: a single-level body, key 23 absent
+      w.writeUInt(23).writeTag(258).writeArrayHeader(subs.size());
+      for (byte[] sub : subs) {
+        w.writeEncoded(sub);
+      }
     }
     return w.toByteArray();
   }

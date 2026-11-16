@@ -43,7 +43,7 @@ final class LedgerTransactionProjectionTest {
   private static final byte[] INPUT_A = filled(32, 0x11);
   private static final byte[] INPUT_B = filled(32, 0x22);
   private static final byte[] ADDRESS_A = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x31);
-  private static final byte[] ADDRESS_B = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x32);
+  private static final byte[] ADDRESS_B = com.zw3rk.bean.testkit.TestAddresses.enterprise(0x30);
   private static final byte[] POLICY = filled(28, 0x41);
   private static final byte[] ASSET_A = new byte[] {0x01};
   private static final byte[] ASSET_B = new byte[] {0x02, 0x03};
@@ -324,7 +324,7 @@ final class LedgerTransactionProjectionTest {
     return writer
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x55))
+        .writeBytes(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x51))
         .writeUInt(1)
         .writeUInt(1_000_000)
         .writeUInt(2)

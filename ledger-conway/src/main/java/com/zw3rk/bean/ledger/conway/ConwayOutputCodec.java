@@ -423,7 +423,7 @@ final class ConwayOutputCodec {
       if (state.address == null) {
         throw new IllegalStateException("transaction_output is missing the required key 0 (addr)");
       }
-      requireDecodableAddress(state.address, atRest);
+      requireDecodableAddress(state.address, preConway, atRest);
       if (state.value == null) {
         throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
       }
@@ -450,7 +450,7 @@ final class ConwayOutputCodec {
       throw new TxFieldRefused("legacy output has " + len + " terms, expected 2 or 3");
     }
     byte[] address = bytes(r.readByteString());
-    requireDecodableAddress(address, atRest);
+    requireDecodableAddress(address, preConway, atRest);
     long valStart = r.position();
     Transaction.Value value = decodeValue(r, preConway, allowEmptyMultiAssetTop);
     int rawValueLen = Math.toIntExact(r.position() - valStart);
@@ -485,39 +485,60 @@ final class ConwayOutputCodec {
   }
 
   /**
-   * HC2 residual: an output's address is read by upstream's {@code fromCborBothAddr} as part of
-   * decoding the output, so an address that decoder cannot read fails the decode of the
+   * HC2 residual + F4: an output's address is read by upstream's {@code fromCborBothAddr} as part
+   * of decoding the output, so an address that decoder cannot read fails the decode of the
    * transaction, with or without the strict-wire switch (cardano-ledger {@code a8202cd7f3} and
-   * {@code cardano-ledger-conway-1.22.1.0}, {@code Cardano/Ledger/Address.hs} {@code
-   * decodeAddrStateLenientT}): an empty buffer, a Shelley address cut short of its credentials or
-   * pointer, a Byron address {@code decodeFull'} refuses (a bad CRC, an attribute map that is not
-   * canonical, a network magic that is not a canonical Word32).
+   * {@code cardano-ledger-conway-1.22.1.0} ({@code 226b002d5}), {@code Cardano/Ledger/Address.hs}
+   * {@code fromCborBothAddr} :459-476 / :459-469 and {@code decodeAddrStateLenientT} :643-675 /
+   * :636-668; both pins pick the same three modes).
    *
-   * <p>Only the era-independent lenient reading is judged here, {@link
-   * Addresses#outputAddressViolation} at a major below Babbage. Upstream also refuses, at decode, a
-   * Shelley header with an unused bit (every version), trailing bytes (from v7) and a wide pointer
-   * (from v9); bean does not refuse those here yet (owner decision pending). They are not unjudged
-   * meanwhile: the mempool path enforces the trailing-byte and pointer rules in {@code
-   * LedgerValidator#requireOutputAddress}; on the block path an unused-bit header fails the shape
-   * check or the network check (enforced), while trailing bytes and a wide pointer are only counted
-   * as {@code MonitoredRule.OUTPUT_ADDRESS} (#156). A stored output ({@code atRest}) was judged when
-   * admitted and is read as it stands.
+   * <p>F4 (owner decision 2026-11-16): the mode is the one of the decoder version upstream reads
+   * the output at, {@code eraProtVerLow} of the block's or the mempool transaction's era ({@code
+   * eraDecoder}, {@code Cardano/Ledger/Core/Era.hs:259-265} at {@code a8202cd7f3}; consensus
+   * {@code Shelley/Ledger/Block.hs:328,355} and {@code Mempool.hs:265} at ouroboros-consensus
+   * {@code 0ce94ef21}). A Conway or Dijkstra output ({@code !preConway}) decodes at 9 or 12
+   * ({@code Internal/Definition/Era.hs:132,140}), so it is judged at {@value
+   * #POST_CONWAY_ADDRESS_VERSION}: no trailing bytes (from v7) and a bounded 32/16/16-bit pointer
+   * (from v9) are decode failures, as upstream. A pre-Conway output keeps the lenient reading
+   * ({@value #PRE_CONWAY_ADDRESS_VERSION}, {@code fromCborBackwardsBothAddr}): {@code preConway}
+   * cannot tell Alonzo (5, lenient) from Babbage (7, no trailing bytes), and real Mary/Alonzo
+   * history carries over-wide pointers ({@code Regression_l_net_pointer_address_decode}). There
+   * the ledger rule {@code LedgerValidator#requireOutputAddress} reads the era's mode with the
+   * enacted major: it refuses on the mempool path, but on the block path it refuses only what the
+   * older shape check also refuses and merely counts the rest (a Babbage pointer address with
+   * trailing bytes) as {@code MonitoredRule.OUTPUT_ADDRESS}, which is off by default.
+   *
+   * <p>Refused at every version: an empty buffer; a Shelley header with any unused bit {@code
+   * 0b1000_1110} set, header {@code 0x82} being a Byron address ({@code headerNonShelleyBits},
+   * {@code Address.hs:554-555, :663-666} at {@code a8202cd7f3}, {@code :547-548, :656-659} at
+   * {@code 226b002d5}, in all three modes; F4 moved it here from the ledger rule); a Shelley
+   * address cut short of its credentials or pointer; a Byron address {@code decodeFull'} refuses (a
+   * bad CRC, an attribute map that is not canonical, a network magic that is not a canonical
+   * Word32). A stored output ({@code atRest}) was judged when admitted and is read as it stands.
    */
-  private static void requireDecodableAddress(byte[] address, boolean atRest) {
+  private static void requireDecodableAddress(byte[] address, boolean preConway, boolean atRest) {
     if (atRest) {
       return;
     }
-    if (address.length > 0) {
-      int header = address[0] & 0xff;
-      if (header != 0x82 && (header & 0x8e) != 0) {
-        return; // unused header bits: kept off decode for now, see above
-      }
-    }
-    String violation = Addresses.outputAddressViolation(address, 6);
+    String violation =
+        Addresses.outputAddressViolation(
+            address, preConway ? PRE_CONWAY_ADDRESS_VERSION : POST_CONWAY_ADDRESS_VERSION);
     if (violation != null) {
       throw new TxFieldRefused("transaction_output address does not decode: " + violation);
     }
   }
+
+  /**
+   * The decoder version a pre-Conway output's address is judged at: below Babbage, upstream's
+   * lenient {@code fromCborBackwardsBothAddr} (trailing bytes allowed, unbounded pointer).
+   */
+  static final int PRE_CONWAY_ADDRESS_VERSION = 6;
+
+  /**
+   * The decoder version a Conway or Dijkstra output's address is judged at: Conway's {@code
+   * eraProtVerLow}; Dijkstra's (12) reads the same mode ({@code fromCborRigorousBothAddr False}).
+   */
+  static final int POST_CONWAY_ADDRESS_VERSION = TxEnvelope.CONWAY_DECODER_VERSION;
 
   /** The third term of a legacy output: a 32-byte {@code DataHash}; any size for a stored one. */
   private static byte[] legacyDatumHash(CborReader r, boolean atRest) {

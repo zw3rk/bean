@@ -114,7 +114,7 @@ final class Regression_mem14_1_incremental_revalidate_pool_retirement_epoch {
         new Transaction(
             Blake2b.hash256(new byte[] {(byte) retirementEpoch}),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(FUNDED))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(FUNDED))),
             0,
             0,
             0,

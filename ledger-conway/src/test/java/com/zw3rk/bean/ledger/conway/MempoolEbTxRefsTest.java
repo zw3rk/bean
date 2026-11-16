@@ -177,7 +177,7 @@ final class MempoolEbTxRefsTest {
         new Transaction(
             Blake2b.hash256(new byte[] {1}),
             List.of(),
-            List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1))),
+            List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1))),
             0);
     Mempool.Tx real = MempoolTxs.of(t);
     assertThrows(

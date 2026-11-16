@@ -40,13 +40,13 @@ final class Regression_mem9_1_measures_pre_spend_reference_scripts {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(MempoolTxs.spenderAddress(), Transaction.Value.ada(coin));
   }
 
   /** A tx spending {@code inputs} into one {@code coin} output; its id is its body's hash. */
   private static Mempool.Tx tx(List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(id(0), inputs, List.of(out(coin)), 0);
-    return MempoolTxs.of(t);
+    return MempoolTxs.ofSpender(t);
   }
 
   private static byte[] id(int n) {

@@ -60,7 +60,6 @@ final class Regression_at_cap_shed_woven_closure_leaf_fallback {
   /** One past the I6 closure bound ({@code Mempool.MAX_EVICTIONS} = 4096). */
   private static final int CAP = 4_098;
 
-  private static final byte[] NO_WITS = new CborWriter().writeMapHeader(0).toByteArray();
 
   @Test
   void wovenClosureAtCap_leafFallbackShedsTheTip_andDefaultStaysRejecting() {
@@ -159,7 +158,7 @@ final class Regression_at_cap_shed_woven_closure_leaf_fallback {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential()) // no-credential output — spendable with no witness
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)
@@ -168,7 +167,7 @@ final class Regression_at_cap_shed_woven_closure_leaf_fallback {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
-        .writeEncoded(NO_WITS)
+        .writeEncoded(MempoolTxs.spenderWitnessSet(body))
         .writeBool(true)
         .writeNull()
         .toByteArray();

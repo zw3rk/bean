@@ -362,7 +362,7 @@ final class LeiosEbAdversarialSuiteTest {
   /** tx: also spends SEED_INPUT#0 — after validSpendTx tombstoned it, this is BadInputsUTxO. */
   private static byte[] secondSpendOfSameInput() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 900_000, 270_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 900_000, 270_000);
     return standaloneTx(rawBody, vkeyWitnessSet(SEED, vkey, Blake2b.hash256(rawBody)));
   }
 

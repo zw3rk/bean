@@ -844,7 +844,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
     return new Transaction(
         id(tag),
         List.of(input(tag)),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,
@@ -868,7 +868,7 @@ final class Regression_q10_hard_fork_base_across_an_enacting_boundary {
     return new Transaction(
         id(tag),
         List.of(input(tag)),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

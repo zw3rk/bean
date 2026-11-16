@@ -74,7 +74,7 @@ final class Regression_perf8_snapshot_cached {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(coin));
   }
 
   private static Mempool.Tx tx(byte[] txId, Transaction.Input input, long coin) {

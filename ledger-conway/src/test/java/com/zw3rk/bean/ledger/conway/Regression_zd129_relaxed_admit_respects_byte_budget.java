@@ -36,7 +36,17 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
   /** Held transactions: more than the 4096-eviction cap, so one candidate cannot evict them all. */
   private static final int HELD = 4100;
 
-  private static byte[] tx(int i, int addressLength) {
+  private static byte[] tx(int i, int padding) {
+    CborWriter output = new CborWriter().writeMapHeader(padding > 0 ? 3 : 2);
+    output.writeUInt(0).writeBytes(address()).writeUInt(1).writeUInt(1_000_000);
+    if (padding > 0) {
+      // An inline datum [1, #6.24(bytes .cbor data)] whose data is an indefinite list of
+      // `padding` zeros: one byte per element, so the transaction grows a byte at a time.
+      byte[] data = new byte[padding + 2];
+      data[0] = (byte) 0x9f;
+      data[padding + 1] = (byte) 0xff;
+      output.writeUInt(2).writeArrayHeader(2).writeUInt(1).writeCborInCbor(data);
+    }
     byte[] body =
         new CborWriter()
             .writeMapHeader(3)
@@ -47,11 +57,7 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
             .writeUInt(0)
             .writeUInt(1)
             .writeArrayHeader(1)
-            .writeMapHeader(2)
-            .writeUInt(0)
-            .writeBytes(address(addressLength))
-            .writeUInt(1)
-            .writeUInt(1_000_000)
+            .writeEncoded(output.toByteArray())
             .writeUInt(2)
             .writeUInt(0)
             .toByteArray();
@@ -73,19 +79,25 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
   }
 
   /**
-   * The output address, whose length pads the transaction to the size under test: a 29-byte
-   * enterprise address, or a base address followed by padding (the output decoder reads an address
-   * as upstream does, so a header and a length that no address has are refused). Length 0 is only
-   * measured, never decoded.
+   * The output address: a 29-byte enterprise address. It used to pad the transaction too (a base
+   * address followed by padding), but bytes after a Shelley address fail the decode of a Conway
+   * output (F4, upstream decodes it at version 9), so the padding is an inline datum now.
    */
-  private static byte[] address(int n) {
-    byte[] a = fill(n, 0x10);
-    if (n == 29) {
-      a[0] = 0x61;
-    } else if (n >= 57) {
-      a[0] = 0x01;
-    }
+  private static byte[] address() {
+    byte[] a = fill(29, 0x10);
+    a[0] = 0x61;
     return a;
+  }
+
+  /** The padding that makes transaction {@code i} exactly {@code size} bytes. */
+  private static int paddingFor(int i, long size) {
+    int estimate = (int) (size - tx(i, 1).length);
+    for (int padding = Math.max(1, estimate - 16); padding <= estimate + 16; padding++) {
+      if (tx(i, padding).length == size) {
+        return padding;
+      }
+    }
+    throw new IllegalStateException("no padding makes the candidate " + size + " bytes");
   }
 
   private static byte[] fill(int n, int b) {
@@ -96,11 +108,11 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
 
   /** A pool filled to its byte budget with {@link #HELD} equal-sized small transactions. */
   private static Mempool fullPool() {
-    long each = tx(0, 29).length;
+    long each = tx(0, 0).length;
     Mempool mempool = Mempool.witnessesValid(each * HELD);
     mempool.setMaxTxCount(HELD + 10);
     for (int i = 0; i < HELD; i++) {
-      assertInstanceOf(Mempool.Accepted.class, mempool.admit(tx(i, 29)), "fixture " + i);
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(tx(i, 0)), "fixture " + i);
     }
     assertEquals(each * HELD, mempool.byteSize(), "fixture: exactly at the byte budget");
     return mempool;
@@ -112,8 +124,7 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
     Mempool mempool = fullPool();
     long budget = mempool.byteSize();
     // As large as the whole budget: it fits only if every held tx goes, but the cap stops at 4096.
-    int pad = (int) (budget - tx(0, 0).length - 4); // a 5-byte bstr header, not a 1-byte one
-    byte[] big = tx(HELD + 1, pad);
+    byte[] big = tx(HELD + 1, paddingFor(HELD + 1, budget));
     assertEquals(budget, big.length, "fixture: the candidate is exactly the budget");
     Mempool.Result result = mempool.admit(big);
     Mempool.Rejected rejected = assertInstanceOf(Mempool.Rejected.class, result);
@@ -126,7 +137,7 @@ final class Regression_zd129_relaxed_admit_respects_byte_budget {
   void aCandidateThatFitsAfterEvictionIsAdmitted() {
     Mempool mempool = fullPool();
     long budget = mempool.byteSize();
-    Mempool.Result result = mempool.admit(tx(HELD + 1, 29));
+    Mempool.Result result = mempool.admit(tx(HELD + 1, 0));
     assertInstanceOf(Mempool.Accepted.class, result);
     assertTrue(mempool.byteSize() <= budget, "one eviction made room; still within budget");
   }

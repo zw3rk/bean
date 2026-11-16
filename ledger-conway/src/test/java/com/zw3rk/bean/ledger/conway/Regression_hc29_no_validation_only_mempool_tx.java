@@ -146,7 +146,7 @@ final class Regression_hc29_no_validation_only_mempool_tx {
     return new Transaction(
         new byte[32],
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(INPUT_COIN - fee))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(INPUT_COIN - fee))),
         fee);
   }
 

@@ -250,7 +250,7 @@ final class Regression_led9_1_ppu_well_formed_checks {
     return new Transaction(
         filled(32, 0x5A),
         List.of(SPENT),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

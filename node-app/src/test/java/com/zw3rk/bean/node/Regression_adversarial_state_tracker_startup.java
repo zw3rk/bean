@@ -173,7 +173,7 @@ final class Regression_adversarial_state_tracker_startup {
     return new Transaction(
         Blake2b.hash256(new byte[] {(byte) tag}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(490_000_000L))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(490_000_000L))),
         2_000_000L,
         0,
         0,

@@ -174,7 +174,8 @@ final class Ndc4CommitteeFixture {
     return new Transaction(
         id(seed),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(
+                com.zw3rk.bean.ledger.conway.MempoolTxs.spenderAddress(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,
@@ -207,7 +208,14 @@ final class Ndc4CommitteeFixture {
 
   static ConwayBlockBody.BlockTransaction inBlock(Transaction tx) {
     return new ConwayBlockBody.BlockTransaction(
-        tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true);
+        tx,
+        filled(10, 0),
+        // A chained follow-up spends a fixture output, which pays the spender (F4).
+        new WitnessSet(
+            List.of(com.zw3rk.bean.ledger.conway.MempoolTxs.spender().sign(tx.txId()))),
+        filled(10, 0),
+        null,
+        true);
   }
 
   /** The structured error {@code tx} is refused with by the armed state rules, or empty. */

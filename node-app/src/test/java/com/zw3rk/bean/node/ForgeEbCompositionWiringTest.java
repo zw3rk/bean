@@ -60,6 +60,17 @@ class ForgeEbCompositionWiringTest {
     return a;
   }
 
+  /**
+   * An output address: a 29-byte enterprise address (header 0x60). The outputs used {@link
+   * #account}, a reward-account header, which is not an output address; its unused header bit
+   * fails the decode of an output (F4, as upstream's decodeAddrStateLenientT). Same length.
+   */
+  private static byte[] outputAddress(int v) {
+    byte[] a = account(v);
+    a[0] = 0x60;
+    return a;
+  }
+
   private static CborWriter input(CborWriter w, byte[] id) {
     return w.writeArrayHeader(2).writeBytes(id).writeUInt(0);
   }
@@ -75,7 +86,7 @@ class ForgeEbCompositionWiringTest {
     input(w, s.spend);
     w.writeUInt(1).writeArrayHeader(1 + s.extraOutputs);
     for (int i = 0; i <= s.extraOutputs; i++) {
-      w.writeMapHeader(2).writeUInt(0).writeBytes(account(7 + i)).writeUInt(1).writeUInt(5_000);
+      w.writeMapHeader(2).writeUInt(0).writeBytes(outputAddress(7 + i)).writeUInt(1).writeUInt(5_000);
     }
     w.writeUInt(2).writeUInt(0);
     if (s.withdrawalAccount != null) {

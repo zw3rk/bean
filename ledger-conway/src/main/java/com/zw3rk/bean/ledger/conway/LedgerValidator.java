@@ -4393,6 +4393,12 @@ public final class LedgerValidator implements AdmissionRules {
    * accepted. When no enacted major is wired, {@link #protocolMajor} is the compiled-in default
    * (PV11), so an unwired replay of pre-Babbage history keeps the old verdicts plus the counter.
    *
+   * <p>F4: a decoded Conway or Dijkstra output never reaches this split with trailing bytes or an
+   * over-wide pointer any more: the output decoder refuses both, as upstream's version-9 decode
+   * does ({@code ConwayOutputCodec#requireDecodableAddress}). On a decoded block the monitored
+   * remainder is a pre-Conway output's era tightening (trailing bytes in Babbage); a transaction
+   * built in memory is still judged here in full.
+   *
    * <p>Q8: every caller of this rule owes UTXO's bound on the attributes of a Byron address as
    * well, so it is judged from here ({@link #requireBootstrapAttributeSizes}), on either path and
    * with or without an expected network.

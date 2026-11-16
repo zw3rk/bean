@@ -34,7 +34,9 @@ import org.junit.jupiter.api.Test;
  */
 final class RedeemerValueDecoderVersionPathsTest {
 
-  private static final String ADDR = "581de0" + "11".repeat(28);
+  // An enterprise address: a reward-account header (e0) is not an output address, and its unused
+  // header bit fails the decode of an output (F4, as upstream's decodeAddrStateLenientT).
+  private static final String ADDR = "581d60" + "11".repeat(28);
   private static final String BODY =
       "a3 00 81 82 5820" + "ab".repeat(32) + " 00 01 81 a2 00 " + ADDR + " 01 01 02 00";
   private static final String INDEF_WITNESS = "a1 05 a1 82 00 00 9f 00 82 01 02 ff";

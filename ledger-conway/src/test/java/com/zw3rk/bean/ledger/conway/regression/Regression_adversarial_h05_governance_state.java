@@ -465,7 +465,7 @@ final class Regression_adversarial_h05_governance_state {
     return new Transaction(
         id(tag),
         List.of(input),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

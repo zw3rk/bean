@@ -197,7 +197,7 @@ final class Regression_shadow_divergence_is_classified_and_named {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)
@@ -237,7 +237,7 @@ final class Regression_shadow_divergence_is_classified_and_named {
   }
 
   private static byte[] envelope(byte[] body) {
-    byte[] wits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] wits = MempoolTxs.spenderWitnessSet(body);
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)

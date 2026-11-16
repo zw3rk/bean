@@ -45,7 +45,7 @@ final class Regression_ws87_mempool_measures {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(coin));
   }
 
   private static WitnessSet.Redeemer spendRedeemer(long exMem, long exSteps) {

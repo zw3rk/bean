@@ -498,7 +498,7 @@ final class Regression_q10_block_path_judges_a_hard_fork_initiations_version {
     return new Transaction(
         id(tag),
         List.of(input(tag)),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,
