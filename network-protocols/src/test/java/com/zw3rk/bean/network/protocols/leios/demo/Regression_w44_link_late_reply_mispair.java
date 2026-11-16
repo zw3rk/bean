@@ -147,7 +147,8 @@ final class Regression_w44_link_late_reply_mispair {
         CompletableFuture.supplyAsync(
             () ->
                 links.fetch(
-                    SRC, later.point, local, 5_000_000_000L, c -> {}, w42, max, book, fresh));
+                    SRC, later.point, local, 5_000_000_000L, c -> {}, w42, max, book, fresh),
+            task -> Thread.ofVirtual().start(task)); // not the 1-worker common pool of 2 vCPUs
     Thread.sleep(300); // the healed link has sent the `later` request
     release.countDown(); // upstream now answers, in order: slow's reply first
     ClosureFetchOutcome outcome = next.get(10, TimeUnit.SECONDS);
