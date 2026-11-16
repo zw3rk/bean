@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosSeatEvidence;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
@@ -234,23 +235,27 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     }
     // L-VOTEID fail-closed (WS72): S7 signed at network seat 3, where bean seats N7 — it is no
     // longer recovered, it is dropped as unrecoverable.
-    assertEquals(0, tally.recoveredCount());
     assertEquals(1, tally.unrecoverableCount());
     assertTrue(tally.hasQuorum(), "9 of 12 near-equal seats incl. bean's own ⇒ 75.08% ≥ τ");
 
     // !! OWNER DECISION — this is the WS60 §5 hazard, measured (logs/ws72-ownvote-probe-*.txt).
-    // With recovery gone recoveredVotes is always 0, and hunk 2 stopped the (peer-drivable)
-    // unrecoverable counter from dropping bean's own bit, so bean's LOCAL seat 0 (N3 on the
-    // network, which never signed) ships in the bitfield: the certificate verifies under bean's
-    // committee and under NO network committee — the block-98458 class. Approving this edit
-    // accepts that outcome whenever bean's own seat drifts. Keeping hunk 1 only (own-bit guard on
+    // Identity recovery is gone, and hunk 2 stopped the (peer-drivable) unrecoverable counter
+    // from dropping bean's own bit, so bean's LOCAL seat 0 (N3 on the network, which never signed)
+    // ships in the bitfield of the no-argument certificate(): it verifies under bean's committee
+    // and under NO network committee — the block-98458 class. Approving this edit accepts that
+    // outcome whenever bean's own seat drifts. Keeping hunk 1 only (own-bit guard on
     // unrecoverable votes) yields no certificate here instead, at the cost of
     // Regression_l_voteid's suppression case staying red (logs/ws72-hunk1only.log).
+    // HC64(a) (OWNER 2026-11-16): the own-seat drop keyed on recovered votes, which can no longer
+    // occur, so it and the recovered counter are deleted; this outcome is unchanged by that.
     Optional<LeiosCert> cert = tally.certificate();
     assertTrue(cert.isPresent());
     assertEquals(List.of(0, 4, 5, 6, 7, 8, 9, 10, 11), cert.get().voterIds(bean.size()));
     assertFalse(LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4));
     assertTrue(LeiosVoteTally.verify(bean, beanKeys, RB_HASH, cert.get(), 3, 4));
+    // What a producer embeds is certificate(LeiosSeatEvidence) (WS93): without network
+    // certificates that prove the bits, it embeds nothing rather than this chimera.
+    assertTrue(tally.certificate(LeiosSeatEvidence.none(beanKeys)).isEmpty());
   }
 
   /**
@@ -271,7 +276,7 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     for (String name : List.of("S1", "S2", "S3", "S4", "S5", "S6", "S8", "S9")) {
       assertTrue(tally.offer(peerVote(network, name)));
     }
-    assertEquals(0, tally.recoveredCount(), "no vote crosses a permuted seat this time");
+    assertEquals(0, tally.unrecoverableCount(), "no vote crosses a permuted seat this time");
     assertTrue(tally.hasQuorum());
 
     Optional<LeiosCert> cert = tally.certificate();
@@ -302,7 +307,7 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
         assertTrue(tally.offer(peerVote(network, name)));
       }
     }
-    assertEquals(0, tally.recoveredCount(), "no recovery is needed when the orders agree");
+    assertEquals(0, tally.unrecoverableCount(), "no vote crosses a seat when the orders agree");
     Optional<LeiosCert> cert = tally.certificate();
     assertTrue(cert.isPresent());
     assertTrue(LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4));
@@ -331,7 +336,6 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     for (String name : List.of("B", "S7", "S1", "S2", "S3", "S4", "S5", "S6", "S8", "S9")) {
       assertTrue(tally.offer(peerVote(network, name)), name);
     }
-    assertEquals(0, tally.recoveredCount(), "nothing is recovered");
     assertEquals(1, tally.unrecoverableCount(), "the re-stamp is booked, not accepted");
     assertTrue(tally.hasQuorum());
     // CLOSED by L-VOTEID: S1's genuine vote still counts at its own seat, so the certificate is

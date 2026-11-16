@@ -78,7 +78,6 @@ public final class LeiosCertShadow {
     FULL_VERIFIED,
     FULL_INVALID,
     BELOW_TAU,
-    OWN_DROP_DECLINED,
     NO_COMMITTEE
   }
 
@@ -101,8 +100,7 @@ public final class LeiosCertShadow {
       int committeeSize,
       boolean provenOk,
       Set<Integer> localSeats,
-      long holdNanos,
-      boolean ownDropDeclined) {}
+      long holdNanos) {}
 
   private static final String CSV_HEADER =
       "utc,parentSlot,parentHash,epoch,result,signerSeats,localSeats,certCborHex\n";
@@ -135,7 +133,6 @@ public final class LeiosCertShadow {
   private final AtomicLong provenOk = new AtomicLong();
   private final AtomicLong networkAgree = new AtomicLong();
   private final AtomicLong networkDisagree = new AtomicLong();
-  private final AtomicLong ownDropDeclined = new AtomicLong();
   private final AtomicLong netEqual = new AtomicLong();
   private final AtomicLong netOursSubset = new AtomicLong();
   private final AtomicLong netNetSubset = new AtomicLong();
@@ -229,8 +226,6 @@ public final class LeiosCertShadow {
     try {
       if (!quorum) {
         outcome = Outcome.BELOW_TAU;
-      } else if (e.ownDropDeclined()) {
-        outcome = Outcome.OWN_DROP_DECLINED; // recovery dropped our seat; the peers miss tau
       } else if (full.isEmpty()) {
         outcome = Outcome.FULL_INVALID; // the votes cancelled to the identity
       } else {
@@ -257,7 +252,6 @@ public final class LeiosCertShadow {
       case FULL_VERIFIED -> fullVerified.incrementAndGet();
       case FULL_INVALID -> fullInvalid.incrementAndGet();
       case BELOW_TAU -> belowTau.incrementAndGet();
-      case OWN_DROP_DECLINED -> ownDropDeclined.incrementAndGet();
       case NO_COMMITTEE -> noCommittee.incrementAndGet();
     }
     if (provenOk) {
@@ -487,8 +481,6 @@ public final class LeiosCertShadow {
         + netNetSubsetLocal.get()
         + " full-verified-unproven="
         + fullVerifiedUnproven.get()
-        + " own-drop-declined="
-        + ownDropDeclined.get()
         + " no-committee="
         + noCommittee.get()
         + " errors="
@@ -510,7 +502,6 @@ public final class LeiosCertShadow {
     counter(b, "full_verified", "Full-vote certificates that verified.", fullVerified.get());
     counter(b, "full_invalid", "Full-vote certificates that did not verify.", fullInvalid.get());
     counter(b, "below_tau", "Evaluations whose collected votes miss tau.", belowTau.get());
-    counter(b, "own_drop_declined", "Own-seat drop left the peers below tau.", ownDropDeclined.get());
     counter(b, "no_committee", "Evaluations with no committee to verify.", noCommittee.get());
     counter(b, "proven_ok", "Evaluations where the proven-bit path had a cert.", provenOk.get());
     counter(b, "network_agree", "Network certs whose seats agree with ours.", networkAgree.get());

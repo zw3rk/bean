@@ -483,17 +483,4 @@ final class LeiosCertShadowTest {
     assertEquals("1", f[6]);
     assertNotEquals("", f[7]);
   }
-
-  @Test
-  void anOwnSeatDropThatLeavesThePeersBelowTauIsItsOwnOutcomeNotFullInvalid() {
-    LeiosCertShadow shadow = new LeiosCertShadow(sameCommittee());
-    LeiosCertShadow.Outcome o =
-        shadow.evaluate(
-            new LeiosCertShadow.Eval(
-                rb(30), 1000, 0, 3, true, Optional.empty(), 2, false, java.util.Set.of(1), 0, true));
-    assertEquals(LeiosCertShadow.Outcome.OWN_DROP_DECLINED, o);
-    assertEquals(0, shadow.fullInvalidCount());
-    assertEquals(1, shadow.evaluatedCount());
-    assertTrue(shadow.summaryLine().contains("own-drop-declined=1"), shadow.summaryLine());
-  }
 }

@@ -315,7 +315,6 @@ final class Regression_wp16_committee_drift_signer_recovery {
       }
     }
     assertEquals(25, accepted, "the 5 permuted signers (26,33,35,36,37) are not recovered");
-    assertEquals(0, tally.recoveredCount(), "identity recovery no longer exists");
     assertEquals(5, tally.unrecoverableCount(), "each permuted signer verifies under another seat");
     assertEquals(0, tally.invalidCount(), "every offered vote verified against a committee key");
     assertTrue(tally.signedWeightFraction() < 0.75, "63.95% — the pre-WP16 plateau, below τ");

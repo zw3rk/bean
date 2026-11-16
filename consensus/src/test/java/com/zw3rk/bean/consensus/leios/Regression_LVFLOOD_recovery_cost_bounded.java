@@ -122,7 +122,6 @@ final class Regression_LVFLOOD_recovery_cost_bounded {
           "seat " + s + (s < permuted ? " is permuted: dropped" : " counts"));
     }
     assertEquals(N - permuted, tally.collectedCount(), "the fast-path votes were counted");
-    assertEquals(0, tally.recoveredCount(), "identity recovery no longer exists");
     assertEquals(0, tally.invalidCount());
     assertEquals(permuted, tally.unrecoverableCount(), "each permuted vote verified elsewhere");
     assertTrue(tally.hasQuorum(), "30 of 40 near-equal seats still clear τ");

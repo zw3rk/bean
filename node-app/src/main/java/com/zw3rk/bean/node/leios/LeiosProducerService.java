@@ -1823,11 +1823,11 @@ public final class LeiosProducerService {
   /**
    * WP16-instr: a per-RB tally snapshot for the status line + the why-not-quorum breakdown. {@code
    * resolved} is the count of votes that reached a signature check on this tally — the denominator
-   * the recovered / unrecoverable / invalid counts are rates OF, without which those three are bare
+   * the unrecoverable / invalid counts are rates OF, without which those two are bare
    * numbers on the 🌿 line and "3 invalid" reads the same at 4 votes and at 4000.
    */
   private record TallyStat(
-      int signers, int resolved, int recovered, int unrecoverable, int invalid, double fraction) {}
+      int signers, int resolved, int unrecoverable, int invalid, double fraction) {}
 
   /**
    * A certificate together with the committee generation it was aggregated under.
@@ -2106,7 +2106,6 @@ public final class LeiosProducerService {
       return new TallyStat(
           tally.collectedCount(),
           tally.resolvedCount(),
-          tally.recoveredCount(),
           tally.unrecoverableCount(),
           tally.invalidCount(),
           tally.signedWeightFraction());
@@ -5440,8 +5439,7 @@ public final class LeiosProducerService {
                           in.snapshot().committeeSize(),
                           sProven,
                           in.localSeats(),
-                          in.holdNanos(),
-                          in.snapshot().declined()));
+                          in.holdNanos()));
                 }
               } catch (RuntimeException e) {
                 LOG.log(System.Logger.Level.WARNING, "🏅 cert-shadow: skipped: " + e);
@@ -6552,13 +6550,11 @@ public final class LeiosProducerService {
     RbContext best = null;
     double bestFraction = 0.0;
     long resolvedTotal = 0;
-    long recoveredTotal = 0;
     long unrecoverableTotal = 0;
     long invalidTotal = 0;
     for (RbContext ctx : byRbHash.values()) {
       TallyStat s = ctx.tallyStat();
       resolvedTotal += s.resolved();
-      recoveredTotal += s.recovered();
       unrecoverableTotal += s.unrecoverable();
       invalidTotal += s.invalid();
       if (s.fraction() > bestFraction) {
@@ -6570,19 +6566,18 @@ public final class LeiosProducerService {
     if (best != null) {
       final RbContext bestRb = best;
       TallyStat s = bestRb.tallyStat();
-      // WP16 why-not-quorum: the best RB's hash + %, its signers-counted, its recovered/dropped
-      // split, AND whether bean's SELECTED TIP is this RB's announcer (the vote-gate condition) —
+      // WP16 why-not-quorum: the best RB's hash + %, its signers-counted, its dropped count,
+      // AND whether bean's SELECTED TIP is this RB's announcer (the vote-gate condition) —
       // so a fork/latency fragmentation (best RB ≠ bean's tip's announcer ≠ the cohort's target)
       // is distinguishable from a recovery shortfall on the RIGHT RB.
       boolean isTip =
           selectedTipHash.get().map(t -> java.util.Arrays.equals(t, bestRb.rbHash)).orElse(false);
       bestTally =
           String.format(
-              "rb %s %.1f%% (signers=%d recovered=%d dropped=%d %s)",
+              "rb %s %.1f%% (signers=%d dropped=%d %s)",
               shortHex(bestRb.rbHash),
               s.fraction() * 100.0,
               s.signers(),
-              s.recovered(),
               s.unrecoverable(),
               isTip ? "is-bean-tip" : "NOT-bean-tip");
     }
@@ -6597,7 +6592,7 @@ public final class LeiosProducerService {
     return String.format(
         "leios: EBs forged=%d received=%d | RBs announced=%d | votes cast=%d received=%d"
             + " (unknown-rb=%d) | certs ready=%d | best-tally=%s | live-tallies: resolved=%d"
-            + " recovered=%d dropped-unrecoverable=%d invalid=%d |"
+            + " dropped-unrecoverable=%d invalid=%d |"
             + " certify: decisions=%d embeds=%d slot-skips=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
@@ -6617,7 +6612,6 @@ public final class LeiosProducerService {
         byRbHash.values().stream().filter(RbContext::hasCertificate).count(),
         bestTally,
         resolvedTotal,
-        recoveredTotal,
         unrecoverableTotal,
         invalidTotal,
         certifyDecisions.get(),
@@ -6660,7 +6654,7 @@ public final class LeiosProducerService {
 
   /**
    * WP16-instr: a per-RB tally dump for the periodic status — every live announcing RB with a
-   * non-empty tally, its hash + %, signers-counted, recovered/dropped split, and whether it is
+   * non-empty tally, its hash + %, signers-counted, dropped (unrecoverable) count, and whether it is
    * bean's selected tip's announcer. The DECISIVE cross-check: an operator polls a chain explorer
    * for an on-chain cert's announcer (its parent RB hash) and greps this dump for THAT hash — if
    * bean never lists it, bean is not tallying the canonical announcer (fragmentation, case A); if
@@ -6680,12 +6674,11 @@ public final class LeiosProducerService {
           selectedTipHash.get().map(t -> java.util.Arrays.equals(t, ctx.rbHash)).orElse(false);
       sb.append(
           String.format(
-              "%n  rb=%s slot=%d %.1f%% signers=%d recovered=%d dropped=%d%s",
+              "%n  rb=%s slot=%d %.1f%% signers=%d dropped=%d%s",
               java.util.HexFormat.of().formatHex(ctx.rbHash),
               ctx.announceSlot,
               s.fraction() * 100.0,
               s.signers(),
-              s.recovered(),
               s.unrecoverable(),
               isTip ? " [bean-tip]" : ""));
       if (++shown >= 12) {

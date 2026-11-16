@@ -206,7 +206,6 @@ final class Regression_ws93_own_bit_needs_network_evidence {
     LeiosCommittee network = committee(Row::networkStake);
     LeiosCommittee bean = committee(Row::beanStake);
     LeiosVoteTally tally = driftedTally(network, bean);
-    assertEquals(0, tally.recoveredCount(), "fail-closed: nothing is recovered");
     Optional<LeiosCert> legacy = tally.certificate();
     assertTrue(legacy.isPresent(), "the bean-local certificate() still assembles");
     assertTrue(legacy.get().voterIds(bean.size()).contains(0), "with bean's local seat 0");
