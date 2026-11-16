@@ -251,8 +251,8 @@ public final class MempoolTxProvider implements TxProvider {
         // body it decodes: the HardFork GenTx size, i.e. the inner length, the tag-24 wrapper
         // `#6.24(bstr .cbor tx)` (2 + {1|2|3|5} bytes) and the 2-byte era arm (w44, see
         // TxSubmission2.advertisedTxSize). The bare inner length under-counted by 5–9 bytes
-        // (#127); the per-era txWireSize alone by 2. A V2 peer tolerates 32, bean's own V1 check
-        // accepts both the per-era and this size.
+        // (#127); the per-era txWireSize alone by 2. A V2 peer tolerates 32, and so do bean's own
+        // V1 and V2 inbound checks (HC20).
         out.add(new Entry(txId, TxSubmission2.advertisedTxSize(cbor.get().length), cbor.get()));
       }
     }

@@ -285,8 +285,9 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
     LeiosLedgerCertVerifier.EpochCommittee c = certificateCommittee(t);
     LeiosVoteTally tally =
         new LeiosVoteTally(c.committee(), c.keys(), vote.rbHash(), c.tauNum(), c.tauDen());
-    return tally.offer(new CastVote(vote.rbHash(), vote.voterId(), vote.signature()))
-        && tally.recoveredCount() == 0;
+    // L-VOTEID: offer accepts a vote only under its claimed seat's key (HC64 deleted the
+    // recovered counter that used to be checked here; it could not become non-zero).
+    return tally.offer(new CastVote(vote.rbHash(), vote.voterId(), vote.signature()));
   }
 
   /**

@@ -202,17 +202,6 @@ final class StorageStage {
   }
 
   /**
-   * LF2 (step 7, gate G2), at open: a node that does not run the Dijkstra era ({@code --leios} off)
-   * refuses a store that holds a Dijkstra chain, by name, and the boot stops here.
-   *
-   * <p>Eras only move forward along a chain, so the tip says whether a Dijkstra block is on it. A
-   * Dijkstra block in the recovered volatile suffix is refused by its decoder already while the
-   * store opens, and the recovery then discards the suffix in memory: the count of refusals across
-   * the open shows it (nothing else runs at this point of the boot). The refusal is thrown before
-   * {@code ServeStage} registers the store's close, so the store on disk is left as it was and
-   * opens again under {@code --leios}.
-   */
-  /**
    * HC11: whether {@code chainDb} holds no block past {@code snapshot} — a cold snapshot boot,
    * where the header monitor seeded from the snapshot then sees every header the follow adopts. A
    * warm restart's stored blocks past the snapshot are not replayed through the monitor.
@@ -224,6 +213,34 @@ final class StorageStage {
         .orElse(true);
   }
 
+  /**
+   * HC11(a): declare the snapshot boot's header monitor's op-cert counters complete exactly when
+   * {@link #holdsNothingPast} — the same gate the per-peer validators get from {@code
+   * MultiPeerFollowBoot.withCompleteOcertBaseline} (complete seed only). On a cold boot an issuer
+   * absent from the snapshot's map is judged against upstream's baseline 0 (ouroboros-consensus
+   * 0ce94ef21 {@code Protocol/Praos.hs:648-671}); on a warm {@code --target} restart the monitor is
+   * re-seeded from the snapshot without the stored chain, so its first counter is recorded and no
+   * false CONS-5 divergence is raised. Returns {@code monitor} ({@code null} stays {@code null}).
+   */
+  static HeaderMonitor armHeaderMonitorOcertBaseline(
+      HeaderMonitor monitor, ChainDb chainDb, LedgerPoint snapshot) {
+    if (monitor != null) {
+      monitor.setOcertBaselineComplete(holdsNothingPast(chainDb, snapshot));
+    }
+    return monitor;
+  }
+
+  /**
+   * LF2 (step 7, gate G2), at open: a node that does not run the Dijkstra era ({@code --leios} off)
+   * refuses a store that holds a Dijkstra chain, by name, and the boot stops here.
+   *
+   * <p>Eras only move forward along a chain, so the tip says whether a Dijkstra block is on it. A
+   * Dijkstra block in the recovered volatile suffix is refused by its decoder already while the
+   * store opens, and the recovery then discards the suffix in memory: the count of refusals across
+   * the open shows it (nothing else runs at this point of the boot). The refusal is thrown before
+   * {@code ServeStage} registers the store's close, so the store on disk is left as it was and
+   * opens again under {@code --leios}.
+   */
   static void refuseAStoredDijkstraChain(ChainDb chainDb, long dijkstraRefusalsBeforeOpen) {
     if (DijkstraIntake.refusedTotal() > dijkstraRefusalsBeforeOpen) {
       DijkstraIntake.admit(
@@ -459,14 +476,11 @@ final class StorageStage {
               shelleyGenesis,
               bootConfig.leiosParamsForEpoch());
       blockValidator = v.blockValidator();
-      headerMonitor = v.headerMonitor();
+      // HC11(a): this arm builds the only header monitor, so the baseline gate belongs here (it
+      // used to sit in the from-genesis arm below, where the monitor is always null).
+      headerMonitor = armHeaderMonitorOcertBaseline(v.headerMonitor(), chainDb, basePoint);
     } else if (armsFromGenesisMempool(cfg) && snapshotUtxo != null && shelleyGenesis.isPresent()) {
       // WP6 — the snapshot-less from-genesis path (any devnet since LF1; see
-      if (headerMonitor != null) {
-        // HC11: the monitor's counters are complete only if it will see every header since the
-        // snapshot, i.e. the store holds nothing past the snapshot point (no warm restart).
-        headerMonitor.setOcertBaselineComplete(holdsNothingPast(chainDb, basePoint));
-      }
       // armsFromGenesisMempool): arm full Conway/Dijkstra phase-1
       // validation from the GENESIS-seeded pparams + the live folded UTxO view, mirroring the
       // snapshot path above. Without this the mempool stays relaxed forever and the EB producer

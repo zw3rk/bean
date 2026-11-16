@@ -353,8 +353,9 @@ final class LeiosProducerServiceRespinVoteTest {
    * <p>A vote no committee key verifies is a pool the NETWORK holds and bean does not — the set
    * difference behind "bean's seat table disagrees with the network's". It was counted inside the
    * tally and never surfaced, so an operator had to grep for its absence. It now rides the same
-   * live-tallies group as {@code recovered=} / {@code dropped-unrecoverable=}, beside {@code
-   * resolved=}: three bare counts with no denominator read the same at 4 votes and at 4000.
+   * live-tallies group as {@code dropped-unrecoverable=}, beside {@code resolved=}: bare counts
+   * with no denominator read the same at 4 votes and at 4000. (HC64 removed the always-zero {@code
+   * recovered=} field from that group.)
    */
   @Test
   void unattributableVotesRideTheStatusLineWithADenominator() {
@@ -368,7 +369,9 @@ final class LeiosProducerServiceRespinVoteTest {
     String status = h.svc.status();
     assertTrue(status.contains("invalid=1"), "the unattributable vote is counted: " + status);
     assertTrue(status.contains("resolved=1"), "with its denominator beside it: " + status);
-    assertTrue(status.contains("recovered=0"), "and it is NOT a recovery: " + status);
+    assertTrue(
+        status.contains("live-tallies: resolved=1 dropped-unrecoverable=0 invalid=1"),
+        "HC64: the group carries no dead recovered count: " + status);
     assertTrue(
         status.contains("dropped-unrecoverable=0"),
         "nor a distant-weight drop — no committee key verified it at all: " + status);

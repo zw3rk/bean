@@ -187,8 +187,9 @@ must fall back to `servedView().version()`; and **per-tx arrival time is not exp
 `statusLogDue` `:3481`, emit `:2558`). Fields, in order:
 
 `EBs forged`, `EBs received`, `RBs announced`, `votes cast`, `votes received`,
-`unknown-rb`, `certs ready`, `best-tally` (`rb <hash12> <pct>% signers/recovered/dropped,
-is-bean-tip|NOT-bean-tip`), `live-tallies resolved/recovered/dropped-unrecoverable/invalid`,
+`unknown-rb`, `certs ready`, `best-tally` (`rb <hash12> <pct>% signers/dropped,
+is-bean-tip|NOT-bean-tip`), `live-tallies resolved/dropped-unrecoverable/invalid` (the
+`recovered` counts were removed with HC64, 2026-11-16),
 `certify decisions/embeds/last-skip`, `vote-skips tip-not-announcer/no-closure/window-missed/
 no-local-seat/expired-backlog`, `pulse-age`, `own-vote-in-cert(seat:before/total)`, then seven
 optional fragments: `vote-egress`, `eb-closure`, `voting=SUSPENDED`, `closure-repair`,

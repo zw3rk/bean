@@ -320,13 +320,6 @@ final class LeiosVoteTallyTest {
     }
   }
 
-  /** Pretend recovery fired: the only way to reach the own-seat drop in a unit test. */
-  private static void markRecovered(LeiosVoteTally t) throws Exception {
-    Field f = LeiosVoteTally.class.getDeclaredField("recoveredVotes");
-    f.setAccessible(true);
-    f.setInt(t, 1);
-  }
-
   @Test
   void snapshotAssemblyEqualsCertificateBelowTau() {
     byte[] rb = rbHash(40);
@@ -349,45 +342,28 @@ final class LeiosVoteTallyTest {
     assertTrue(t.offer(vote(c, 2, rb))); // 500 of 600
     LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
     assertTrue(snap.quorum());
-    assertFalse(snap.declined() || snap.ownDropped());
     assertSnapshotMatchesCertificate(t);
     assertTrue(viaSnapshot(t).isPresent());
   }
 
+  /**
+   * HC64(a): this node's own seat ships in the snapshot exactly as in {@link
+   * LeiosVoteTally#certificate()} — the own-seat drop that keyed on identity recovery was
+   * unreachable (no vote is ever charged to a seat other than its claim) and is deleted. The two
+   * tests it replaces reached that branch only by setting the recovered counter by reflection.
+   */
   @Test
-  void snapshotAssemblyEqualsCertificateWhenTheOwnSeatIsDroppedAndPeersReachTau()
-      throws Exception {
+  void snapshotAssemblyEqualsCertificateWithTheOwnSeat() {
     byte[] rb = rbHash(42);
     LeiosCommittee c = committee();
     LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
     assertTrue(t.offerOwn(vote(c, 0, rb))); // own seat 0 (100)
     assertTrue(t.offer(vote(c, 1, rb)));
-    assertTrue(t.offer(vote(c, 2, rb))); // peers 500 >= 450
-    markRecovered(t);
-    LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
-    assertTrue(snap.ownDropped());
-    assertFalse(snap.declined());
-    assertEquals(2, snap.peerVotes());
-    assertFalse(snap.bits().containsKey(0));
-    assertSnapshotMatchesCertificate(t);
-    assertTrue(viaSnapshot(t).isPresent());
-  }
-
-  @Test
-  void snapshotAssemblyEqualsCertificateWhenTheOwnSeatIsDroppedAndPeersMissTau()
-      throws Exception {
-    byte[] rb = rbHash(43);
-    LeiosCommittee c = committee();
-    LeiosVoteTally t = new LeiosVoteTally(c, keys(c), rb, 3, 4);
-    assertTrue(t.offerOwn(vote(c, 2, rb))); // own seat 2 (300)
-    assertTrue(t.offer(vote(c, 0, rb)));
-    assertTrue(t.offer(vote(c, 1, rb))); // total 600 quorum, peers 300 < 450
-    markRecovered(t);
+    assertTrue(t.offer(vote(c, 2, rb))); // 600 of 600
     LeiosVoteTally.FullSnapshot snap = t.fullSnapshot();
     assertTrue(snap.quorum());
-    assertTrue(snap.declined());
-    assertTrue(snap.bits().isEmpty());
+    assertEquals(java.util.Set.of(0, 1, 2), snap.bits().keySet(), "the own bit is kept");
     assertSnapshotMatchesCertificate(t);
-    assertTrue(viaSnapshot(t).isEmpty());
+    assertTrue(viaSnapshot(t).isPresent());
   }
 }

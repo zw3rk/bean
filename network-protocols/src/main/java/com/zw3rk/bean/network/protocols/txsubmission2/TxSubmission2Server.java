@@ -899,35 +899,34 @@ public final class TxSubmission2Server implements Responders.Restartable {
   }
 
   /**
-   * The HardFork era arm {@code [eraIndex, …]} around a tx on the wire: 1-byte array header + the
-   * 1-byte small-int era index. Stock cardano-nodes (observed 10.7/11.0, all three upstream mainnet
-   * relays, 2026-07-19) advertise the tx {@code SizeInBytes} <em>including</em> this arm — exactly
-   * {@link TxSubmission2#txWireSize} + 2 — while bean's model excludes it (the #127 ledger
-   * accounting). Both are accepted as exact.
-   */
-  private static final long ERA_ARM_OVERHEAD = 2L;
-
-  /**
    * PERF-ALLOC-R5-01: the caller already computed {@code returnedId} (decoding the {@code
    * TxEnvelope} and hashing the body) to route this batch — verify that identical digest instead of
    * decoding + hashing a second time.
+   *
+   * <p>HC20 (OWNER 2026-11-16, superseding the 2026-07-19 "no tolerance band" call): the size is
+   * judged as upstream V2 and amaru judge it. The returned size is the {@code GenTx (HardForkBlock
+   * xs)} {@code txWireSize} of the body — the tag-24 wrapper plus the 2-byte era arm, {@link
+   * TxSubmission2#advertisedTxSize} (ouroboros-consensus 0ce94ef21 {@code
+   * HardFork/Combinator/Mempool.hs:312-324}, passed as V2's {@code txSize} at {@code
+   * Network/NodeToNode.hs:352-360}). It may differ from the advertised size by at most {@code
+   * const_MAX_TX_SIZE_DISCREPANCY} = 32 bytes, either sign, inclusive (ouroboros-network 1.2.0.0
+   * {@code Inbound/V2/Types.hs:102-103}, {@code checkTxSize} at {@code V2.hs:423-431}; amaru
+   * 0c2cc7be2 {@code tx_submission/responder.rs:45-47, 650-671}). Every honest accounting sits
+   * inside the band: bean's per-era model (2 below), the stock node's (exact), and amaru's bare
+   * standalone-tx length ({@code to_cbor(tx).len()}, 5-9 below). bean's V2 loop applies the same
+   * rule ({@link TxSubmission2InboundV2#MAX_TX_SIZE_DISCREPANCY}). Upstream V1 checks no size at
+   * all ({@code Inbound/V1.hs}); bean keeps the V2 check on V1 too.
    */
   private static void verifyReturnedTx(
       TxSubmission2Message.TxIdAndSize requested, byte[] tx, byte[] returnedId) {
     if (!Arrays.equals(returnedId, requested.txId())) {
       throw new ProtocolException("provider returned a tx body with the wrong txid");
     }
-    long size = TxSubmission2.txWireSize(tx.length);
+    long returned = TxSubmission2.advertisedTxSize(tx.length);
     long advertised = requested.size();
-    // Strict equality against the known-correct accountings only (owner call, 2026-07-19: no
-    // tolerance band): bean's ledger model, or the stock node's era-arm-inclusive form, or (HC20)
-    // the bare standalone-tx CBOR length amaru advertises (to_cbor(tx).len(),
-    // amaru-mempool/src/strategies/in_memory_mempool.rs:77, and bean's own pre-#127 form). Every
-    // honest provider family advertises one of the three; any other delta is a violation exactly
-    // as before. (Upstream V1 checks no size at all; V2 and amaru allow +/-32.)
-    if (advertised != size && advertised != size + ERA_ARM_OVERHEAD && advertised != tx.length) {
+    if (Math.abs(returned - advertised) > TxSubmission2InboundV2.MAX_TX_SIZE_DISCREPANCY) {
       throw new ProtocolException(
-          "provider returned tx size " + size + ", advertised " + advertised);
+          "provider returned tx size " + returned + ", advertised " + advertised);
     }
   }
 
