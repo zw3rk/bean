@@ -47,6 +47,15 @@ final class Regression_p1b_padded_bignum_work_bounded {
         .getCurrentThreadAllocatedBytes();
   }
 
+  /**
+   * This thread's CPU time. The work bounds below are on it, not on wall time: on a loaded 2-vCPU
+   * CI runner the wall clock also counts the time the thread was not scheduled at all (146 ms wall
+   * for a 2 ms comparison), which says nothing about the work the comparison does.
+   */
+  private static long cpuNanos() {
+    return ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+  }
+
   private static UplcAst.Const eval(UplcAst.BuiltinFunction fn, UplcAst.Const... args) {
     return Builtins.evaluateBuiltin(fn, List.of(args));
   }
@@ -70,11 +79,30 @@ final class Regression_p1b_padded_bignum_work_bounded {
     for (int i = 0; i < 200; i++) {
       eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
     }
-    long t0 = System.nanoTime();
+    long t0 = cpuNanos();
     for (int i = 0; i < reps; i++) {
       eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
     }
-    return (System.nanoTime() - t0) / (double) reps;
+    return (cpuNanos() - t0) / (double) reps;
+  }
+
+  /**
+   * CPU ns per {@code equalsData} for the heavy pair and the canonical pair, best of 3 rounds each.
+   * Both pairs are warmed before either is measured, so the heavy pair is not the one that pays
+   * for a JIT that a 2-vCPU runner compiles late. Before P1b the heavy pair took 9-13 us a call in
+   * every round, so the best round still fails the bound.
+   */
+  private static double[] perCompare(
+      UplcAst.Const x, UplcAst.Const y, UplcAst.Const c1, UplcAst.Const c2) {
+    nanosPerCompare(x, y, 2_000);
+    nanosPerCompare(c1, c2, 2_000);
+    double heavy = Double.MAX_VALUE;
+    double canonical = Double.MAX_VALUE;
+    for (int round = 0; round < 3; round++) {
+      heavy = Math.min(heavy, nanosPerCompare(x, y, 20_000));
+      canonical = Math.min(canonical, nanosPerCompare(c1, c2, 20_000));
+    }
+    return new double[] {heavy, canonical};
   }
 
   /** (-) The reviewer's doubling shape (k = 12, 12 distinct seam copies a side, 76% charge). */
@@ -93,9 +121,9 @@ final class Regression_p1b_padded_bignum_work_bounded {
       b = list(List.of(b, b));
     }
     long before = allocated();
-    long t0 = System.nanoTime();
+    long t0 = cpuNanos();
     var r = (UplcAst.Const.BoolValue) eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
-    long ms = (System.nanoTime() - t0) / 1_000_000;
+    long ms = (cpuNanos() - t0) / 1_000_000;
     long used = allocated() - before;
     System.out.println(
         "P1b doubling(12) distinct padded bignums: " + used + " bytes, " + ms + " ms");
@@ -110,8 +138,9 @@ final class Regression_p1b_padded_bignum_work_bounded {
     var y = new UplcAst.Const.DataValue(padded(0xc2, 230, "4101"));
     var c1 = new UplcAst.Const.DataValue(new byte[] {0x01});
     var c2 = new UplcAst.Const.DataValue(new byte[] {0x01});
-    double heavy = nanosPerCompare(x, y, 20_000);
-    double canonical = nanosPerCompare(c1, c2, 20_000);
+    double[] ns = perCompare(x, y, c1, c2);
+    double heavy = ns[0];
+    double canonical = ns[1];
     System.out.printf(
         "P1b equalsData padded bignum: %.0f ns/call (canonical %.0f)%n", heavy, canonical);
     assertTrue(heavy < 5 * canonical + 2_000, () -> heavy + " ns vs " + canonical + " ns");
@@ -132,8 +161,9 @@ final class Regression_p1b_padded_bignum_work_bounded {
     var y = new UplcAst.Const.DataValue(lst.clone());
     var c1 = new UplcAst.Const.DataValue(HEX.parseHex("9f01ff"));
     var c2 = new UplcAst.Const.DataValue(HEX.parseHex("9f01ff"));
-    double heavy = nanosPerCompare(x, y, 20_000);
-    double canonical = nanosPerCompare(c1, c2, 20_000);
+    double[] ns = perCompare(x, y, c1, c2);
+    double heavy = ns[0];
+    double canonical = ns[1];
     System.out.printf(
         "P1b equalsData [padded bignum]: %.0f ns/call (canonical %.0f)%n", heavy, canonical);
     assertTrue(heavy < 5 * canonical + 2_000, () -> heavy + " ns vs " + canonical + " ns");
