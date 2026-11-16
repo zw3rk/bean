@@ -163,8 +163,13 @@ assert_contains "positive distribution" "$positive_output" \
 RELEASE_VERSION=0.1.0-alpha.1
 release_repository="$TMP/release-version-repository"
 mkdir "$release_repository"
+# The bundle's own jar is named after the release version, as installDist -PbeanVersion does.
+release_bundle=$(fresh_bundle release-version)
+rm "$release_bundle/lib/node-app-$VERSION.jar"
+write_fixture_jar "$release_bundle/lib/node-app-$RELEASE_VERSION.jar" \
+  com/zw3rk/bean/node/FullNodeMain.class
 "$GENERATOR" --write --version "$RELEASE_VERSION" --source-sha "$SOURCE_SHA" --os "$OS" \
-  --arch "$ARCH" --bundle "$positive_bundle" --repository "$release_repository" >/dev/null
+  --arch "$ARCH" --bundle "$release_bundle" --repository "$release_repository" >/dev/null
 [[ -f "$release_repository/cardano-bean-node-$RELEASE_VERSION-$OS-$ARCH.tar.gz" ]] \
   || fail "--version did not name the archive"
 grep -Fxq "version=$RELEASE_VERSION" "$release_repository/provenance.properties" \
