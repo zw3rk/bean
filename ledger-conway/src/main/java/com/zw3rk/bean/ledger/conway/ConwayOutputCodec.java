@@ -502,9 +502,11 @@ final class ConwayOutputCodec {
    * (from v9) are decode failures, as upstream. A pre-Conway output keeps the lenient reading
    * ({@value #PRE_CONWAY_ADDRESS_VERSION}, {@code fromCborBackwardsBothAddr}): {@code preConway}
    * cannot tell Alonzo (5, lenient) from Babbage (7, no trailing bytes), and real Mary/Alonzo
-   * history carries over-wide pointers ({@code Regression_l_net_pointer_address_decode}); there
-   * the ledger rule {@code LedgerValidator#requireOutputAddress} judges the era's mode with the
-   * enacted major.
+   * history carries over-wide pointers ({@code Regression_l_net_pointer_address_decode}). There
+   * the ledger rule {@code LedgerValidator#requireOutputAddress} reads the era's mode with the
+   * enacted major: it refuses on the mempool path, but on the block path it refuses only what the
+   * older shape check also refuses and merely counts the rest (a Babbage pointer address with
+   * trailing bytes) as {@code MonitoredRule.OUTPUT_ADDRESS}, which is off by default.
    *
    * <p>Refused at every version: an empty buffer; a Shelley header with any unused bit {@code
    * 0b1000_1110} set, header {@code 0x82} being a Byron address ({@code headerNonShelleyBits},

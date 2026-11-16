@@ -206,7 +206,16 @@ final class Regression_f4_post_conway_output_address_decodes_at_version_9 {
     }
   }
 
-  /** (+) A pre-Conway block keeps the lenient reading: upstream decodes it below version 7. */
+  /**
+   * (+) Pins bean's CURRENT pre-Conway behaviour: a pre-Conway output's address is judged at the
+   * lenient reading (6) whatever the block's decoder version, which only frames the parts. That is
+   * upstream's verdict below version 7 (Alonzo, 5). At version 7 (Babbage) upstream refuses the
+   * trailing-byte vectors ({@code fromCborRigorousBothAddr True}, {@code ensureBufIsConsumed};
+   * {@code Address.hs:459-476, :672} at {@code a8202cd7f3}, {@code ProtVerLow BabbageEra = 7} in
+   * {@code Internal/Definition/Era.hs:124}), so the v7 case is the documented Babbage residual, not
+   * upstream's behaviour. Owner option open: pass the block's version through to the output decode;
+   * then this case must flip for the trailing-byte vectors.
+   */
   @Test
   void aPreConwayBlockKeepsTheLenientReading() {
     for (byte[] address : refusedFromConway()) {
