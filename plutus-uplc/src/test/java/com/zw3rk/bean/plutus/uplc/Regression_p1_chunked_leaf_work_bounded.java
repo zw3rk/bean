@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -56,16 +57,44 @@ final class Regression_p1_chunked_leaf_work_bounded {
     return b;
   }
 
-  /** Average nanoseconds of {@code equalsData(a, b)} over {@code reps} calls (after warm-up). */
+  /**
+   * This thread's CPU time. The work bounds below are on it, not on wall time: on a loaded 2-vCPU
+   * CI runner the wall clock also counts the time the thread was not scheduled at all, which says
+   * nothing about the work the comparison does.
+   */
+  private static long cpuNanos() {
+    return ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime();
+  }
+
+  /** Average CPU ns of {@code equalsData(a, b)} over {@code reps} calls (after warm-up). */
   private static double nanosPerCompare(UplcAst.Const a, UplcAst.Const b, int reps) {
     for (int i = 0; i < 200; i++) {
       eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
     }
-    long t0 = System.nanoTime();
+    long t0 = cpuNanos();
     for (int i = 0; i < reps; i++) {
       eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
     }
-    return (System.nanoTime() - t0) / (double) reps;
+    return (cpuNanos() - t0) / (double) reps;
+  }
+
+  /**
+   * CPU ns per {@code equalsData} for the heavy pair and the canonical pair, best of 3 rounds each.
+   * Both pairs are warmed before either is measured, so the heavy pair is not the one that pays
+   * for a JIT that a 2-vCPU runner compiles late. Before P1 the heavy pair took about 55 us a call,
+   * so the best round still fails the bound.
+   */
+  private static double[] perCompare(
+      UplcAst.Const x, UplcAst.Const y, UplcAst.Const c1, UplcAst.Const c2) {
+    nanosPerCompare(x, y, 2_000);
+    nanosPerCompare(c1, c2, 2_000);
+    double heavy = Double.MAX_VALUE;
+    double canonical = Double.MAX_VALUE;
+    for (int round = 0; round < 3; round++) {
+      heavy = Math.min(heavy, nanosPerCompare(x, y, 20_000));
+      canonical = Math.min(canonical, nanosPerCompare(c1, c2, 20_000));
+    }
+    return new double[] {heavy, canonical};
   }
 
   /** (-) The reviewer's bytes-only shape: a heavy leaf compares as cheaply as a canonical one. */
@@ -75,8 +104,9 @@ final class Regression_p1_chunked_leaf_work_bounded {
     var y = new UplcAst.Const.DataValue(emptyChunks(8_000));
     var e1 = new UplcAst.Const.DataValue(new byte[] {0x40});
     var e2 = new UplcAst.Const.DataValue(new byte[] {0x40});
-    double heavy = nanosPerCompare(x, y, 20_000);
-    double canonical = nanosPerCompare(e1, e2, 20_000);
+    double[] ns = perCompare(x, y, e1, e2);
+    double heavy = ns[0];
+    double canonical = ns[1];
     System.out.printf(
         "P1 equalsData 8000-empty-chunk leaves: %.0f ns/call (canonical %.0f ns/call)%n",
         heavy, canonical);
@@ -195,9 +225,9 @@ final class Regression_p1_chunked_leaf_work_bounded {
               new UplcAst.Const.ProtoList(UplcAst.Type.DATA, List.of(b, b)));
     }
     eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
-    long t0 = System.nanoTime();
+    long t0 = cpuNanos();
     var r = (UplcAst.Const.BoolValue) eval(UplcAst.BuiltinFunction.EQUALS_DATA, a, b);
-    long ms = (System.nanoTime() - t0) / 1_000_000;
+    long ms = (cpuNanos() - t0) / 1_000_000;
     System.out.println("P1 equalsData doubled(10) over distinct seam heavy leaves: " + ms + " ms");
     assertTrue(r.value());
     assertTrue(ms < 200, () -> ms + " ms");
