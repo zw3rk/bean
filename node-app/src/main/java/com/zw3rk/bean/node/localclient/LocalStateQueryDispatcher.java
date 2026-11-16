@@ -77,17 +77,29 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static final int LAST_ERA_INDEX = Era.DIJKSTRA.telescopeIndex();
 
+  /** HC4b: the system property that selects strict era matching (default on). */
+  static final String STRICT_ERA_MATCH_PROPERTY = "cardano.bean.n2c.strictEraMatch";
+
   /**
-   * HC4: when true, a Conway query on a Dijkstra ledger (and a Dijkstra query on any other ledger)
-   * gets the upstream era-mismatch reply. When false (the default) both of those eras are served
-   * whatever the ledger's era, as since #99: bean-wallet hard-codes the Conway envelope and is the
-   * documented magic-164 tool. Every other era is answered as upstream does in both modes.
-   * Property {@code cardano.bean.n2c.strictEraMatch}, read at class load.
+   * HC4b (OWNER 2026-11-16): when true (the default), a Conway query on a Dijkstra ledger (and a
+   * Dijkstra query on any other ledger) gets the upstream era-mismatch reply, as every other era
+   * mismatch does. {@code -Dcardano.bean.n2c.strictEraMatch=false} is the escape hatch: it serves
+   * both of those eras whatever the ledger's era, as since #99 (for a client that hard-codes the
+   * Conway envelope, like bean-wallet before it asked {@code GetCurrentEra}). Read at class load.
    */
   private static volatile boolean strictEraMatch =
-      Boolean.getBoolean("cardano.bean.n2c.strictEraMatch");
+      strictEraMatchFrom(System.getProperty(STRICT_ERA_MATCH_PROPERTY));
 
-  /** HC4: Conway/Dijkstra queries answered on a ledger of another era (strict mode would not). */
+  /**
+   * The strict-era-match setting for a property value: on unless the value is {@code false}
+   * (ignoring case). Unset or any other value keeps upstream's semantics, so a typo cannot turn on
+   * the cross-era serving.
+   */
+  static boolean strictEraMatchFrom(String value) {
+    return !"false".equalsIgnoreCase(value == null ? null : value.trim());
+  }
+
+  /** HC4: Conway/Dijkstra queries answered on a ledger of another era (escape hatch only). */
   private static final java.util.concurrent.atomic.AtomicLong CROSS_ERA_ANSWERS =
       new java.util.concurrent.atomic.AtomicLong();
 
@@ -693,9 +705,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * result in band, as upstream's {@code interpretQueryIfCurrent} answers {@code Left
    * MismatchEraInfo} (ouroboros-consensus {@code 0ce94ef21} {@code
    * HardFork/Combinator/Ledger/Query.hs:365-387}, encoded by {@code encodeEitherMismatch}, {@code
-   * Serialisation/Common.hs:530-559}). Unless {@link #strictEraMatch} is set, Conway (6) and
-   * Dijkstra (7) queries are still served on a ledger of the other era (#99; Dijkstra reuses the
-   * Conway query surface). Only an era index past Dijkstra, or an inner query the era's decoder
+   * Serialisation/Common.hs:530-559}). Only with the escape hatch ({@link #strictEraMatch} off) are
+   * Conway (6) and Dijkstra (7) queries served on a ledger of the other era (#99; Dijkstra reuses
+   * the Conway query surface). Only an era index past Dijkstra, or an inner query the era's decoder
    * rejects, ends the exchange, as a decode failure does upstream.
    */
   private byte[] queryIfCurrent(CborReader r) {
@@ -868,8 +880,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
                   + queried.displayName()
                   + " query on a "
                   + ledger.displayName()
-                  + " ledger (a stock node answers an era mismatch; logged once; set"
-                  + " -Dcardano.bean.n2c.strictEraMatch=true to answer as it does)");
+                  + " ledger (a stock node answers an era mismatch; logged once;"
+                  + " -Dcardano.bean.n2c.strictEraMatch=false is set)");
     }
     return true;
   }

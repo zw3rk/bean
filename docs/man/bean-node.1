@@ -1345,7 +1345,7 @@ See the audit document.
 See the audit document.
 .TP
 \fBcardano.bean.n2c.strictEraMatch\fR
-FROZEN, (i). Default false; boolean. HC4: when true a Conway QueryIfCurrent on a Dijkstra ledger (and a Dijkstra one on any other ledger) gets the upstream era\-mismatch reply; false keeps serving both eras on either ledger (#99; bean\-wallet hard\-codes era 6). Every other era mismatch is answered in band either way. Read at class load.
+FROZEN, (i). Default true (only false, any case, disables); boolean. HC4b (OWNER 2026\-11\-16, upstream semantics): a Conway QueryIfCurrent on a Dijkstra ledger (and a Dijkstra one on any other ledger) gets the upstream era\-mismatch reply, like every other era mismatch. false is the escape hatch: it serves both eras on either ledger (#99) for a client that hard\-codes era 6 (bean\-wallet before bean\-ops fix/wallet\-current\-era asked GetCurrentEra); counted and logged once. Read at class load.
 .TP
 \fBcardano.bean.n2c.utxoScanCoalesce\fR
 INSTANCE, (i). Operational kill switch, default true (only false disables). True: concurrent GetUTxOByAddress queries share one full UTxO scan (the LSQ\-collapse fix, 2026\-11\-14). False: one scan per query, the pre\-fix cost; queries of closed N2C clients are still dropped. Read once per SnapshotUtxoLsm at construction, so a change needs a restart.

@@ -64,6 +64,10 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
   }
 
   private static LocalStateQueryDispatcher dispatcher() {
+    return dispatcher(Era.CONWAY);
+  }
+
+  private static LocalStateQueryDispatcher dispatcher(Era ledger) {
     NodeQueryState withPparams =
         new NodeQueryState() {
           @Override
@@ -71,7 +75,7 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
             return new byte[] {(byte) 0xa0};
           }
         };
-    return new LocalStateQueryDispatcher(2, withPparams);
+    return new LocalStateQueryDispatcher(2, withPparams, () -> ledger);
   }
 
   /** (−) A client's Dijkstra submission is refused by name and counted. */
@@ -124,11 +128,16 @@ final class Regression_lf2_client_intake_refuses_dijkstra_without_leios {
     assertEquals(before + 1, DijkstraIntake.refused(DijkstraIntake.Intake.LOCAL_STATE_QUERY));
   }
 
-  /** (+) With the flag it is served; a Conway-era query is served either way. */
+  /**
+   * (+) With the flag it is served; a Conway-era query is served either way. HC4b: each in its own
+   * ledger's era — the era-7 query on a Dijkstra ledger. A Dijkstra query on a Conway ledger is an
+   * era mismatch by default (HC4b, OWNER 2026-11-16); this test asked it there before.
+   */
   @Test
   void withLeiosADijkstraEraQueryIsServedAndAConwayOneAlways() {
     Era.enableDijkstra(true);
-    assertArrayEquals(new byte[] {(byte) 0x81, (byte) 0xa0}, dispatcher().answer(PPARAMS_ERA7));
+    assertArrayEquals(
+        new byte[] {(byte) 0x81, (byte) 0xa0}, dispatcher(Era.DIJKSTRA).answer(PPARAMS_ERA7));
     Era.enableDijkstra(false);
     assertArrayEquals(new byte[] {(byte) 0x81, (byte) 0xa0}, dispatcher().answer(PPARAMS_ERA6));
   }
