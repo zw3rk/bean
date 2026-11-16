@@ -47,7 +47,7 @@ final class Regression_hc4_lsq_era_mismatch_is_answered_in_band {
   @AfterEach
   void restore() {
     Era.enableDijkstra(true);
-    LocalStateQueryDispatcher.strictEraMatch(false);
+    LocalStateQueryDispatcher.strictEraMatch(true); // the default since HC4b
   }
 
   private static byte[] hex(String s) {
@@ -132,13 +132,28 @@ final class Regression_hc4_lsq_era_mismatch_is_answered_in_band {
     assertArrayEquals(hex("81 a0"), node(Era.DIJKSTRA).answer(hex("82 00 82 00 82 07 81 03")));
   }
 
-  /** (+) By default Conway and Dijkstra queries are served on either ledger, as before (#99). */
+  /**
+   * (+) The escape hatch ({@code -Dcardano.bean.n2c.strictEraMatch=false}) serves Conway and
+   * Dijkstra queries on either ledger, as the default did before HC4b (#99).
+   */
   @Test
-  void plus_byDefaultConwayAndDijkstraAreServedOnEitherLedger() {
+  void plus_theEscapeHatchServesConwayAndDijkstraOnEitherLedger() {
+    LocalStateQueryDispatcher.strictEraMatch(false);
     long before = LocalStateQueryDispatcher.crossEraAnswers();
     assertArrayEquals(hex("81 a0"), node(Era.DIJKSTRA).answer(hex("82 00 82 00 82 06 81 03")));
     assertArrayEquals(hex("81 a0"), node(Era.CONWAY).answer(hex("82 00 82 00 82 07 81 03")));
     assertEquals(before + 2, LocalStateQueryDispatcher.crossEraAnswers());
+  }
+
+  /** HC4b: only {@code false} (any case) selects the escape hatch; unset or a typo stays strict. */
+  @Test
+  void theStrictEraMatchPropertyIsOnUnlessFalse() {
+    assertEquals(true, LocalStateQueryDispatcher.strictEraMatchFrom(null));
+    assertEquals(true, LocalStateQueryDispatcher.strictEraMatchFrom("true"));
+    assertEquals(true, LocalStateQueryDispatcher.strictEraMatchFrom(""));
+    assertEquals(true, LocalStateQueryDispatcher.strictEraMatchFrom("flase"));
+    assertEquals(false, LocalStateQueryDispatcher.strictEraMatchFrom("false"));
+    assertEquals(false, LocalStateQueryDispatcher.strictEraMatchFrom(" FALSE "));
   }
 
   /** (−) An era index past the era list does not decode upstream either: the exchange ends. */

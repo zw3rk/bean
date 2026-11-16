@@ -312,18 +312,30 @@ final class LocalStateQueryDispatcherTest {
     assertArrayEquals(hex("81 d90102 82" + b1 + b2), d.answer(hex("82 00 82 00 82 06 81 10")));
   }
 
-  // ----- #99: QueryIfCurrent accepts both Conway (6) and Dijkstra (7) era envelopes -----
+  // ----- #99: the Dijkstra (7) envelope carries the Conway query surface -----
 
   @Test
   void stakePoolsServedUnderDijkstraEraEnvelope() {
-    // A from-genesis / snapshot follower's dispatcher defaults its currentEra to Conway, yet a
-    // Dijkstra-aware cardano-cli wraps the SAME Conway-shaped staking query in the era-7 envelope.
-    // The dispatcher must serve it (Dijkstra reuses the Conway query surface; the only wire
-    // difference is the era index), NOT refuse it as a non-current-era query.
+    // Dijkstra reuses the Conway query surface; the only wire difference is the era index.
     // BlockQuery[0] → QueryIfCurrent[0] → encodeNS era 7 → GetStakePools [1,16] (no arg). The
     // unsynced node has no pools ⇒ the 258-tagged EMPTY set [1, 258([])] (matches
     // stakePoolsEmptyForUnsyncedNode — GetStakePools returns a Set, CBOR tag 258).
-    assertArrayEquals(hex("81 d90102 80"), preview.answer(hex("82 00 82 00 82 07 81 10")));
+    // HC4b (OWNER 2026-11-16): the era-7 envelope is served on a Dijkstra ledger. On a Conway
+    // ledger (this dispatcher's default era) it now gets upstream's era mismatch
+    // [[7, "Dijkstra"], [6, "Conway"]] unless -Dcardano.bean.n2c.strictEraMatch=false; before
+    // HC4b that cross-serve was the default, which is what this test asserted.
+    byte[] era7StakePools = hex("82 00 82 00 82 07 81 10");
+    LocalStateQueryDispatcher dijkstra =
+        new LocalStateQueryDispatcher(2, NodeQueryState.GENESIS, () -> Era.DIJKSTRA);
+    assertArrayEquals(hex("81 d90102 80"), dijkstra.answer(era7StakePools));
+    assertArrayEquals(
+        hex("82 82 07 68 44696a6b73747261 82 06 66 436f6e776179"), preview.answer(era7StakePools));
+    LocalStateQueryDispatcher.strictEraMatch(false);
+    try {
+      assertArrayEquals(hex("81 d90102 80"), preview.answer(era7StakePools));
+    } finally {
+      LocalStateQueryDispatcher.strictEraMatch(true);
+    }
   }
 
   @Test

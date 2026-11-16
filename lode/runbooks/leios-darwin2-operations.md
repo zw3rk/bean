@@ -33,6 +33,12 @@ turns the error into a clean `0`. That produced a plausible-looking table of zer
 
 ### Use `bean-wallet` instead — it is era-agnostic
 
+bean answers a `QueryIfCurrent` only in its ledger's era, as upstream does
+(`cardano.bean.n2c.strictEraMatch` default on since hc/strict-era, HC4b). bean-wallet asks
+`GetCurrentEra` first since bean-ops `fix/wallet-current-era` (22011e16). An older flood jar asks
+every query in Conway (era 6) and gets era-mismatch replies from the Dijkstra node; it needs
+`-Dcardano.bean.n2c.strictEraMatch=false` on the node until the new jar is deployed.
+
 ```
 kr.co.bitgongjakso.cardano.wallet.cli.WalletCliMain
 ```
