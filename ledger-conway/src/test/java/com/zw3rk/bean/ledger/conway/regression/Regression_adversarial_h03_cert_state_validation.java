@@ -156,7 +156,7 @@ final class Regression_adversarial_h03_cert_state_validation {
     return new Transaction(
         Blake2b.hash256(new byte[] {(byte) tag}),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(outputCoin))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(outputCoin))),
         2_000_000L,
         0,
         0,

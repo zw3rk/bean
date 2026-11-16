@@ -51,13 +51,13 @@ final class MempoolTest {
   }
 
   /**
-   * A no-credential (bootstrap-header 0x80) output — spendable later without a vkey witness or a
-   * script. (Pre-TX-10 these tests used a script-locked output as the no-witness shortcut; TX-10
-   * now requires a script-locked input's script to be present, so the shortcut moves to a null
-   * credential.)
+   * An output to the fixture spender ({@link MempoolTxs#spenderAddress}); the helpers below sign
+   * every tx with the spender, so a dependent can spend it. (It was a no-credential header-0x80
+   * output, spendable with no witness, until an unused header bit failed the decode of an output,
+   * F4; before TX-10 it was a script-locked output.)
    */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(MempoolTxs.spenderAddress(), Transaction.Value.ada(coin));
   }
 
   /** A tx spending {@code inputs} into one {@code coin} output; its id is its body's hash. */
@@ -66,7 +66,7 @@ final class MempoolTest {
   }
 
   private static Mempool.Tx tx(List<Transaction.Input> inputs, long coin, long fee) {
-    return MempoolTxs.of(new Transaction(id(0), inputs, List.of(out(coin)), fee));
+    return MempoolTxs.ofSpender(new Transaction(id(0), inputs, List.of(out(coin)), fee));
   }
 
   /** Output 0 of {@code parent}, for a chained dependent. */

@@ -100,7 +100,7 @@ final class Regression_adversarial_h04_read_inputs {
     return new Transaction(
         Blake2b.hash256(new byte[] {(byte) tag}),
         List.of(spend),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

@@ -103,7 +103,7 @@ final class LeiosEbValidatingGateTest {
 
   @Test
   void doubleSpendMonitorFallsToBodyOnly(@TempDir Path dir) throws Exception {
-    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       LedgerHandle base = LedgerHandle.base(store);
       LeiosEbValidatingGate gate =
           new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.MONITOR);
@@ -118,7 +118,7 @@ final class LeiosEbValidatingGateTest {
 
   @Test
   void doubleSpendEnforceParks(@TempDir Path dir) throws Exception {
-    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       LedgerHandle base = LedgerHandle.base(store);
       LeiosEbValidatingGate gate =
           new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.ENFORCE);
@@ -135,7 +135,7 @@ final class LeiosEbValidatingGateTest {
 
   @Test
   void undecodableClosureEntryIsSkippedNotRejected(@TempDir Path dir) throws Exception {
-    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       LedgerHandle base = LedgerHandle.base(store);
       LeiosEbValidatingGate gate =
           new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.ENFORCE);
@@ -171,7 +171,7 @@ final class LeiosEbValidatingGateTest {
 
   @Test
   void ledgerBearingUndecodableEntryAndMissingStateNeverFold(@TempDir Path dir) throws Exception {
-    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       byte[] malformed = {(byte) 0xFF, 0x00, 0x01};
       assertEquals(
           EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
@@ -342,7 +342,7 @@ final class LeiosEbValidatingGateTest {
   @Test
   void validateForVoteRecomputesRatherThanTrustingAStaleMemoEntry(@TempDir Path dir)
       throws Exception {
-    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore store = settledWith(dir, filled(32, 0xAB), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       LedgerHandle base = LedgerHandle.base(store);
       LeiosEbValidatingGate gate =
           new LeiosEbValidatingGate(() -> base, LeiosEbValidatingGate.Mode.MONITOR);

@@ -506,20 +506,17 @@ final class ConwayOutputCodec {
    * the ledger rule {@code LedgerValidator#requireOutputAddress} judges the era's mode with the
    * enacted major.
    *
-   * <p>Refused at every version: an empty buffer, a Shelley address cut short of its credentials
-   * or pointer, a Byron address {@code decodeFull'} refuses (a bad CRC, an attribute map that is
-   * not canonical, a network magic that is not a canonical Word32). A stored output ({@code
-   * atRest}) was judged when admitted and is read as it stands.
+   * <p>Refused at every version: an empty buffer; a Shelley header with any unused bit {@code
+   * 0b1000_1110} set, header {@code 0x82} being a Byron address ({@code headerNonShelleyBits},
+   * {@code Address.hs:554-555, :663-666} at {@code a8202cd7f3}, {@code :547-548, :656-659} at
+   * {@code 226b002d5}, in all three modes; F4 moved it here from the ledger rule); a Shelley
+   * address cut short of its credentials or pointer; a Byron address {@code decodeFull'} refuses (a
+   * bad CRC, an attribute map that is not canonical, a network magic that is not a canonical
+   * Word32). A stored output ({@code atRest}) was judged when admitted and is read as it stands.
    */
   private static void requireDecodableAddress(byte[] address, boolean preConway, boolean atRest) {
     if (atRest) {
       return;
-    }
-    if (address.length > 0) {
-      int header = address[0] & 0xff;
-      if (header != 0x82 && (header & 0x8e) != 0) {
-        return; // unused header bits: kept off decode for now (owner decision pending)
-      }
     }
     String violation =
         Addresses.outputAddressViolation(

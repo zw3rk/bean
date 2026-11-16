@@ -532,7 +532,7 @@ final class Regression_q10_hard_fork_initiation_must_propose_a_successor {
     return new Transaction(
         id(tag),
         List.of(input(tag)),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

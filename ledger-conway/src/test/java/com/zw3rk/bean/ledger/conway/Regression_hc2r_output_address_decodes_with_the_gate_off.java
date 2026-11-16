@@ -188,14 +188,14 @@ final class Regression_hc2r_output_address_decodes_with_the_gate_off {
   }
 
   /**
-   * (+) A header with an unused bit is not the output decoder's to judge: the ledger's output
-   * address rule does, with the era's major (enforced on the mempool path, monitored on the block
-   * path, #156), so the relaxed mempool, which runs no rule, still admits it.
+   * (-) A header with an unused bit fails the decode, as upstream's {@code decodeAddrStateLenientT}
+   * refuses it at every version. This pinned the opposite (left to the ledger rule, so the relaxed
+   * mempool admitted it) until the owner's F4 decision (2026-11-16) moved the verdict into the
+   * decoder; see {@code Regression_f4b_unused_header_bits_fail_the_output_decode}.
    */
   @Test
-  void anUnusedHeaderBitIsLeftToTheLedgerRule() {
-    Mempool mempool = Mempool.witnessesValid(1 << 20);
-    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(unusedHeaderBit()))));
+  void anUnusedHeaderBitIsRefusedAtDecode() {
+    assertRefused("unused header bit 3", unusedHeaderBit());
     assertNotNull(Addresses.outputAddressViolation(unusedHeaderBit(), 9));
   }
 

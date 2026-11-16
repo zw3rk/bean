@@ -175,8 +175,7 @@ final class Regression_mhastx_held_id_probe_is_lock_free {
 
   /** Tx {@code n}; its coin carries n, so distinct n are distinct transactions. */
   private static Transaction typed(int n) {
-    byte[] noCredential = new byte[29];
-    Arrays.fill(noCredential, (byte) 0x80);
+    byte[] noCredential = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     return new Transaction(
         Blake2b.hash256(ByteBuffer.allocate(4).putInt(n).array()),
         List.of(),

@@ -64,7 +64,6 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
 
   private static final HexFormat HEX = HexFormat.of();
   private static final long COIN = 2_000_000L;
-  private static final byte[] NO_WITS = new CborWriter().writeMapHeader(0).toByteArray();
 
   // ---- (-) the heart of the fix: at-cap admission cost is bounded by the closure, not the pool --
 
@@ -435,7 +434,7 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential()) // no-credential output — spendable with no witness
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(COIN)
             .writeUInt(2)
@@ -479,7 +478,7 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(COIN + amount)
             .writeUInt(2)
@@ -493,14 +492,19 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
     byte[] sig =
         com.zw3rk.bean.crypto.Ed25519.sign(
             STAKE_SEED, com.zw3rk.bean.crypto.Blake2b.hash256(body));
+    WitnessSet.VkeyWitness spender =
+        MempoolTxs.spender().sign(com.zw3rk.bean.crypto.Blake2b.hash256(body));
     byte[] wits =
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(0)
-            .writeArrayHeader(1)
+            .writeArrayHeader(2)
             .writeArrayHeader(2)
             .writeBytes(vkey)
             .writeBytes(sig)
+            .writeArrayHeader(2) // the input may be a fixture output: its spender signs (F4)
+            .writeBytes(spender.vkey())
+            .writeBytes(spender.signature())
             .toByteArray();
     return new CborWriter()
         .writeArrayHeader(4)
@@ -531,7 +535,7 @@ final class Regression_at_cap_shed_oldest_is_bounded_and_incremental {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
-        .writeEncoded(NO_WITS)
+        .writeEncoded(MempoolTxs.spenderWitnessSet(body))
         .writeBool(true)
         .writeNull()
         .toByteArray();

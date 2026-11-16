@@ -312,7 +312,7 @@ final class Regression_ndc4_fix4_committee_view_is_pending_until_the_boundary_is
     return new Transaction(
         filled(32, seed),
         List.of(in),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

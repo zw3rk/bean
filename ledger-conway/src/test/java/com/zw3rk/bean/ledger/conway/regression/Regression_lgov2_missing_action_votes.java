@@ -182,7 +182,7 @@ final class Regression_lgov2_missing_action_votes {
     return new Transaction(
         txId,
         List.of(input),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

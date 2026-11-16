@@ -65,8 +65,7 @@ final class MempoolLockFreeSnapshotTest {
   }
 
   private static Transaction.Output out(long coin) {
-    byte[] noCredential = new byte[29];
-    Arrays.fill(noCredential, (byte) 0x80); // bootstrap header — spendable without a vkey witness
+    byte[] noCredential = com.zw3rk.bean.testkit.TestAddresses.noCredential(); // a Byron address: spendable without a vkey witness
     return new Transaction.Output(noCredential, Transaction.Value.ada(coin));
   }
 

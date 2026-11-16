@@ -76,17 +76,17 @@ final class MempoolTxCountCapTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(com.zw3rk.bean.testkit.TestAddresses.noCredential())
+            .writeBytes(MempoolTxs.spenderAddress()) // spent later: the spender signs (F4)
             .writeUInt(1)
             .writeUInt(coin)
             .writeUInt(2) // fee
             .writeUInt(0)
             .toByteArray();
-    byte[] noWits = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] wits = MempoolTxs.spenderWitnessSet(rawBody);
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(rawBody)
-        .writeEncoded(noWits)
+        .writeEncoded(wits)
         .writeBool(true)
         .writeNull()
         .toByteArray();

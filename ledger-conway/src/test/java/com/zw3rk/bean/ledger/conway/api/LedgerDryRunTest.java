@@ -50,7 +50,13 @@ import org.junit.jupiter.api.Test;
 
 final class LedgerDryRunTest {
 
-  private static final byte[] BOOTSTRAP_ADDRESS = filled(29, 0x80);
+  /**
+   * The resolved and created outputs' address: the fixture spender's key (F4), which {@link
+   * #standalone} signs for. It was a header-0x80 "no credential" address, spendable with no witness,
+   * until an unused header bit failed the decode of an output; every real address needs a witness.
+   */
+  private static final byte[] BOOTSTRAP_ADDRESS =
+      com.zw3rk.bean.ledger.conway.MempoolTxs.spenderAddress();
 
   private static byte[] filled(int size, int value) {
     byte[] bytes = new byte[size];
@@ -130,9 +136,32 @@ final class LedgerDryRunTest {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(body)
-        .writeEncoded(witnesses)
+        .writeEncoded(withSpender(body, witnesses))
         .writeBool(true)
         .writeNull()
+        .toByteArray();
+  }
+
+  /**
+   * {@code witnesses} (a small definite map without key 0) with the fixture spender's vkey witness
+   * over {@code body} as key 0, so an input resolved to {@link #BOOTSTRAP_ADDRESS} is witnessed.
+   */
+  private static byte[] withSpender(byte[] body, byte[] witnesses) {
+    int head = witnesses[0] & 0xff;
+    if (head < 0xa0 || head > 0xb6) {
+      throw new IllegalArgumentException("fixture witness set must be a small definite map");
+    }
+    WitnessSet.VkeyWitness w =
+        com.zw3rk.bean.ledger.conway.MempoolTxs.spender()
+            .sign(com.zw3rk.bean.crypto.Blake2b.hash256(body));
+    return new CborWriter()
+        .writeMapHeader(head - 0xa0 + 1)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(w.vkey())
+        .writeBytes(w.signature())
+        .writeEncoded(Arrays.copyOfRange(witnesses, 1, witnesses.length))
         .toByteArray();
   }
 

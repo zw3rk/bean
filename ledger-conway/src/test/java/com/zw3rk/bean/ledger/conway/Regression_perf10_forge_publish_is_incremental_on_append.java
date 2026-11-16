@@ -61,8 +61,7 @@ final class Regression_perf10_forge_publish_is_incremental_on_append {
   }
 
   private static Transaction.Output out(long coin) {
-    byte[] noCredential = new byte[29];
-    Arrays.fill(noCredential, (byte) 0x80);
+    byte[] noCredential = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     return new Transaction.Output(noCredential, Transaction.Value.ada(coin));
   }
 

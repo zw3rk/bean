@@ -80,8 +80,7 @@ public final class MempoolTxs {
    * no-credential (bootstrap-header) address. Distinct {@code coin} give distinct transactions.
    */
   public static Transaction minimal(long coin) {
-    byte[] address = new byte[29];
-    Arrays.fill(address, (byte) 0x80);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     return new Transaction(
         new byte[32],
         List.of(),

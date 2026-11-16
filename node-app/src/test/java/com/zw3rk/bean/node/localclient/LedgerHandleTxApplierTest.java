@@ -202,7 +202,7 @@ final class LedgerHandleTxApplierTest {
     byte[] tx = standaloneTx(rawBody, vkeyWitnessSet(vkey, bodyId));
 
     // A settled store holding an unrelated UTxO (so the handle is non-trivial but lacks the input).
-    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xCC), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 9)) {
+    try (LsmUtxoStore s = settledWith(dir, filled(32, 0xCC), com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 9)) {
       LedgerHandle base = LedgerHandle.base(s);
       LedgerHandleTxApplier applier = new LedgerHandleTxApplier(SLOT);
 

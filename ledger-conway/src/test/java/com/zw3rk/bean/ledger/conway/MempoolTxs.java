@@ -66,8 +66,7 @@ public final class MempoolTxs {
    * no-credential (bootstrap-header) address. Distinct {@code coin} give distinct transactions.
    */
   public static Transaction minimal(long coin) {
-    byte[] address = new byte[29];
-    Arrays.fill(address, (byte) 0x80);
+    byte[] address = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     return new Transaction(
         new byte[32],
         List.of(),
@@ -208,6 +207,45 @@ public final class MempoolTxs {
   /** The 28-byte key hash of test key {@code seed}: a credential {@link #signedOf} can witness. */
   public static byte[] keyHash(int seed) {
     return key(seed).hash().clone();
+  }
+
+  /**
+   * The fixtures' spender (F4): test key {@code 0x80}. A fixture output that a later transaction
+   * spends pays {@link #spenderAddress()} and the spending transaction carries this key's vkey
+   * witness ({@link #ofSpender}, {@link #spenderWitnessSet}). The fixtures used a "no credential"
+   * header {@code 0x80} address for this, spendable with no witness; an unused header bit fails
+   * the decode of an output now (as upstream), and every real address needs a witness to spend.
+   */
+  public static TestKey spender() {
+    return key(0x80);
+  }
+
+  /** The testnet enterprise address of {@link #spender()}'s key hash (header {@code 0x60}). */
+  public static byte[] spenderAddress() {
+    byte[] address = new byte[29];
+    address[0] = 0x60;
+    System.arraycopy(spender().hash(), 0, address, 1, 28);
+    return address;
+  }
+
+  /** The witness set CBOR {@code {0: [[vkey, signature]]}} of {@link #spender()} over a body. */
+  public static byte[] spenderWitnessSet(byte[] rawBody) {
+    WitnessSet.VkeyWitness w = spender().sign(Blake2b.hash256(rawBody));
+    return new CborWriter()
+        .writeMapHeader(1)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(w.vkey())
+        .writeBytes(w.signature())
+        .toByteArray();
+  }
+
+  /** A held tx for {@code tx} witnessed by {@link #spender()} over its real id. */
+  public static Mempool.Tx ofSpender(Transaction tx) {
+    return builder(tx)
+        .witnesses(new WitnessSet(List.of(spender().sign(txId(tx)))))
+        .build();
   }
 
   /** A held tx whose witnesses are made over its real id (e.g. vkey signatures of the body). */

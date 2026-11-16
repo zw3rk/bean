@@ -124,8 +124,7 @@ final class CertStateFix2Test {
   private static Transaction tx(int seed, Transaction.Input in, Certificates certs) {
     byte[] id = new byte[32];
     Arrays.fill(id, (byte) seed);
-    byte[] addr = new byte[29];
-    Arrays.fill(addr, (byte) 0x80);
+    byte[] addr = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     return new Transaction(
         id,
         List.of(in),

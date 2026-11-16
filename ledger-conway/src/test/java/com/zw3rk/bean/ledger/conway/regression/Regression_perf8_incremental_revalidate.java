@@ -81,14 +81,14 @@ final class Regression_perf8_incremental_revalidate {
     return held;
   }
 
-  /** A no-credential (bootstrap-header 0x80) output — spendable later without a vkey witness. */
+  /** An output to the fixture spender: a later tx spends it with the spender's witness (F4). */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(MempoolTxs.spenderAddress(), Transaction.Value.ada(coin));
   }
 
   private static Mempool.Tx tx(byte[] txId, List<Transaction.Input> inputs, long coin) {
     Transaction t = new Transaction(txId, inputs, List.of(out(coin)), 0);
-    return labelled(txId, MempoolTxs.of(t));
+    return labelled(txId, MempoolTxs.ofSpender(t));
   }
 
   /** A tx with an explicit {@code invalid_hereafter} (validity-interval end). */
@@ -106,7 +106,7 @@ final class Regression_perf8_incremental_revalidate {
             List.of(),
             new Transaction.ValidityInterval(OptionalLong.empty(), OptionalLong.of(invalidAfter)),
             MultiAsset.EMPTY);
-    return labelled(txId, MempoolTxs.of(t));
+    return labelled(txId, MempoolTxs.ofSpender(t));
   }
 
   private static Transaction.Input in(int seed) {

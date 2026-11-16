@@ -53,8 +53,7 @@ final class Regression_perf11_mempool_depth_read_is_lock_free {
 
   private static Mempool.Tx tx(int n) {
     byte[] id = Blake2b.hash256(ByteBuffer.allocate(4).putInt(n).array());
-    byte[] noCredential = new byte[29];
-    Arrays.fill(noCredential, (byte) 0x80);
+    byte[] noCredential = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     Transaction t =
         new Transaction(
             id,

@@ -54,8 +54,7 @@ final class Regression_perf15_cap_rejects_without_copying_the_pool {
 
   private static Mempool.Tx tx(int n) {
     byte[] id = Blake2b.hash256(ByteBuffer.allocate(4).putInt(n).array());
-    byte[] noCredential = new byte[29];
-    Arrays.fill(noCredential, (byte) 0x80);
+    byte[] noCredential = com.zw3rk.bean.testkit.TestAddresses.noCredential();
     Transaction t =
         new Transaction(
             id,

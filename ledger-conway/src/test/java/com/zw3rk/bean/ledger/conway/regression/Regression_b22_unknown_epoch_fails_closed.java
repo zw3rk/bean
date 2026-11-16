@@ -68,7 +68,7 @@ final class Regression_b22_unknown_epoch_fails_closed {
     return new Transaction(
         Blake2b.hash256(new byte[] {0x42, 0x33, (byte) seed}),
         List.of(new Transaction.Input(filled(32, inputTag), 0)),
-        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(1_000))),
+        List.of(new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.noCredential(), Transaction.Value.ada(1_000))),
         0,
         0,
         0,

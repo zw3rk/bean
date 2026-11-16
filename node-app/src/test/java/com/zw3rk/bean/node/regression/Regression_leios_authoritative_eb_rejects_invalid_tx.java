@@ -269,7 +269,7 @@ final class Regression_leios_authoritative_eb_rejects_invalid_tx {
   /** tx_b: also spends SEED_INPUT#0 — after tx_a tombstoned it, this is BadInputsUTxO. */
   private static byte[] secondSpendOfSameInput() {
     byte[] vkey = Ed25519.derivePublicKey(SEED);
-    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x22), 900_000, 270_000);
+    byte[] rawBody = conwayShapedBody(SEED_INPUT, 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x20), 900_000, 270_000);
     return standaloneTx(rawBody, vkeyWitnessSet(vkey, Blake2b.hash256(rawBody)));
   }
 

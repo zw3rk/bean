@@ -34,7 +34,9 @@ public final class TestAddresses {
    * A 29-byte enterprise address with a key payment credential, header {@code 0x6N} where {@code N}
    * is the low nibble of {@code fill} (the network nibble the old {@code filled(29, fill)} header
    * carried, so a fixture keeps its network), followed by 28 bytes of {@code fill}: its payment
-   * credential is the {@code fill} hash the old fixtures carried in bytes 1..28.
+   * credential is the {@code fill} hash the old fixtures carried in bytes 1..28. Only bit 0 of the
+   * nibble is the network; a {@code fill} with any of bits 1..3 set gives a header with an unused
+   * bit, which fails the decode of an output (F4), so a fixture that is decoded uses one without.
    */
   public static byte[] enterprise(int fill) {
     byte[] address = new byte[29];
@@ -45,9 +47,10 @@ public final class TestAddresses {
 
   /**
    * A well-formed Byron (bootstrap) address whose 28-byte root is {@code fill}, type 0, on the
-   * testnet (network magic attribute 1) when {@code testnet}, else on mainnet. Spending one needs
-   * no vkey witness (a bootstrap witness is judged only when that gate is on), so it stands in for
-   * the fixtures' "output with no payment credential" now that a Shelley header always carries one.
+   * testnet (network magic attribute 1) when {@code testnet}, else on mainnet. It carries no
+   * Shelley payment credential and needs no vkey witness, but spending it does need a bootstrap
+   * witness whose root matches (the ledger checks one with or without the bootstrap gate), so a
+   * fixture that spends an output under full validation pays a key it can sign with instead.
    */
   public static byte[] byron(int fill, boolean testnet) {
     ByteArrayOutputStream payload = new ByteArrayOutputStream();
@@ -88,13 +91,15 @@ public final class TestAddresses {
   }
 
   /**
-   * The fixtures' "output with no payment credential": header {@code 0x80}, neither a Shelley nor a
-   * Byron address. The output decoder leaves a header with an unused bit to the ledger's output
-   * address rule (see {@code ConwayOutputCodec#requireDecodableAddress}), so a decoded output
-   * carrying it is spendable with no witness, which the mempool fixtures that chain a child onto an
-   * output need. No Shelley or Byron address is witness-free.
+   * The fixtures' "output with no payment credential": a well-formed mainnet Byron address ({@link
+   * #byron}, root {@code 0x80}).
+   * It carries no Shelley payment credential, so it suits an output nothing spends or a relaxed
+   * mempool that judges no witness; a fully validated spend of it needs a bootstrap witness. It
+   * used to be header {@code 0x80}, neither a Shelley nor a Byron address, but an unused header
+   * bit fails the decode of an output in every era (F4, as upstream's {@code
+   * decodeAddrStateLenientT}).
    */
   public static byte[] noCredential() {
-    return uniform(0x80);
+    return byron(0x80, false);
   }
 }
