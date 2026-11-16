@@ -42,15 +42,25 @@ jobs:
           set -euo pipefail
           sha=$(git rev-parse HEAD)
           out="$RUNNER_TEMP/dist-${{ matrix.platform }}"
+          # On a tag push the version is the tag without its leading `v` (v0.1.0-alpha.1 ->
+          # 0.1.0-alpha.1); the stager validates it. A manual dispatch keeps the -cut.<sha12> form.
+          version_args=()
+          if [ "${GITHUB_REF_TYPE}" = tag ]; then
+            version_args=(--version "${GITHUB_REF_NAME#v}")
+          fi
           nix develop -c scripts/stage-local-node-distribution.sh \
-            --source-sha "$sha" --output "$out" 2>&1 | tee "$RUNNER_TEMP/stage.log"
+            --source-sha "$sha" --output "$out" "${version_args[@]}" 2>&1 | tee "$RUNNER_TEMP/stage.log"
           ls -l "$out"
           # The staged repository holds <name>.tar.gz, sha256sums.tsv, sbom.cdx.json,
-          # provenance.properties and contents.sha256.tsv. Ship them under a per-platform prefix so
-          # the two matrix legs do not collide on file names in one release.
+          # provenance.properties and contents.sha256.tsv. The tarball keeps its own name (it already
+          # carries the platform, and sha256sums.tsv names it so). The four metadata files get a
+          # per-platform prefix so the matrix legs do not collide on file names in one release.
           mkdir -p "$RUNNER_TEMP/upload"
           for f in "$out"/*; do
-            cp "$f" "$RUNNER_TEMP/upload/${{ matrix.platform }}-$(basename "$f")"
+            case "$(basename "$f")" in
+              *.tar.gz) cp "$f" "$RUNNER_TEMP/upload/$(basename "$f")" ;;
+              *) cp "$f" "$RUNNER_TEMP/upload/${{ matrix.platform }}-$(basename "$f")" ;;
+            esac
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

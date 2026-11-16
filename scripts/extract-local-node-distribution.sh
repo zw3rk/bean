@@ -13,17 +13,24 @@ case "${BASH_SOURCE[0]}" in
     ;;
 esac
 SOURCE_SHA=
+VERSION_OVERRIDE=
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 REPOSITORY=
 OUTPUT=
 
 usage() {
   printf '%s\n' \
     'usage: scripts/extract-local-node-distribution.sh --source-sha COMMIT' \
-    '       --repository DISTRIBUTION_REPOSITORY --output NEW_EXTERNAL_DIRECTORY'
+    '       --repository DISTRIBUTION_REPOSITORY --output NEW_EXTERNAL_DIRECTORY' \
+    '       [--version X.Y.Z[-suffix]]'
 }
 
 while (($#)); do
   case "$1" in
+    --version)
+      shift
+      VERSION_OVERRIDE=${1-}
+      ;;
     --source-sha)
       shift
       SOURCE_SHA=${1-}
@@ -117,7 +124,9 @@ ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
 [[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "invalid provenance OS"
 [[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] \
   || fail "invalid provenance architecture"
-VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
+[[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
+  || fail "--version must match $VERSION_PATTERN"
 EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.tar.gz"
 [[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
 
@@ -135,7 +144,7 @@ for relative in "$ARCHIVE" contents.sha256.tsv sbom.cdx.json sha256sums.tsv; do
   copy_snapshot_file "$relative"
 done
 
-bash "$VERIFIER" --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
+bash "$VERIFIER" ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
 ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
 tar -xzf "$SNAPSHOT/$ARCHIVE" -C "$STAGING"

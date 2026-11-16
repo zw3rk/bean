@@ -133,7 +133,10 @@ The output directory holds:
 | `provenance.properties` | source commit, tool versions, archive format |
 | `sbom.cdx.json` | CycloneDX SBOM; every component declares a licence |
 
-`<version>` is `0.1.0-cut.<first 12 hex of the commit>`. Check a staged directory again with
+`<version>` is `0.1.0-cut.<first 12 hex of the commit>`, or the release tag without its leading `v`
+(for example `0.1.0-alpha.1`) when the stager gets `--version` (the release workflow passes it on tag
+pushes; it also passes `-PbeanVersion` to Gradle, so the jars are named `node-app-<version>.jar` too).
+The verifier and extractor need the same `--version` to check such a distribution. Check a staged directory again with
 `scripts/verify-local-node-distribution.sh --source-sha <commit> <dir>`, and unpack it with
 `scripts/extract-local-node-distribution.sh --source-sha <commit> --repository <dir> --output <new dir>`.
 
