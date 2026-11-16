@@ -65,6 +65,23 @@ good=$(fresh_bundle good)
 write_sbom "$TMP/good.json" ',"licenses":[{"license":{"id":"MIT"}}]'
 "$CHECKER" --bundle "$good" --sbom "$TMP/good.json" >/dev/null || fail "positive SBOM rejected"
 
+# Release-version own jars: recognised only with the exact --version; third-party jars stay strict.
+RV=0.1.0-alpha.1
+b=$(fresh_bundle release-version)
+rm "$b/lib/node-app-$VERSION.jar"
+write_jar "$b/lib/node-app-$RV.jar" yes
+"$CHECKER" --bundle "$b" --version "$RV" >/dev/null || fail "release-version own jar rejected"
+expect_failure "release-version jar without --version" "no entry for shipped jar: node-app-$RV" \
+  "$CHECKER" --bundle "$b"
+write_jar "$b/lib/mystery-1.0.jar" no
+expect_failure "third-party jar under --version" "no entry for shipped jar: mystery-1.0" \
+  "$CHECKER" --bundle "$b" --version "$RV"
+b=$(fresh_bundle release-version-no-license)
+rm "$b/lib/node-app-$VERSION.jar"
+write_jar "$b/lib/node-app-$RV.jar" no
+expect_failure "release-version jar without META-INF" "lacks META-INF/LICENSE" \
+  "$CHECKER" --bundle "$b" --version "$RV"
+
 for missing in LICENSE NOTICE THIRD-PARTY-NOTICES.md; do
   b=$(fresh_bundle "no-$missing")
   rm "$b/$missing"

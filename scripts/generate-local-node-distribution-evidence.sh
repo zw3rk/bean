@@ -187,7 +187,7 @@ if find "$BUNDLE" -print \
   fail "mutable distribution path is forbidden"
 fi
 bash "$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
-bash "$NOTICES_CHECKER" --bundle "$BUNDLE" >/dev/null
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" >/dev/null
 
 perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
 use strict;
@@ -338,7 +338,7 @@ for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
 print "]}\n";
 PERL
 
-bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
 
 TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
 trap 'remove_tree "$TMP_ARCHIVE"' EXIT
