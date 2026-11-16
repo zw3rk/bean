@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,11 +41,16 @@ final class StrictAdr09WireValidationTest {
     assertTrue(!StrictWireValidation.enforcementConfigured());
     // HC2: this vector was a repeated address key, which the primary output decoder now refuses at
     // every decoder version, as both upstream engines do (Coders.hs:565-571, Decoder.hs:1267-1276);
-    // see duplicateTxOutKeysAreRefusedWithTheGateOff. Its successor, a bad bootstrap CRC, is refused
-    // by the decoder too now (HC2 residual: Regression_hc2r_output_address_decodes_with_the_gate_
-    // off). A pointer address whose slot is wider than 32 bits is the era's rule (Conway reads
-    // decodePtr, Babbage and earlier an unbounded pointer), not the decoder's, so it is still
-    // judged only by the strict gate and shows the gate's default.
+    // see duplicateTxOutKeysAreRefusedWithTheGateOff. Its successor, a bad bootstrap CRC, became
+    // the decoder's too (HC2 residual), and so has this one, a pointer whose slot is wider than 32
+    // bits: F4 (owner decision 2026-11-16) decodes a Conway output's address at version 9
+    // (decodePtr, no trailing bytes; see Regression_f4_post_conway_output_address_decodes_at_
+    // version_9).
+    // No output vector is left that only the gate rejects (probed with the gate off: this one, the
+    // bad CRC, an indefinite-length address and the four auxiliary-data vectors below are all
+    // refused by the decoder), so the old "admitted with the gate off" assertion cannot hold any
+    // more. The default posture is still observable: with the gate off the decoder answers, with
+    // the gate on the strict grammar answers first.
     byte[] widePointer = shelleyAddress();
     widePointer[0] = 0x41;
     widePointer = Arrays.copyOf(widePointer, 29 + 7);
@@ -54,11 +60,19 @@ final class StrictAdr09WireValidationTest {
         widePointer,
         29,
         7);
-    byte[] wide = output(field(0, bytes(widePointer)), field(1, uint(1)));
-    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    byte[] wide =
+        standalone(body(output(field(0, bytes(widePointer)), field(1, uint(1))), null), null);
 
-    assertInstanceOf(Mempool.Accepted.class, mempool.admit(standalone(body(wide, null), null)));
-    assertEquals(1, mempool.size());
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Mempool.Rejected byDecoder = assertInstanceOf(Mempool.Rejected.class, mempool.admit(wide));
+    assertTrue(byDecoder.reason().contains("does not decode"), byDecoder.reason());
+    assertFalse(byDecoder.reason().contains("strict wire validation"), byDecoder.reason());
+    assertEquals(0, mempool.size());
+
+    Mempool strict = Mempool.witnessesValid(1 << 20);
+    strict.setStrictWireEnforce(true);
+    Mempool.Rejected byGate = assertInstanceOf(Mempool.Rejected.class, strict.admit(wide));
+    assertTrue(byGate.reason().contains("strict wire validation"), byGate.reason());
   }
 
   /** HC2: a repeated TxOut field key is refused by the decoder itself, with the gate off. */

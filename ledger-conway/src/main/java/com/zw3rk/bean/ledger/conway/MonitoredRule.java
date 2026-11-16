@@ -80,7 +80,9 @@ public enum MonitoredRule {
    * {@code a8202cd7f3}, {@code Cardano/Ledger/Address.hs}) where it is stricter than bean's older
    * shape check: unused header bits, trailing bytes from protocol version 7, and the bounded
    * 32/16/16-bit pointer from version 9 ({@link Addresses#outputAddressViolation}). An address both
-   * checks refuse is rejected as before; only the tightening is monitored.
+   * checks refuse is rejected as before; only the tightening is monitored. Since F4 the output
+   * decoder refuses the version-9 tightenings of a Conway or Dijkstra output itself, so on a
+   * decoded block this counts only what a pre-Conway output's era adds.
    */
   OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce"),
 
