@@ -76,7 +76,9 @@ while IFS= read -r jar; do
   # need their THIRD-PARTY-NOTICES.md entry.
   own=0
   if [[ -n "$OWN_VERSION" ]]; then
-    [[ "$stem" =~ ^[a-z][a-z0-9-]*-(.+)$ && "${BASH_REMATCH[1]}" == "$OWN_VERSION" ]] && own=1
+    # Strip the exact version suffix; what is left must be a plain module name.
+    module=${stem%"-$OWN_VERSION"}
+    [[ "$module" != "$stem" && "$module" =~ ^[a-z][a-z0-9-]*$ ]] && own=1
   elif [[ "$stem" =~ ^[a-z][a-z0-9-]*-0\.1\.0-cut\.[0-9a-f]{12}$ ]]; then
     own=1
   fi
