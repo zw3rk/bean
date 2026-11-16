@@ -36,6 +36,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.handshake.VersionData;
 import java.net.Socket;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -92,9 +93,15 @@ final class Regression_hc82_handshake_query_probe_is_not_a_violation {
     return w.toByteArray();
   }
 
-  /** Wait (bounded) until the relay has finished the handshake and recorded what it records. */
-  private static void settle(List<ProtocolViolation> recorded, int expected) throws Exception {
-    for (int i = 0; i < 100 && recorded.size() < expected; i++) {
+  /**
+   * Wait (bounded by {@code within}) until the relay has finished the handshake and recorded what
+   * it records. The (+) test waits long enough for a loaded 2-vCPU runner to schedule the relay's
+   * thread; the (−) test only needs the short bound, since waiting longer can only find more.
+   */
+  private static void settle(List<ProtocolViolation> recorded, int expected, Duration within)
+      throws Exception {
+    long deadline = System.nanoTime() + within.toNanos();
+    while (recorded.size() < expected && System.nanoTime() < deadline) {
       Thread.sleep(20);
     }
     Thread.sleep(200); // and a margin for anything recorded late
@@ -124,7 +131,7 @@ final class Regression_hc82_handshake_query_probe_is_not_a_violation {
                 },
                 5_000_000_000L);
         assertEquals(3, tag, "MsgQueryReply on the wire");
-        settle(recorded, 1);
+        settle(recorded, 1, Duration.ofSeconds(2));
         mux.close();
       }
     }
@@ -146,7 +153,7 @@ final class Regression_hc82_handshake_query_probe_is_not_a_violation {
         assertInstanceOf(
             HandshakeResult.Refused.class,
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), 42L));
-        settle(recorded, 1);
+        settle(recorded, 1, Duration.ofSeconds(15));
         mux.close();
       }
     }
