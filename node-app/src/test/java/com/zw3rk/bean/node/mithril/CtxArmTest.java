@@ -30,10 +30,13 @@ import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -164,13 +167,14 @@ final class CtxArmTest {
               new FakeAggregator(),
               tipVersion -> armed.countDown(),
               Duration.ofSeconds(5));
+      Set<Thread> otherArms = armThreads();
       arm.start();
       try {
         // Let the arm thread capture its initial tipVersion before we change it — otherwise this
         // test's own append could race the thread's startup read (same hazard
-        // ChainDb#awaitTipChange's
-        // own Javadoc calls out: sample the version, then wait, in that order).
-        Thread.sleep(100);
+        // ChainDb#awaitTipChange's own Javadoc calls out: sample the version, then wait, in that
+        // order). A fixed sleep is not enough on a loaded 2-vCPU runner: wait until it waits.
+        awaitArmWaitingForATipChange(otherArms);
         appendOneEmptyBlock(chainDb, 0, new byte[0]);
         assertTrue(
             armed.await(1, TimeUnit.SECONDS), "a tip change must arm well before the 5s ceiling");
@@ -253,6 +257,33 @@ final class CtxArmTest {
       assertEquals(countAtClose, calls.get(), "no further arms after close()");
     } finally {
       chainDb.close();
+    }
+  }
+
+  /** The live {@code ctx-arm} threads (other tests' arms, before this one starts). */
+  private static Set<Thread> armThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(t -> t.getName().equals("ctx-arm"))
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * Wait until this test's {@code ctx-arm} thread (one not in {@code otherArms}) is inside {@link
+   * ChainDb#awaitTipChange}: it reads its initial {@link ChainDb#tipVersion()} before that call, so
+   * a tip change made after this returns is one it compares against, never its starting point.
+   */
+  private static void awaitArmWaitingForATipChange(Set<Thread> otherArms)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (Thread.getAllStackTraces().entrySet().stream()
+        .noneMatch(
+            e ->
+                e.getKey().getName().equals("ctx-arm")
+                    && !otherArms.contains(e.getKey())
+                    && Arrays.stream(e.getValue())
+                        .anyMatch(f -> f.getMethodName().equals("awaitTipChange")))) {
+      assertTrue(System.nanoTime() < deadline, "the arm thread never waited for a tip change");
+      Thread.sleep(5);
     }
   }
 }
