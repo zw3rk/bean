@@ -165,7 +165,9 @@ final class OutboundN2nCaptureTransportTransactionsTest {
 
       String expected = "capture/127.0.0.1:" + peer.peer().port();
       boolean labelled = false;
-      for (int attempt = 0; attempt < 100 && !labelled; attempt++) {
+      // Bounded by time, not by 100 polls: a loaded 2-vCPU runner may not schedule it in 5 s.
+      long labelDeadline = System.nanoTime() + 15_000_000_000L;
+      while (!labelled && System.nanoTime() < labelDeadline) {
         labelled =
             TxIngestActivity.shared().samples().stream()
                 .anyMatch(sample -> sample.peer().equals(expected));
