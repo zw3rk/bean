@@ -9,6 +9,20 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
 
 ## Follow-ups from the 2026-11-10 waves
 
+- [done] 2026-11-16 upstream review, rc-2026w44..w46 and ouroboros-leios main: no code change needed.
+  w44 tx-submission (10 txids per request, `ProtocolErrorTxNotRequested` for a repeated body) is already
+  in `TxInboundV2Policy` / `TxSubmission2InboundV2` (the V1->V2 pin switch stays measurement-gated, E45).
+  w45 missed-quorum adaptive endorsements (Decrease/Increase/MinScale; GainP, Attack, Release,
+  AliveWindow ignored) is in `LeiosAdaptiveEndorsements` / `ForgeEbSizing`. w46 LeiosNotify busy-counter
+  leak (consensus#2500) is a Haskell lazy-thunk leak; bean's counter is a `LongAdder`. The ouroboros-leios
+  `BlockTree` adoption-order tie-break is a change to the Agda model only; bean keeps the node's Praos
+  VRF tie-break (`ChainOrder`). Wire and databases are unchanged across w44-w46 (upstream changelog).
+- [queue] w46 voter closure validation (consensus#2498): upstream's per-tx cost grew with the closure
+  (Haskell hard-fork state project/inject per applied tx; fixed to ~80 us/tx flat). Whether bean has the
+  same growth is UNMEASURED: instrument per-tx closure validation time against closure size on designed
+  closures (1k/3k/6k txs, 1 and 2 inputs per tx) before changing anything. Large closures arriving
+  `tooLate` at voters is the symptom to compare.
+
 - [done] ZD180: all pools of a producer share one forge-body pre-build and the speculative shadow (master
   3b60c3add, Opus-approved). Not live yet: ships with the next darwin-2 build.
 - [done] w45a: upstream dynamic mempool capacity as the default, recomputed on parameter changes and committee
