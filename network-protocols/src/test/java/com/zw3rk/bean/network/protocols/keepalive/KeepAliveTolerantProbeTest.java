@@ -44,7 +44,9 @@ import org.junit.jupiter.api.Timeout;
  * the reply queued behind bulk traffic. {@link KeepAliveClient#probeRttTolerant} keeps a busy link
  * (SDUs still arriving) alive past the soft deadline, and still drops a silent or never-answering
  * one. Time is simulated: the probe's clock and the "last SDU" reading are driven by the test, so
- * no assertion depends on wall-clock sleeping.
+ * no assertion depends on wall-clock sleeping. The test steps the clock in lockstep with the probe
+ * (each step waits until the probe has read the clock again), so a probe thread that is not
+ * scheduled for a while (a loaded 2-vCPU CI runner) sees every step instead of a jump past a bound.
  */
 final class KeepAliveTolerantProbeTest {
 
@@ -60,6 +62,7 @@ final class KeepAliveTolerantProbeTest {
   private MuxChannel serverChannel;
   private final AtomicLong nowNanos = new AtomicLong();
   private final AtomicLong lastIngressNanos = new AtomicLong();
+  private final AtomicLong clockReads = new AtomicLong();
 
   @BeforeEach
   void wire() throws IOException {
@@ -80,24 +83,49 @@ final class KeepAliveTolerantProbeTest {
 
   private KeepAliveClient client() {
     return new KeepAliveClient(
-        clientMux.channel(MiniProtocolId.KEEP_ALIVE), Duration.ofSeconds(1), nowNanos::get);
+        clientMux.channel(MiniProtocolId.KEEP_ALIVE), Duration.ofSeconds(1), this::probeClock);
+  }
+
+  /** The probe's clock: the simulated time, counting each read so the test can step in lockstep. */
+  private long probeClock() {
+    clockReads.incrementAndGet();
+    return nowNanos.get();
   }
 
   private CompletableFuture<Duration> startProbe() {
-    KeepAliveClient client = client();
-    return CompletableFuture.supplyAsync(
-        () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE));
+    return startProbe(client());
   }
 
-  /** Advance simulated time in 100 ms steps until done; a busy link refreshes "last SDU". */
+  /** On a thread of its own: the 1-worker common pool of a 2-vCPU runner may be busy. */
+  private CompletableFuture<Duration> startProbe(KeepAliveClient client) {
+    return CompletableFuture.supplyAsync(
+        () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE),
+        task -> Thread.ofVirtual().start(task));
+  }
+
+  /**
+   * Advance simulated time in 100 ms steps until done; a busy link refreshes "last SDU". Before
+   * each step the probe must have read the clock (its start, or the policy re-check after a wait
+   * slice), so it judges every 100 ms of simulated time however late its thread is scheduled.
+   */
   private void advanceUntil(CompletableFuture<?> done, long maxMillis, boolean linkBusy)
       throws InterruptedException {
     for (long t = 0; t < maxMillis && !done.isDone(); t += 100) {
+      awaitClockRead(done);
       nowNanos.addAndGet(Duration.ofMillis(100).toNanos());
       if (linkBusy) {
         lastIngressNanos.set(nowNanos.get());
       }
-      Thread.sleep(2);
+    }
+  }
+
+  /** Wait until the probe reads the clock again, or finishes. */
+  private void awaitClockRead(CompletableFuture<?> done) throws InterruptedException {
+    long before = clockReads.get();
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (clockReads.get() == before && !done.isDone()) {
+      assertTrue(System.nanoTime() < deadline, "the probe stopped re-checking its clock");
+      Thread.sleep(1);
     }
   }
 
@@ -173,9 +201,7 @@ final class KeepAliveTolerantProbeTest {
               });
       // Three late replies at 0 s, ~2 s, ~4 s of simulated time: one WARNING only.
       for (int i = 0; i < 3; i++) {
-        CompletableFuture<Duration> probe =
-            CompletableFuture.supplyAsync(
-                () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE));
+        CompletableFuture<Duration> probe = startProbe(client);
         advanceUntil(probe, 1_500, true);
         release.release();
         probe.get(10, TimeUnit.SECONDS);
@@ -183,9 +209,7 @@ final class KeepAliveTolerantProbeTest {
       assertEquals(1, count(captured), "one late-reply WARNING inside the 60 s window");
       // 61 s later a further late reply warns again, carrying the suppressed count.
       nowNanos.addAndGet(Duration.ofSeconds(61).toNanos());
-      CompletableFuture<Duration> probe =
-          CompletableFuture.supplyAsync(
-              () -> client.probeRttTolerant(0x1234, lastIngressNanos::get, TOLERANCE));
+      CompletableFuture<Duration> probe = startProbe(client);
       advanceUntil(probe, 1_500, true);
       release.release();
       probe.get(10, TimeUnit.SECONDS);
