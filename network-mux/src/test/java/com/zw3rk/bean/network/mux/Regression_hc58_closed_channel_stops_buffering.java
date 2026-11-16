@@ -86,7 +86,8 @@ final class Regression_hc58_closed_channel_stops_buffering {
   void retiringWakesABlockedReader() throws Exception {
     MuxChannel ch = new MuxChannel(null, TX_SUB, true, MuxChannel.ingressCapFor(TX_SUB));
     CompletableFuture<Object> reader =
-        CompletableFuture.supplyAsync(() -> ch.receive(r -> r.readUInt()));
+        CompletableFuture.supplyAsync(
+            () -> ch.receive(r -> r.readUInt()), task -> Thread.ofVirtual().start(task));
     Thread.sleep(100);
     ch.retire();
     ExecutionException woke =

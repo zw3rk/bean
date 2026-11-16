@@ -34,6 +34,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -59,6 +60,12 @@ import org.junit.jupiter.api.Timeout;
  * cardano-ledger trees the remediation pins carry no Leios mini-protocol.
  */
 final class LeiosNotifyConsumerW41Test {
+
+  /**
+   * The quit side runs on a thread of its own: on a 2-vCPU runner the common pool has one worker,
+   * and a task another test left blocked on it would keep {@code quit} from ever starting.
+   */
+  private static final Executor OWN_THREAD = task -> Thread.ofVirtual().start(task);
 
   private static DemoLeiosNotify.Votes votes(int seed) {
     byte[] rb = new byte[32];
@@ -118,7 +125,7 @@ final class LeiosNotifyConsumerW41Test {
     try (LeiosNotifyLoopback wire = new LeiosNotifyLoopback()) {
       CompletableFuture<Void> quit =
           CompletableFuture.runAsync(
-              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41));
+              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41), OWN_THREAD);
       assertEquals(W41_QUIT, readHex(wire.producer()));
       sendHex(wire.producer(), W41_DONE);
       quit.get(10, TimeUnit.SECONDS);
@@ -135,7 +142,7 @@ final class LeiosNotifyConsumerW41Test {
       LeiosNotifyConsumer.requestNext(wire.consumer(), WireGeneration.W41);
       CompletableFuture<Void> quit =
           CompletableFuture.runAsync(
-              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41, 2));
+              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41, 2), OWN_THREAD);
       assertEquals(W41_REQUEST_NEXT, readHex(wire.producer()));
       assertEquals(W41_REQUEST_NEXT, readHex(wire.producer()));
       assertEquals(W41_QUIT, readHex(wire.producer()), "MsgQuit is pipelined behind them");
@@ -153,7 +160,7 @@ final class LeiosNotifyConsumerW41Test {
     try (LeiosNotifyLoopback wire = new LeiosNotifyLoopback()) {
       CompletableFuture<Void> quit =
           CompletableFuture.runAsync(
-              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41));
+              () -> LeiosNotifyConsumer.quit(wire.consumer(), WireGeneration.W41), OWN_THREAD);
       assertEquals(W41_QUIT, readHex(wire.producer()));
       sendHex(wire.producer(), HEX.formatHex(votes(9).encode(WireGeneration.W41)));
       Throwable cause =

@@ -229,7 +229,9 @@ final class Regression_standing_txs_offer_must_not_block_vote_drain {
       // Closure acquisition still happens: the standing pull gave up inside its budget and handed
       // the point to the throwaway ladder (off this thread), exactly as an incomplete pull always
       // did. Without this the fix would trade vote latency for lost closures.
-      for (int i = 0; i < 200 && ladderDials.get() == 0; i++) {
+      // Bounded by time, not by 200 polls: a loaded 2-vCPU runner may not schedule it in 5 s.
+      long ladderDeadline = System.nanoTime() + 20_000_000_000L;
+      while (ladderDials.get() == 0 && System.nanoTime() < ladderDeadline) {
         Thread.sleep(25);
       }
       assertTrue(

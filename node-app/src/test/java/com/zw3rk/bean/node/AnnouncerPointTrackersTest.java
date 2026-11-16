@@ -100,7 +100,8 @@ final class AnnouncerPointTrackersTest {
       assertTrue(held.await(5, TimeUnit.SECONDS), "both monitors are held, as during a fold");
       CompletableFuture<Boolean> read =
           CompletableFuture.supplyAsync(
-              () -> gov.lastFoldedPoint().isEmpty() && sigma.appliedPointLockFree().isEmpty());
+              () -> gov.lastFoldedPoint().isEmpty() && sigma.appliedPointLockFree().isEmpty(),
+              task -> Thread.ofVirtual().start(task)); // not the 1-worker common pool of 2 vCPUs
       assertTrue(read.get(2, TimeUnit.SECONDS), "the lock-free reads returned while locked");
     } finally {
       release.countDown();

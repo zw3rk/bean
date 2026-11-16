@@ -73,7 +73,8 @@ final class Regression_zd94_idle_guard_times_blocked_reads_only {
               } catch (IOException e) {
                 throw new UncheckedIOException(e);
               }
-            });
+            },
+            task -> Thread.ofVirtual().start(task)); // not the 1-worker common pool of 2 vCPUs
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (!guard.timedOut && System.nanoTime() < deadline) {
       Thread.sleep(IDLE.toMillis());

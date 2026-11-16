@@ -24,6 +24,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalLong;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
@@ -131,7 +132,13 @@ class PrunerTest {
 
     AtomicBoolean running = new AtomicBoolean(true);
     Thread loop = p.start(running::get);
-    // Give the loop time to tick several times (frontier stable ⇒ idempotent after the first).
+    // Wait for the first prune (a fixed sleep can end before a loaded 2-vCPU runner schedules the
+    // loop at all), then give it time to tick several more times (stable ⇒ idempotent).
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (prunedCount(h) == 0) {
+      assertTrue(System.nanoTime() < deadline, "the loop never pruned");
+      Thread.sleep(2);
+    }
     Thread.sleep(60);
     running.set(false);
     loop.join(2_000);
@@ -139,6 +146,12 @@ class PrunerTest {
     assertFalse(loop.isAlive(), "loop must stop when running goes false");
     synchronized (h.prunedAt) {
       assertEquals(List.of(900L), h.prunedAt, "stable frontier ⇒ pruned exactly once");
+    }
+  }
+
+  private static int prunedCount(Harness h) {
+    synchronized (h.prunedAt) {
+      return h.prunedAt.size();
     }
   }
 }

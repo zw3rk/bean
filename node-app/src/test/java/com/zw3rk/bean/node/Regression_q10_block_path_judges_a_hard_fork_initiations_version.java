@@ -367,7 +367,10 @@ final class Regression_q10_block_path_judges_a_hard_fork_initiations_version {
       EnactedChain read =
           assertTimeoutPreemptively(
               Duration.ofSeconds(20),
-              () -> CompletableFuture.supplyAsync(monitor::enactedChain).get());
+              () ->
+                  CompletableFuture.supplyAsync(
+                          monitor::enactedChain, task -> Thread.ofVirtual().start(task))
+                      .get());
       assertSame(built, read.relation());
       assertTrue(read.asBuilt(), "nothing enacted, undone or restored yet");
       assertTrue(read.standsAt(V10_0) && read.standsAt(V11_0), "the boot parameters are its own");

@@ -222,7 +222,9 @@ final class Regression_l_body10s_standing_body_fetch_budget {
       // The point is not dropped: a body the standing link could not get inside its budget is
       // handed to the throwaway ladder, exactly as an unfinished closure pull already is. Without
       // this the fix would trade vote latency for lost EBs.
-      for (int i = 0; i < 200 && ladderDials.get() == 0; i++) {
+      // Bounded by time, not by 200 polls: a loaded 2-vCPU runner may not schedule it in 5 s.
+      long ladderDeadline = System.nanoTime() + 20_000_000_000L;
+      while (ladderDials.get() == 0 && System.nanoTime() < ladderDeadline) {
         Thread.sleep(25);
       }
       assertTrue(

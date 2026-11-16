@@ -96,6 +96,13 @@ final class PrefetchingChunkSourceTest {
     Thread.sleep(300);
   }
 
+  /** The distinct chunks started so far, read under the list's lock while workers still add. */
+  private static int distinctStarted(Scripted delegate) {
+    synchronized (delegate.started) {
+      return new HashSet<>(delegate.started).size();
+    }
+  }
+
   @Test
   void outOfOrderCompletionIsDeliveredInOrder() throws Exception {
     CountDownLatch releaseZero = new CountDownLatch(1);
@@ -139,6 +146,13 @@ final class PrefetchingChunkSourceTest {
     Scripted delegate = new Scripted(8);
     try (PrefetchingChunkSource src = new PrefetchingChunkSource(delegate, 3, 3, 1 << 20, 99)) {
       src.fetch(0); // the consumer now stops reading
+      // Wait for the workers to fill the window (a loaded 2-vCPU runner may not have started them
+      // within one settle), then settle so a fetch past the window would have shown.
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (distinctStarted(delegate) < 4) {
+        assertTrue(System.nanoTime() < deadline, "the window never filled");
+        Thread.sleep(5);
+      }
       settle();
       // Window = chunks [next, next + 3) with next == 1 after delivering chunk 0.
       assertTrue(

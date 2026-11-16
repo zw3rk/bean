@@ -441,7 +441,9 @@ final class LeiosEbFollowerUpstreamServeTest {
       // that is unique to Subscription.next()'s cursor wait.
       MuxChannel clientNotify18 = clientMux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
       clientNotify18.send(new DemoLeiosNotify.RequestNext().encode());
-      for (int i = 0; i < 300 && !parkedInSubscriptionNext(serve.notify); i++) {
+      // Bounded by time, not by 300 polls: a loaded 2-vCPU runner may not schedule it in 3 s.
+      long parkDeadline = System.nanoTime() + 15_000_000_000L;
+      while (!parkedInSubscriptionNext(serve.notify) && System.nanoTime() < parkDeadline) {
         Thread.sleep(10);
       }
       assertTrue(

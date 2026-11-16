@@ -341,7 +341,8 @@ final class LeiosFetchLinksTest {
                     W36,
                     null,
                     book,
-                    new CountingFresh(ClosureFetchOutcome.FETCH_FAILED)));
+                    new CountingFresh(ClosureFetchOutcome.FETCH_FAILED)),
+            task -> Thread.ofVirtual().start(task)); // not the 1-worker common pool of 2 vCPUs
     peer.awaitTxRequests(1); // the link pull is now parked on its reply
     notifying.putVotes(List.of(vote));
 
