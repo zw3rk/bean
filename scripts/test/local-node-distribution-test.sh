@@ -156,6 +156,35 @@ positive_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$positive" 2>&1) \
 assert_contains "positive distribution" "$positive_output" \
   "PASS: verified pinned local node distribution"
 
+
+# A release version (`--version`, the tag without its `v`) names the archive and the provenance
+# version; verifier and extractor need the same --version, and a mismatch or a malformed version
+# fails closed.
+RELEASE_VERSION=0.1.0-alpha.1
+release_repository="$TMP/release-version-repository"
+mkdir "$release_repository"
+# The bundle's own jar is named after the release version, as installDist -PbeanVersion does.
+release_bundle=$(fresh_bundle release-version)
+rm "$release_bundle/lib/node-app-$VERSION.jar"
+write_fixture_jar "$release_bundle/lib/node-app-$RELEASE_VERSION.jar" \
+  com/zw3rk/bean/node/FullNodeMain.class
+"$GENERATOR" --write --version "$RELEASE_VERSION" --source-sha "$SOURCE_SHA" --os "$OS" \
+  --arch "$ARCH" --bundle "$release_bundle" --repository "$release_repository" >/dev/null
+[[ -f "$release_repository/cardano-bean-node-$RELEASE_VERSION-$OS-$ARCH.tar.gz" ]] \
+  || fail "--version did not name the archive"
+grep -Fxq "version=$RELEASE_VERSION" "$release_repository/provenance.properties" \
+  || fail "--version did not reach provenance"
+release_output=$("$VERIFIER" --version "$RELEASE_VERSION" --source-sha "$SOURCE_SHA" \
+  "$release_repository" 2>&1) || fail "release-version distribution failed: $release_output"
+assert_contains "release-version distribution" "$release_output" "$RELEASE_VERSION"
+expect_failure "release repository without --version" "provenance version mismatch" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$release_repository"
+expect_failure "malformed --version" "--version must match" \
+  "$VERIFIER" --version "v0.1.0" --source-sha "$SOURCE_SHA" "$release_repository"
+"$EXTRACTOR" --version "$RELEASE_VERSION" --source-sha "$SOURCE_SHA" \
+  --repository "$release_repository" --output "$TMP/release-version-extracted" >/dev/null \
+  || fail "release-version extraction failed"
+
 [[ -f "$positive/$NAME.tar.gz" ]] || fail "missing exact immutable archive name"
 [[ -f "$positive/provenance.properties" ]] || fail "missing provenance"
 [[ -f "$positive/sbom.cdx.json" ]] || fail "missing CycloneDX SBOM"

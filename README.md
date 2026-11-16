@@ -78,18 +78,20 @@ has one tarball per platform:
 The tarball has everything Bean needs to run: the Temurin JDK 25 runtime, the native crypto
 libraries (libsodium with VRF, blst, libsecp256k1), the jars, `LICENSE`, `NOTICE` and
 `THIRD-PARTY-NOTICES.md`. You do not need Java or Nix on the host. Each release also has
-`sha256sums.tsv`, a CycloneDX SBOM (`sbom.cdx.json`) and `provenance.properties`.
+`<platform>-sha256sums.tsv`, a CycloneDX SBOM (`<platform>-sbom.cdx.json`) and
+`<platform>-provenance.properties`, where `<platform>` is `linux-x86_64`, `linux-aarch64` or
+`darwin-aarch64`.
 
-Check the tarball against `sha256sums.tsv` before you unpack it:
+Check the tarball against `<platform>-sha256sums.tsv` before you unpack it:
 
 ```sh
 F=cardano-bean-node-<version>-linux-x86_64.tar.gz
-awk -F'\t' -v f="$F" '$1 == f { print $2 "  " $1 }' sha256sums.tsv | sha256sum -c -
+awk -F'\t' -v f="$F" '$1 == f { print $2 "  " $1 }' <platform>-sha256sums.tsv | sha256sum -c -
 # macOS: replace `sha256sum -c -` with `shasum -a 256 -c -`
 ```
 
 The command must print `<file>: OK`. If it prints nothing, the file name is not in that
-`sha256sums.tsv`. Then unpack and check that the native libraries load:
+`<platform>-sha256sums.tsv`. Then unpack and check that the native libraries load:
 
 ```sh
 tar -xzf "$F"

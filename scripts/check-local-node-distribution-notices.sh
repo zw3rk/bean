@@ -16,14 +16,20 @@ SBOM=
 
 usage() {
   printf '%s\n' \
-    'usage: scripts/check-local-node-distribution-notices.sh --bundle DISTRIBUTION_ROOT [--sbom FILE]'
+    'usage: scripts/check-local-node-distribution-notices.sh --bundle DISTRIBUTION_ROOT [--sbom FILE]' \
+    '       [--version X.Y.Z[-suffix]]'
 }
 
+OWN_VERSION=
 while (($#)); do
   case "$1" in
     --bundle)
       shift
       BUNDLE=${1-}
+      ;;
+    --version)
+      shift
+      OWN_VERSION=${1-}
       ;;
     --sbom)
       shift
@@ -65,7 +71,18 @@ while IFS= read -r jar; do
   jar_name=${jar##*/}
   stem=${jar_name%.jar}
   ((jar_count += 1))
-  if [[ "$stem" =~ ^[a-z][a-z0-9-]*-0\.1\.0-cut\.[0-9a-f]{12}$ ]]; then
+  # An own jar is named <module>-<exact distribution version>. With --version that is the one
+  # release version; otherwise the cut form. Third-party jars never match either, so they still
+  # need their THIRD-PARTY-NOTICES.md entry.
+  own=0
+  if [[ -n "$OWN_VERSION" ]]; then
+    # Strip the exact version suffix; what is left must be a plain module name.
+    module=${stem%"-$OWN_VERSION"}
+    [[ "$module" != "$stem" && "$module" =~ ^[a-z][a-z0-9-]*$ ]] && own=1
+  elif [[ "$stem" =~ ^[a-z][a-z0-9-]*-0\.1\.0-cut\.[0-9a-f]{12}$ ]]; then
+    own=1
+  fi
+  if ((own)); then
     # List into a variable: `grep -q` closing the pipe early would SIGPIPE unzip under pipefail.
     entries=$(unzip -Z1 "$jar")
     for pair in LICENSE NOTICE; do

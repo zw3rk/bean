@@ -16,6 +16,8 @@ case "${BASH_SOURCE[0]}" in
 esac
 MODE=
 SOURCE_SHA=
+VERSION_OVERRIDE=
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 OS=
 ARCH=
 BUNDLE=
@@ -25,7 +27,7 @@ usage() {
   printf '%s\n' \
     'usage: scripts/generate-local-node-distribution-evidence.sh <--write|--check>' \
     '       --source-sha COMMIT --os <darwin|linux> --arch <aarch64|x86_64>' \
-    '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY'
+    '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY [--version X.Y.Z[-suffix]]'
 }
 
 while (($#)); do
@@ -36,6 +38,10 @@ while (($#)); do
         exit 2
       }
       MODE=${1#--}
+      ;;
+    --version)
+      shift
+      VERSION_OVERRIDE=${1-}
       ;;
     --source-sha)
       shift
@@ -103,7 +109,9 @@ GZIP_VERSION=$(gzip --version 2>/dev/null | sed -n '1s/^gzip //p')
 BUNDLE=$(cd "$BUNDLE" && pwd -P)
 REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
 
-VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
+[[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
+  || fail "--version must match $VERSION_PATTERN"
 NAME="cardano-bean-node-$VERSION-$OS-$ARCH"
 ARCHIVE="$NAME.tar.gz"
 EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
@@ -111,7 +119,7 @@ EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
 if [[ "$MODE" == "check" ]]; then
   TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
   trap 'remove_tree "$TMP_CHECK"' EXIT
-  bash "$0" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  bash "$0" --write ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
     --bundle "$BUNDLE" --repository "$TMP_CHECK" >/dev/null
   if ! diff -r "$TMP_CHECK" "$REPOSITORY" >/dev/null; then
     diff -r "$TMP_CHECK" "$REPOSITORY" >&2 || true
@@ -179,7 +187,7 @@ if find "$BUNDLE" -print \
   fail "mutable distribution path is forbidden"
 fi
 bash "$CLOSURE_CHECKER" --bundle "$BUNDLE" >/dev/null
-bash "$NOTICES_CHECKER" --bundle "$BUNDLE" >/dev/null
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" >/dev/null
 
 perl - "$BUNDLE" >"$REPOSITORY/contents.sha256.tsv" <<'PERL'
 use strict;
@@ -292,7 +300,7 @@ push @component, ["framework", "jdk", $jdk_sha, $jdk_version];
 sub license_of {
   my ($name) = @_;
   return '{"license":{"id":"Apache-2.0"}}'
-    if $name =~ /\A[a-z][a-z0-9-]*-0[.]1[.]0-cut[.][0-9a-f]{12}[.]jar\z/
+    if $name =~ /\A[a-z][a-z0-9-]*-[0-9]+[.][0-9]+[.][0-9]+(?:-[0-9A-Za-z.]+)?[.]jar\z/
     || $name =~ /\Acommons-(?:codec|compress|io|lang3)-[0-9.]+[.]jar\z/
     || $name =~ /\Alibblst[.]/;
   return '{"license":{"name":"Bouncy Castle Licence"}}' if $name =~ /\Abcprov-jdk18on-[0-9.]+[.]jar\z/;
@@ -330,7 +338,7 @@ for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
 print "]}\n";
 PERL
 
-bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
+bash "$NOTICES_CHECKER" --bundle "$BUNDLE" --version "$VERSION" --sbom "$REPOSITORY/sbom.cdx.json" >/dev/null
 
 TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
 trap 'remove_tree "$TMP_ARCHIVE"' EXIT

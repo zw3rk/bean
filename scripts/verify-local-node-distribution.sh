@@ -13,15 +13,21 @@ case "${BASH_SOURCE[0]}" in
     ;;
 esac
 SOURCE_SHA=
+VERSION_OVERRIDE=
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 REPOSITORY=
 
 usage() {
   printf '%s\n' \
-    'usage: scripts/verify-local-node-distribution.sh --source-sha COMMIT REPOSITORY'
+    'usage: scripts/verify-local-node-distribution.sh --source-sha COMMIT [--version X.Y.Z[-suffix]] REPOSITORY'
 }
 
 while (($#)); do
   case "$1" in
+    --version)
+      shift
+      VERSION_OVERRIDE=${1-}
+      ;;
     --source-sha)
       shift
       SOURCE_SHA=${1-}
@@ -68,7 +74,9 @@ HEAD=$(git -C "$ROOT" rev-parse --verify "HEAD^{commit}" 2>/dev/null) \
 [[ -n "$REPOSITORY" && -d "$REPOSITORY" ]] \
   || fail "repository must be an existing directory"
 REPOSITORY=$(cd "$REPOSITORY" && pwd -P)
-VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
+[[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
+  || fail "--version must match $VERSION_PATTERN"
 
 for evidence in provenance.properties sbom.cdx.json contents.sha256.tsv sha256sums.tsv; do
   [[ -f "$REPOSITORY/$evidence" ]] || fail "missing distribution evidence: $evidence"
@@ -147,7 +155,7 @@ if find "$BUNDLE" -type l -print -quit | grep -q .; then
   fail "node distribution archive contains a symlink"
 fi
 
-bash "$GENERATOR" --check --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+bash "$GENERATOR" --check ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$BUNDLE" --repository "$REPOSITORY" >/dev/null
 
 printf 'PASS: verified pinned local node distribution (%s, %s/%s)\n' \

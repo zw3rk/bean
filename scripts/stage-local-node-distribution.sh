@@ -23,6 +23,8 @@ else
   VERIFIER="$ROOT/scripts/verify-local-node-distribution.sh"
 fi
 SOURCE_SHA=
+VERSION_OVERRIDE=
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 OUTPUT=
 GRADLE=gradle
 ALLOW_MISSING_LIVE_FIXES=0
@@ -31,11 +33,15 @@ usage() {
   printf '%s\n' \
     'usage: scripts/stage-local-node-distribution.sh --source-sha COMMIT' \
     '       --output NEW_EXTERNAL_DIRECTORY [--gradle GRADLE_EXECUTABLE]' \
-    '       [--allow-missing-live-fixes]'
+    '       [--allow-missing-live-fixes] [--version X.Y.Z[-suffix]]'
 }
 
 while (($#)); do
   case "$1" in
+    --version)
+      shift
+      VERSION_OVERRIDE=${1-}
+      ;;
     --source-sha)
       shift
       SOURCE_SHA=${1-}
@@ -80,6 +86,8 @@ remove_tree() {
 
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
+[[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
+  || fail "--version must match $VERSION_PATTERN"
 [[ -n "$OUTPUT" ]] || fail "--output is required"
 [[ -n "$GRADLE" ]] || fail "--gradle must not be empty"
 case "$OUTPUT" in
@@ -152,7 +160,7 @@ cd "$ROOT"
 # -PbeanCutSha binds the jars to $SOURCE_SHA. Without it build.gradle.kts falls back to
 # 0.0.0-unpublished while VERSION below, the archive name and provenance.properties are all derived
 # from --source-sha regardless — so the bundle would CLAIM a cut it does not contain.
-"$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" :node-app:installDist --max-workers=1 --console=plain
+"$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" ${VERSION_OVERRIDE:+-PbeanVersion="$VERSION_OVERRIDE"} :node-app:installDist --max-workers=1 --console=plain
 DISTLIB="$ROOT/node-app/build/install/node-app/lib"
 [[ -d "$DISTLIB" ]] || fail "node-app installDist produced no runtime lib directory"
 
@@ -229,7 +237,7 @@ install -m 0444 "$ROOT/LICENSE" "$BUNDLE/LICENSE"
 install -m 0444 "$ROOT/NOTICE" "$BUNDLE/NOTICE"
 install -m 0444 "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$BUNDLE/THIRD-PARTY-NOTICES.md"
 
-VERSION="0.1.0-cut.${SOURCE_SHA:0:12}"
+VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
 {
   printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
   printf 'VERSION=%q\n' "$VERSION"
@@ -298,9 +306,9 @@ Unix-socket harness and makes no external network connection.
 Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
 EOF
 
-bash "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+bash "$GENERATOR" --write ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$BUNDLE" --repository "$STAGING"
-bash "$VERIFIER" --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
+bash "$VERIFIER" ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null
 mv "$STAGING" "$OUTPUT"
 installed=1
 

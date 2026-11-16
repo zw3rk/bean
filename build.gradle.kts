@@ -31,7 +31,14 @@ val cutVersion =
         check(it == committedSourceSha.get()) {
             "beanCutSha must equal the checked-out commit ${committedSourceSha.get()}"
         }
-        "0.1.0-cut.${sourceSha.take(12)}"
+        // `-PbeanVersion` (release workflow, tag push) names the jars after the release tag instead
+        // of the cut form. It is accepted ONLY together with the HEAD-bound -PbeanCutSha above, so a
+        // bare version can never masquerade as an unbound producer coordinate.
+        providers.gradleProperty("beanVersion").orNull?.also { v ->
+            check(v.matches(Regex("[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?"))) {
+                "beanVersion must look like X.Y.Z or X.Y.Z-suffix"
+            }
+        } ?: "0.1.0-cut.${sourceSha.take(12)}"
     }
 // Deliberately does NOT fall back to $ZW3RK_ARTIFACT_VERSION here (RG-04, re-confirmed by the
 // 2026-08-17 pre-publication review). `ZW3RK_ARTIFACT_VERSION` is a COLD-CONSUMER input: it is
