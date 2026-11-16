@@ -53,6 +53,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -196,20 +197,26 @@ final class Regression_ws81_shared_state_on_peer_threads {
   @Timeout(30)
   void anErrorTearingDownAnInboundConnectionStillReleasesItsSlot() throws Exception {
     long before = PeerThreadFailures.shared().failures("relay-connection");
+    CountDownLatch served = new CountDownLatch(1);
     try (RelayServer relay =
         NodeAppLoopbackBind.relay(
             MAGIC,
             emptyReader(),
             null,
             (base, peer) -> base,
-            peer -> {},
+            peer -> served.countDown(),
             peer -> {
               throw new StackOverflowError("injected in the disconnect callback");
             },
             1,
             false)) {
       relay.start();
-      dialAndHandshake(relay.port()).close();
+      Mux first = dialAndHandshake(relay.port());
+      // The client has the Accept before the server registers the connection as served. A hang-up
+      // in between ends it as a dropped connection, which never reaches the disconnect callback
+      // (CI run 43860442392, a 2-vCPU runner), so wait until the server serves it.
+      await(() -> served.getCount() == 0, "the server serves the first connection");
+      first.close();
       await(
           () -> PeerThreadFailures.shared().failures("relay-connection") > before,
           "the first connection's teardown Error is counted");
