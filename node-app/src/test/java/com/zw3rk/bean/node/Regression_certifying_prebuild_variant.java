@@ -364,7 +364,10 @@ final class Regression_certifying_prebuild_variant {
   void onlyTheUsedVariantWritesTheSlotsEbRecord() {
     String key = com.zw3rk.bean.node.forge.ForgeEbComposition.COUNT_PROPERTY;
     String saved = System.getProperty(key);
-    System.setProperty(key, "1-9000");
+    // A one-point range: the drawn tx target is always 9000, so the record's keptTxs is the
+    // variant's whole share. A wider range (it was 1-9000, unseeded) draws the target 1 with
+    // p = ln 1.5 / ln 9000 ~ 4.5% and legitimately caps the EB at one tx.
+    System.setProperty(key, "9000-9000");
     try {
       com.zw3rk.bean.node.forge.ForgeEbComposition comp =
           com.zw3rk.bean.node.forge.ForgeEbComposition.shared();
