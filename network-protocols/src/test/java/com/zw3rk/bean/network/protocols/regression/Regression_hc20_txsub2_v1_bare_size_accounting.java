@@ -52,9 +52,18 @@ import org.junit.jupiter.api.Timeout;
  * ({@code txWireSize}) or the stock node's era-arm-inclusive form. amaru advertises the bare
  * standalone-tx CBOR length ({@code to_cbor(tx).len()}, {@code
  * amaru-mempool/src/strategies/in_memory_mempool.rs:77}), 3-7 bytes below both, so the first body
- * from an amaru peer ended ingest from it for good. The owner's strict posture (exact accountings,
- * no tolerance band) is kept: the bare length is a third exact form. Also: V1 requested a txid once
- * per announcement; a re-advertised id is now requested once.
+ * from an amaru peer ended ingest from it for good. Also: V1 requested a txid once per
+ * announcement; a re-advertised id is now requested once.
+ *
+ * <p>OWNER 2026-11-16 (supersedes the 2026-07-19 "no tolerance band" call): V1 now judges the size
+ * as upstream V2 and amaru do. The returned size is the {@code GenTx (HardForkBlock xs)} {@code
+ * txWireSize} of the body ({@code TxSubmission2.advertisedTxSize}: tag-24 wrapper + 2-byte era arm;
+ * ouroboros-consensus 0ce94ef21 {@code HardFork/Combinator/Mempool.hs:312-324}, passed as {@code
+ * txSize} at {@code Network/NodeToNode.hs:352-360}), and it may differ from the advertised size by
+ * at most {@code const_MAX_TX_SIZE_DISCREPANCY} = 32 bytes, either sign, inclusive
+ * (ouroboros-network 1.2.0.0 {@code Inbound/V2/Types.hs:102-103}, {@code V2.hs:423-431}; amaru
+ * 0c2cc7be2 {@code tx_submission/responder.rs:45-47, 650-671}). The three former exact forms all
+ * sit inside that band.
  */
 final class Regression_hc20_txsub2_v1_bare_size_accounting {
 
@@ -80,6 +89,33 @@ final class Regression_hc20_txsub2_v1_bare_size_accounting {
         .writeBool(true)
         .writeNull()
         .toByteArray();
+  }
+
+  /**
+   * A Conway tx whose body carries a 64-byte filler (key 7), so that the advertised size can sit 33
+   * bytes below the returned size without going negative.
+   */
+  private static byte[] paddedConwayTx(int n) {
+    byte[] body =
+        new CborWriter()
+            .writeMapHeader(2)
+            .writeUInt(0)
+            .writeUInt(n)
+            .writeUInt(7)
+            .writeBytes(new byte[64])
+            .toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** The returned size upstream measures: the HardFork {@code GenTx} wire size of the body. */
+  private static long returnedSize(byte[] tx) {
+    return TxSubmission2.advertisedTxSize(tx.length);
   }
 
   private static byte[] bodyHash(byte[] tx) {
@@ -151,16 +187,76 @@ final class Regression_hc20_txsub2_v1_bare_size_accounting {
     assertEquals(0, flagged.size());
   }
 
-  /** (+) A delta that matches none of the three accountings stays a violation. */
+  /** Admitted, not flagged, responder alive. */
+  private void assertAccepted(byte[] tx, long advertised) throws Exception {
+    List<ProtocolViolation> flagged = new CopyOnWriteArrayList<>();
+    Pulled p = pull(List.of(entry(tx, advertised)), ProtocolViolationLog.counting(flagged::add));
+    assertTrue(
+        p.latch().await(10, TimeUnit.SECONDS),
+        "advertised " + advertised + " vs returned " + returnedSize(tx) + " is within 32");
+    assertArrayEquals(tx, p.received().get(0));
+    assertTrue(p.server().isAlive(), "ingest from the peer continues");
+    assertEquals(0, flagged.size());
+  }
+
+  /** Not admitted, and the violation is recorded against the peer. */
+  private void assertRefused(byte[] tx, long advertised) throws Exception {
+    List<ProtocolViolation> flagged = new CopyOnWriteArrayList<>();
+    Pulled p = pull(List.of(entry(tx, advertised)), ProtocolViolationLog.counting(flagged::add));
+    assertFalse(
+        p.latch().await(2, TimeUnit.SECONDS),
+        "advertised " + advertised + " vs returned " + returnedSize(tx) + " is beyond 32");
+    assertTrue(p.received().isEmpty());
+    p.server().join(5_000);
+    assertTrue(flagged.size() >= 1, "the violation is recorded against the peer");
+  }
+
+  /** (−) The upper boundary: returned + 32 is accepted (upstream's {@code <=}). */
   @Test
   @Timeout(20)
-  void oneBelowTheBareLengthIsStillAViolation() throws Exception {
-    byte[] tx = conwayTx(2);
-    List<ProtocolViolation> flagged = new CopyOnWriteArrayList<>();
-    Pulled p = pull(List.of(entry(tx, tx.length - 1)), ProtocolViolationLog.counting(flagged::add));
-    assertFalse(p.latch().await(2, TimeUnit.SECONDS), "not admitted");
-    assertTrue(p.received().isEmpty());
-    assertTrue(flagged.size() >= 1, "the violation is recorded against the peer");
+  void advertisedThirtyTwoAboveIsAccepted() throws Exception {
+    byte[] tx = paddedConwayTx(10);
+    assertAccepted(tx, returnedSize(tx) + 32);
+  }
+
+  /** (−) The lower boundary: returned − 32 is accepted. */
+  @Test
+  @Timeout(20)
+  void advertisedThirtyTwoBelowIsAccepted() throws Exception {
+    byte[] tx = paddedConwayTx(11);
+    assertAccepted(tx, returnedSize(tx) - 32);
+  }
+
+  /** (+) One past the upper boundary: returned + 33 is a size violation. */
+  @Test
+  @Timeout(20)
+  void advertisedThirtyThreeAboveIsRefused() throws Exception {
+    byte[] tx = paddedConwayTx(12);
+    assertRefused(tx, returnedSize(tx) + 33);
+  }
+
+  /** (+) One past the lower boundary: returned − 33 is a size violation. */
+  @Test
+  @Timeout(20)
+  void advertisedThirtyThreeBelowIsRefused() throws Exception {
+    byte[] tx = paddedConwayTx(13);
+    assertRefused(tx, returnedSize(tx) - 33);
+  }
+
+  /** (+) Former exact form: bean's per-era model (the #127 ledger accounting). */
+  @Test
+  @Timeout(20)
+  void perEraWireSizeIsStillAccepted() throws Exception {
+    byte[] tx = paddedConwayTx(14);
+    assertAccepted(tx, TxSubmission2.txWireSize(tx.length));
+  }
+
+  /** (+) Former exact form: the stock node's era-arm-inclusive size, the returned size itself. */
+  @Test
+  @Timeout(20)
+  void eraArmInclusiveWireSizeIsStillAccepted() throws Exception {
+    byte[] tx = paddedConwayTx(15);
+    assertAccepted(tx, TxSubmission2.txWireSize(tx.length) + 2);
   }
 
   /** (+) A txid announced twice in one window is requested — and admitted — once. */

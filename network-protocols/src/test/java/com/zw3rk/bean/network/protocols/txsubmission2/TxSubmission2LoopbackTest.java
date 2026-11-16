@@ -365,10 +365,14 @@ final class TxSubmission2LoopbackTest {
   @Test
   @Timeout(20)
   void advertisedSizeMustMatchEvenWhenTheTxIdMatches() throws Exception {
+    // HC20 (OWNER 2026-11-16): "match" is upstream V2's band, |returned - advertised| <= 32 with
+    // the era-arm-inclusive returned size. This used txWireSize + 1, now inside the band; one byte
+    // past it is the mismatch.
     ManualSession s = startManualSession();
     byte[] tx1 = tx(31);
     TxSubmission2Message.TxIdAndSize wrongSize =
-        new TxSubmission2Message.TxIdAndSize(txIdOf(tx1), TxSubmission2.txWireSize(tx1.length) + 1);
+        new TxSubmission2Message.TxIdAndSize(
+            txIdOf(tx1), TxSubmission2.advertisedTxSize(tx1.length) + 33);
     TxSubmission2Message.RequestTxs request =
         advertiseAndAwaitTxRequest(s.provider(), List.of(wrongSize));
     assertArrayEquals(txIdOf(tx1), request.txIds().get(0));
