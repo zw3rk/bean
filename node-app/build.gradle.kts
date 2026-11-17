@@ -177,6 +177,8 @@ tasks.test {
         excludeTestsMatching("*Regression_fs_w3_parity_harness*")
         // The budgeted forge benchmark runs only through `make forge-bench` (forgeBench below).
         excludeTestsMatching("*ForgeBodyBench")
+        // The ~40-minute real-data soak regression runs only through `make soak-regression`.
+        excludeTestsMatching("*Regression_v3cm_soak_validator_follows_enacted_cost_models")
     }
 }
 
@@ -196,6 +198,30 @@ tasks.register<Test>("forgeBench") {
     environment("BEAN_FORGE_BENCH", "1")
     testLogging {
         showStandardStreams = true
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    outputs.upToDateWhen { false }
+}
+
+// V3CM: the monitored soak over the preview epoch-646 snapshot and the chunks past the epoch-736
+// cost-model growth, which must report zero phase-1 divergences (make soak-regression). About 40
+// minutes and a 4 GiB replay, so it is excluded from `test` above; it self-skips without both
+// evidence paths, which are local real chain data and never committed.
+//   nix develop -c gradle :node-app:soakRegression -Dbean.v3cm.snapshot=<dir> -Dbean.v3cm.chunks=<dir>
+tasks.register<Test>("soakRegression") {
+    group = "verification"
+    description = "Real-data monitored-soak regression across preview's epoch-736 parameter change."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    maxHeapSize = project.findProperty("soakHeap")?.toString() ?: "5g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    useJUnitPlatform()
+    filter { includeTestsMatching("*Regression_v3cm_soak_validator_follows_enacted_cost_models") }
+    listOf("bean.v3cm.snapshot", "bean.v3cm.chunks", "cardano.bean.libsodium.path").forEach { p ->
+        System.getProperty(p)?.let { systemProperty(p, it) }
+    }
+    testLogging {
         events("passed", "failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
