@@ -22,6 +22,10 @@ Legend: `[queue]` open, `[ask]` waits for an owner decision, `[step N]` roadmap 
   same growth is UNMEASURED: instrument per-tx closure validation time against closure size on designed
   closures (1k/3k/6k txs, 1 and 2 inputs per tx) before changing anything. Large closures arriving
   `tooLate` at voters is the symptom to compare.
+  2026-11-17: the instrumentation already exists and is default-off (`-Dcardano.bean.leios.closureLatency=true`:
+  validation micros, closure txs/bytes histograms; `pathTimers` per-tx apply nanos in `LeiosProducerService`
+  ~L6300-6330). What is missing is the DESIGNED-closure harness (closures of 1k/3k/6k txs against the real
+  Dijkstra ledger) or live data for micros vs txs; neither is offline-cheap, so no split is reported yet.
 
 - [done] ZD180: all pools of a producer share one forge-body pre-build and the speculative shadow (master
   3b60c3add, Opus-approved). Not live yet: ships with the next darwin-2 build.
