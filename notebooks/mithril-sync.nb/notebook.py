@@ -108,7 +108,9 @@ DB=$BEAN_WORK/db/$NET
 SOCKET=$DB/node.socket
 LOG=$BEAN_WORK/node-$NET.log
 T0=$(date +%s)
-rm -f "$BEAN_WORK/stage-tip-$NET"   # set by the catch-up cell; the follow cell needs it
+# Stage marks: each step that a later step depends on leaves one, so after a failure the later
+# cells fail at once instead of waiting out their budgets.
+rm -f "$BEAN_WORK"/stage-*-"$NET"
 df -k "$BEAN_WORK" | tail -n 1 | awk '{ print "free disk at start: " int($4 / 1048576) " GiB" }'
 echo "network=$NET magic=$MAGIC heap=$HEAP peers=$PEERS wall-clock slot=$(wall_slot)"
 [ "$NET" != invalid ] || { echo "✗ BEAN_NETWORK must be mainnet, preprod or preview" >&2; false; }
@@ -141,20 +143,27 @@ MITHRIL_MD = r"""
 `cardano-database` snapshot and downloads only its **ancillary** part (the ledger state and the
 newest immutable files), the digest list and the certificate chain. It recomputes the Merkle root
 from the digests, checks it against the signed root and checks the ancillary manifest signature.
-It exits non-zero on any failure. The full log goes to `mithril-$NET.log`.
+It exits non-zero on any failure; a rerun overwrites a partial download, so a network error is
+retried twice. The full log goes to `mithril-$NET.log`.
 """
 
 MITHRIL = r"""
 ( set -euo pipefail
-  rm -rf "$SNAP"
   start=$(date +%s)
-  cardano-bean mithril-download --network "$NET" --db "$SNAP" >"$BEAN_WORK/mithril-$NET.log" 2>&1 \
-    || { tail -n 40 "$BEAN_WORK/mithril-$NET.log"; exit 1; }
+  for attempt in 1 2 3; do
+    rm -rf "$SNAP"
+    if cardano-bean mithril-download --network "$NET" --db "$SNAP" >"$BEAN_WORK/mithril-$NET.log" 2>&1; then break; fi
+    grep -v '^[[:space:]]*at ' "$BEAN_WORK/mithril-$NET.log" | tail -n 8
+    [ "$attempt" -lt 3 ] || { echo "✗ mithril-download failed 3 times" >&2; exit 1; }
+    echo "attempt $attempt failed; retrying in 30 s"
+    sleep 30
+  done
   seconds=$(( $(date +%s) - start ))
-  grep -v '^ *[0-9a-f]\{64\}' "$BEAN_WORK/mithril-$NET.log" | tail -n 25
+  tail -n 25 "$BEAN_WORK/mithril-$NET.log"
   grep -q '✓ downloaded + content-checked' "$BEAN_WORK/mithril-$NET.log"
   slot=$(ls "$SNAP/ledger")
   du -sh "$SNAP" | awk '{ print "snapshot on disk: " $1 }'
+  touch "$BEAN_WORK/stage-mithril-$NET"
   echo "BEAN_MITHRIL_VERIFIED network=$NET slot=$slot seconds=$seconds"
 )
 SNAPSHOT_SLOT=$(ls "$SNAP/ledger" 2>/dev/null | head -n 1)
@@ -174,6 +183,8 @@ bundled trust roots. This cell waits for that verification, up to 30 minutes.
 """
 
 BOOT = r"""
+NODE_PID=
+if [ -f "$BEAN_WORK/stage-mithril-$NET" ]; then
 mkdir -p "$DB"
 BEAN_JAVA_OPTS="-Xmx$HEAP -XX:+ExitOnOutOfMemoryError -Dcardano.bean.sync.fastCatchUp=true" \
   nohup cardano-bean --network "$NET" \
@@ -184,10 +195,11 @@ BEAN_JAVA_OPTS="-Xmx$HEAP -XX:+ExitOnOutOfMemoryError -Dcardano.bean.sync.fastCa
     --metrics-port 12798 >"$LOG" 2>&1 &
 NODE_PID=$!
 echo "$NODE_PID" >"$BEAN_WORK/node-$NET.pid"
+fi
 BOOT_T0=$(date +%s)
-rm -f "$BEAN_WORK/stage-tip-$NET"   # set by the catch-up cell; the follow cell needs it
-echo "node pid $NODE_PID, log $LOG"
+echo "node pid ${NODE_PID:-<not started>}, log $LOG"
 ( set -uo pipefail
+  [ -n "$NODE_PID" ] || { echo "✗ no verified snapshot (step 3); the node was not started" >&2; exit 1; }
   deadline=$(( $(date +%s) + 1800 ))
   until grep -q 'Mithril certificate chain verified' "$LOG" && grep -q 'from snapshot slot' "$LOG"; do
     kill -0 "$NODE_PID" 2>/dev/null || { tail -n 60 "$LOG"; echo "✗ the node exited during boot" >&2; exit 1; }
@@ -195,6 +207,7 @@ echo "node pid $NODE_PID, log $LOG"
     sleep 10
   done
   grep -E 'Mithril (certificate chain|cardano-database Merkle root|ancillary signature)|snapshot :|from snapshot slot|settled-catch-up' "$LOG" | cut -c1-240 | head -n 12
+  touch "$BEAN_WORK/stage-boot-$NET"
   echo "BEAN_SNAPSHOT_VERIFIED_AT_BOOT network=$NET slot=$SNAPSHOT_SLOT seconds=$(( $(date +%s) - BOOT_T0 ))"
 )
 """
@@ -209,6 +222,7 @@ Poll the node's tip over its N2C socket (`cardano-bean query-tip`) until it is w
 
 CATCHUP = r"""
 ( set -uo pipefail
+  [ -f "$BEAN_WORK/stage-boot-$NET" ] || { echo "✗ the node did not boot from a verified snapshot (step 4)" >&2; exit 1; }
   deadline=$(( $(date +%s) + CATCHUP_MINUTES * 60 ))
   last_print=0
   while :; do
@@ -284,6 +298,7 @@ CHECK = r"""
     grep -E 'adopted run via .* tip block [0-9]+ at slot [0-9]+|followed block [0-9]+ at slot [0-9]+' "$LOG" \
       | tail -n 1 | sed -n 's/.*block \([0-9]*\) at slot \([0-9]*\).*/\1 \2/p'
   }
+  [ -f "$BEAN_WORK/stage-boot-$NET" ] || { echo "✗ the node did not boot (step 4)" >&2; exit 1; }
   agreed=
   for _ in $(seq 1 24); do
     socket_tip=$(cardano-bean query-tip --socket "$SOCKET" --magic "$MAGIC" 2>/dev/null | sed -n 's/.*slot=\([0-9]*\) block=\([0-9]*\).*/\2 \1/p')
@@ -317,6 +332,7 @@ disk for the snapshot and the node's state, the heap the node reported, and the 
 
 STOP = r"""
 ( set -uo pipefail
+  [ -n "$NODE_PID" ] || { echo "✗ there is no node to stop (it was never started)" >&2; exit 1; }
   if kill -0 "$NODE_PID" 2>/dev/null; then
     kill -TERM "$NODE_PID"
     for _ in $(seq 1 120); do kill -0 "$NODE_PID" 2>/dev/null || break; sleep 1; done
