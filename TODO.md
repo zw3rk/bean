@@ -380,7 +380,13 @@ not enough. Source paths are in `cardano-bean`.
 - [queue] Q6 count first, then flip: `-Dcardano.bean.judge.governanceCreditedAccounts=true` judges withdrawals from
   governance-credited accounts under the A14 outcome (`fa01700ce`, default off; approver: keep it off, no FS-J2
   assertion changes now). Read `governanceCreditedJudged()` on real data, then ask the owner to flip.
-- [queue] Q8 Leios: `tickedView` omits the certified EB closure for a CertRB that starts an epoch (Low). Re-verify.
+- [queue] Q8 Leios: `tickedView` omits the certified EB closure for a CertRB that starts an epoch (Low).
+  RE-VERIFIED still open by code read 2026-11-17: `LedgerStateTracker.applyBlock` folds the certified closure onto
+  the UNTICKED parent before the tick (WS92, ~L747-773), but `tickedView(Request)` (L1585-1700) dry-runs only
+  `advanceEpochTo` and `TickedLedgerView.Request` carries no closure, so the judge's view of a CertRB's own txs at
+  an epoch start lacks the closure's reward/cert effects. Fixing it changes the consensus judge's input (carry the
+  closure bodies in the Request and fold them inside the dry run before the tick): needs a reproducer first and
+  an owner/Fable review, so it was NOT changed here.
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
 
