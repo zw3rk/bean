@@ -197,3 +197,6 @@ com.zw3rk.bean.node.PreviewForwardValidationIT
 com.zw3rk.bean.node.PreviewWitnessIT
 com.zw3rk.bean.node.leios.LeiosRankingBlockIT
 com.zw3rk.bean.node.leios.LeiosVoteIT
+
+# -- Q8: reproducer for the ticked view omitting the certified EB closure; @Disabled until the fix commit.
+com.zw3rk.bean.consensus.runtime.Regression_q8_ticked_view_carries_the_certified_closure

@@ -393,6 +393,7 @@ not enough. Source paths are in `cardano-bean`.
   an epoch start lacks the closure's reward/cert effects. Fixing it changes the consensus judge's input (carry the
   closure bodies in the Request and fold them inside the dry run before the tick): needs a reproducer first and
   an owner/Fable review, so it was NOT changed here.
+  Reproducer `Regression_q8_ticked_view_carries_the_certified_closure` (consensus, @Disabled until the fix).
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
 
