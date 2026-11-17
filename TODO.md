@@ -339,8 +339,10 @@ not enough. Source paths are in `cardano-bean`.
   (the stored-chain regression does); (4) no test boots LedgerStage.build over a chain with a 45/46 proposal; (8)
   vendor the real epoch-24 proposal's update map bytes (the test hand-writes minimal ints) and record the LSQ capture
   command for the Haskell fixture (lsq_query.py, haskell-ref/README.md).
-- [queue] C2 rest: serving a W42 snapshot's array as-is is NOT verified (DijkstraW41Parameters: "a 46-entry array stays
-  46 entries"). Seeding from the array and the previous array is in (da55f9d5a; SnapshotLoaderLeiosParamsTest).
+- [done] C2 rest: serving a W42 snapshot's 46-entry array as-is is now pinned by
+  `LocalStateQueryDispatcherW41Test.aStoredGenesisTailDoesNotWidenAServed46EntryArray` (genesis tails stored, W42
+  generation, served array unchanged; green 2026-11-17). Seeding from the array and the previous array is in
+  (da55f9d5a; SnapshotLoaderLeiosParamsTest).
 - [queue] C3 rest: missing a boot-harness TRUST resume and a Leios snapshot boot (no fixture); the served array is not
   asserted. Regression: cross an enacting boundary, restart from the checkpoint and from a snapshot, assert the
   parameters in force and the served array equal the enacted ones. (Covered: refold

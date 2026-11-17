@@ -143,4 +143,20 @@ final class LocalStateQueryDispatcherW41Test {
       assertEquals(W36_GOLDEN, answer(array(W36_GOLDEN), () -> generation), generation.name());
     }
   }
+
+  /**
+   * (+, C2) A W42 snapshot's 46-entry array is served as held even after a successful W42 arm has
+   * stored the genesis tails: {@link DijkstraW41Parameters#installInitialEntries} never splices
+   * them into the served array ("a 46-entry array stays 46 entries").
+   */
+  @Test
+  void aStoredGenesisTailDoesNotWidenAServed46EntryArray() {
+    DijkstraW41Parameters.installInitialEntries(DijkstraW41Parameters.EMPTY);
+    try {
+      assertEquals(
+          W36_GOLDEN, answer(array(W36_GOLDEN), () -> LeiosPrototype.W42), "W42 generation");
+    } finally {
+      DijkstraW41Parameters.clearInitialEntries();
+    }
+  }
 }
