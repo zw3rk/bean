@@ -356,7 +356,9 @@ not enough. Source paths are in `cardano-bean`.
   overlays (removes the "applied in one place, dropped in another" class). On 10-25 there was no one state: mempool =
   shelley-genesis scalars only, RATIFY = its own 31-entry copy, Leios = LeiosParamsSchedule, ref-script caps =
   RefScriptCapSchedule (mempool since moved onto the network's pparams by E45 W6).
-- [queue] D4 rollback across an enacting boundary reverts the one state (WS58/WS59 rules); test it.
+- [done] D4 rollback across an enacting boundary reverts the state (WS58/WS59 rules): already pinned by
+  `Regression_ws58_ratify_monitor_rolls_back_across_a_boundary`, `Regression_ws59_enact_sink_reverts_on_rollback_across_a_boundary`
+  and `Regression_n21_one_shot_rollback_restores_the_parent_epoch_pparams`; rerun green 2026-11-17 (`--rerun`).
 - [queue] A3 nit left (A3 itself closed in `2a7cdfa80`, `121e12b5b`: registration happens at the sink install sites,
   before the sink is installed; sigma registers reward keys only with reward params): the batch-7 review's
   seeded-reward-params nit on sigma's registration of reward keys 8-11/38 is still open.
