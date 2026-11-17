@@ -5448,12 +5448,22 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void requireBootstrapProposal(Transaction tx, Governance.ProposalProcedure proposal) {
     if (protocolMajor == CONWAY_BOOTSTRAP_MAJOR && !isBootstrapAction(proposal.action())) {
-      throw new ValidationException(
+      String reason =
           proposal.action().getClass().getSimpleName()
               + " may not be proposed during the bootstrap phase"
               + " (DisallowedProposalDuringBootstrap) in tx "
-              + id(tx),
-          new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+              + id(tx);
+      byte[] encoded;
+      try {
+        // RV3 review N3-1: the envelope carries the procedure, as upstream's does.
+        encoded = ConwayEncoders.proposalProcedure(proposal);
+      } catch (RuntimeException notEncodable) {
+        // A typed procedure that cannot give upstream's bytes (no anchor: only a hand-built one)
+        // is refused with the text reason alone, never with an envelope a client cannot decode.
+        throw new ValidationException(reason);
+      }
+      throw new ValidationException(
+          reason, new ConwayApplyTxErr.DisallowedProposalDuringBootstrap(encoded));
     }
   }
 

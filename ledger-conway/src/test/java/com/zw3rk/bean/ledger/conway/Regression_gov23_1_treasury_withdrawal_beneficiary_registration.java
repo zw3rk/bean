@@ -92,8 +92,39 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
 
   private static Transaction txWithProposal(
       byte[] txId, Transaction.Input spent, long out, Certificates certs, byte[] beneficiary) {
-    Governance.ProposalProcedure proposal =
-        new Governance.ProposalProcedure(0, account(filled(28, 0x10)), withdrawals(beneficiary));
+    return txCarrying(
+        txId,
+        spent,
+        out,
+        certs,
+        new Governance.ProposalProcedure(0, account(filled(28, 0x10)), withdrawals(beneficiary)));
+  }
+
+  /**
+   * As {@link #txWithProposal}, with a fully typed procedure (per-account coins and an anchor), so
+   * a refusal's envelope can carry it (review N3-1).
+   */
+  private static Transaction txWithFullProposal(
+      byte[] txId, Transaction.Input spent, long out, Certificates certs, byte[] beneficiary) {
+    return txCarrying(
+        txId,
+        spent,
+        out,
+        certs,
+        new Governance.ProposalProcedure(
+            0,
+            account(filled(28, 0x10)),
+            new Governance.GovAction.TreasuryWithdrawals(
+                List.of(beneficiary), List.of(1_000_000L), 1_000_000L, java.util.Optional.empty()),
+            java.util.Optional.of(new Cert.Anchor("https://a.example", filled(32, 0x09)))));
+  }
+
+  private static Transaction txCarrying(
+      byte[] txId,
+      Transaction.Input spent,
+      long out,
+      Certificates certs,
+      Governance.ProposalProcedure proposal) {
     return new Transaction(
         txId,
         List.of(spent),
@@ -236,7 +267,7 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
     byte[] beneficiary = account(filled(28, 0x21));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x05), 0);
     byte[] txId = Blake2b.hash256(new byte[] {0x23, 0x05});
-    Transaction tx = txWithProposal(txId, spent, INPUT, Certificates.NONE, beneficiary);
+    Transaction tx = txWithFullProposal(txId, spent, INPUT, Certificates.NONE, beneficiary);
 
     ValidationException refused =
         assertThrows(

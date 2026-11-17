@@ -822,10 +822,22 @@ public sealed interface ConwayApplyTxErr
 
   /**
    * {@code ConwayGovPredFailure.DisallowedProposalDuringBootstrap} (GOV Sum 12) — a non-allowed
-   * proposal type during the bootstrap phase. Maps to 3165 ({@code UnauthorizedGovernanceAction}),
-   * which needs no data; the (complex) {@code ProposalProcedure} arg is not read.
+   * proposal type during the bootstrap phase. Maps to 3165 ({@code UnauthorizedGovernanceAction}).
+   * {@code proposal} is the refused {@code ProposalProcedure} as the stock node encodes it ({@link
+   * ConwayEncoders#proposalProcedure}); the envelope carries it, as upstream's does ({@code
+   * Conway/Rules/Gov.hs:285-286} at {@code a8202cd7f3}). Empty only when decoded from an envelope
+   * without it.
    */
-  record DisallowedProposalDuringBootstrap() implements ConwayApplyTxErr {}
+  record DisallowedProposalDuringBootstrap(byte[] proposal) implements ConwayApplyTxErr {
+    public DisallowedProposalDuringBootstrap {
+      proposal = proposal.clone();
+    }
+
+    @Override
+    public byte[] proposal() {
+      return proposal.clone();
+    }
+  }
 
   /**
    * {@code ConwayLedgerPredFailure.ConwayTreasuryValueMismatch} (LEDGER Sum 5) — the transaction's

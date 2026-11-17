@@ -19,11 +19,12 @@ package com.zw3rk.bean.ledger.conway.regression;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.account;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.admissionValidator;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.blockValidator;
+import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.id;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.inBlock;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.input;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.noWits;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.parameterChange;
-import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.proposal;
+import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.proposalWithAnchor;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.proposing;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.withdrawing;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -74,7 +75,11 @@ final class Regression_rv3_disallowed_proposal_during_bootstrap {
           "NoConfidence",
           new GovAction.NoConfidence(Optional.empty()),
           "NewConstitution",
-          new GovAction.NewConstitution(Optional.empty(), Optional.empty(), Optional.empty()));
+          new GovAction.NewConstitution(
+              Optional.empty(),
+              Optional.empty(),
+              Optional.of(
+                  new com.zw3rk.bean.ledger.conway.Cert.Anchor("https://c.example", id(8)))));
 
   /** The kinds it allows. */
   private static final Map<String, GovAction> ALLOWED =
@@ -88,7 +93,8 @@ final class Regression_rv3_disallowed_proposal_during_bootstrap {
               Optional.empty(), new Governance.ProtocolVersion(10, 0)));
 
   private static Transaction proposingOne(int seed, GovAction action) {
-    return proposing(seed, input(seed), proposal(account(0x60), action));
+    // Anchored, so the refusal's envelope carries the procedure (review N3-1).
+    return proposing(seed, input(seed), proposalWithAnchor(account(0x60), action));
   }
 
   private static LedgerValidator block(int seed, int major) {
@@ -182,8 +188,8 @@ final class Regression_rv3_disallowed_proposal_during_bootstrap {
         proposing(
             32,
             input(32),
-            proposal(account(0x60), new GovAction.InfoAction()),
-            proposal(account(0x60), new GovAction.NoConfidence(Optional.empty())));
+            proposalWithAnchor(account(0x60), new GovAction.InfoAction()),
+            proposalWithAnchor(account(0x60), new GovAction.NoConfidence(Optional.empty())));
     ValidationException refused =
         assertThrows(
             ValidationException.class,

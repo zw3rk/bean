@@ -210,8 +210,15 @@ final class Regression_ndc4_treasury_withdrawal_accounts_must_be_registered {
   void theBootstrapPhaseDoesNotTestThePayees() {
     LedgerValidator v = admission(registered());
     v.setProtocolMajor(9);
+    // Anchored, so the refusal's envelope carries the procedure (review N3-1).
+    Transaction tx =
+        NdcGovFixtures.proposing(
+            1,
+            input(1),
+            NdcGovFixtures.proposalWithAnchor(
+                RETURN_ACCOUNT, withdrawing(Optional.empty(), PAID_A)));
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> v.applyTransaction(paying(PAID_A), noWits()));
+        assertThrows(ValidationException.class, () -> v.applyTransaction(tx, noWits()));
     assertInstanceOf(
         ConwayApplyTxErr.DisallowedProposalDuringBootstrap.class,
         refused.structuredError().orElseThrow());
