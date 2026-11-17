@@ -94,6 +94,20 @@ final class TxSubmission2InboundV2Test {
         .toByteArray();
   }
 
+  /** {@link #tx}'s body with a small metadata item: the same txid, different bytes (RV4). */
+  private static byte[] taggedTx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeMapHeader(1)
+        .writeUInt(0)
+        .writeText("v")
+        .toByteArray();
+  }
+
   private static byte[] txId(byte[] tx) {
     CborReader reader = new CborReader(MemorySegment.ofArray(tx));
     reader.readArrayHeader();
@@ -328,17 +342,61 @@ final class TxSubmission2InboundV2Test {
 
   // ----- body checks -------------------------------------------------------------------------
 
+  /**
+   * RV4: upstream builds {@code received = Map.fromList [(txId tx, tx) | tx <- txs]} and checks
+   * only {@code Map.keysSet received `Set.isSubsetOf` Map.keysSet requested} (ouroboros-network
+   * {@code 34831d6} {@code Inbound/V2.hs:386-391}); a repeated txid collapses into one entry, and
+   * {@code handleReceivedTxs} re-buffers the same key without a penalty ({@code
+   * V2/State.hs:1146-1155}). This test used to expect {@code ProtocolErrorTxNotRequested}.
+   */
   @Test
   @Timeout(30)
-  @DisplayName("(-) a txid twice in MsgReplyTxs is ProtocolErrorTxNotRequested, nothing admitted")
-  void aDuplicateBodyIsTxNotRequested() throws Exception {
+  @DisplayName("(+) a txid twice in MsgReplyTxs is deduplicated, admitted once, no violation")
+  void aDuplicateBodyIsDeduplicated() throws Exception {
     Pool pool = new Pool();
     Session s = start(v2(fast(), l -> false), pool, "p");
     expectTxIds(s.provider());
     byte[] a = tx(1);
-    offer(s.provider(), ad(a), ad(tx(2)));
+    byte[] b = tx(2);
+    offer(s.provider(), ad(a), ad(b));
     expectTxs(s.provider());
-    bodies(s.provider(), a, a);
+    bodies(s.provider(), a, a, b);
+    assertEquals(2, expectTxIds(s.provider()).ackNo(), "the session continues and acknowledges");
+    assertEquals(List.of(hex(a), hex(b)), hexes(pool.admitted), "each txid admitted once");
+    assertEquals(0, s.flagged().size());
+  }
+
+  /** RV4: {@code Map.fromList} keeps the LAST body of a repeated txid. */
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) of two bodies with one txid the last is the one taken")
+  void ofTwoBodiesWithOneTxIdTheLastIsTaken() throws Exception {
+    Pool pool = new Pool();
+    Session s = start(v2(fast(), l -> false), pool, "p");
+    expectTxIds(s.provider());
+    byte[] a = tx(1);
+    byte[] aVariant = taggedTx(1); // the same body, so the same txid; other bytes
+    assertEquals(hex(txId(a)), hex(txId(aVariant)));
+    offer(s.provider(), ad(a));
+    expectTxs(s.provider());
+    bodies(s.provider(), a, aVariant);
+    assertEquals(1, expectTxIds(s.provider()).ackNo());
+    assertEquals(List.of(hex(aVariant)), hexes(pool.admitted), "the last body wins");
+    assertEquals(0, s.flagged().size());
+  }
+
+  /** RV4: deduplication does not relax the subset rule; a repeat beside a stranger still fails. */
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) a repeated body beside an unrequested one is ProtocolErrorTxNotRequested")
+  void aRepeatBesideAnUnrequestedBodyIsTxNotRequested() throws Exception {
+    Pool pool = new Pool();
+    Session s = start(v2(fast(), l -> false), pool, "p");
+    expectTxIds(s.provider());
+    byte[] a = tx(1);
+    offer(s.provider(), ad(a));
+    expectTxs(s.provider());
+    bodies(s.provider(), a, a, tx(7));
     assertEnded(s, "ProtocolErrorTxNotRequested");
     assertEquals(0, pool.admitted.size(), "the reply is checked before any of it is admitted");
   }

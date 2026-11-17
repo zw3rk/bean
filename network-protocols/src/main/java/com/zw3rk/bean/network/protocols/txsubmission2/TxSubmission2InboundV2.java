@@ -51,10 +51,10 @@ import java.util.concurrent.atomic.AtomicLong;
  * </ol>
  *
  * <p>Reply checks ({@code V2.hs:362-363, 395-452}): more txids than requested is {@code
- * ProtocolErrorTxIdsNotRequested}; a body for a txid not requested, or a txid twice, is {@code
- * ProtocolErrorTxNotRequested}; a size more than {@code const_MAX_TX_SIZE_DISCREPANCY} (32) off the
- * advertised one is {@code ProtocolErrorTxSizeError}. Omitted bodies are allowed and release the
- * claim.
+ * ProtocolErrorTxIdsNotRequested}; a body for a txid not requested is {@code
+ * ProtocolErrorTxNotRequested}; a txid twice is one body, the last ({@code Map.fromList}, RV4); a
+ * size more than {@code const_MAX_TX_SIZE_DISCREPANCY} (32) off the advertised one is {@code
+ * ProtocolErrorTxSizeError}. Omitted bodies are allowed and release the claim.
  *
  * <p><b>{@code -Dcardano.bean.txsub2.ingest.pipeline}.</b> Upstream acknowledges a txid only once
  * it is resolved, so a batch of novel txs from one peer costs two round trips: the bodies, then the
@@ -396,19 +396,21 @@ final class TxSubmission2InboundV2 {
     for (TxSubmission2Message.TxIdAndSize id : claimed) {
       requested.put(new TxInboundV2Registry.Key(id.txId()), id);
     }
+    // RV4: received = Map.fromList [(txId tx, tx) | tx <- txs], then the subset check alone
+    // (ouroboros-network 34831d6 Inbound/V2.hs:386-391). A repeated txid is one entry, the LAST
+    // body; it is no violation (handleReceivedTxs re-buffers the same key with no penalty,
+    // V2/State.hs:1146-1155).
     Map<TxInboundV2Registry.Key, byte[]> received = new LinkedHashMap<>();
     for (int t = 0; t < reply.txs().size(); t++) {
       byte[] tx = reply.txs().get(t);
       TxInboundV2Registry.Key k =
           new TxInboundV2Registry.Key(TxSubmission2Server.txIdOf(tx, reply.eraOf(t)));
-      if (!requested.containsKey(k) || received.putIfAbsent(k, tx) != null) {
+      if (!requested.containsKey(k)) {
         throw new TxSubmissionV2ProtocolError(
             TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
-            "MsgReplyTxs body "
-                + t
-                + " answers a txid "
-                + (requested.containsKey(k) ? "already answered" : "not requested"));
+            "MsgReplyTxs body " + t + " answers a txid not requested");
       }
+      received.put(k, tx); // last wins, as Map.fromList
     }
     List<String> wrongSized = new ArrayList<>();
     for (Map.Entry<TxInboundV2Registry.Key, byte[]> r : received.entrySet()) {

@@ -30,7 +30,9 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -757,9 +759,16 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // magic-164, 2026-08-29). An omitted id is simply not delivered this round; the peer may
     // re-announce it later. MORE bodies than requested is still a fault: the peer owes us a
     // subset, never a superset.
-    if (txs.txs().size() > toRequest.size()) {
+    boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
+    // RV4: upstream keys the reply by txid first, txsMap = Map.fromList [(txId tx, tx) | tx <- txs]
+    // (ouroboros-network 34831d6 Inbound/V1.hs:325-339), and checks only that the keys are a
+    // subset of the request: a txid sent twice is one entry, the LAST body, and no violation.
+    // Under the binding the reply is that map, in first-occurrence order; a capture consumer (no
+    // binding) records every body as sent.
+    List<Integer> answered = enforceBinding ? lastBodyPerTxId(txs) : allBodies(txs);
+    if (answered.size() > toRequest.size()) {
       throw new ProtocolException(
-          "provider returned " + txs.txs().size() + " txs for " + toRequest.size() + " requested");
+          "provider returned " + answered.size() + " txs for " + toRequest.size() + " requested");
     }
     // FAD-13/N2N-5: enforce the returned-tx anti-spoof binding for consumers that want it (the
     // mempool). A CAPTURE consumer opts out (enforceReturnedTxBinding()=false) so it can RECORD
@@ -773,16 +782,16 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // nothing observed requires it, and bean's own provider preserves request order (serve()
     // walks a LinkedHashSet built from the request). Relaxing order too would have been an
     // unforced loss of an existing guarantee, so the cursor only ever moves forward: a body
-    // whose id sits BEHIND the cursor was either already delivered or is out of order, and is
-    // a peer fault exactly as before. Positional indexing could not express this — with a hole
-    // anywhere but the tail it checked every later body against the wrong id.
+    // whose id sits BEHIND the cursor is out of order (a repeat was already folded into its first
+    // position, RV4), and is a peer fault exactly as before. Positional indexing could not
+    // express this — with a hole anywhere but the tail it checked every later body against the
+    // wrong id.
     // The whole reply is verified BEFORE any of it is delivered, so a faulty batch still admits
     // nothing — the atomicity the up-front count check used to provide. Delivering as we verify
     // would hand the consumer the good prefix of a batch we are about to reject.
-    boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
     if (enforceBinding) {
       int cursor = 0;
-      for (int t = 0; t < txs.txs().size(); t++) {
+      for (int t : answered) {
         byte[] tx = txs.txs().get(t);
         byte[] returnedId = txIdOf(tx, txs.eraOf(t));
         int found = -1;
@@ -794,16 +803,38 @@ public final class TxSubmission2Server implements Responders.Restartable {
         }
         if (found < 0) {
           throw new ProtocolException(
-              "provider returned a tx body we did not request, already sent, or sent out of"
-                  + " order");
+              "provider returned a tx body we did not request, or sent out of order");
         }
         verifyReturnedTx(toRequest.get(found), tx, returnedId);
         cursor = found + 1; // forward-only: ids at or before this are spent
       }
     }
-    for (byte[] tx : txs.txs()) {
+    for (int t : answered) {
+      byte[] tx = txs.txs().get(t);
       owner(() -> consumer.receive(tx));
     }
+  }
+
+  /**
+   * RV4: the indices of {@code reply}'s bodies as {@code Map.fromList [(txId tx, tx) | tx <- txs]}
+   * keeps them: one per txid, the LAST body of a repeated txid, at the position of its first
+   * occurrence (ouroboros-network {@code 34831d6} {@code Inbound/V1.hs:325-339}).
+   */
+  private static List<Integer> lastBodyPerTxId(TxSubmission2Message.ReplyTxs reply) {
+    Map<ByteBuffer, Integer> last = new LinkedHashMap<>();
+    for (int t = 0; t < reply.txs().size(); t++) {
+      last.put(ByteBuffer.wrap(txIdOf(reply.txs().get(t), reply.eraOf(t))), t);
+    }
+    return List.copyOf(last.values());
+  }
+
+  /** Every body index of {@code reply}, in order. */
+  private static List<Integer> allBodies(TxSubmission2Message.ReplyTxs reply) {
+    List<Integer> all = new ArrayList<>(reply.txs().size());
+    for (int t = 0; t < reply.txs().size(); t++) {
+      all.add(t);
+    }
+    return all;
   }
 
   /**
