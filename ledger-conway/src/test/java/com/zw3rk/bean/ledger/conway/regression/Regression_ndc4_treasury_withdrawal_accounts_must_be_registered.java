@@ -200,12 +200,21 @@ final class Regression_ndc4_treasury_withdrawal_accounts_must_be_registered {
     assertDoesNotThrow(() -> v.applyTransaction(tx, noWits()));
   }
 
-  /** (+) In the Conway bootstrap phase (major 9) upstream does not test the payees. */
+  /**
+   * In the Conway bootstrap phase (major 9) upstream does not test the payees (Gov.hs:504-519 run
+   * `unless` the bootstrap phase). RV3: it refuses the proposal itself first, with {@code
+   * DisallowedProposalDuringBootstrap} ({@code checkBootstrapProposal}, Gov.hs:435-443, 483-484): a
+   * TreasuryWithdrawals is no bootstrap action. This test used to expect acceptance.
+   */
   @Test
   void theBootstrapPhaseDoesNotTestThePayees() {
     LedgerValidator v = admission(registered());
     v.setProtocolMajor(9);
-    assertDoesNotThrow(() -> v.applyTransaction(paying(PAID_A), noWits()));
+    ValidationException refused =
+        assertThrows(ValidationException.class, () -> v.applyTransaction(paying(PAID_A), noWits()));
+    assertInstanceOf(
+        ConwayApplyTxErr.DisallowedProposalDuringBootstrap.class,
+        refused.structuredError().orElseThrow());
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_TREASURY_ACCOUNTS));
   }
 

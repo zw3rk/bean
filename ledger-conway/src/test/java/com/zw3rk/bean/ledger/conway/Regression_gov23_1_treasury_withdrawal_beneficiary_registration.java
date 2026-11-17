@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -224,7 +225,12 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
         () -> validator(spent, INPUT, certState, 10).applyTransaction(tx, witnessFor(txId)));
   }
 
-  /** (+) The bootstrap phase (protocol major 9) does not judge beneficiary registration. */
+  /**
+   * The bootstrap phase (protocol major 9) does not judge beneficiary registration. RV3: it refuses
+   * the TreasuryWithdrawals proposal itself first, with {@code DisallowedProposalDuringBootstrap}
+   * (cardano-ledger a8202cd7f3 Conway/Rules/Gov.hs:435-443, 483-484), never with the beneficiary
+   * failure. This test used to expect acceptance.
+   */
   @Test
   void bootstrapPhaseDoesNotJudgeBeneficiaries() {
     byte[] beneficiary = account(filled(28, 0x21));
@@ -232,8 +238,14 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
     byte[] txId = Blake2b.hash256(new byte[] {0x23, 0x05});
     Transaction tx = txWithProposal(txId, spent, INPUT, Certificates.NONE, beneficiary);
 
-    assertDoesNotThrow(
-        () -> validator(spent, INPUT, CertState.EMPTY, 9).applyTransaction(tx, witnessFor(txId)));
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                validator(spent, INPUT, CertState.EMPTY, 9).applyTransaction(tx, witnessFor(txId)));
+    assertInstanceOf(
+        ConwayApplyTxErr.DisallowedProposalDuringBootstrap.class,
+        refused.structuredError().orElseThrow());
   }
 
   /** (+) The credential projection covers every withdrawal target. */

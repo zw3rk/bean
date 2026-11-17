@@ -4579,7 +4579,12 @@ public final class LedgerValidator implements AdmissionRules {
     // reports one, and the follower treats ProposalDepositIncorrect as monitor-only while the
     // served govActionDeposit can be stale (BlockValidator.check), so a deposit report raised
     // first, for this proposal or an earlier one, would hide a version that cannot follow.
+    // RV3: processProposal tests checkBootstrapProposal first (Gov.hs:483-484), then
+    // ProposalCantFollow (:488-499). The two never fail on the same proposal (a hard fork is a
+    // bootstrap action), so testing them proposal by proposal reports the first failure upstream
+    // reports among them.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      requireBootstrapProposal(tx, proposal);
       requireHardForkSuccessor(tx, proposal);
     }
     // A10: MalformedProposal, the test conwayGovTransition runs next (Gov.hs:501-502). For every
@@ -5400,11 +5405,49 @@ public final class LedgerValidator implements AdmissionRules {
       Governance.Role role, Governance.GovAction action) {
     return switch (role) {
       case DREP_KEY, DREP_SCRIPT -> action instanceof Governance.GovAction.InfoAction;
-      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY ->
-          action instanceof Governance.GovAction.ParameterChange
-              || action instanceof Governance.GovAction.HardForkInitiation
-              || action instanceof Governance.GovAction.InfoAction;
+      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY -> isBootstrapAction(action);
     };
+  }
+
+  /**
+   * {@code isBootstrapAction} (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:633-
+   * 639}): {@code ParameterChange} (any update), {@code HardForkInitiation} and {@code InfoAction}.
+   */
+  private static boolean isBootstrapAction(Governance.GovAction action) {
+    return action instanceof Governance.GovAction.ParameterChange
+        || action instanceof Governance.GovAction.HardForkInitiation
+        || action instanceof Governance.GovAction.InfoAction;
+  }
+
+  /**
+   * RV3: GOV {@code checkBootstrapProposal} for every proposal of {@code tx}, in order (see {@link
+   * #requireBootstrapProposal}). Public for the mempool's early phase-1 GOV read (NDC-12), which
+   * runs ahead of the scripts as {@link #requireWellFormedProposals} does.
+   */
+  public void requireBootstrapProposals(Transaction tx) {
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      requireBootstrapProposal(tx, proposal);
+    }
+  }
+
+  /**
+   * RV3: GOV {@code checkBootstrapProposal} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Gov.hs:435-443}): while {@code hardforkConwayBootstrapPhase} holds (protocol major
+   * 9, {@code Conway/Era.hs:257-258}) a proposal whose action is not a bootstrap action ({@link
+   * #isBootstrapAction}) fails with {@code DisallowedProposalDuringBootstrap} (GOV Sum 12). It is
+   * the first test {@code processProposal} runs ({@code Gov.hs:483-484}), unconditional on every
+   * path that runs GOV, gated on the protocol major exactly as the vote half ({@link
+   * #requireVoteActionsAndBootstrap}) is.
+   */
+  private void requireBootstrapProposal(Transaction tx, Governance.ProposalProcedure proposal) {
+    if (protocolMajor == CONWAY_BOOTSTRAP_MAJOR && !isBootstrapAction(proposal.action())) {
+      throw new ValidationException(
+          proposal.action().getClass().getSimpleName()
+              + " may not be proposed during the bootstrap phase"
+              + " (DisallowedProposalDuringBootstrap) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+    }
   }
 
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */
