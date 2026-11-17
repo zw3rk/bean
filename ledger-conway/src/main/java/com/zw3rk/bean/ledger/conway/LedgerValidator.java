@@ -3157,8 +3157,11 @@ public final class LedgerValidator implements AdmissionRules {
     requireCollateralRules(tx);
     witnesses.requireWitnesses(
         tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
-    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here.
-    // Monitor-only until real data shows they never disagree on a chain-invalid tx.
+    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here, as
+    // upstream runs UTXOW outside the is_valid split (cardano-ledger a8202cd7f3
+    // Conway/Rules/Ledger.hs:444-455). ENFORCED by default since WS65 (2026-10-01, owner decision;
+    // MonitoredRule.DEFAULT_ENFORCED); -Dcardano.bean.invalidTxRules.blockEnforce=false is the
+    // kill-switch back to count-only. RV2 (2026-11-17) re-confirmed enforce as the owner default.
     blockMonitored(MonitoredRule.INVALID_TX_RULES, () -> requireInvalidTxUtxoRules(blockTx));
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
