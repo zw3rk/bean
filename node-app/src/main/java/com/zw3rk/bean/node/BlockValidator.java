@@ -2841,7 +2841,12 @@ public final class BlockValidator {
     // by now, and still pins it). It is the transition of exactly this leg's parent, so the
     // balances after it are the pinned ones plus its credits.
     BoundaryViewHandle handle = null;
-    if (ticked == null && pinnedEpoch.isPresent() && legEpoch == stateEpoch + 1) {
+    // Q8: not with a certified closure to show: a handle pinned by a closure-less fold of a
+    // sibling holds balances without that closure's effects, so the leg abstains instead.
+    if (ticked == null
+        && pinnedEpoch.isPresent()
+        && legEpoch == stateEpoch + 1
+        && certifiedClosure.isEmpty()) {
       TickedLedgerView.Source source = boundaryViewSource;
       if (source != null && pinnedParent != null) {
         handle =
@@ -3420,7 +3425,10 @@ public final class BlockValidator {
    * <p>The closure's UTxO effect reaches the block's leg through the threaded UTxO; for the first
    * block's closure judged on its own, its account, certificate and treasury effects reach the
    * leg's views too (Q8: the ticked view applies the closure before the transition, as the fold
-   * does). The views of a closure judged inside the leg, and of the blocks after the first, are
+   * does). When the view cannot resolve a fact only the adopting fold supplies (the forfeited
+   * collateral fee of a phase-2-invalid closure entry), or the validator is pinned (the D12 handle
+   * is not used with a closure to show), the leg gets no view and abstains. The views of a closure
+   * judged inside the leg, and of the blocks after the first, are
    * our tip's, or derived from them across the boundary ({@link #boundaryViews}), and hold none of
    * a later closure's registrations, drains, certificates or governance effects. So a synchronous
    * judge does not judge past that first block. The executor and the

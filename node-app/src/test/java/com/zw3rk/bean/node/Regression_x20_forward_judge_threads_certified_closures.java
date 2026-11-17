@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -744,6 +745,75 @@ final class Regression_x20_forward_judge_threads_certified_closures {
   private static long boundary() {
     EpochSchedule preview = EpochSchedule.forNetwork("preview");
     return preview.firstSlotOf(preview.epochOf(ANNOUNCE_SLOT) + 1);
+  }
+
+  /** The requests a recording {@link TickedLedgerView.Source} was asked for. */
+  private static final class RecordingSource implements TickedLedgerView.Source {
+    final long stateEpoch;
+    final List<TickedLedgerView.Request> requests = new CopyOnWriteArrayList<>();
+
+    RecordingSource(long stateEpoch) {
+      this.stateEpoch = stateEpoch;
+    }
+
+    @Override
+    public long currentEpoch() {
+      return stateEpoch;
+    }
+
+    @Override
+    public Optional<TickedLedgerView> tickedView(TickedLedgerView.Request request) {
+      requests.add(request);
+      return Optional.empty(); // the leg abstains; only what was asked is under test
+    }
+
+    @Override
+    public Set<String> poolsChangedAtBoundary(long epoch) {
+      return Set.of();
+    }
+  }
+
+  /**
+   * Q8: the closure of a first block announced in the epoch before is applied by the fold onto the
+   * parent BEFORE the epoch transition, so the ticked view of the block's leg must be asked for
+   * the state after both: the request carries exactly that closure's entries.
+   */
+  @Test
+  void anAloneClosureReachesTheTickedViewRequestOfTheBlocksLeg() {
+    EpochCrossing x = epochCrossing();
+    RecordingSource source =
+        new RecordingSource(EpochSchedule.forNetwork("preview").epochOf(boundary() - 1));
+    x.validator().setTickedLedger(source);
+    List<byte[]> closure = held.get();
+
+    gate(x.validator(), MultiPeerBranchLedgerGate.Mode.MONITOR, x.closures())
+        .validate(x.tip().point(), true, forkBlocks(x.certifier(), x.next()));
+
+    assertEquals(1, source.requests.size(), "one boundary view, for the leg of the first block");
+    List<byte[]> carried = source.requests.get(0).closure();
+    assertEquals(closure.size(), carried.size());
+    for (int i = 0; i < closure.size(); i++) {
+      assertArrayEquals(closure.get(i), carried.get(i), "entry " + i);
+    }
+  }
+
+  /**
+   * Q8: a closure announced in the block's own epoch is judged INSIDE the leg, on the state before
+   * it; the view must not hold it too, or its effects are counted twice.
+   */
+  @Test
+  void anInsideLegClosureIsNotInTheTickedViewRequest() {
+    long boundary = boundary();
+    EpochCrossing x = epochCrossing(leios(3, boundary - 1, a1.hash(), EB, false), boundary + 5);
+    RecordingSource source =
+        new RecordingSource(EpochSchedule.forNetwork("preview").epochOf(boundary - 1));
+    x.validator().setTickedLedger(source);
+
+    gate(x.validator(), MultiPeerBranchLedgerGate.Mode.MONITOR, x.closures())
+        .validate(x.tip().point(), true, forkBlocks(x.certifier(), x.next()));
+
+    assertEquals(1, source.requests.size(), "one boundary view, for the leg of the first block");
+    assertTrue(source.requests.get(0).closure().isEmpty(), "the leg's validator applies it");
   }
 
   /**
