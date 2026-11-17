@@ -29,7 +29,8 @@ public final class TxSubmissionV2ProtocolError extends ProtocolException {
   /** The errors, each with upstream's constructor name. */
   public enum Kind {
     /**
-     * A {@code MsgReplyTxs} body for a txid not requested, or a txid twice ({@code V2.hs:404-410}).
+     * A {@code MsgReplyTxs} body for a txid not requested ({@code V2.hs:386-391}); a txid twice is
+     * one body, the last, and no violation (RV4).
      */
     TX_NOT_REQUESTED("ProtocolErrorTxNotRequested"),
     /** More txids than requested in a {@code MsgReplyTxIds} ({@code V2.hs:362-363, 395-396}). */

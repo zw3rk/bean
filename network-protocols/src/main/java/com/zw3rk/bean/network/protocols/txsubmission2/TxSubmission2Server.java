@@ -764,12 +764,15 @@ public final class TxSubmission2Server implements Responders.Restartable {
     // (ouroboros-network 34831d6 Inbound/V1.hs:325-339), and checks only that the keys are a
     // subset of the request: a txid sent twice is one entry, the LAST body, and no violation.
     // Under the binding the reply is that map, in first-occurrence order; a capture consumer (no
-    // binding) records every body as sent.
-    List<Integer> answered = enforceBinding ? lastBodyPerTxId(txs) : allBodies(txs);
-    if (answered.size() > toRequest.size()) {
+    // binding) records every body as sent. The count is of the map in BOTH modes (RV4 review
+    // B4-1): a capture consumer that asked for A and got [A, A] keeps its session too.
+    List<Integer> folded = enforceBinding ? lastBodyPerTxId(txs) : null;
+    int distinct = enforceBinding ? folded.size() : distinctBodyCount(txs);
+    if (distinct > toRequest.size()) {
       throw new ProtocolException(
-          "provider returned " + answered.size() + " txs for " + toRequest.size() + " requested");
+          "provider returned " + distinct + " txs for " + toRequest.size() + " requested");
     }
+    List<Integer> answered = enforceBinding ? folded : allBodies(txs);
     // FAD-13/N2N-5: enforce the returned-tx anti-spoof binding for consumers that want it (the
     // mempool). A CAPTURE consumer opts out (enforceReturnedTxBinding()=false) so it can RECORD
     // adversarial / malformed / spoofed-txid bodies — its whole purpose — instead of the binding
@@ -826,6 +829,25 @@ public final class TxSubmission2Server implements Responders.Restartable {
       last.put(ByteBuffer.wrap(txIdOf(reply.txs().get(t), reply.eraOf(t))), t);
     }
     return List.copyOf(last.values());
+  }
+
+  /**
+   * RV4 (review B4-1): the size of {@code Map.fromList [(txId tx, tx) | tx <- txs]} for a capture
+   * consumer, which records adversarial bodies too. A body whose txid cannot be read (the binding
+   * would refuse it; capture records it) is counted on its own, so it is never folded into another
+   * and never ends the session here.
+   */
+  private static int distinctBodyCount(TxSubmission2Message.ReplyTxs reply) {
+    Set<ByteBuffer> ids = new HashSet<>();
+    int unreadable = 0;
+    for (int t = 0; t < reply.txs().size(); t++) {
+      try {
+        ids.add(ByteBuffer.wrap(txIdOf(reply.txs().get(t), reply.eraOf(t))));
+      } catch (RuntimeException unreadableBody) {
+        unreadable++;
+      }
+    }
+    return ids.size() + unreadable;
   }
 
   /** Every body index of {@code reply}, in order. */
