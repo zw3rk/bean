@@ -2409,6 +2409,21 @@ public final class BlockValidator {
    */
   private Leg openLeg(
       Map<Transaction.Input, UtxoEntry> view, long firstSlot, List<ConwayBlockBody> bodies) {
+    return openLeg(view, firstSlot, bodies, List.of());
+  }
+
+  /**
+   * As above, for a leg whose first block certifies a closure that was judged as a leg of its own
+   * ({@link #closureAlone}): {@code certifiedClosure} is that closure's entries, which the fold
+   * applies onto the parent state before the epoch transition, so the ticked view shows the state
+   * after both (Q8). Empty for every other leg: a closure judged inside the leg is judged on the
+   * state before it.
+   */
+  private Leg openLeg(
+      Map<Transaction.Input, UtxoEntry> view,
+      long firstSlot,
+      List<ConwayBlockBody> bodies,
+      List<byte[]> certifiedClosure) {
     lastMonitoredEnforcedCause = null;
     // GOV DisallowedVoters: snapshot the live governance state once for the leg (immutable; the
     // tracker only advances after the block is persisted, so this is the parent state the leg's
@@ -2459,7 +2474,8 @@ public final class BlockValidator {
             judgedPerBt,
             rules,
             gov,
-            levels);
+            levels,
+            certifiedClosure);
     if (boundary != null && boundary.unjudgeable != null) {
       return new Leg(null, 0, boundary.unjudgeable, null);
     }
@@ -2702,7 +2718,8 @@ public final class BlockValidator {
       List<List<Transaction>> judgedPerBt,
       Rules rules,
       GovState gov,
-      TxLevelProjection levels) {
+      TxLevelProjection levels,
+      List<byte[]> certifiedClosure) {
     java.util.function.LongUnaryOperator epochs = epochOfSlot;
     OptionalLong held = stateEpoch();
     if (epochs == null || held.isEmpty() || held.getAsLong() < 0) {
@@ -2789,7 +2806,8 @@ public final class BlockValidator {
                         withdrawing,
                         certCredentials,
                         poolIds,
-                        vrfQueries))
+                        vrfQueries,
+                        certifiedClosure))
                 .filter(t -> t.epoch() == legEpoch)
                 .orElse(null);
     if (ledger != null) {
@@ -3399,11 +3417,13 @@ public final class BlockValidator {
    * its own in that epoch, before the block's leg is opened. Null {@code closures} is the walk of
    * ranking blocks alone, operation for operation.
    *
-   * <p>Only that closure's UTxO effect reaches the block's leg. The leg's account, certificate,
-   * DRep and treasury views are our tip's, or derived from them across the boundary ({@link
-   * #boundaryViews}), and hold none of the closure's registrations, drains, certificates or
-   * governance effects: carrying them would need the epoch transition run on the state after the
-   * closure. So a synchronous judge does not judge past that first block. The executor and the
+   * <p>The closure's UTxO effect reaches the block's leg through the threaded UTxO; for the first
+   * block's closure judged on its own, its account, certificate and treasury effects reach the
+   * leg's views too (Q8: the ticked view applies the closure before the transition, as the fold
+   * does). The views of a closure judged inside the leg, and of the blocks after the first, are
+   * our tip's, or derived from them across the boundary ({@link #boundaryViews}), and hold none of
+   * a later closure's registrations, drains, certificates or governance effects. So a synchronous
+   * judge does not judge past that first block. The executor and the
    * settled catch-up stage cut the chunk after it ({@link
    * MultiPeerBranchLedgerGate#judgeablePrefix(List)}), a direct ENFORCE call of a longer chunk is
    * refused as unavailable ({@link #firstClosureAlone}), and the blocks after it are judged next
@@ -3456,7 +3476,12 @@ public final class BlockValidator {
             if (validator == null) {
               // Opened at the first block actually judged, after the staleness check above, so a
               // pin that has gone stale is never read to build the leg.
-              Leg leg = openLeg(threaded, b.slot(), legBodies(branch, legLength, closures));
+              Leg leg =
+                  openLeg(
+                      threaded,
+                      b.slot(),
+                      legBodies(branch, legLength, closures),
+                      aloneClosureEntries(branch, closures));
               if (leg.unjudgeable() != null) {
                 // FS-J2: no verdict can be formed for this leg. Nothing of it counts as judged,
                 // the phase-2 result of its first block included.
@@ -3569,6 +3594,18 @@ public final class BlockValidator {
   boolean firstClosureAlone(List<BranchBlock> branch, List<BranchClosures.Certified> closures) {
     BranchClosures.Certified closure = closureOf(closures, 0);
     return closure != null && !branch.isEmpty() && closureAlone(closure, branch.get(0), 0);
+  }
+
+  /**
+   * Q8: the entries of the first block's closure when it is judged as a leg of its own, for the
+   * ticked view of the block's leg; otherwise empty.
+   */
+  private List<byte[]> aloneClosureEntries(
+      List<BranchBlock> branch, List<BranchClosures.Certified> closures) {
+    BranchClosures.Certified closure = closures == null ? null : closureOf(closures, 0);
+    return closure != null && !branch.isEmpty() && closureAlone(closure, branch.get(0), 0)
+        ? closure.toApply()
+        : List.of();
   }
 
   /** The bodies the leg's validator is opened for: every step judged in it, in order. */

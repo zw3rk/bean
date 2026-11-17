@@ -768,13 +768,7 @@ public final class LedgerStateTracker
         if (decisionLog != null && !endorserBlockTxBodies.isEmpty()) {
           decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
         }
-        for (byte[] ebBody : endorserBlockTxBodies) {
-          if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
-            foldW42ClosureEntry(point, ebBody, authority);
-          } else {
-            applyTxBody(ebBody, "EB tx", authority);
-          }
-        }
+        foldClosureEntries(point, endorserBlockTxBodies, authority);
       }
       advanceEpochTo(point.slot(), block.isDijkstra());
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
@@ -890,6 +884,21 @@ public final class LedgerStateTracker
    */
   synchronized void applyTxBody(byte[] bodyBytes) {
     applyTxBody(bodyBytes, "tx", FoldAuthority.LOCAL);
+  }
+
+  /**
+   * Fold a certified closure's entries onto the current state, in order: the one loop the block
+   * fold and the judge's ticked view (Q8) share, so they cannot drift apart.
+   */
+  private void foldClosureEntries(
+      LedgerPoint point, List<byte[]> entries, FoldAuthority authority) {
+    for (byte[] ebBody : entries) {
+      if (LeiosPrototype.active().atLeast(LeiosPrototype.W42)) {
+        foldW42ClosureEntry(point, ebBody, authority);
+      } else {
+        applyTxBody(ebBody, "EB tx", authority);
+      }
+    }
   }
 
   /**
@@ -1119,6 +1128,12 @@ public final class LedgerStateTracker
   private void recordFoldFailure(
       String what, int mark, boolean mutated, RuntimeException e, FoldAuthority authority) {
     boolean clean = !mutated || ledgerState.undoToMark(mark);
+    if (dryRunning) {
+      // Q8: a closure entry the judge's ticked view could not fold. The view is undone whole and
+      // is not the fold: it must neither count a drop in the census (monotone, it quarantines the
+      // node) nor refuse. The fold of the real block reports the same entry itself.
+      return;
+    }
     String at = currentPoint == null ? "origin" : String.valueOf(currentPoint.slot());
     String reason = what + " @ " + at + ": " + e;
     SigmaFoldCensus census = ledgerState.sigmaFoldCensus();
@@ -1663,6 +1678,8 @@ public final class LedgerStateTracker
       view =
           ledgerState.dryRun(
               () -> {
+                // Q8: the fold applies a certified closure onto the unticked parent, then ticks.
+                foldClosureEntries(currentPoint, request.closure(), FoldAuthority.LOCAL);
                 advanceEpochTo(request.slot(), request.dijkstraBlock());
                 Runnable fault = dryRunFaultForTest;
                 if (fault != null) {

@@ -25,7 +25,6 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import java.util.List;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -67,22 +66,17 @@ final class Regression_q8_ticked_view_carries_the_certified_closure {
     return w.toByteArray();
   }
 
-  private static TickedLedgerView.Request request(long slot) {
-    return new TickedLedgerView.Request(slot, false, List.of(X), List.of(X), List.of(), List.of());
+  private static TickedLedgerView.Request request(long slot, List<byte[]> closure) {
+    return new TickedLedgerView.Request(
+        slot, false, List.of(X), List.of(X), List.of(), List.of(), closure);
   }
 
-  /**
-   * The view of {@code slot} the judge gets for a block that certifies {@code closure}. Today the
-   * request cannot carry the closure, so it is not passed: this is the seam the fix changes.
-   */
+  /** The view of {@code slot} the judge gets for a block that certifies {@code closure}. */
   private static TickedLedgerView judgedView(LedgerStateTracker t, long slot, List<byte[]> closure) {
-    return t.tickedView(request(slot)).orElseThrow();
+    return t.tickedView(request(slot, closure)).orElseThrow();
   }
 
   @Test
-  @Disabled(
-      "Q8 reproducer, RED until TickedLedgerView.Request carries the certified closure"
-          + " (see TODO.md Q8); the fix commit enables it")
   void theViewOfAnEpochStartShowsTheCertifiedClosureTheFoldApplies() {
     List<byte[]> closure = List.of(closureTxRegisteringX());
 
@@ -111,5 +105,63 @@ final class Regression_q8_ticked_view_carries_the_certified_closure {
         folded.ledgerState().isRegistered(X),
         view.certState().isStakeRegistered(X),
         "and so must its certificate state");
+  }
+
+  /** (+ control) A non-Leios epoch start, no closure: the view is what it was before Q8. */
+  @Test
+  void anEpochStartWithoutAClosureIsUnchanged() {
+    LedgerStateTracker withEmpty =
+        Regression_fs_j2_ticked_view_is_the_folds_own_transition.tracker(
+            Regression_fs_j2_ticked_view_is_the_folds_own_transition.state());
+    LedgerStateTracker legacy =
+        Regression_fs_j2_ticked_view_is_the_folds_own_transition.tracker(
+            Regression_fs_j2_ticked_view_is_the_folds_own_transition.state());
+
+    TickedLedgerView viaClosureRequest = judgedView(withEmpty, 400, List.of());
+    TickedLedgerView viaLegacyRequest =
+        legacy
+            .tickedView(
+                new TickedLedgerView.Request(
+                    400, false, List.of(X), List.of(X), List.of(), List.of()))
+            .orElseThrow();
+
+    assertEquals(viaLegacyRequest.fromEpoch(), viaClosureRequest.fromEpoch());
+    assertEquals(viaLegacyRequest.epoch(), viaClosureRequest.epoch());
+    assertEquals(viaLegacyRequest.treasury(), viaClosureRequest.treasury());
+    assertFalse(viaClosureRequest.accounts().isRegistered(X), "nothing registered X");
+    assertFalse(viaClosureRequest.certState().isStakeRegistered(X));
+  }
+
+  /** (+) Taking a view with a closure leaves the tracker exactly as it was: it is undone whole. */
+  @Test
+  void aViewWithAClosureLeavesTheTrackerAsItWas() {
+    LedgerStateTracker t =
+        Regression_fs_j2_ticked_view_is_the_folds_own_transition.tracker(
+            Regression_fs_j2_ticked_view_is_the_folds_own_transition.state());
+    byte[] before = Regression_fs_j2_ticked_view_is_the_folds_own_transition.checkpoint(t);
+
+    TickedLedgerView view = judgedView(t, 400, List.of(closureTxRegisteringX()));
+
+    assertTrue(view.accounts().isRegistered(X));
+    org.junit.jupiter.api.Assertions.assertArrayEquals(
+        before, Regression_fs_j2_ticked_view_is_the_folds_own_transition.checkpoint(t));
+    assertFalse(t.ledgerState().isRegistered(X), "X is not registered on the live state");
+    assertEquals(3, t.currentEpoch());
+  }
+
+  /**
+   * (-) A closure entry the view cannot fold is not a σ drop: the census is monotone and
+   * quarantines the node, and the real fold reports the entry itself.
+   */
+  @Test
+  void aClosureEntryTheViewCannotFoldCountsNoDrop() {
+    LedgerStateTracker t =
+        Regression_fs_j2_ticked_view_is_the_folds_own_transition.tracker(
+            Regression_fs_j2_ticked_view_is_the_folds_own_transition.state());
+    long drops = t.sigmaFoldCensus().dropped();
+
+    judgedView(t, 400, List.of(new byte[] {(byte) 0xFF, 0x00, 0x01}));
+
+    assertEquals(drops, t.sigmaFoldCensus().dropped(), "the view reported no drop");
   }
 }

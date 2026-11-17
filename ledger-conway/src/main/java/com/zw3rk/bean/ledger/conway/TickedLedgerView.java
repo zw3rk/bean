@@ -115,6 +115,10 @@ public record TickedLedgerView(
    * @param certCredentials the stake and DRep credentials their certificates and proposals name
    * @param poolIds the pools their certificates register
    * @param vrfQueries the VRF ownership questions their pool registrations ask
+   * @param closure the transaction entries of the Endorser Block closure the first judged block
+   *     certifies, in closure order, or empty. The fold applies a certified closure onto the
+   *     unticked parent state and only then ticks the epoch (ouroboros-consensus {@code 27fa649
+   *     Storage/LedgerDB/Forker.hs:650-661}), so the view applies them in that order too (Q8).
    */
   public record Request(
       long slot,
@@ -122,13 +126,33 @@ public record TickedLedgerView(
       Collection<Credential> rewardCredentials,
       Collection<Credential> certCredentials,
       Collection<String> poolIds,
-      Collection<VrfQuery> vrfQueries) {
+      Collection<VrfQuery> vrfQueries,
+      List<byte[]> closure) {
 
     public Request {
       rewardCredentials = List.copyOf(rewardCredentials);
       certCredentials = List.copyOf(certCredentials);
       poolIds = List.copyOf(poolIds);
       vrfQueries = List.copyOf(vrfQueries);
+      closure = List.copyOf(closure);
+    }
+
+    /** A request for a block that certifies no closure (every pre-Q8 caller). */
+    public Request(
+        long slot,
+        boolean dijkstraBlock,
+        Collection<Credential> rewardCredentials,
+        Collection<Credential> certCredentials,
+        Collection<String> poolIds,
+        Collection<VrfQuery> vrfQueries) {
+      this(
+          slot,
+          dijkstraBlock,
+          rewardCredentials,
+          certCredentials,
+          poolIds,
+          vrfQueries,
+          List.of());
     }
   }
 
