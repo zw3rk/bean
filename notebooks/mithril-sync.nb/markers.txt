@@ -1,0 +1,14 @@
+# Marker lines the verifier requires in the executed cells' OUTPUT (never their source).
+# One per line: `re:<regex>` or a literal substring.
+re:^BEAN_HARNESS_CLEAN platform=
+re:^BEAN_JAVA_OK java=[^ ]+ spec=2[5-9]
+re:^BEAN_SHA256_OK archive=
+PASS: portable distribution
+re:^BEAN_CONFIG_OK network=
+re:^BEAN_MITHRIL_VERIFIED network=[a-z]+ slot=[0-9]+
+re:^BEAN_SNAPSHOT_VERIFIED_AT_BOOT network=[a-z]+ slot=[0-9]+
+re:^BEAN_TIP_REACHED network=[a-z]+ slot=[0-9]+ lag_seconds=-?[0-9]+
+re:^BEAN_FOLLOWED network=[a-z]+ blocks=[0-9]+
+re:^BEAN_TIP_AGREES network=[a-z]+ block=[0-9]+ slot=[0-9]+
+re:^BEAN_NO_REFUSALS network=
+re:^BEAN_NODE_STOPPED network=

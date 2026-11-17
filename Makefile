@@ -26,7 +26,8 @@ INTEGRATION_RESULT_DIRS := \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
   forge-bench forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
-  producer-profile-check install-hooks man man-check publish release deploy materialize
+  producer-profile-check install-hooks man man-check publish release deploy materialize \
+  notebook notebook-strip notebook-check notebook-run
 
 help:
 	@printf '%s\n' \
@@ -71,7 +72,11 @@ help:
 	  'catch-up-parity-variants  Fault and restart variants of catch-up-parity (same variables; body and KES faults, kill-and-resume)' \
 	  'man  Regenerate docs/man/*.1 from the CLI flag registry and system-properties.md (javac only, no Gradle)' \
   'man-check  Fail when the committed docs/man pages differ from a fresh generation' \
-  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
+  'install-hooks  Symlink the committed governance hooks into .git/hooks; set the nbstrip notebook clean filter' \
+	  'notebook  Regenerate notebooks/*.nb/*.ipynb from their notebook.py (output-free)' \
+	  'notebook-strip  Strip outputs and run metadata from notebooks/*.nb/*.ipynb in place' \
+	  'notebook-check  Fail if a committed notebook has outputs or its notebook.py no longer reproduces it' \
+	  'notebook-run  Execute and verify one walkthrough: NB=install|mithril-sync [BEAN_PACKAGE=dir | BEAN_RELEASE_TAG=vX] [BEAN_NETWORK=preprod]' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
 conformance-index:
@@ -136,7 +141,7 @@ producer-profile-check:
 	@python3 -I scripts/test/check_producer_profile_test.py
 	@python3 -I scripts/check-producer-profile.py node-app/src/test/resources/producer-profiles/darwin2-leios.properties "$(SUPERVISOR)"
 
-policy-check: boundary-check conformance-check
+policy-check: boundary-check conformance-check notebook-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts
 	@test -f flake.lock
@@ -446,6 +451,10 @@ secret-scan:
 push-gate-check:
 	@scripts/test/push-gate-installed-test.sh
 	@scripts/check-push-gate-installed.sh
+	@# The notebooks' clean filter (.gitattributes): `git add` stores a notebook without outputs.
+	@git config filter.nbstrip.clean 'python3 -B scripts/notebook_tool.py strip'
+	@git config filter.nbstrip.smudge cat
+	@printf 'configured the nbstrip clean filter for notebooks/*.nb/*.ipynb\n'
 
 # The committed governance hooks live at scripts/hooks/ (tracked, reconstructible) because
 # .git/hooks/* is never tracked by Git. Re-run this after cloning or after `git init` resets
@@ -460,6 +469,10 @@ install-hooks:
 	@# Verify rather than assume: `core.hooksPath` set elsewhere makes every symlink above inert,
 	@# and the installer would still have printed success for each one (AR2-29).
 	@scripts/check-push-gate-installed.sh
+	@# The notebooks' clean filter (.gitattributes): `git add` stores a notebook without outputs.
+	@git config filter.nbstrip.clean 'python3 -B scripts/notebook_tool.py strip'
+	@git config filter.nbstrip.smudge cat
+	@printf 'configured the nbstrip clean filter for notebooks/*.nb/*.ipynb\n'
 
 # Emit a pool's Dijkstra Leios voting-key registration certificate (on-chain tag 19,
 # cardano-ledger#6048) as CBOR hex, from that pool's key directory. Local, offline, read-only: it
@@ -661,3 +674,36 @@ bench-baseline:
 	@python3 -I scripts/bench-nightly-compare.py wrap '$(BENCH_OUT)/nightly-$(BENCH_FLAVOR).json' '$(BENCH_BASELINE)' \
 	  --runner '$(BENCH_RUNNER)' --machine '$(BENCH_MACHINE)' --generated "$$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # ===== END agent C ====================================================================================
+
+# --- walkthrough notebooks (notebooks/<name>.nb/: flake.nix = harness only, notebook.py = source) --
+NB ?= install
+NOTEBOOK_GENERATORS := $(wildcard notebooks/*.nb/notebook.py)
+
+notebook:
+	@for gen in $(NOTEBOOK_GENERATORS); do python3 -B "$$gen" && printf 'generated %s\n' "$$gen"; done
+
+notebook-strip:
+	@python3 -B scripts/notebook_tool.py strip $(filter-out %/executed.ipynb,$(wildcard notebooks/*.nb/*.ipynb))
+
+# A committed notebook must be output-free AND exactly what its generator writes, so the .ipynb can
+# never drift from notebook.py (edit the generator, run `make notebook`, commit both).
+notebook-check:
+	@python3 -B scripts/notebook_tool.py check-clean $(filter-out %/executed.ipynb,$(wildcard notebooks/*.nb/*.ipynb))
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	for gen in $(NOTEBOOK_GENERATORS); do \
+	  dir=$$(dirname "$$gen"); nb="$$dir/$$(basename "$$dir" .nb).ipynb"; \
+	  python3 -B "$$gen" "$$tmp/out.ipynb"; \
+	  cmp -s "$$tmp/out.ipynb" "$$nb" || { printf '%s is not what %s writes: run make notebook\n' "$$nb" "$$gen" >&2; exit 1; }; \
+	done
+	@printf 'notebooks: output-free and reproduced by their generators\n'
+
+# Execute one walkthrough headless inside its harness flake (JupyterLab + Bash kernel only), then
+# verify it: every cell ran, no error, every marker of notebooks/<NB>.nb/markers.txt in the outputs.
+notebook-run:
+	@test -f notebooks/$(NB).nb/$(NB).ipynb || { echo 'usage: make notebook-run NB=install|mithril-sync' >&2; exit 2; }
+	@cd notebooks/$(NB).nb && rm -f executed.ipynb executed.md && \
+	  nix develop -c jupyter nbconvert --to notebook --execute \
+	    --ExecutePreprocessor.timeout=21600 --ExecutePreprocessor.allow_errors=True \
+	    --output executed.ipynb $(NB).ipynb; \
+	  python3 -B ../../scripts/notebook_tool.py verify executed.ipynb --title '$(NB).nb' \
+	    --markers-file markers.txt --markdown executed.md
