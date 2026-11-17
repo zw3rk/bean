@@ -264,14 +264,15 @@ public final class MonitoredRuleSoakMain {
       // forfeited collateral (resolved in the UTxO at the parent) and σ reads it for the block.
       com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
           com.zw3rk.bean.storage.CollateralFeeStore.inMemory();
-      ReplayGovernance.Wiring governed =
-          ReplayGovernance.snapshotBoot(
-              stateBytes, utxo, chainDb, network, point, ledger, collateralFees);
-      GovernanceTracker governance = governed.governance();
+      // V3CM: the validator exists BEFORE the governance, which then keeps it current as the node's
+      // is kept (LedgerStage/ValidationStage): the parameters each boundary enacts, the snapshot's
+      // decided next epoch, the frozen pulser for the epoch a crossing block enters, and the served
+      // protocol major (GovernanceBoot.wireServedProtocolMajor). Built after, it judged every epoch
+      // under the snapshot's array and the snapshot's major: from preview's epoch-736 PlutusV3
+      // cost-model growth (251 -> 297 values) on, every V3 language view hashed the stale vector.
       BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
       validator.setSlotTime(SlotTime.forNetwork(network));
       validator.setEpochOfSlot(epochs::epochOf);
-      validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
       // SOAK-WIRE (PLAN 4/6.7): the production targeted cert-state source
@@ -288,6 +289,10 @@ public final class MonitoredRuleSoakMain {
       // GOV_GUARDRAILS judge nothing (judged == 0, a vacuous pass even in a window full of
       // proposals), and the first block of an epoch is judged before the boundary transition.
       validator.setTickedLedger(ledger);
+      ReplayGovernance.Wiring governed =
+          ReplayGovernance.snapshotBoot(
+              stateBytes, utxo, chainDb, network, point, ledger, collateralFees, validator);
+      GovernanceTracker governance = governed.governance();
       // SOAK-WIRE (NDC-4 committee): the committee view the node composes from the governance
       // tracker's hot keys and the RATIFY monitor's enacted committee, so COMMITTEE_CERTS and
       // COMMITTEE_VOTERS judge here as they do on the node. Null (no seed) leaves them silent.
@@ -295,14 +300,22 @@ public final class MonitoredRuleSoakMain {
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);
-      // SOAK-WIRE: the enacted roots and guardrails (GOV_PREV_ACTION roots half, GOV_GUARDRAILS),
-      // from the node's own lambdas. Without it those rules read no view and judge nothing.
-      ReplayGovernance.wireEnactedGovView(validator, governed);
+      // The enacted roots and guardrails (GOV_PREV_ACTION roots half, GOV_GUARDRAILS) and the
+      // hard-fork base are wired by the RATIFY monitor snapshotBoot built over this validator, with
+      // the node's staleness test and boot relation (GovernanceBoot.buildRatifyMonitor).
 
       BlockSink sink = governed.sink();
       ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());
       Map<String, Object> report =
-          report(network, point, epochs, epochLength, major, cursor, validator);
+          report(
+              network,
+              point,
+              epochs,
+              epochLength,
+              major,
+              servedMajor(governed, major),
+              cursor,
+              validator);
       // WS44: whether σ folded every transaction (a missing collateral-fee record counts here),
       // and how many blocks carried a recorded forfeited collateral.
       report.put("sigmaFoldCensusDropped", ledger.sigmaFoldCensus().dropped());
@@ -364,14 +377,7 @@ public final class MonitoredRuleSoakMain {
     try {
       return new TablesBase(
           SnapshotUtxoStores.build(
-              overlayDir,
-              workDir.resolve("utxo"),
-              tables,
-              networkId,
-              null,
-              point,
-              point,
-              factory),
+              overlayDir, workDir.resolve("utxo"), tables, networkId, null, point, point, factory),
           overlayDir);
     } catch (IOException | RuntimeException e) {
       deleteRecursively(overlayDir);
@@ -418,6 +424,15 @@ public final class MonitoredRuleSoakMain {
       } finally {
         deleteRecursively(overlayDir);
       }
+    }
+  }
+
+  /** The protocol major the replay's governance serves now, or {@code fallback} if unreadable. */
+  private static int servedMajor(ReplayGovernance.Wiring governed, int fallback) {
+    try {
+      return (int) Enact.protocolVersionOf(governed.served().protocolParametersCbor()).major();
+    } catch (RuntimeException unreadable) {
+      return fallback;
     }
   }
 
@@ -497,7 +512,8 @@ public final class MonitoredRuleSoakMain {
       LedgerPoint point,
       EpochSchedule epochs,
       long epochLength,
-      int major,
+      int snapshotMajor,
+      int enactedMajor,
       ReplayCursor cursor,
       BlockValidator validator) {
     Map<String, Object> root = new LinkedHashMap<>();
@@ -505,7 +521,8 @@ public final class MonitoredRuleSoakMain {
     root.put("snapshotSlot", point.slot());
     root.put("snapshotEpoch", epochs.epochOf(point.slot()));
     root.put("snapshotHash", HexFormat.of().formatHex(point.hash()));
-    root.put("enactedProtocolMajor", major);
+    root.put("snapshotProtocolMajor", snapshotMajor);
+    root.put("enactedProtocolMajor", enactedMajor); // served at the end of the replay
     root.put("epochLength", epochLength);
     root.put("firstSlot", cursor.firstSlot);
     root.put("lastSlot", cursor.lastSlot);
