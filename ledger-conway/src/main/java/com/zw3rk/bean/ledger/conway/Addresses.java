@@ -367,10 +367,13 @@ public final class Addresses {
       if (key == 1) {
         // LED11-1: key 1 is the HD derivation path, an HDAddressPayload (Cardano/Chain/Common/
         // AddrAttributes.hs:121-138,178-179) decoded with decodeFull' byronProtVer: one canonical
-        // definite-length CBOR byte string (<= 64 bytes of payload) read whole. An indefinite
-        // item, a non-bytestring, a non-canonical header or trailing bytes is one upstream never
-        // decodes, so an address carrying one is malformed. This dedicated check also rejects the
-        // indefinite-length form, so the definite-only read below only guards the other keys.
+        // definite-length CBOR byte string read whole, of any length — decodeBytesCanonical
+        // (cardano-ledger a8202cd7f3 AddrAttributes.hs:179, libs/cardano-ledger-binary
+        // Decoding/Decoder.hs:1391-1392) checks the head is canonical and caps nothing.
+        // An indefinite item, a non-bytestring, a non-canonical header or trailing bytes is one
+        // upstream never decodes, so an address carrying one is malformed. This dedicated check
+        // also rejects the indefinite-length form, so the definite-only read below only guards
+        // the other keys.
         // decodeBytes below version 12 takes a definite outer string only (Decoder.hs:358-363 at
         // a8202cd7f3, :1261-1262 at the relays' tag), so the indefinite form is refused here.
         if (inner.peekHeadByte() == 0x5f) {
