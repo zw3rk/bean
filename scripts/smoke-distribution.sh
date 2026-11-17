@@ -74,7 +74,7 @@ printf 'BEAN_SMOKE_LOCAL_N2C_OK\n'
 # No Java at all: a PATH holding only the tools the launcher itself needs, without any java.
 nojava="$WORK/nojava-bin"
 mkdir "$nojava"
-for tool in bash env dirname uname sed head tr; do
+for tool in bash env cat dirname uname sed head tr; do
   ln -s "$(command -v "$tool")" "$nojava/$tool"
 done
 set +e
