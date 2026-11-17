@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 # zw3rk producer proof: stage, verify, extract, and native-smoke the pinned node distribution.
+#
+# usage: scripts/run-local-node-distribution-test.sh --natives PORTABLE_NATIVES_DIRECTORY
+#   (the output of scripts/build-portable-natives.sh for this host's platform). The launcher runs
+#   on the Java found by BEAN_JAVA / JAVA_HOME / PATH, so export BEAN_JAVA to test a non-Nix JDK.
 set -euo pipefail
+[[ "${1-}" == --natives && -n "${2-}" ]] || {
+  printf 'usage: scripts/run-local-node-distribution-test.sh --natives DIR\n' >&2
+  exit 2
+}
+NATIVES=$2
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 STAGER="$ROOT/scripts/stage-local-node-distribution.sh"
@@ -23,7 +32,7 @@ trap cleanup EXIT
   exit 1
 }
 
-"$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY"
+"$STAGER" --source-sha "$SOURCE_SHA" --output "$REPOSITORY" --natives "$NATIVES"
 "$VERIFIER" --source-sha "$SOURCE_SHA" "$REPOSITORY"
 "$EXTRACTOR" --source-sha "$SOURCE_SHA" --repository "$REPOSITORY" --output "$EXTRACTED"
 
@@ -37,6 +46,7 @@ help_output=$("$EXTRACTED/bin/cardano-bean" --help)
   exit 1
 }
 "$EXTRACTED/bin/cardano-bean" native-smoke
+"$ROOT/scripts/check-distribution-portable.sh" "$EXTRACTED"
 
 archive=$(sed -n 's/^archive=//p' "$REPOSITORY/provenance.properties")
 archive_sha=$(

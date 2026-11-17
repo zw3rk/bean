@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # Build and atomically install one pinned node distribution repository outside the checkout.
+#
+# The distribution is portable: it bundles NO JDK (it runs on a system-installed Java 25+, which the
+# launcher finds) and its native libraries come from scripts/build-portable-natives.sh (--natives),
+# built without Nix and checked by scripts/check-distribution-portable.sh before staging. The jars
+# are built here with Gradle (inside the Nix dev shell), or taken prebuilt from --jars (CI builds
+# them once and assembles every platform from the same jars).
 set -euo pipefail
 
 case "${BASH_SOURCE[0]}" in
@@ -28,12 +34,17 @@ VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 OUTPUT=
 GRADLE=gradle
 ALLOW_MISSING_LIVE_FIXES=0
+NATIVES=
+JARS=
 
 usage() {
   printf '%s\n' \
     'usage: scripts/stage-local-node-distribution.sh --source-sha COMMIT' \
-    '       --output NEW_EXTERNAL_DIRECTORY [--gradle GRADLE_EXECUTABLE]' \
-    '       [--allow-missing-live-fixes] [--version X.Y.Z[-suffix]]'
+    '       --output NEW_EXTERNAL_DIRECTORY --natives PORTABLE_NATIVES_DIRECTORY' \
+    '       [--jars PREBUILT_INSTALLDIST_LIB] [--gradle GRADLE_EXECUTABLE]' \
+    '       [--allow-missing-live-fixes] [--version X.Y.Z[-suffix]]' \
+    '  --natives: the output of scripts/build-portable-natives.sh; its platform is the package platform' \
+    '  --jars: node-app/build/install/node-app/lib from a build of the same sha and version'
 }
 
 while (($#)); do
@@ -53,6 +64,14 @@ while (($#)); do
     --gradle)
       shift
       GRADLE=${1-}
+      ;;
+    --natives)
+      shift
+      NATIVES=${1-}
+      ;;
+    --jars)
+      shift
+      JARS=${1-}
       ;;
     --allow-missing-live-fixes)
       # Deliberate historical builds only (bisect, pre-fix benchmark). Loud, per-invocation, and
@@ -133,36 +152,42 @@ if ((ALLOW_MISSING_LIVE_FIXES)); then
 fi
 bash "$ANCESTRY_GUARD" "${ancestry_args[@]}" \
   || fail "required live-fix commits are missing from $SOURCE_SHA — refusing to stage a distribution that would redeploy a known live incident (deliberate historical build: --allow-missing-live-fixes)"
-command -v "$GRADLE" >/dev/null 2>&1 || fail "Gradle is unavailable; run inside the Nix dev shell"
-[[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
-  || fail "JAVA_HOME is unavailable; run inside the Nix dev shell"
-NAME_TOOL=$([[ "$(uname -s)" == "Darwin" ]] && printf otool || printf readelf)
-command -v "$NAME_TOOL" >/dev/null 2>&1 \
-  || fail "$NAME_TOOL is unavailable; it reads each native library's declared install name/SONAME"
-
-case "$(uname -s)" in
-  Darwin) OS=darwin ;;
-  Linux) OS=linux ;;
-  *) fail "unsupported distribution OS: $(uname -s)" ;;
+[[ -n "$NATIVES" && -f "$NATIVES/natives.properties" && -d "$NATIVES/lib-native" ]] \
+  || fail "--natives must name a scripts/build-portable-natives.sh output (natives.properties, lib-native/)"
+NATIVES=$(cd "$NATIVES" && pwd -P)
+PLATFORM=$(sed -n 's/^platform=//p' "$NATIVES/natives.properties")
+case "$PLATFORM" in
+  linux-x86_64|linux-aarch64|darwin-aarch64|windows-x86_64) ;;
+  *) fail "natives.properties names an unsupported platform: ${PLATFORM:-<none>}" ;;
 esac
-case "$(uname -m)" in
-  arm64|aarch64) ARCH=aarch64 ;;
-  x86_64|amd64) ARCH=x86_64 ;;
-  *) fail "unsupported distribution architecture: $(uname -m)" ;;
+OS=${PLATFORM%-*}
+ARCH=${PLATFORM#*-}
+case "$OS" in
+  darwin) EXT=dylib ;;
+  linux) EXT=so ;;
+  windows) EXT=dll ;;
 esac
-EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
-for variable in CARDANO_BEAN_LIBSODIUM CARDANO_BEAN_LIBBLST CARDANO_BEAN_LIBSECP256K1; do
-  [[ -n "${!variable:-}" && -d "${!variable}" ]] \
-    || fail "$variable must name its pinned Nix library directory"
-done
+VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
 
 cd "$ROOT"
-# -PbeanCutSha binds the jars to $SOURCE_SHA. Without it build.gradle.kts falls back to
-# 0.0.0-unpublished while VERSION below, the archive name and provenance.properties are all derived
-# from --source-sha regardless — so the bundle would CLAIM a cut it does not contain.
-"$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" ${VERSION_OVERRIDE:+-PbeanVersion="$VERSION_OVERRIDE"} :node-app:installDist --max-workers=1 --console=plain
-DISTLIB="$ROOT/node-app/build/install/node-app/lib"
+if [[ -n "$JARS" ]]; then
+  [[ -d "$JARS" ]] || fail "--jars must name an existing directory"
+  DISTLIB=$(cd "$JARS" && pwd -P)
+else
+  command -v "$GRADLE" >/dev/null 2>&1 || fail "Gradle is unavailable; run inside the Nix dev shell"
+  [[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] \
+    || fail "JAVA_HOME is unavailable; run inside the Nix dev shell"
+  # -PbeanCutSha binds the jars to $SOURCE_SHA. Without it build.gradle.kts falls back to
+  # 0.0.0-unpublished while VERSION, the archive name and provenance.properties are all derived from
+  # --source-sha regardless — so the bundle would CLAIM a cut it does not contain.
+  "$GRADLE" --no-daemon -PbeanCutSha="$SOURCE_SHA" ${VERSION_OVERRIDE:+-PbeanVersion="$VERSION_OVERRIDE"} :node-app:installDist --max-workers=1 --console=plain
+  DISTLIB="$ROOT/node-app/build/install/node-app/lib"
+fi
 [[ -d "$DISTLIB" ]] || fail "node-app installDist produced no runtime lib directory"
+# Prebuilt or not, the application jar must carry this exact version: that is what binds the jars
+# to --source-sha / --version (installDist names it node-app-<version>.jar).
+[[ -f "$DISTLIB/node-app-$VERSION.jar" ]] \
+  || fail "the runtime jars are not version $VERSION (no node-app-$VERSION.jar in $DISTLIB)"
 
 WORK=$(mktemp -d "$parent/.${name}.work.XXXXXX")
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
@@ -180,132 +205,63 @@ mkdir -p "$BUNDLE/bin" "$BUNDLE/lib" "$BUNDLE/lib-native"
 while IFS= read -r jar; do
   install -m 0444 "$jar" "$BUNDLE/lib/${jar##*/}"
 done < <(find "$DISTLIB" -maxdepth 1 -type f -name '*.jar' | sort)
-if ! find "$BUNDLE/lib" -maxdepth 1 -type f -name 'node-app*.jar' -print -quit | grep -q .; then
-  fail "node-app installDist omitted its application jar"
-fi
 
-# The declared install name (Mach-O LC_ID_DYLIB) / SONAME (ELF DT_SONAME) of a shared library —
-# the versioned name a consumer resolves it by, e.g. libsodium.23.dylib for libsodium.dylib. Empty
-# when the library declares none.
-declared_native_name() {
-  local file=$1
-  if [[ "$OS" == "darwin" ]]; then
-    otool -D "$file" | sed -n '2p'
-  else
-    readelf -d "$file" | sed -n 's/.*SONAME.*\[\(.*\)\].*/\1/p'
-  fi
-}
-
-# Install one required library under its linker name AND under every other name the pinned Nix
-# directory publishes for the same file. Upstream ships those aliases as symlinks
-# (libsodium.dylib -> libsodium.23.dylib), but the distribution archive forbids symlinks, so each
-# alias is staged as its own regular file. Without them a launcher pointed at the library's declared
-# install name finds nothing and the bundle cannot start a node.
-copy_required_native() {
-  local directory=$1
-  local pattern=$2
-  local destination=$3
-  local source target candidate name declared
-  source=$(find -L "$directory" -maxdepth 1 -type f -name "$pattern" | sort | head -n 1)
-  [[ -n "$source" ]] || fail "required native library is absent: $pattern in $directory"
-  # Shared libraries stay executable, exactly as the pinned Nix libraries are (0555); the mode is
-  # recorded in the contents ledger, so a 0444 install would be shipped as evidence.
-  install -m 0555 "$source" "$BUNDLE/lib-native/$destination"
-  target=$(readlink -f "$source")
-  while IFS= read -r candidate; do
-    [[ "$(readlink -f "$candidate")" == "$target" ]] || continue
-    name=${candidate##*/}
-    [[ ! -e "$BUNDLE/lib-native/$name" ]] || continue
-    install -m 0555 "$candidate" "$BUNDLE/lib-native/$name"
-  done < <(find "$directory" -maxdepth 1 \( -type f -o -type l \) -name "lib*.$EXT*" | sort)
-  declared=$(declared_native_name "$BUNDLE/lib-native/$destination")
-  if [[ -n "$declared" ]]; then
-    [[ -f "$BUNDLE/lib-native/${declared##*/}" ]] \
-      || fail "bundle omits the declared name of $destination: ${declared##*/}"
-  fi
-}
-copy_required_native "$CARDANO_BEAN_LIBSODIUM" "libsodium.$EXT" "libsodium.$EXT"
-copy_required_native "$CARDANO_BEAN_LIBBLST" "libblst.$EXT" "libblst.$EXT"
-copy_required_native "$CARDANO_BEAN_LIBSECP256K1" "libsecp256k1.$EXT" "libsecp256k1.$EXT"
-
-JDK_HOME=$(cd "$(dirname "$(readlink -f "$JAVA_HOME/bin/java")")/.." && pwd -P)
-cp -RL "$JDK_HOME" "$BUNDLE/jdk"
+# The portable natives, exactly as built: the three libraries, the versioned alias names they
+# declare (regular files; the archive forbids symlinks), and natives.properties, which names the
+# pinned source archives and their sha256 for the provenance, the SBOM and the notices check.
+while IFS= read -r native; do
+  [[ -f "$native" && ! -L "$native" ]] || fail "portable native is not a regular file: $native"
+  install -m 0555 "$native" "$BUNDLE/lib-native/${native##*/}"
+done < <(find "$NATIVES/lib-native" -mindepth 1 -maxdepth 1 | sort)
+install -m 0444 "$NATIVES/natives.properties" "$BUNDLE/lib-native/natives.properties"
+for native in libsodium libblst libsecp256k1; do
+  [[ -f "$BUNDLE/lib-native/$native.$EXT" ]] || fail "--natives lacks $native.$EXT"
+done
 
 # Apache-2.0 section 4(a)/(d) and the bundled components' own terms: the License, the NOTICE and the
-# third-party notices travel at the distribution root. The JDK keeps its own jdk/legal and jdk/NOTICE.
+# third-party notices travel at the distribution root.
 install -m 0444 "$ROOT/LICENSE" "$BUNDLE/LICENSE"
 install -m 0444 "$ROOT/NOTICE" "$BUNDLE/NOTICE"
 install -m 0444 "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$BUNDLE/THIRD-PARTY-NOTICES.md"
 
-VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
-{
-  printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
-  printf 'VERSION=%q\n' "$VERSION"
-  cat <<'LAUNCH'
-HERE=$(cd "$(dirname "$0")/.." && pwd -P)
-EXT=$([[ "$(uname -s)" == Darwin ]] && printf dylib || printf so)
-usage() {
-  printf 'cardano-bean node distribution %s\n' "$VERSION"
-  cat <<'USAGE'
-usage:
-  cardano-bean --help
-  cardano-bean native-smoke
-  cardano-bean local-n2c [--socket PATH] [--magic N]
-  cardano-bean [run-node] <FullNodeMain arguments...>
-
-local-n2c starts only a temporary Unix-domain N2C server; it opens no external network connection.
-USAGE
+# The launchers are templates in scripts/distribution/; only the version is substituted.
+launcher() {
+  local template=$1 target=$2 mode=$3
+  sed "s/@VERSION@/$VERSION/g" "$ROOT/scripts/distribution/$template" >"$BUNDLE/bin/$target"
+  chmod "$mode" "$BUNDLE/bin/$target"
 }
-case "${1-}" in
-  -h|--help)
-    usage
-    exit 0
-    ;;
-  native-smoke)
-    shift
-    MAIN=com.zw3rk.bean.node.NodeDistributionNativeSmokeMain
-    ;;
-  local-n2c)
-    shift
-    MAIN=com.zw3rk.bean.node.localclient.LocalNodeMain
-    ;;
-  run-node)
-    shift
-    MAIN=com.zw3rk.bean.node.FullNodeMain
-    ;;
-  *)
-    MAIN=com.zw3rk.bean.node.FullNodeMain
-    ;;
-esac
-java_opts=()
-if [[ -n "${BEAN_JAVA_OPTS:-}" ]]; then
-  read -r -a java_opts <<<"$BEAN_JAVA_OPTS"
+if [[ "$OS" == windows ]]; then
+  launcher cardano-bean.cmd cardano-bean.cmd 0444
+  launcher cardano-bean.ps1 cardano-bean.ps1 0444
+  RUN='bin\cardano-bean.cmd'
+else
+  launcher cardano-bean.sh cardano-bean 0555
+  RUN='bin/cardano-bean'
 fi
-exec "$HERE/jdk/bin/java" --enable-native-access=ALL-UNNAMED \
-  --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
-  "${java_opts[@]}" \
-  -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.$EXT" \
-  -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.$EXT" \
-  -Dcardano.bean.libsecp256k1.path="$HERE/lib-native/libsecp256k1.$EXT" \
-  -cp "$HERE/lib/*" "$MAIN" "$@"
-LAUNCH
-} >"$BUNDLE/bin/cardano-bean"
-chmod 0555 "$BUNDLE/bin/cardano-bean"
 
-cat >"$BUNDLE/README.md" <<EOF
+cat >"$BUNDLE/README.md" <<README
 # cardano-bean node $VERSION — $OS/$ARCH
 
-Pinned, self-contained local CUT-04 node distribution (licensed Apache-2.0: see LICENSE, NOTICE and
-THIRD-PARTY-NOTICES.md). It contains the exact runtime jars, Temurin
-JDK, libsodium-vrf, blst, libsecp256k1, and launcher recorded by the adjacent provenance, CycloneDX
-SBOM, and SHA-256 ledgers.
+Pinned local CUT-04 node distribution (licensed Apache-2.0: see LICENSE, NOTICE and
+THIRD-PARTY-NOTICES.md). It contains the exact runtime jars, libsodium-vrf, blst, libsecp256k1
+(lib-native/, built from the source archives named in lib-native/natives.properties) and the
+launcher recorded by the adjacent provenance, CycloneDX SBOM and SHA-256 ledgers.
 
-Run \`bin/cardano-bean --help\` for the distribution modes. The \`local-n2c\` mode is a local-only
-Unix-socket harness and makes no external network connection.
+It needs a Java 25 (or newer) runtime from your system's package manager:
+
+- Debian/Ubuntu: \`sudo apt install openjdk-25-jre-headless\` (or \`temurin-25-jre\` from the Adoptium apt repository)
+- macOS: \`brew install openjdk@25\` and \`export JAVA_HOME="\$(brew --prefix openjdk@25)"\`, or \`brew install --cask temurin@25\`
+- Windows: \`winget install EclipseAdoptium.Temurin.25.JRE\`
+
+The launcher uses \`BEAN_JAVA\`, else \`JAVA_HOME\`, else \`java\` on PATH. Run \`$RUN --help\` for the
+distribution modes. The \`local-n2c\` mode is a local-only N2C socket harness and makes no external
+network connection.
 
 Authority: LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08.
-EOF
+README
 
+bash "$ROOT/scripts/check-distribution-portable.sh" "$BUNDLE" --quiet \
+  || fail "the assembled bundle is not portable"
 bash "$GENERATOR" --write ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$BUNDLE" --repository "$STAGING"
 bash "$VERIFIER" ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" "$STAGING" >/dev/null

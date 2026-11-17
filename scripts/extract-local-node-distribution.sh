@@ -121,13 +121,14 @@ copy_snapshot_file provenance.properties
 OS=$(sed -n 's/^os=//p' "$SNAPSHOT/provenance.properties")
 ARCH=$(sed -n 's/^arch=//p' "$SNAPSHOT/provenance.properties")
 ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
-[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "invalid provenance OS"
+[[ "$OS" == "darwin" || "$OS" == "linux" || "$OS" == "windows" ]] || fail "invalid provenance OS"
 [[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] \
   || fail "invalid provenance architecture"
 VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
 [[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
   || fail "--version must match $VERSION_PATTERN"
-EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.tar.gz"
+ARCHIVE_EXT=$([[ "$OS" == "windows" ]] && printf zip || printf tar.gz)
+EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.$ARCHIVE_EXT"
 [[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
 
 expected_files=$(
@@ -147,8 +148,12 @@ done
 bash "$VERIFIER" ${VERSION_OVERRIDE:+--version "$VERSION_OVERRIDE"} --source-sha "$SOURCE_SHA" "$SNAPSHOT" >/dev/null
 ARCHIVE=$(sed -n 's/^archive=//p' "$SNAPSHOT/provenance.properties")
 STAGING=$(mktemp -d "$parent/.${name}.staging.XXXXXX")
-tar -xzf "$SNAPSHOT/$ARCHIVE" -C "$STAGING"
-BUNDLE="$STAGING/${ARCHIVE%.tar.gz}"
+if [[ "$ARCHIVE_EXT" == zip ]]; then
+  python3 -I "$ROOT/scripts/distribution-zip.py" extract "$SNAPSHOT/$ARCHIVE" "$STAGING"
+else
+  tar -xzf "$SNAPSHOT/$ARCHIVE" -C "$STAGING"
+fi
+BUNDLE="$STAGING/${ARCHIVE%."$ARCHIVE_EXT"}"
 [[ -d "$BUNDLE" ]] || fail "verified archive lacks its immutable top-level directory"
 mv "$BUNDLE" "$OUTPUT"
 installed=1

@@ -87,15 +87,16 @@ grep -Fxq "version=$VERSION" "$REPOSITORY/provenance.properties" \
   || fail "provenance version mismatch"
 grep -Fxq 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08' \
   "$REPOSITORY/provenance.properties" || fail "local-only authority marker missing"
-grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
+grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64_WINDOWS_X86_64' \
   "$REPOSITORY/provenance.properties" || fail "open D08 platform marker missing"
 
 OS=$(sed -n 's/^os=//p' "$REPOSITORY/provenance.properties")
 ARCH=$(sed -n 's/^arch=//p' "$REPOSITORY/provenance.properties")
 ARCHIVE=$(sed -n 's/^archive=//p' "$REPOSITORY/provenance.properties")
-[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "invalid provenance OS"
+[[ "$OS" == "darwin" || "$OS" == "linux" || "$OS" == "windows" ]] || fail "invalid provenance OS"
 [[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] || fail "invalid provenance architecture"
-EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.tar.gz"
+ARCHIVE_EXT=$([[ "$OS" == "windows" ]] && printf zip || printf tar.gz)
+EXPECTED_ARCHIVE="cardano-bean-node-$VERSION-$OS-$ARCH.$ARCHIVE_EXT"
 [[ "$ARCHIVE" == "$EXPECTED_ARCHIVE" ]] || fail "provenance archive name mismatch"
 [[ -f "$REPOSITORY/$ARCHIVE" ]] || fail "missing node distribution archive: $ARCHIVE"
 
@@ -127,28 +128,36 @@ for required in "$ARCHIVE" contents.sha256.tsv provenance.properties sbom.cdx.js
 done
 [[ "${#CHECKED[@]}" -eq 4 ]] || fail "distribution checksum ledger contains extra rows"
 
-if ! gzip -t "$REPOSITORY/$ARCHIVE"; then
-  fail "node distribution archive is not valid gzip"
-fi
-if ! tar -tzf "$REPOSITORY/$ARCHIVE" \
-  | perl -ne '
-      chomp;
-      $bad = 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
-      END { exit($bad ? 1 : 0) }
-    '; then
-  fail "node distribution archive contains an unsafe path"
-fi
-if ! tar -tvzf "$REPOSITORY/$ARCHIVE" \
-  | awk 'substr($0, 1, 1) !~ /^[-d]$/ { bad = 1 } END { exit bad }'; then
-  fail "node distribution archive contains a forbidden archive member type"
-fi
-
+TOP="${ARCHIVE%."$ARCHIVE_EXT"}"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-verify.XXXXXX")
 trap 'remove_tree "$TMP"' EXIT
-tar -xzf "$REPOSITORY/$ARCHIVE" -C "$TMP"
-BUNDLE="$TMP/${ARCHIVE%.tar.gz}"
+if [[ "$ARCHIVE_EXT" == zip ]]; then
+  # Same guarantees as the tar checks below, for the Windows zip: every entry under the one
+  # top-level directory, no absolute path, no `..`, no symlink.
+  python3 -I "$ROOT/scripts/distribution-zip.py" check "$REPOSITORY/$ARCHIVE" "$TOP" \
+    || fail "node distribution archive contains an unsafe path or a forbidden archive member type"
+  python3 -I "$ROOT/scripts/distribution-zip.py" extract "$REPOSITORY/$ARCHIVE" "$TMP"
+else
+  if ! gzip -t "$REPOSITORY/$ARCHIVE"; then
+    fail "node distribution archive is not valid gzip"
+  fi
+  if ! tar -tzf "$REPOSITORY/$ARCHIVE" \
+    | perl -ne '
+        chomp;
+        $bad = 1 if m{\A/} || m{(?:\A|/)[.][.](?:/|\z)} || index($_, "\0") >= 0;
+        END { exit($bad ? 1 : 0) }
+      '; then
+    fail "node distribution archive contains an unsafe path"
+  fi
+  if ! tar -tvzf "$REPOSITORY/$ARCHIVE" \
+    | awk 'substr($0, 1, 1) !~ /^[-d]$/ { bad = 1 } END { exit bad }'; then
+    fail "node distribution archive contains a forbidden archive member type"
+  fi
+  tar -xzf "$REPOSITORY/$ARCHIVE" -C "$TMP"
+fi
+BUNDLE="$TMP/$TOP"
 [[ -d "$BUNDLE" ]] || fail "archive lacks its exact immutable top-level directory"
-if find "$TMP" -mindepth 1 -maxdepth 1 ! -name "${ARCHIVE%.tar.gz}" -print -quit | grep -q .; then
+if find "$TMP" -mindepth 1 -maxdepth 1 ! -name "$TOP" -print -quit | grep -q .; then
   fail "archive contains more than one top-level entry"
 fi
 if find "$BUNDLE" -type l -print -quit | grep -q .; then

@@ -159,11 +159,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Component: libblst
 
-blst, `lib-native/libblst.*`. Version 0.3.16 (upstream tag `v0.3.16` of https://github.com/supranational/blst), built from the nixpkgs pin in `flake.lock` (`nixpkgs#blst`). License: Apache-2.0 (the Apache License 2.0). The upstream source tree has no NOTICE file; its `LICENSE` is the unmodified Apache License 2.0 text found in `LICENSE` at the distribution root.
+blst, `lib-native/libblst.*`. Version 0.3.16 (upstream tag `v0.3.16` of https://github.com/supranational/blst, the same tree as `nixpkgs#blst` in `flake.lock`), built by `scripts/build-portable-natives.sh` from the source archive https://github.com/supranational/blst/archive/refs/tags/v0.3.16.tar.gz, sha256 `e04805b7d6ef9e1d89b7f511a5b86136c57b455d97924d7324da2305a864673f`. License: Apache-2.0 (the Apache License 2.0). The upstream source tree has no NOTICE file; its `LICENSE` is the unmodified Apache License 2.0 text found in `LICENSE` at the distribution root.
 
 ## Component: libsecp256k1
 
-libsecp256k1, `lib-native/libsecp256k1.*`. Version 0.3.2 (upstream tag `v0.3.2`, commit `acf5c55ae6a94e5ca847e07def40427547876101`, https://github.com/bitcoin-core/secp256k1), pinned by the `iohkNix` `secp256k1` input in `flake.lock`. License: MIT. Upstream `COPYING`:
+libsecp256k1, `lib-native/libsecp256k1.*`. Version 0.3.2 (upstream tag `v0.3.2`, commit `acf5c55ae6a94e5ca847e07def40427547876101`, https://github.com/bitcoin-core/secp256k1), pinned by the `iohkNix` `secp256k1` input in `flake.lock`, built by `scripts/build-portable-natives.sh` from the source archive https://github.com/bitcoin-core/secp256k1/archive/acf5c55ae6a94e5ca847e07def40427547876101.tar.gz, sha256 `e8b6e9ea5a6b8020025335a22940ddca60d565bd42163fc8390eefba3163d41c`. License: MIT. Upstream `COPYING`:
 
 ```text
 Copyright (c) 2013 Pieter Wuille
@@ -190,7 +190,7 @@ THE SOFTWARE.
 
 ## Component: libsodium
 
-libsodium, `lib-native/libsodium.*`. Version 1.0.18 (nix package `libsodium-vrf`). This is the VRF-capable fork of libsodium published by IOG, https://github.com/input-output-hk/libsodium, commit `dbb48cce5429cb6585c9034f002568964f1ce567` (pinned by the `iohkNix` `sodium` input in `flake.lock`); upstream project: https://github.com/jedisct1/libsodium. License: ISC. `LICENSE` from that source tree:
+libsodium, `lib-native/libsodium.*`. Version 1.0.18 (nix package `libsodium-vrf`). This is the VRF-capable fork of libsodium published by IOG, https://github.com/input-output-hk/libsodium, commit `dbb48cce5429cb6585c9034f002568964f1ce567` (pinned by the `iohkNix` `sodium` input in `flake.lock`), built by `scripts/build-portable-natives.sh` from the source archive https://github.com/input-output-hk/libsodium/archive/dbb48cce5429cb6585c9034f002568964f1ce567.tar.gz, sha256 `e4f29ae3c16037e484bb69e3fa22a5565c42adf497f8f88e61ff8d9486ab863e`; upstream project: https://github.com/jedisct1/libsodium. License: ISC. `LICENSE` from that source tree:
 
 ```text
 /*
@@ -213,7 +213,3 @@ libsodium, `lib-native/libsodium.*`. Version 1.0.18 (nix package `libsodium-vrf`
  */
 
 ```
-
-## Component: jdk
-
-The bundled Temurin 25 runtime image under `jdk/`. License: GNU General Public License version 2 with the Classpath Exception (SPDX `GPL-2.0-only WITH Classpath-exception-2.0`) plus the per-module third-party licenses. Its own license and notice files ship unmodified inside the image: `jdk/legal/` (one directory per module) and `jdk/NOTICE`. They are not duplicated here.
