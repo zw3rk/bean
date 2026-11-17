@@ -149,7 +149,11 @@ final class Regression_rv3_disallowed_proposal_during_bootstrap {
         });
   }
 
-  /** The mempool's own early GOV read (NDC-12) and its full validation refuse it too. */
+  /**
+   * The mempool refuses it too. This transaction has no Plutus, so it skips the mempool's early GOV
+   * read (NDC-12, Plutus transactions only) and is refused by full validation; the early read is
+   * pinned by {@code Regression_rv3_mempool_early_gov_read_refuses_a_bootstrap_proposal}.
+   */
   @Test
   void theMempoolRefusesANonBootstrapProposalAtMajorNine() {
     Mempool mempool = NdcGovFixtures.mempool(input(21));
