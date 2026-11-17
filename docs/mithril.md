@@ -17,8 +17,13 @@ preprod and preview only; the Leios testnet (magic 164) has no Mithril aggregato
 From the unpacked distribution directory:
 
 ```sh
-jdk/bin/java -cp 'lib/*' com.zw3rk.bean.node.SnapshotMain --network preprod --db snapshots/preprod
+bin/cardano-bean mithril-download --network preprod --db snapshots/preprod
 ```
+
+[`notebooks/mithril-sync.nb`](../notebooks/mithril-sync.nb/) is the runnable walkthrough: it
+downloads and verifies the snapshot, boots a node from it, catches up, follows the chain and checks
+the tip over the node socket, on preprod, preview or mainnet. CI runs it against every release
+build.
 
 From a source checkout (use an absolute `--db`; the task runs in `node-app/`):
 

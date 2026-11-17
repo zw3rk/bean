@@ -2,7 +2,10 @@
 
 This guide shows how to run Bean as a relay or a block producer on mainnet, preprod, preview and
 the Leios testnet (network magic 164). The examples use the pre-built distribution
-(`bin/cardano-bean`). From a source checkout, run the same flags with
+(`bin/cardano-bean`), which runs on a system-installed Java 25 (see the
+[README](../README.md#pre-built-distribution) for the install commands). The walkthrough notebook
+[`notebooks/mithril-sync.nb`](../notebooks/mithril-sync.nb/) runs the snapshot boot and a following
+relay end to end on preprod, preview or mainnet. From a source checkout, run the same flags with
 `nix develop -c gradle :node-app:fullNode -PnodeArgs="<flags>"` (use absolute paths: the task runs
 in `node-app/`).
 
@@ -95,7 +98,7 @@ Without `--peers` Bean follows the single default upstream peer of the network.
 On mainnet, preprod and preview, start a node from a Mithril snapshot. Download it once:
 
 ```sh
-jdk/bin/java -cp 'lib/*' com.zw3rk.bean.node.SnapshotMain --network $NET --db snapshots/$NET
+bin/cardano-bean mithril-download --network $NET --db snapshots/$NET
 ls snapshots/$NET/ledger        # one directory, named by its slot
 ```
 

@@ -1,0 +1,362 @@
+name: release-smoke
+
+# Builds the portable node packages and proves they install and run on stock hosts, without a tag
+# and without a release. release.yml calls this workflow and creates its DRAFT only when every job
+# here passed; dispatch it by hand on any branch to test the packaging.
+#
+#   natives       libsodium-vrf, blst, libsecp256k1 from pinned source archives, NO Nix, one job per
+#                 platform (scripts/build-portable-natives.sh); Windows is cross-built with MinGW-w64
+#   jars          the jars, once, with Gradle inside `nix develop` (jars are platform-independent)
+#   assemble      one package per platform from those jars + natives (scripts/stage-local-node-
+#                 distribution.sh), in the release asset layout: the archive unprefixed, the four
+#                 metadata files prefixed with the platform
+#   install-test  each package on a stock image whose Java 25 came from the OS package manager:
+#                 sha256sums, unpack, portability gate, --help, native-smoke, local-n2c + query-tip,
+#                 and the launcher with no Java (must fail with the install instructions)
+#   notebooks     notebooks.yml: install.nb and the Mithril sync walkthrough, executed and verified
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch or tag to build (empty = the dispatched ref)
+        required: false
+        default: ''
+      version:
+        description: Release version X.Y.Z[-suffix] (empty = 0.1.0-cut.<sha12>)
+        required: false
+        default: ''
+      mithril-network:
+        description: Network of the required Mithril sync walkthrough (none = skip it)
+        type: choice
+        options: [preprod, preview, none]
+        default: preprod
+      mithril-runner:
+        description: Runner label for the required Mithril sync job
+        required: false
+        default: ubuntu-24.04
+      mainnet:
+        description: Also run the mainnet Mithril sync (needs a runner with >= 32 GB RAM)
+        type: boolean
+        default: false
+      mainnet-runner:
+        description: Runner label for the mainnet Mithril sync job
+        required: false
+        default: ubuntu-24.04
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+      version:
+        type: string
+        default: ''
+      mithril-network:
+        type: string
+        default: preprod
+      mithril-runner:
+        type: string
+        default: ubuntu-24.04
+      mainnet:
+        type: boolean
+        default: false
+      mainnet-runner:
+        type: string
+        default: ubuntu-24.04
+    outputs:
+      version:
+        description: The package version that was built
+        value: ${{ jobs.jars.outputs.version }}
+
+permissions:
+  contents: read
+  # notebooks.yml downloads the dist-* artifacts with the job token (also from another run).
+  actions: read
+
+jobs:
+  natives:
+    name: natives (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-22.04: glibc 2.35 is the oldest glibc the Linux packages need.
+          - { platform: linux-x86_64, runner: ubuntu-22.04 }
+          - { platform: linux-aarch64, runner: ubuntu-22.04-arm }
+          # macos-14 is "not supported" for this repository (probed 2026-11-13); the deployment
+          # target (11.0), not the build host, sets the oldest macOS the dylibs load on.
+          - { platform: darwin-aarch64, runner: macos-15 }
+          - { platform: windows-x86_64, runner: ubuntu-22.04 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: Stock toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          pkgs=(build-essential autoconf automake libtool curl ca-certificates)
+          if [ "${{ matrix.platform }}" = windows-x86_64 ]; then
+            pkgs+=(gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64)
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${pkgs[@]}"
+      - name: Stock toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install autoconf automake libtool
+      - name: Build the natives from pinned source archives (no Nix)
+        run: |
+          set -euo pipefail
+          scripts/build-portable-natives.sh --platform "${{ matrix.platform }}" \
+            --output "$RUNNER_TEMP/natives-${{ matrix.platform }}"
+          cat "$RUNNER_TEMP/natives-${{ matrix.platform }}/natives.properties"
+          scripts/check-distribution-portable.sh "$RUNNER_TEMP/natives-${{ matrix.platform }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: natives-${{ matrix.platform }}
+          path: ${{ runner.temp }}/natives-${{ matrix.platform }}/
+          if-no-files-found: error
+
+  jars:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      sha: ${{ steps.build.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key-suffix: release
+      - name: Build the runtime jars (Gradle in the Nix dev shell)
+        id: build
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          version=${VERSION_INPUT:-0.1.0-cut.${sha:0:12}}
+          nix develop -c gradle --no-daemon -PbeanCutSha="$sha" \
+            ${VERSION_INPUT:+-PbeanVersion="$VERSION_INPUT"} :node-app:installDist --console=plain
+          ls -l node-app/build/install/node-app/lib
+          test -f "node-app/build/install/node-app/lib/node-app-$version.jar"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jars
+          path: node-app/build/install/node-app/lib/
+          if-no-files-found: error
+
+  assemble:
+    name: assemble (${{ matrix.platform }})
+    needs: [natives, jars]
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64, darwin-aarch64, windows-x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Full history: the stager's required-fix ancestry guard reads it.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          cache-key-suffix: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: natives-${{ matrix.platform }}
+          path: ${{ runner.temp }}/natives
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: jars
+          path: ${{ runner.temp }}/jars
+      - name: Assemble the package at the exact checked-out sha
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "${{ needs.jars.outputs.sha }}"
+          # Artifacts do not keep file modes; the libraries are shared objects again here.
+          chmod 0555 "$RUNNER_TEMP"/natives/lib-native/*
+          out="$RUNNER_TEMP/dist-$PLATFORM"
+          nix develop -c scripts/stage-local-node-distribution.sh --source-sha "$sha" \
+            --output "$out" --natives "$RUNNER_TEMP/natives" --jars "$RUNNER_TEMP/jars" \
+            ${VERSION_INPUT:+--version "$VERSION_INPUT"}
+          # The release asset layout: the archive keeps its own name (it carries the platform, and
+          # sha256sums.tsv names it so); the four metadata files get the platform as a prefix so the
+          # platforms do not collide in one release.
+          mkdir -p "$RUNNER_TEMP/upload"
+          for f in "$out"/*; do
+            case "$(basename "$f")" in
+              *.tar.gz|*.zip) cp "$f" "$RUNNER_TEMP/upload/" ;;
+              *) cp "$f" "$RUNNER_TEMP/upload/$PLATFORM-$(basename "$f")" ;;
+            esac
+          done
+          ls -l "$RUNNER_TEMP/upload"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist-${{ matrix.platform }}
+          path: ${{ runner.temp }}/upload/
+          if-no-files-found: error
+
+  install-test:
+    name: install-test (${{ matrix.image }})
+    needs: [assemble, jars]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: ubuntu-22.04, runner: ubuntu-22.04, platform: linux-x86_64 }
+          - { image: ubuntu-24.04, runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { image: debian-12, runner: ubuntu-24.04, container: 'debian:12', platform: linux-x86_64 }
+          - { image: debian-13, runner: ubuntu-24.04, container: 'debian:13', platform: linux-x86_64 }
+          - { image: ubuntu-24.04-arm, runner: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - { image: macos-15, runner: macos-15, platform: darwin-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      VERSION: ${{ needs.jars.outputs.version }}
+    steps:
+      - name: Base tools (Debian containers have no curl/python3)
+        if: matrix.container != ''
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            ca-certificates curl git python3
+      # Only the scripts are needed (the portability gate, the smoke, the Java installer).
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist-${{ matrix.platform }}
+          path: ${{ runner.temp }}/package
+      - name: Install Java 25 with the OS package manager
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/install-java-25.sh | tee "$RUNNER_TEMP/java.log"
+          java25=$(sed -n 's/^JAVA25=//p' "$RUNNER_TEMP/java.log")
+          if [ "$(uname -s)" = Darwin ]; then
+            # Homebrew's openjdk@25 is keg-only: put it on PATH, as its caveats tell a user to.
+            dirname "$java25" >>"$GITHUB_PATH"
+          fi
+      - name: 1-2. Verify the sha256sums and unpack
+        shell: bash
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          set -euo pipefail
+          archive="cardano-bean-node-$VERSION-$PLATFORM.tar.gz"
+          sum=$(command -v sha256sum >/dev/null && echo sha256sum || echo 'shasum -a 256')
+          check=$(awk -F'\t' -v f="$archive" '$1 == f { print $2 "  " $1 }' "$PLATFORM-sha256sums.tsv" \
+            | $sum -c -)
+          echo "$check"
+          [ "$check" = "$archive: OK" ]
+          for meta in contents.sha256.tsv provenance.properties sbom.cdx.json; do
+            cp "$PLATFORM-$meta" "$meta"
+            awk -F'\t' -v f="$meta" '$1 == f { print $2 "  " $1 }' "$PLATFORM-sha256sums.tsv" | $sum -c -
+          done
+          tar -xzf "$archive"
+          ls "cardano-bean-node-$VERSION-$PLATFORM"
+      - name: 3. Portability gate (no /nix/store, system-only native dependencies)
+        shell: bash
+        env:
+          JAVA_HOME: ''
+        run: scripts/check-distribution-portable.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM"
+      - name: 4-7. --help, native-smoke, local-n2c + query-tip, no-Java refusal
+        shell: bash
+        env:
+          # The user path: `java` on PATH is the package-manager Java 25. A runner-preset JAVA_HOME
+          # (the image's own Temurin) would otherwise win.
+          JAVA_HOME: ''
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | tee /dev/stderr | grep -Eq 'version "25'
+          scripts/smoke-distribution.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM" "$VERSION"
+
+  install-test-windows:
+    name: install-test (windows-2022)
+    needs: [assemble, jars]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      PLATFORM: windows-x86_64
+      VERSION: ${{ needs.jars.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist-windows-x86_64
+          path: ${{ runner.temp }}\package
+      - name: Install Java 25 (winget, else Chocolatey)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --id EclipseAdoptium.Temurin.25.JRE --exact --silent `
+              --accept-source-agreements --accept-package-agreements --disable-interactivity
+          } else {
+            Write-Output 'winget is not available on this image; using Chocolatey (temurin25jre)'
+            choco install temurin25jre -y --no-progress
+          }
+          $java = Get-ChildItem 'C:\Program Files\Eclipse Adoptium' -Directory -Filter 'jre-25*' |
+            Select-Object -First 1 | ForEach-Object { Join-Path $_.FullName 'bin' }
+          if (-not $java) { throw 'Temurin 25 JRE did not install under C:\Program Files\Eclipse Adoptium' }
+          # The installer adds itself to the machine PATH for new sessions; later steps see it here.
+          $java | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $java 'java.exe') -version
+      - name: 1-2. Verify the sha256sums and unpack
+        working-directory: ${{ runner.temp }}\package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = "cardano-bean-node-$env:VERSION-$env:PLATFORM.zip"
+          $row = Get-Content "$env:PLATFORM-sha256sums.tsv" | Where-Object { $_ -like "$archive`t*" }
+          if (-not $row) { throw "$archive is not in $env:PLATFORM-sha256sums.tsv" }
+          $expected = ($row -split "`t")[1]
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          if ($actual -ne $expected) { throw "sha256 mismatch: $actual, expected $expected" }
+          Write-Output "${archive}: OK"
+          Expand-Archive -Path $archive -DestinationPath .
+          Get-ChildItem "cardano-bean-node-$env:VERSION-$env:PLATFORM"
+      - name: 3. Portability gate (no /nix/store, system-only DLL imports)
+        shell: bash
+        run: scripts/check-distribution-portable.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM"
+      - name: 4-7. --help, native-smoke, local-n2c + query-tip, no-Java refusal
+        env:
+          JAVA_HOME: ''
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & scripts\smoke-distribution.ps1 -Dir "$env:RUNNER_TEMP\package\cardano-bean-node-$env:VERSION-$env:PLATFORM" -Version $env:VERSION
+
+  notebooks:
+    needs: [assemble, jars]
+    uses: ./.github/workflows/notebooks.yml
+    with:
+      ref: ${{ inputs.ref }}
+      version: ${{ needs.jars.outputs.version }}
+      mithril-network: ${{ inputs.mithril-network }}
+      mithril-runner: ${{ inputs.mithril-runner }}
+      mainnet: ${{ inputs.mainnet }}
+      mainnet-runner: ${{ inputs.mainnet-runner }}

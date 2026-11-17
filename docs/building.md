@@ -107,14 +107,35 @@ Targets that use the network say so in `make help` (`NETWORK`). `publish`, `rele
 
 ## Build a distribution
 
-`scripts/stage-local-node-distribution.sh` builds the self-contained node tarball for the host
-platform: the jars, the Temurin JDK, the native libraries, the launcher `bin/cardano-bean`,
-`LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.md`.
+A distribution is portable: it runs on a system-installed Java 25 (no JDK inside) and its native
+libraries are built without Nix, from the pinned source archives in
+`config/natives/native-sources.tsv`, so they need only the OS base libraries.
 
-```sh
-nix develop -c scripts/stage-local-node-distribution.sh \
-  --source-sha "$(git rev-parse HEAD)" --output ../bean-dist
-```
+1. Build the natives for a platform, on a stock toolchain (not inside `nix develop`; autoconf,
+   automake and libtool from the OS):
+
+   ```sh
+   scripts/build-portable-natives.sh --platform darwin-aarch64 --output ../bean-natives
+   ```
+
+   `linux-*` builds natively on Linux (on Ubuntu 22.04 for the glibc 2.35 baseline),
+   `darwin-aarch64` on macOS (deployment target 11.0, `@rpath` install names), `windows-x86_64`
+   on Linux with the MinGW-w64 cross compiler.
+2. Stage the package (jars, those natives, the launcher, `LICENSE`, `NOTICE`,
+   `THIRD-PARTY-NOTICES.md`); the platform is the natives' platform:
+
+   ```sh
+   nix develop -c scripts/stage-local-node-distribution.sh \
+     --source-sha "$(git rev-parse HEAD)" --output ../bean-dist --natives ../bean-natives
+   ```
+
+   `--jars <installDist lib dir>` takes prebuilt jars of the same commit and version instead of
+   running Gradle (CI builds the jars once and assembles every platform from them).
+3. `scripts/check-distribution-portable.sh <unpacked dir>` fails on any `/nix/store` reference and
+   on a native dependency outside the OS base libraries; staging runs it too.
+
+`.github/workflows/release-smoke.yml` does all of this per platform and then installs each package
+on stock Ubuntu, Debian, macOS and Windows images with the OS's own Java 25.
 
 Rules the script enforces:
 
@@ -127,7 +148,7 @@ The output directory holds:
 
 | File | Content |
 |---|---|
-| `cardano-bean-node-<version>-<os>-<arch>.tar.gz` | the distribution; deterministic (sorted, mtime 0, uid/gid 0) |
+| `cardano-bean-node-<version>-<os>-<arch>.tar.gz` (`.zip` on Windows) | the distribution; deterministic (sorted, mtime 0 / 1980-01-01, uid/gid 0) |
 | `sha256sums.tsv` | SHA-256 of the files below |
 | `contents.sha256.tsv` | SHA-256 of every file inside the tarball |
 | `provenance.properties` | source commit, tool versions, archive format |
@@ -141,15 +162,16 @@ The verifier and extractor need the same `--version` to check such a distributio
 `scripts/extract-local-node-distribution.sh --source-sha <commit> --repository <dir> --output <new dir>`.
 
 The launcher runs the full node by default. `bin/cardano-bean native-smoke` checks that the native
-libraries load; `bin/cardano-bean local-n2c` starts a local-only N2C test server.
+libraries load; `bin/cardano-bean local-n2c` starts a local-only N2C test server; `query-tip`
+reads a node's tip over its N2C socket; `mithril-download` downloads a Mithril snapshot.
 
 ## Licence and notices
 
 - Every Java and Kotlin source carries the Apache-2.0 header from `config/license-header.txt`.
   `scripts/check-license-headers.sh` (part of `make policy-check`) fails on a missing header.
 - A distribution must carry `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES.md` at its root. Every jar
-  of ours must carry the same `LICENSE` and `NOTICE` in `META-INF`, and every third-party jar,
-  native library and the JDK must have a `## Component:` entry in
+  of ours must carry the same `LICENSE` and `NOTICE` in `META-INF`, and every third-party jar and
+  native library must have a `## Component:` entry (naming the native's source archive sha256) in
   [legal/THIRD-PARTY-NOTICES.md](../legal/THIRD-PARTY-NOTICES.md).
   `scripts/check-local-node-distribution-notices.sh --bundle <unpacked dir> [--sbom <file>]` checks
   this; staging runs it and fails without them. When you add or upgrade a dependency, add or update

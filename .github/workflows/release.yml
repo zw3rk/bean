@@ -1,12 +1,12 @@
 name: release
 
-# Builds the pinned node distribution on a `v*` tag push or by hand, and attaches it to a DRAFT
-# GitHub Release. Un-drafting (publishing) is a manual owner action; nothing here publishes.
+# On a `v*` tag push (or by hand): build the portable node packages, prove they install and run, and
+# attach them to a DRAFT GitHub Release. Un-drafting is a manual owner action; nothing here makes a
+# release visible.
 #
-# scripts/stage-local-node-distribution.sh needs a clean tree at the exact HEAD sha, the devshell's
-# pinned JDK and native libraries (CARDANO_BEAN_LIB*), and the required-fix ancestry check, which
-# reads history -> full-depth checkout. The stager is host-native: each platform builds on its own
-# runner (the flake covers x86_64/aarch64 Linux and aarch64 Darwin).
+# The build, the per-platform assembly, the install tests and the notebook walkthroughs all live in
+# release-smoke.yml (also dispatchable on any branch); this file only names the version and creates
+# the draft once every one of those jobs has passed.
 on:
   push:
     tags: ['v*']
@@ -14,66 +14,38 @@ on:
 
 permissions:
   contents: read
+  # notebooks.yml downloads the dist-* artifacts with the job token (also from another run).
+  actions: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: darwin-aarch64
-            runner: macos-15   # macos-14 is "not supported" for this repository (probed 2026-11-13)
-          - platform: linux-x86_64
-            runner: ubuntu-latest
-          - platform: linux-aarch64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: ./.github/actions/setup-nix
-        with:
-          cache-key-suffix: release
-      - name: Stage the distribution at the exact checked-out sha
+      - id: v
+        # On a tag push the version is the tag without its leading `v` (v0.1.0-alpha.1 ->
+        # 0.1.0-alpha.1); the stager validates it. A manual dispatch keeps the -cut.<sha12> form.
         run: |
-          set -euo pipefail
-          sha=$(git rev-parse HEAD)
-          out="$RUNNER_TEMP/dist-${{ matrix.platform }}"
-          # On a tag push the version is the tag without its leading `v` (v0.1.0-alpha.1 ->
-          # 0.1.0-alpha.1); the stager validates it. A manual dispatch keeps the -cut.<sha12> form.
-          version_args=()
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
-            version_args=(--version "${GITHUB_REF_NAME#v}")
+            echo "version=${GITHUB_REF_NAME#v}" >>"$GITHUB_OUTPUT"
+          else
+            echo "version=" >>"$GITHUB_OUTPUT"
           fi
-          nix develop -c scripts/stage-local-node-distribution.sh \
-            --source-sha "$sha" --output "$out" "${version_args[@]}" 2>&1 | tee "$RUNNER_TEMP/stage.log"
-          ls -l "$out"
-          # The staged repository holds <name>.tar.gz, sha256sums.tsv, sbom.cdx.json,
-          # provenance.properties and contents.sha256.tsv. The tarball keeps its own name (it already
-          # carries the platform, and sha256sums.tsv names it so). The four metadata files get a
-          # per-platform prefix so the matrix legs do not collide on file names in one release.
-          mkdir -p "$RUNNER_TEMP/upload"
-          for f in "$out"/*; do
-            case "$(basename "$f")" in
-              *.tar.gz) cp "$f" "$RUNNER_TEMP/upload/$(basename "$f")" ;;
-              *) cp "$f" "$RUNNER_TEMP/upload/${{ matrix.platform }}-$(basename "$f")" ;;
-            esac
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: dist-${{ matrix.platform }}
-          path: ${{ runner.temp }}/upload/
-          if-no-files-found: error
+
+  smoke:
+    needs: version
+    uses: ./.github/workflows/release-smoke.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      mithril-network: preprod
+      mainnet: false
 
   draft-release:
-    needs: build
-    # Run when at least one platform built; the notes name what is missing. A fully failed build
-    # leaves no assets and the script below fails.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    # Every package built, installed and ran on every test image, and the walkthroughs passed.
+    needs: smoke
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -83,7 +55,7 @@ jobs:
           path: assets
           pattern: dist-*
           merge-multiple: true
-      - name: Create a DRAFT release (never published here)
+      - name: Create a DRAFT release (never made visible here)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -99,4 +71,4 @@ jobs:
             target_args=(--target "$GITHUB_SHA")
           fi
           gh release create "$tag" assets/* --draft "${target_args[@]}" \
-            --title "$tag" --notes "Draft build of $GITHUB_SHA. Not published; owner reviews and publishes."
+            --title "$tag" --notes "Draft build of $GITHUB_SHA. Not public; the owner reviews it and makes it public."
