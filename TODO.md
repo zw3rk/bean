@@ -407,6 +407,22 @@ not enough. Source paths are in `cardano-bean`.
   parent). Reuse CollateralFeeRecorder's balance computation instead of reading the store, which is keyed by the
   certifying block, so the view no longer abstains at an epoch start whose closure holds a phase-2-invalid tx. Needs a
   W42 regression and a review. (OWNER 2026-11-17: Q8 keeps the abstain behaviour; this is the follow-up.)
+- [queue] S1 (do first): instrument the ledger fold before any change of style. Add per-phase timers and allocation
+  counters (`ThreadMXBean.getThreadAllocatedBytes`) behind one default-off flag,
+  `-Dcardano.bean.ledger.foldTimings=true`. Phases: per-block apply, split into closure fold, epoch tick, tx apply and
+  sigma/census; the epoch-boundary transition, split into rewards, snapshots and governance/ratify; the judge's dry-run
+  view; checkpoint write; rollback/restore. Log a per-phase split at a bounded rate. Measure on a preprod or mainnet
+  replay window that crosses at least 3 epoch boundaries, on both HotSpot C2 (Temurin) and GraalVM, and record the
+  actual split here. Commit the timers first, as a separate commit. (OWNER 2026-11-17.)
+- [queue] S2 (after S1, from its numbers): refactor the tracker's fold and dry-run paths to pure transitions. A
+  transition takes the old state and returns the new state plus a list of effects (census records, quarantine flags,
+  log-once warnings, metrics). The caller applies the effects only on adoption; the judge's dry run discards them. That
+  removes the per-effect `dryRunning` guards Q8 needed (`recordFoldFailure`, `quarantineMissingFee`,
+  `accrueForfeitedCollateral`, the overdraw counter restore in `LedgerState.dryRun`). Data structures stay unchanged:
+  UTxO stays on the LSM, ledger maps stay mutable. Keep a regression that a dry run leaves the census, the flags and the
+  checkpoint bytes unchanged. Measure again with S1 and compare against the S1 baseline. Separately, and only if S1
+  shows checkpoint or rollback is a significant cost: benchmark persistent maps (CHAMP/HAMT) for the stake-account map
+  on both JVMs before any switch. Consensus/ledger change: needs an independent review. (OWNER 2026-11-17.)
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
 
