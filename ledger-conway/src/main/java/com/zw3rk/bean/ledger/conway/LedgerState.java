@@ -5649,6 +5649,8 @@ public final class LedgerState implements RewardAccountView {
       return Optional.empty();
     }
     Map<String, List<Relay>> priorRelays = new HashMap<>(poolRelays);
+    // Q8: the diagnostic counter is not journalled; a closure folded by a view must not count.
+    long priorOverdrawals = withdrawalOverdrawals;
     current = new BlockUndo(DRY_RUN_POINT);
     try {
       transition.run();
@@ -5656,6 +5658,7 @@ public final class LedgerState implements RewardAccountView {
     } finally {
       undo(current);
       current = null;
+      withdrawalOverdrawals = priorOverdrawals;
       poolRelays.clear();
       poolRelays.putAll(priorRelays);
     }

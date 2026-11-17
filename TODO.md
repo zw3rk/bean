@@ -396,6 +396,12 @@ not enough. Source paths are in `cardano-bean`.
   FIXED on branch adapt/w46 (awaiting independent review): `TickedLedgerView.Request` carries the closure; `tickedView`
   folds it (shared `foldClosureEntries`) before the tick; `BlockValidator` passes the first block's closure when it is
   judged alone. Test: `Regression_q8_ticked_view_carries_the_certified_closure`.
+  Review round 2 (Fable): a view never writes the sigma census or quarantine flags (a phase-2-invalid closure
+  entry whose collateral fee only the UTxO sink records after adoption WITHHOLDS the view; the judge abstains), the
+  LedgerState overdraw diagnostic counter is restored by `dryRun`, the pinned D12 handle is skipped when a closure is
+  to be shown, and the `BlockValidator` gating is pinned in `Regression_x20_forward_judge_threads_certified_closures`.
+  Known limits: the log lines inside `LedgerState.applyTransaction` (overdraw warning) can still print once from a view;
+  a closure judged inside the leg, and blocks after the first, keep the tip's views.
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
 

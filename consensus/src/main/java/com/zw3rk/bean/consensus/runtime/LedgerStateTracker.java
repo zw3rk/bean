@@ -1267,6 +1267,13 @@ public final class LedgerStateTracker
       ledgerState.accrueFees(fee.getAsLong());
       return;
     }
+    if (dryRunning) {
+      // Q8: the judge's view runs before the certifying block is adopted, so the UTxO sink has not
+      // recorded this fee (it keys it by that block's hash, which the view does not have). Neither
+      // guess it nor write the census: the view is withheld (see dryRunUnresolved).
+      dryRunUnresolved = true;
+      return;
+    }
     quarantineMissingFee(point, txId);
   }
 
@@ -1279,6 +1286,9 @@ public final class LedgerStateTracker
    * σ-fold posture.
    */
   private void quarantineMissingFee(LedgerPoint point, byte[] txId) {
+    if (dryRunning) {
+      return; // never from the judge's dry run: the census is monotone and not journalled
+    }
     String reason =
         "collateral fee of phase-2-invalid tx "
             + HexFormat.of().formatHex(txId)
@@ -1507,6 +1517,14 @@ public final class LedgerStateTracker
   /** True while {@link #tickedView} runs its transition, which is undone. Under this monitor. */
   private boolean dryRunning;
 
+  /**
+   * Q8: set when the dry run met a fact only the real fold can supply (the fee of a forfeited
+   * collateral, recorded by the UTxO sink once the block is adopted). The view is then not shown:
+   * the judge abstains on everything that reads the state after the transition, rather than judge
+   * on a fee pot short by an unknown amount. Under this monitor.
+   */
+  private boolean dryRunUnresolved;
+
   /** True while the open frame has folded closure bodies onto the parent. Under this monitor. */
   private boolean closureFolded;
 
@@ -1674,6 +1692,7 @@ public final class LedgerStateTracker
     Optional<TickedLedgerView> view;
     Error broken = null;
     dryRunning = true;
+    dryRunUnresolved = false;
     try {
       view =
           ledgerState.dryRun(
@@ -1706,6 +1725,9 @@ public final class LedgerStateTracker
                     pending,
                     outcome != null);
               });
+      if (dryRunUnresolved) {
+        view = Optional.empty();
+      }
     } catch (RuntimeException failed) {
       // The undo already ran (LedgerState.dryRun undoes in a finally). The fold of this block will
       // meet the same failure and report it; the judge is told only that there is no view.
@@ -1727,6 +1749,7 @@ public final class LedgerStateTracker
       view = Optional.empty();
     } finally {
       dryRunning = false;
+      dryRunUnresolved = false;
       enactedIdsForEpoch = enactedIds;
       removedDueToEnactmentForEpoch = removed;
       enactedParameterUpdatesForEpoch = parameterUpdates;
