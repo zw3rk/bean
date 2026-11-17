@@ -2337,14 +2337,18 @@ public final class LedgerValidator implements AdmissionRules {
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
     noteTextMeasure(tx, blockTx, phase2);
-    // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
-    // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
-    // as
-    // a monitor signal — a bean-side phase-2 desync (e.g. a flat-decode divergence) — but NEVER let
-    // it change the state transition. Only meaningful when the tx actually carries phase-2
-    // artefacts
-    // (a redeemer/Plutus script), matching BlockValidator.phase2Divergences; a non-plutus tx has a
-    // trivially-valid phase-2 result and is not a real disagreement.
+    // The is_valid claim against bean's phase-2 verdict. With the script-purpose plan built
+    // (scriptPlan != null: the node's block path and mempool enforce the plan unless
+    // -Dcardano.bean.script-plan.enforce=false, BlockValidator.scriptPlanEnforceDefault and
+    // Mempool; a bare LedgerValidator leaves it off) a disagreement REFUSES the transaction:
+    // upstream full validation re-judges the claim on a followed block and fails a mismatch with
+    // ValidationTagMismatch (cardano-ledger a8202cd7f3 Babbage/Rules/Utxos.hs:201-222, reached
+    // from BBODY through consensus tickThenApply, Ledger/Abstract.hs:202-221); only the trusted
+    // replay path (tickThenReapply) skips it. Without the plan (ScriptPurposePlan enforcement
+    // switched off) the verdict is not authoritative, so B11 (LED-5) keeps the old posture there:
+    // the mismatch is counted and logged as a monitor signal (a bean-side phase-2 desync), the
+    // chain's flag decides the transition, and only a tx that carries Plutus artefacts counts,
+    // matching BlockValidator.phase2Divergences.
     if (scriptPlan != null && phase2.valid() != blockTx.valid()) {
       throw new ValidationException(
           "declared is_valid="
@@ -2366,10 +2370,10 @@ public final class LedgerValidator implements AdmissionRules {
               + phase2.valid()
               + " (monitor-only, not enforced — LED-5)");
     }
-    // Honour the CHAIN's is_valid ALONE for the apply-valid/apply-invalid decision. A chain-invalid
-    // tx consumes its collateral (not its inputs); a chain-valid tx applies normally even when
-    // bean's
-    // phase-2 disagreed (the divergence above is the only signal it raises).
+    // The CHAIN's is_valid decides apply-valid/apply-invalid (a disagreeing verdict with the plan
+    // built was refused above). A chain-invalid tx consumes its collateral (not its inputs); with
+    // the plan off, a chain-valid tx applies even when bean's phase-2 disagreed (the counted
+    // divergence above is the only signal it raises).
     if (!blockTx.valid()) {
       applyInvalid(blockTx); // chain-invalid: collateral is consumed, not the inputs
       return;
