@@ -402,6 +402,11 @@ not enough. Source paths are in `cardano-bean`.
   to be shown, and the `BlockValidator` gating is pinned in `Regression_x20_forward_judge_threads_certified_closures`.
   Known limits: the log lines inside `LedgerState.applyTransaction` (overdraw warning) can still print once from a view;
   a closure judged inside the leg, and blocks after the first, keep the tip's views.
+- [queue] Q8-F1: in the judge's dry run, compute the collateral fee of a phase-2-invalid closure tx directly, the way
+  upstream does (cardano-ledger a8202cd7f3 Babbage/Rules/Utxo.hs:477-499, collAdaBalance against the UTxO at the
+  parent). Reuse CollateralFeeRecorder's balance computation instead of reading the store, which is keyed by the
+  certifying block, so the view no longer abstains at an epoch start whose closure holds a phase-2-invalid tx. Needs a
+  W42 regression and a review. (OWNER 2026-11-17: Q8 keeps the abstain behaviour; this is the follow-up.)
 - [ask] Remediation follow-ups still to ask (from 10-17): X17 b-e (genesis seed edges; need owner design), X28, mempool
   capacity under --leios.
 
