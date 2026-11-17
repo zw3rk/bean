@@ -75,7 +75,12 @@ final class Regression_ndc4_fix5_eb_overflow_excludes_recheck_drops {
   private static final byte[] ADDRESS = keyAddress();
 
   private static final Credential MEMBER = Credential.keyHash(filled(28, 0x01));
-  private static final byte[] HOT = filled(28, 0x11);
+
+  /** RV1: a real hot key, so the vote carries its witness (Conway/UTxO.hs:182-195). */
+  private static final byte[] HOT_SECRET = filled(32, 0x11);
+
+  private static final byte[] HOT_VKEY = Ed25519.derivePublicKey(HOT_SECRET);
+  private static final byte[] HOT = Blake2b.hash224(HOT_VKEY);
 
   private static byte[] keyAddress() {
     byte[] address = new byte[29];
@@ -129,15 +134,18 @@ final class Regression_ndc4_fix5_eb_overflow_excludes_recheck_drops {
     }
     byte[] rawBody = body.toByteArray();
     byte[] id = Blake2b.hash256(rawBody);
-    byte[] wits =
+    CborWriter witnesses =
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(0)
-            .writeArrayHeader(1)
+            .writeArrayHeader(committeeVote ? 2 : 1)
             .writeArrayHeader(2)
             .writeBytes(VKEY)
-            .writeBytes(Ed25519.sign(SECRET, id))
-            .toByteArray();
+            .writeBytes(Ed25519.sign(SECRET, id));
+    if (committeeVote) {
+      witnesses.writeArrayHeader(2).writeBytes(HOT_VKEY).writeBytes(Ed25519.sign(HOT_SECRET, id));
+    }
+    byte[] wits = witnesses.toByteArray();
     byte[] standalone =
         new CborWriter()
             .writeArrayHeader(4)

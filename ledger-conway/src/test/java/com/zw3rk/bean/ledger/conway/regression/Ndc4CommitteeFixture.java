@@ -210,9 +210,12 @@ final class Ndc4CommitteeFixture {
     return new ConwayBlockBody.BlockTransaction(
         tx,
         filled(10, 0),
-        // A chained follow-up spends a fixture output, which pays the spender (F4).
-        new WitnessSet(
-            List.of(com.zw3rk.bean.ledger.conway.MempoolTxs.spender().sign(tx.txId()))),
+        // A chained follow-up spends a fixture output, which pays the spender (F4). RV1: a key
+        // voter the test key ring owns signs too (Conway/UTxO.hs:182-195, voterWitnesses).
+        com.zw3rk.bean.ledger.conway.MempoolTxs.withVoterSignatures(
+            tx,
+            new WitnessSet(
+                List.of(com.zw3rk.bean.ledger.conway.MempoolTxs.spender().sign(tx.txId())))),
         filled(10, 0),
         null,
         true);

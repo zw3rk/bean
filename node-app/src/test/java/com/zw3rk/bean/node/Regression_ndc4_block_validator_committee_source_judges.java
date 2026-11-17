@@ -30,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -51,7 +50,8 @@ final class Regression_ndc4_block_validator_committee_source_judges {
 
   private static final Transaction.Input SPENT = new Transaction.Input(filled(32, 0xA1), 0);
   private static final Credential MEMBER = Credential.keyHash(filled(28, 0x01));
-  private static final Credential HOT = Credential.keyHash(filled(28, 0x11));
+  // RV1: a ring key, so the vote can carry its witness (Conway/UTxO.hs:182-195).
+  private static final Credential HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
   private static final long SLOT = 1_000;
   private static final byte[] HASH = filled(32, 0x77);
 
@@ -91,7 +91,7 @@ final class Regression_ndc4_block_validator_committee_source_judges {
     return new ConwayBlockBody(
         List.of(
             new ConwayBlockBody.BlockTransaction(
-                tx, filled(10, 0), new WitnessSet(List.of()), filled(10, 0), null, true)));
+                tx, filled(10, 0), MempoolTxs.voterSignatures(tx), filled(10, 0), null, true)));
   }
 
   private static BlockValidator validator(Supplier<ConstitutionalCommitteeState> committee) {

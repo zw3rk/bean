@@ -309,6 +309,9 @@ final class WitnessValidator {
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
     requiredKeys.addAll(tx.requiredKeyWitnesses());
+    // RV1: the third union of Conway's need set, `voterWitnesses` (cardano-ledger a8202cd7f3
+    // eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:172-195; Dijkstra/UTxO.hs:160 reuses it).
+    addVoterKeyWitnesses(tx, requiredKeys);
     Set<BytesKey> neededKeySigners = new HashSet<>(signers.get());
     for (String bootstrapHex : bootstrapNeededSigners) {
       neededKeySigners.add(BytesKey.fromHex(bootstrapHex));
@@ -326,12 +329,57 @@ final class WitnessValidator {
     }
     if (!missingHashes.isEmpty()) {
       // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
-      // verification-key hashes that did not sign (#102).
+      // verification-key hashes that did not sign (#102). A set: a key needed twice (a voter that
+      // is also a required signer, say) is one member, as upstream's Set.union makes it.
+      missingHashes = distinctHashes(missingHashes);
       List<String> missing = missingHashes.stream().map(HEX::formatHex).toList();
       throw new ValidationException(
           "missing required vkey witness(es) " + String.join(", ", missing) + " in tx " + id(tx),
           new ConwayApplyTxErr.MissingSignatories(missingHashes));
     }
+  }
+
+  /**
+   * RV1: add the key hash every voting-procedure author with a key credential must sign with —
+   * upstream's {@code voterWitnesses} (cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:182-195}): a committee hot key ({@code
+   * CommitteeVoter cred -> credKeyHashWitness cred}), a DRep key ({@code DRepVoter}, the same) and,
+   * unconditionally, every stake pool ({@code StakePoolVoter poolId -> Just (asWitness poolId)}).
+   * Script voters contribute nothing here ({@code credKeyHashWitness} is {@code Nothing}); they are
+   * scripts needed ({@link ConwayTx}'s {@code collectVotingScriptNeeds}).
+   *
+   * <p>Read from the decoded {@link Transaction#governance()}, the one structure every decode site
+   * fills from body key 19, so the need binds at admission and on both block-path arms through this
+   * single need-set builder.
+   */
+  private static void addVoterKeyWitnesses(Transaction tx, List<byte[]> requiredKeys) {
+    Governance.TxGovernance governance = tx.governance();
+    if (governance == null || governance.votes().isEmpty()) {
+      return;
+    }
+    for (Governance.Voter voter : governance.votes().keySet()) {
+      switch (voter.role()) {
+        case CC_HOT_KEY, DREP_KEY, POOL_KEY -> requiredKeys.add(voter.hash());
+        case CC_HOT_SCRIPT, DREP_SCRIPT -> {
+          // a script credential: a script needed, not a key
+        }
+      }
+    }
+  }
+
+  /** {@code hashes} without repeats, first occurrence kept: the members of a {@code Set}. */
+  private static List<byte[]> distinctHashes(List<byte[]> hashes) {
+    if (hashes.size() < 2) {
+      return hashes;
+    }
+    Set<BytesKey> seen = new HashSet<>();
+    List<byte[]> out = new ArrayList<>(hashes.size());
+    for (byte[] h : hashes) {
+      if (seen.add(BytesKey.of(h))) {
+        out.add(h);
+      }
+    }
+    return out;
   }
 
   /**

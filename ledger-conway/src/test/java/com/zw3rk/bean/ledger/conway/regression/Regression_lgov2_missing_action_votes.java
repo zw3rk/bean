@@ -65,7 +65,8 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_lgov2_missing_action_votes {
 
-  private static final Voter DREP = new Voter(Governance.Role.DREP_KEY, filled(28, 0x11));
+  private static final Voter DREP =
+      new Voter(Governance.Role.DREP_KEY, com.zw3rk.bean.ledger.conway.MempoolTxs.keyHash(0x11));
 
   /** (−) A vote on an action that is not tabled leaves no trace in the governance state. */
   @Test
@@ -127,7 +128,8 @@ final class Regression_lgov2_missing_action_votes {
     Transaction tx =
         governanceTx(6, in, List.of(infoProposal()), txId -> new GovActionId(txId, 0));
 
-    validator.applyTransaction(tx, noWits()); // must not throw
+    validator.applyTransaction(
+        tx, com.zw3rk.bean.ledger.conway.MempoolTxs.voterSignatures(tx)); // must not throw
     assertEquals(
         Vote.YES,
         validatorState(tx).votesFor(new GovActionId(tx.txId(), 0)).get(DREP),

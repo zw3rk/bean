@@ -81,7 +81,11 @@ final class Regression_ndc4_fix3_b18_minors {
 
   private static final byte[] ACTION_TX = SyntheticConwayChain.filled(32, 0x70);
 
-  private static final byte[] HOT_HASH = SyntheticConwayChain.filled(28, 0x11);
+  /** RV1: the hot key is a real key, so its vote can carry its witness (Conway/UTxO.hs:182-195). */
+  private static final byte[] HOT_SEED = SyntheticConwayChain.filled(32, 0x11);
+
+  private static final byte[] HOT_VKEY = Ed25519.derivePublicKey(HOT_SEED);
+  private static final byte[] HOT_HASH = Blake2b.hash224(HOT_VKEY);
   private static final Credential MEMBER =
       Credential.keyHash(SyntheticConwayChain.filled(28, 0x01));
   private static final Credential HOT = Credential.keyHash(HOT_HASH);
@@ -329,7 +333,7 @@ final class Regression_ndc4_fix3_b18_minors {
     return built(raw);
   }
 
-  /** A block carrying {@code txBody}, witnessed by the fixture key. */
+  /** A block carrying {@code txBody}, witnessed by the fixture key and the hot key. */
   private static BuiltBlock signedBlock(
       long blockNo, long slot, byte[] prevHash, int vrfByte, byte[] txBody) {
     byte[] header = SyntheticConwayChain.header(blockNo, slot, prevHash, vrfByte, ISSUER, 0);
@@ -337,10 +341,14 @@ final class Regression_ndc4_fix3_b18_minors {
         new CborWriter()
             .writeMapHeader(1)
             .writeUInt(0)
-            .writeArrayHeader(1)
+            .writeArrayHeader(2)
             .writeArrayHeader(2)
             .writeBytes(VKEY)
             .writeBytes(Ed25519.sign(SEED, ConwayTx.txId(txBody)))
+            // RV1: the committee hot key votes, so it signs too
+            .writeArrayHeader(2)
+            .writeBytes(HOT_VKEY)
+            .writeBytes(Ed25519.sign(HOT_SEED, ConwayTx.txId(txBody)))
             .toByteArray();
     byte[] raw =
         new CborWriter()
