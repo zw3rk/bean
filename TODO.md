@@ -386,7 +386,7 @@ not enough. Source paths are in `cardano-bean`.
 - [queue] Q6 count first, then flip: `-Dcardano.bean.judge.governanceCreditedAccounts=true` judges withdrawals from
   governance-credited accounts under the A14 outcome (`fa01700ce`, default off; approver: keep it off, no FS-J2
   assertion changes now). Read `governanceCreditedJudged()` on real data, then ask the owner to flip.
-- [done, pending review] Q8 Leios: `tickedView` omits the certified EB closure for a CertRB that starts an epoch (Low).
+- [done] Q8 Leios (Fable review round 2: APPROVE-WITH-NITS, hc-wave/q8-fable-review.md; commits on adapt/w46, not merged): `tickedView` omits the certified EB closure for a CertRB that starts an epoch (Low).
   RE-VERIFIED still open by code read 2026-11-17: `LedgerStateTracker.applyBlock` folds the certified closure onto
   the UNTICKED parent before the tick (WS92, ~L747-773), but `tickedView(Request)` (L1585-1700) dry-runs only
   `advanceEpochTo` and `TickedLedgerView.Request` carries no closure, so the judge's view of a CertRB's own txs at
@@ -407,6 +407,8 @@ not enough. Source paths are in `cardano-bean`.
   parent). Reuse CollateralFeeRecorder's balance computation instead of reading the store, which is keyed by the
   certifying block, so the view no longer abstains at an epoch start whose closure holds a phase-2-invalid tx. Needs a
   W42 regression and a review. (OWNER 2026-11-17: Q8 keeps the abstain behaviour; this is the follow-up.)
+  UNTIL Q8-F1 LANDS: an epoch-start CertRB whose W42 closure holds a phase-2-invalid entry abstains on
+  amounts/treasury/VRF even under ENFORCE (owner decision 2026-11-17).
 - [queue] S1 (do first): instrument the ledger fold before any change of style. Add per-phase timers and allocation
   counters (`ThreadMXBean.getThreadAllocatedBytes`) behind one default-off flag,
   `-Dcardano.bean.ledger.foldTimings=true`. Phases: per-block apply, split into closure fold, epoch tick, tx apply and
@@ -418,7 +420,9 @@ not enough. Source paths are in `cardano-bean`.
   transition takes the old state and returns the new state plus a list of effects (census records, quarantine flags,
   log-once warnings, metrics). The caller applies the effects only on adoption; the judge's dry run discards them. That
   removes the per-effect `dryRunning` guards Q8 needed (`recordFoldFailure`, `quarantineMissingFee`,
-  `accrueForfeitedCollateral`, the overdraw counter restore in `LedgerState.dryRun`). Data structures stay unchanged:
+  `accrueForfeitedCollateral`, the overdraw counter restore in `LedgerState.dryRun`). The overdraw WARNING that
+  `LedgerState.applyTransaction` logs on the judge thread becomes a discarded effect too (today it reads like a fold
+  event). Data structures stay unchanged:
   UTxO stays on the LSM, ledger maps stay mutable. Keep a regression that a dry run leaves the census, the flags and the
   checkpoint bytes unchanged. Measure again with S1 and compare against the S1 baseline. Separately, and only if S1
   shows checkpoint or rollback is a significant cost: benchmark persistent maps (CHAMP/HAMT) for the stake-account map

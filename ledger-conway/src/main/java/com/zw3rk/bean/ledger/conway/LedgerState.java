@@ -5638,6 +5638,8 @@ public final class LedgerState implements RewardAccountView {
    * putPoolParams}; see {@link Snapshot} on why they are not rolled back elsewhere). <b>What is
    * not:</b> {@link #accountsVersion()}, by its own contract a transition counter that also
    * advances on the reverse transition. It is in no checkpoint, and nothing may use it as a gate.
+   * {@code registeredPoolsVersion} is bumped by a view in the same way; both counters only
+   * invalidate caches.
    *
    * <p>A throw from {@code transition} or {@code read} is rethrown after the undo.
    *
