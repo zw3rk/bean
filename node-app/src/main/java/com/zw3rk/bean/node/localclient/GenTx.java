@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.era.GenTxWire;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
@@ -193,6 +194,52 @@ public final class GenTx {
       }
     }
     return genTx;
+  }
+
+  /**
+   * issue#1: decode a submitted {@code GenTx} of <b>any</b> era, as upstream's N2C hard-fork codec
+   * does on every version bean negotiates (V16..V23 enable all eight arms: ouroboros-consensus
+   * {@code 0ce94ef21} {@code Cardano/Node.hs:303-458}, {@code 817363d62} {@code :295-355}; dispatch
+   * {@code SerialiseNodeToClient.hs:258-291,362-367}). The result keeps the arm, so admission can
+   * match a historical-era transaction to the tip era ({@code Mempool.admitFromEra}).
+   *
+   * <ul>
+   *   <li>Conway (6) and Dijkstra (7): exactly {@link #extractStandaloneTx}'s rules — the inner tx
+   *       tag-24 wrapped or (a bean leniency kept for compatibility) bare, and LF2's Dijkstra
+   *       refusal without {@code --leios}.
+   *   <li>Shelley … Babbage (1..5): tag 24 required (upstream's {@code unwrapCBORinCBOR}), and the
+   *       payload must have that era's shape ({@link GenTxWire#requireHistoricalShape}).
+   *   <li>Byron (0): the {@code MempoolPayload} {@code [k, payload]}, no tag 24.
+   *   <li>A value that is not a 2-element envelope is a bare standalone tx: arm {@code -1}, the tip
+   *       era (unchanged behaviour).
+   * </ul>
+   *
+   * <p><b>Deliberate bean policy (Q2, owner 2026-11-18).</b> A malformed envelope, a payload that
+   * is not a transaction of its era, or an index past Dijkstra throws here, and the submit path
+   * answers it with a text {@code MsgRejectTx}. Upstream's codec failure tears the client
+   * connection down instead ({@code DecoderFailure}, ouroboros-network 1.2.0.0 {@code
+   * Driver/Limits.hs:139}; network-mux 0.11.0.0 {@code Network/Mux.hs:458-463}).
+   *
+   * @throws RuntimeException for a malformed or undecodable envelope
+   */
+  public static GenTxWire.SourceTx decodeSubmitted(byte[] genTx) {
+    CborReader r = new CborReader(MemorySegment.ofArray(genTx));
+    if (r.peekMajorType() != 4) {
+      return new GenTxWire.SourceTx(-1, genTx);
+    }
+    long elements = r.readArrayHeader();
+    if (elements != 2) {
+      return new GenTxWire.SourceTx(-1, genTx);
+    }
+    int era = GenTxWire.readEraIndex(r, "GenTx");
+    if (era == CONWAY_ERA_INDEX || era == DIJKSTRA_ERA_INDEX) {
+      return new GenTxWire.SourceTx(era, extractStandaloneTx(genTx));
+    }
+    GenTxWire.SourceTx tx = GenTxWire.readPayload(r, era);
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes after GenTx envelope");
+    }
+    return tx;
   }
 
   /**

@@ -29,13 +29,17 @@ import java.util.List;
  * HardFork GenTx ({@code [eraIndex, #6.24(tx)]}) and their GenTxIds ({@code [eraIndex,
  * txidBytes]}), plus the byte capacity and used bytes.
  *
- * <p><b>The era arm is per transaction (A-MED-25a).</b> It is derived from each held transaction's
- * own stored shape ({@link GenTx#eraIndexOf}), not hardcoded to Conway. {@code HasTx} is answered
- * by byte-comparing the served {@code GenTxId} with the one the client sends, so a Dijkstra
- * transaction labelled {@code [6, txid]} never matched the {@code [7, txid]} a Dijkstra {@code
- * cardano-cli} sends: {@code query tx-mempool tx-exists} answered <b>false</b> for a transaction
- * the node genuinely held on magic-164 (the mempool admits it — {@code GenTx.extractStandaloneTx}
- * accepts any era index), and {@code NextTx} streamed era-mislabelled GenTxs.
+ * <p><b>The era arm is the mempool's era (issue#1; first A-MED-25a).</b> It is not hardcoded to
+ * Conway: a Dijkstra mempool serves {@code [7, …]} ({@link Mempool#tipEraIndex}). {@code HasTx} is
+ * answered by byte-comparing the served {@code GenTxId} with the one the client sends, so a
+ * Dijkstra transaction labelled {@code [6, txid]} never matched the {@code [7, txid]} a Dijkstra
+ * {@code cardano-cli} sends: {@code query tx-mempool tx-exists} answered <b>false</b> for a
+ * transaction the node genuinely held on magic-164, and {@code NextTx} streamed era-mislabelled
+ * GenTxs. A-MED-25a took the arm from each transaction's stored shape ({@link GenTx#eraIndexOf});
+ * issue#1 takes it from the mempool, as upstream does, because a historical-era transaction matched
+ * to a Conway tip can have the 3-element shape. A probe naming the tx's source era misses, as
+ * upstream's era-tagged {@code Set.member} misses it ({@code Mempool/Impl/Common.hs:681} at {@code
+ * 817363d62}).
  */
 public final class MempoolTxMonitor implements LocalTxMonitorHandler {
 
@@ -118,15 +122,17 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
     List<Mempool.Tx> txs = captured.txs();
     List<byte[]> genTxs = new ArrayList<>(txs.size());
     List<byte[]> genTxIds = new ArrayList<>(txs.size());
+    // issue#1: the era arm is the MEMPOOL's era, as upstream's: its mempool holds every
+    // transaction in the ledger's era (applyHelper injects the validated tx at the ledger's index,
+    // ouroboros-consensus 0ce94ef21 HardFork/Combinator/Mempool.hs:523), and serves it so. It was
+    // the stored shape (GenTx.eraIndexOf: 3 elements = Dijkstra in a --leios process), which
+    // served a matched Shelley-family tx (3 elements) held on a Conway tip as [7, …]. The GenTx
+    // and its GenTxId carry the same index, or HasTx cannot byte-match the client's id.
+    int eraIndex = mempool.tipEraIndex();
     for (Mempool.Tx tx : txs) {
       tx.standaloneCbor()
           .ifPresent(
               cbor -> {
-                // The era arm of THIS transaction, from the shape the mempool stored (Conway's
-                // 4-element form vs Dijkstra's 3-element one) — the GenTx and its GenTxId must
-                // carry
-                // the same index or HasTx cannot byte-match the client's id.
-                int eraIndex = GenTx.eraIndexOf(cbor);
                 genTxs.add(GenTx.wrapInCbor(eraIndex, cbor));
                 genTxIds.add(GenTx.genTxId(eraIndex, tx.transaction().txId()));
               });

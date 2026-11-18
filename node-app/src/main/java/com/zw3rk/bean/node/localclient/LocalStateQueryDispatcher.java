@@ -893,15 +893,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * AcrossEras.hs:128-136}; the names are {@code singleEraName}, the ledger's {@code eraName}).
    */
   private static byte[] eraMismatch(Era queried, Era ledger) {
-    return new CborWriter()
-        .writeArrayHeader(2)
-        .writeArrayHeader(2)
-        .writeUInt(queried.telescopeIndex())
-        .writeText(queried.displayName())
-        .writeArrayHeader(2)
-        .writeUInt(ledger.telescopeIndex())
-        .writeText(ledger.displayName())
-        .toByteArray();
+    // issue#1: one encoder for both era-mismatch replies (this one and LocalTxSubmission's
+    // HardForkApplyTxErrWrongEra), byte-exact with upstream's ApplyTxErr_WrongEra* goldens.
+    return com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec.encodeWrongEra(
+        queried.telescopeIndex(), ledger.telescopeIndex());
   }
 
   /**

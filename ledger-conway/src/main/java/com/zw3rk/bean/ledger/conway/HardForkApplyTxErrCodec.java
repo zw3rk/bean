@@ -72,6 +72,40 @@ public final class HardForkApplyTxErrCodec {
   /** Dijkstra's position in the Cardano HardFork era list (Byron 0 … Conway 6, Dijkstra 7). */
   public static final int DIJKSTRA_ERA_INDEX = 7;
 
+  /**
+   * issue#1: the {@code singleEraName} of each Cardano era, by HardFork index: Byron's is {@code
+   * "Byron"} ({@code Byron/ByronHFC.hs:255-257}) and every Shelley-based era's is {@code eraName
+   * @era} ({@code Shelley/ShelleyHFC.hs:252-254}; ouroboros-consensus {@code 0ce94ef21}, the same at
+   * {@code 817363d62}).
+   */
+  private static final List<String> ERA_NAMES =
+      List.of("Byron", "Shelley", "Allegra", "Mary", "Alonzo", "Babbage", "Conway", "Dijkstra");
+
+  /**
+   * issue#1: the {@code HardForkApplyTxErrWrongEra} reject, {@code encodeEitherMismatch}'s {@code
+   * Left} with the hard fork enabled: a length-2 list of two {@code encodeNS} pairs {@code
+   * [eraIndex, eraName]}, the transaction's era first and the ledger's second ({@code
+   * HardFork/Combinator/Serialisation/Common.hs:530-559} at {@code 0ce94ef21}, {@code :534-563} at
+   * {@code 817363d62}; the order is {@code Match.mismatchToNS} of {@code matchTx}'s mismatch,
+   * {@code InjectTxs.hs:215-247}). Byte-exact with upstream's {@code ApplyTxErr_WrongEraByron} /
+   * {@code ApplyTxErr_WrongEraShelley} goldens, and with the LocalStateQuery era-mismatch reply
+   * (the same encoder, HC4).
+   *
+   * @param txEra the HardFork index of the transaction's (or query's) era, 0..7
+   * @param ledgerEra the HardFork index of the ledger's era, 0..7
+   */
+  public static byte[] encodeWrongEra(int txEra, int ledgerEra) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(2)
+        .writeUInt(txEra)
+        .writeText(ERA_NAMES.get(txEra))
+        .writeArrayHeader(2)
+        .writeUInt(ledgerEra)
+        .writeText(ERA_NAMES.get(ledgerEra))
+        .toByteArray();
+  }
+
   /** Ledger {@code lengthThreshold}: collections with &gt; 23 elements use indefinite length. */
   private static final int LENGTH_THRESHOLD = 23;
 

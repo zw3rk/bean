@@ -246,6 +246,23 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   }
 
   /**
+   * issue#1 (review N4): the block path's own decoder of a pre-Conway transaction — {@link #pair}
+   * with {@code preConway} (protocol major 8: the union decoder bean folds every Shelley…Babbage
+   * block with, which refuses Conway's certificates 7..18 and reads the pre-Conway value domain) —
+   * over one transaction's body and witness set. Used by {@code Mempool.admitFromEra} as the
+   * source-era decode upstream runs before {@code matchTx}.
+   *
+   * @throws RuntimeException when the block path would refuse the transaction
+   */
+  static void requireHistoricalTxDecodes(byte[] bodyBytes, byte[] witnessBytes) {
+    try {
+      pairAtMajor(bodyBytes, witnessBytes, null, true, 8, null);
+    } catch (StackOverflowError deep) {
+      throw decodeOverflowed(deep);
+    }
+  }
+
+  /**
    * As {@link #pair(byte[], byte[], byte[], boolean, boolean, TxLevelProjection)}, but decoding the
    * witness set at an explicit {@code protocolMajor} rather than deriving it from a pre/post-Conway
    * split — for {@link #decodeNonSegregated(byte[], int)} (WS51 L1): a non-segregated {@code

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.protocols.era.GenTxWire;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 
 /**
@@ -130,6 +131,12 @@ public final class MempoolTxConsumer implements TxConsumer {
     admit(tx);
   }
 
+  /** issue#1: {@link #receive(byte[])} under the HardFork arm the tx came with. */
+  @Override
+  public void receive(byte[] tx, int arm) {
+    admit(tx, arm);
+  }
+
   /**
    * {@link #receive} with the mempool's verdict: {@code ACCEPTED} when admitted, {@code REJECTED}
    * when the mempool refused it, {@code UNKNOWN} when the ingest cap shed it before decode (our own
@@ -137,6 +144,17 @@ public final class MempoolTxConsumer implements TxConsumer {
    */
   @Override
   public Verdict admit(byte[] tx) {
+    return admit(tx, -1);
+  }
+
+  /**
+   * issue#1: {@link #admit(byte[])} for a tx that came under the HardFork arm {@code arm} (a {@code
+   * GenTxWire} arm code). A historical-era tx is matched to the tip era first ({@link
+   * Mempool#admitFromEra}); one that does not match is a mempool rejection, as upstream's {@code
+   * HardForkApplyTxErrWrongEra} is, never a protocol error.
+   */
+  @Override
+  public Verdict admit(byte[] tx, int arm) {
     // Locli trace seam (tx inbound): Collected at entry (count 1, empty peer — the N2N layer
     // hands this consumer bare bytes, so there is no peer id to report), then exactly one
     // Processed on this same thread after the admit verdict or the cap decision, with
@@ -201,7 +219,7 @@ public final class MempoolTxConsumer implements TxConsumer {
     // hundreds of relayed txs/s (at-cap count rejects, inputs already spent on-chain) was
     // indistinguishable in the log from a node whose peers offered nothing.
     // A throw here is not a verdict: do not emit Processed and do not invent a rejection.
-    if (admitNodeWide(mempool, tx, false) instanceof Mempool.Rejected rejected) {
+    if (admitNodeWide(mempool, arm, tx, false) instanceof Mempool.Rejected rejected) {
       long n = rejectedByMempool.incrementAndGet();
       emitProcessed(0, 1);
       if ((n & (n - 1)) == 0) {
@@ -250,8 +268,18 @@ public final class MempoolTxConsumer implements TxConsumer {
    * instead of the node halting for a peer's bytes.
    */
   public static Mempool.Result admitNodeWide(Mempool mempool, byte[] tx, boolean localOrigin) {
+    return admitNodeWide(mempool, -1, tx, localOrigin);
+  }
+
+  /**
+   * issue#1: {@link #admitNodeWide(Mempool, byte[], boolean)} for a tx that came under the HardFork
+   * arm {@code arm} (a {@code GenTxWire} arm code; {@code -1} for the tip era): {@link
+   * Mempool#admitFromEra}, which matches a historical-era tx to the tip era.
+   */
+  public static Mempool.Result admitNodeWide(
+      Mempool mempool, int arm, byte[] tx, boolean localOrigin) {
     try {
-      return mempool.admit(tx, localOrigin);
+      return mempool.admitFromEra(GenTxWire.eraOf(arm), tx, localOrigin);
     } catch (Error halfApplied) {
       NodeFatal.fail(Thread.currentThread().getName() + " (mempool admission)", halfApplied);
       throw halfApplied;
