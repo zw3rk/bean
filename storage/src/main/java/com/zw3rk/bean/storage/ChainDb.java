@@ -124,9 +124,22 @@ public final class ChainDb implements AutoCloseable {
    * append, not a refused or failed switch, not a bare rollback, and not the restore of a displaced
    * suffix.
    *
-   * <p>It runs under this store's monitor, so calls arrive in adoption order. It must be cheap,
-   * must not block, and must not take a lock that is ever held while entering this store. A {@link
-   * RuntimeException} it throws is logged and dropped: telemetry never changes the chain.
+   * <p>"Adopted" means linked into this store, which is store-first: the ledger sinks apply after
+   * the store accepted the block. So two error paths count blocks the sinks then reject, where
+   * cardano-node (whose chain selection validates first) never reports an invalid block. A block
+   * the single-peer follower appends and then fails to apply is counted, then rolled off. A
+   * multi-peer candidate whose block the sinks reject is counted when the switch commits, and the
+   * restore that puts our own displaced blocks back (ChainDbReorgExecutor.restoreDisplaced, an
+   * ordinary guarded switch) counts those displaced blocks again. Both are bounded by the peer
+   * disconnect that follows, and the last reported block is our tip again afterwards. Telemetry
+   * only; the chain is unaffected.
+   *
+   * <p>It runs under this store's monitor, so calls arrive in adoption order. On a fork switch it
+   * runs after the switched tip is published, so {@link #tip()} already reads the new chain. It
+   * must be cheap, must not block, and must not take a lock that is ever held while entering this
+   * store. A {@link RuntimeException} it throws is dropped (the first one per installed observer is
+   * logged, the rest counted in {@link #adoptionObserverFailures()}): telemetry never changes the
+   * chain.
    */
   @FunctionalInterface
   public interface AdoptionObserver {
@@ -269,8 +282,14 @@ public final class ChainDb implements AutoCloseable {
   private volatile boolean closed;
 
   // The adoption seam (see AdoptionObserver). Set once by node wiring right after construction;
-  // volatile so the setter needs no monitor.
+  // volatile so lock-free readers see it.
   private volatile AdoptionObserver adoptionObserver = NO_ADOPTION_OBSERVER;
+
+  // Throws from the installed observer. Written only under `this`; volatile so
+  // adoptionObserverFailures() reads it lock-free. The first throw per installed observer is
+  // logged, later ones only counted, so a persistently failing observer cannot flood the log
+  // during catch-up (thousands of adoptions per second).
+  private volatile long adoptionObserverFailures;
 
   // PERF-15 — a DEDICATED tip-change condition, separate from the `this` monitor. Parked ChainSync
   // responders wait here (awaitTipChange); a forward append/rollback signals it (signalTipChanged),
@@ -692,7 +711,15 @@ public final class ChainDb implements AutoCloseable {
    * adoptions after this call are reported.
    */
   public void adoptionObserver(AdoptionObserver observer) {
-    this.adoptionObserver = observer == null ? NO_ADOPTION_OBSERVER : observer;
+    synchronized (this) {
+      this.adoptionObserver = observer == null ? NO_ADOPTION_OBSERVER : observer;
+      this.adoptionObserverFailures = 0;
+    }
+  }
+
+  /** How many times the installed {@link AdoptionObserver} has thrown (lock-free read). */
+  public long adoptionObserverFailures() {
+    return adoptionObserverFailures;
   }
 
   /** Called under {@code this} once {@code block} is part of the current chain. */
@@ -704,7 +731,13 @@ public final class ChainDb implements AutoCloseable {
     try {
       observer.adopted(block.blockNo(), block.slotNo(), block.hash());
     } catch (RuntimeException e) {
-      LOG.log(System.Logger.Level.WARNING, "adoption observer failed (ignored): " + e);
+      if (adoptionObserverFailures++ == 0) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "adoption observer failed (ignored; later failures are only counted, see"
+                + " adoptionObserverFailures()): "
+                + e);
+      }
     }
   }
 
@@ -1840,12 +1873,22 @@ public final class ChainDb implements AutoCloseable {
     // One publication for the whole switch (rollback + N appends, and the restore on the failure
     // path): a lock-free tip reader must see the pre-switch chain or the post-switch chain, never
     // the chain part-way through a reorg. Balanced in the finally below.
+    Boolean switched;
     fragment.beginBulk();
     try {
-      return switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
+      switched = switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
     } finally {
       fragment.endBulk();
     }
+    if (Boolean.TRUE.equals(switched)) {
+      // The switch is committed and its tip published (endBulk above): report each new block,
+      // oldest first (the adoption seam), still under the monitor so reports stay in chain order.
+      // A refused or failed switch (false/null, or a throw) reports nothing.
+      for (Block b : newBlocks) {
+        notifyAdopted(b);
+      }
+    }
+    return switched;
   }
 
   /**
@@ -1940,6 +1983,10 @@ public final class ChainDb implements AutoCloseable {
         // nothing, so the chain is already intact — no restore needed.
         return false;
       }
+      Runnable midSwitchHook = midSwitchHookForTest;
+      if (midSwitchHook != null) {
+        midSwitchHook.run(); // test seam: a throw here exercises the restore below
+      }
       for (Block b : newBlocks) {
         // addBlockLocked, not addBlock: the re-append must never park on the backlog valve — the
         // suffix is < k (far below the watermark) and, on the deep path, the settler is paused, so
@@ -1948,12 +1995,6 @@ public final class ChainDb implements AutoCloseable {
           // Unreachable after the linkage pre-check, but guard rather than corrupt the chain.
           throw new IllegalStateException("validated fork block unexpectedly failed to link");
         }
-      }
-      // The switch is committed: report each new block, oldest first (the adoption seam). Only
-      // after every append linked, so a failed switch reports nothing; notifyAdopted never throws,
-      // so it cannot trigger the restore below.
-      for (Block b : newBlocks) {
-        notifyAdopted(b);
       }
       return true;
     } catch (RuntimeException failure) {
@@ -2231,6 +2272,17 @@ public final class ChainDb implements AutoCloseable {
       return Optional.empty();
     }
     return atNumberHeader(fromNo.getAsLong() + 1);
+  }
+
+  /**
+   * Test seam: run between a fork switch's rollback and its re-append, so a throw exercises the
+   * displaced-suffix restore. Null (no-op) in production.
+   */
+  private volatile Runnable midSwitchHookForTest;
+
+  /** Install (or clear, with {@code null}) the {@link #midSwitchHookForTest} seam. */
+  void setMidSwitchHookForTest(Runnable hook) {
+    this.midSwitchHookForTest = hook;
   }
 
   /** Install (or clear, with {@code null}) the {@link #firstBlockOverlapHookForTest} seam. */
