@@ -445,6 +445,9 @@ public final class GovernanceTracker implements BlockSink {
    */
   private LedgerPoint seedPoint;
 
+  /** HC21: the point the seed state is at ({@link #seedAnchor}), or null. */
+  private LedgerPoint seedAnchor;
+
   /**
    * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
    * from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before its first
@@ -2325,6 +2328,18 @@ public final class GovernanceTracker implements BlockSink {
    */
   public synchronized void seedPoint(LedgerPoint point) {
     this.seedPoint = point;
+  }
+
+  /**
+   * HC21: name the point the seed state is at (the snapshot or resume point, which the ledger
+   * journal names as its anchor), so {@link #pointState} answers there while no checkpoint has
+   * been dropped: the state below the oldest retained checkpoint is then the seed. Ignored once a
+   * block is folded. Separate from {@link #seedPoint}, which only the TRUST resume sets (CON11-1).
+   */
+  public synchronized void seedAnchor(LedgerPoint point) {
+    if (point != null && history.isEmpty() && historyFloor == null && currentPoint == null) {
+      this.seedAnchor = point;
+    }
   }
 
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */
