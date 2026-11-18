@@ -298,6 +298,23 @@ jobs:
           case "$v" in *'version "25'*) ;; *) echo "java on PATH is not Java 25" >&2; exit 1 ;; esac
           scripts/smoke-distribution.sh "$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM" "$VERSION"
 
+      - name: macOS /bin/bash 3.2 runs the launcher (alpha.1 failed here)
+        if: runner.os == 'macOS'
+        env:
+          JAVA_HOME: ''
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/package/cardano-bean-node-$VERSION-$PLATFORM"
+          /bin/bash --version | head -n 1
+          # Without BEAN_JAVA_OPTS: alpha.1 died here with `java_opts[@]: unbound variable`.
+          env -u BEAN_JAVA_OPTS /bin/bash "$D/bin/cardano-bean" --help
+          env -u BEAN_JAVA_OPTS /bin/bash "$D/bin/cardano-bean" native-smoke | tee "$RUNNER_TEMP/smoke32.txt"
+          grep -q NODE_DISTRIBUTION_NATIVE_OK "$RUNNER_TEMP/smoke32.txt"
+          out=$(BEAN_JAVA_OPTS='-Xmx512m -Dbean.example=1' /bin/bash "$D/bin/cardano-bean" native-smoke)
+          echo "$out"
+          case "$out" in *NODE_DISTRIBUTION_NATIVE_OK*) ;; *) exit 1 ;; esac
+          echo "BEAN_BASH32_OK"
+
   install-test-windows:
     name: install-test (windows-2022)
     needs: [assemble, jars]

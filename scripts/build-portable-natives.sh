@@ -136,31 +136,36 @@ trap cleanup EXIT
 [[ -n "$CACHE" ]] || CACHE="$WORK/cache"
 mkdir -p "$CACHE" "$WORK/src" "$WORK/prefix" "$WORK/out/lib-native"
 
-declare -A VERSION=() URL=() SHA=() BUILD=()
+# Per-component values live in plain variables (pin_<field>_<component>), read back with `pin`:
+# macOS ships bash 3.2, which has no associative arrays.
+pin() {
+  local name="pin_$1_$2"
+  printf '%s' "${!name-}"
+}
 while IFS=$'\t' read -r component version url sha extra; do
   [[ -z "$component" || "$component" == \#* || "$component" == component ]] && continue
   [[ -z "${extra:-}" && "$sha" =~ ^[0-9a-f]{64}$ ]] || fail "$PINS: malformed row for $component"
-  VERSION[$component]=$version
-  URL[$component]=$url
-  SHA[$component]=$sha
+  printf -v "pin_version_$component" '%s' "$version"
+  printf -v "pin_url_$component" '%s' "$url"
+  printf -v "pin_sha_$component" '%s' "$sha"
 done <"$PINS"
 for component in libsodium libsecp256k1 blst; do
-  [[ -n "${URL[$component]-}" ]] || fail "$PINS has no pin for $component"
+  [[ -n "$(pin url "$component")" ]] || fail "$PINS has no pin for $component"
 done
 
 # Download (or reuse from the cache) one pinned archive, refuse it unless its SHA-256 matches, and
 # unpack it into $WORK/src/<component>.
 fetch() {
   local component=$1 archive actual
-  archive="$CACHE/$component-${SHA[$component]:0:16}.tar.gz"
+  archive="$CACHE/$component-$(pin sha "$component" | cut -c1-16).tar.gz"
   if [[ ! -f "$archive" ]]; then
-    curl -fsSL --retry 3 --retry-delay 5 -o "$archive.part" "${URL[$component]}"
+    curl -fsSL --retry 3 --retry-delay 5 -o "$archive.part" "$(pin url $component)"
     mv "$archive.part" "$archive"
   fi
   actual=$(sha256_of "$archive")
-  if [[ "$actual" != "${SHA[$component]}" ]]; then
+  if [[ "$actual" != "$(pin sha $component)" ]]; then
     rm -f "$archive"
-    fail "$component source archive sha256 mismatch: expected ${SHA[$component]}, got $actual"
+    fail "$component source archive sha256 mismatch: expected $(pin sha "$component"), got $actual"
   fi
   mkdir -p "$WORK/src/$component"
   tar -xzf "$archive" -C "$WORK/src/$component" --strip-components=1
@@ -174,13 +179,13 @@ build_autotools() {
   local prefix="$WORK/prefix/$component"
   local host_args=()
   [[ -z "$CROSS_HOST" ]] || host_args=(--host="$CROSS_HOST")
-  BUILD[$component]="configure $* ${host_args[*]}${CFLAGS_COMPONENT:+ CFLAGS+=$CFLAGS_COMPONENT}"
+  printf -v "pin_build_$component" '%s' "configure $* ${host_args[*]:-}${CFLAGS_COMPONENT:+ CFLAGS+=$CFLAGS_COMPONENT}"
   (
     cd "$WORK/src/$component"
     autoreconf -fi >"$WORK/$component-autoreconf.log" 2>&1 \
       || { tail -40 "$WORK/$component-autoreconf.log"; exit 1; }
     CC="$CC" CFLAGS="${CFLAGS_BASE} ${CFLAGS_COMPONENT:-}" LDFLAGS="${LDFLAGS_BASE}" \
-      ./configure --prefix="$prefix" --disable-dependency-tracking "${host_args[@]}" "$@" >/dev/null
+      ./configure --prefix="$prefix" --disable-dependency-tracking ${host_args[@]+"${host_args[@]}"} "$@" >/dev/null
     make -j"$JOBS" >/dev/null
     if [[ -z "$CROSS_HOST" ]]; then
       make -j"$JOBS" check >/dev/null || { cat test/default/test-suite.log 2>/dev/null | tail -40; exit 1; }
@@ -199,7 +204,7 @@ for component in libsodium libsecp256k1 blst; do
   fetch "$component"
 done
 
-printf '→ libsodium-vrf %s\n' "${VERSION[libsodium]}"
+printf '→ libsodium-vrf %s\n' "$(pin version libsodium)"
 # libsodium's configure picks its own optimisation flags; keep CFLAGS to the deployment target.
 CFLAGS_BASE="${CFLAGS_EXTRA}"
 CFLAGS_COMPONENT=
@@ -208,14 +213,14 @@ build_autotools libsodium --enable-static
 CFLAGS_BASE="-O2 ${CFLAGS_EXTRA}"
 CFLAGS_COMPONENT=
 
-printf '→ libsecp256k1 %s\n' "${VERSION[libsecp256k1]}"
+printf '→ libsecp256k1 %s\n' "$(pin version libsecp256k1)"
 build_autotools libsecp256k1 --enable-benchmark=no --enable-module-recovery
 
-printf '→ blst %s\n' "${VERSION[blst]}"
+printf '→ blst %s\n' "$(pin version blst)"
 blst_args=(-shared -D__BLST_PORTABLE__)
 [[ -z "$CFLAGS_EXTRA" ]] || blst_args+=("$CFLAGS_EXTRA")
 [[ -z "$CROSS_HOST" ]] || blst_args+=(flavour=mingw64 CC="$CC")
-BUILD[blst]="build.sh ${blst_args[*]}"
+pin_build_blst="build.sh ${blst_args[*]}"
 (
   cd "$WORK/src/blst"
   if [[ -z "$CROSS_HOST" ]]; then
@@ -289,10 +294,10 @@ chmod 0555 "$LIBDIR"/*
   [[ -z "${MACOSX_DEPLOYMENT_TARGET:-}" || "$PLATFORM" != darwin-* ]] \
     || printf 'macosx_deployment_target=%s\n' "$MACOSX_DEPLOYMENT_TARGET"
   for component in blst libsecp256k1 libsodium; do
-    printf 'native.%s.version=%s\n' "$component" "${VERSION[$component]}"
-    printf 'native.%s.source=%s\n' "$component" "${URL[$component]}"
-    printf 'native.%s.source_sha256=%s\n' "$component" "${SHA[$component]}"
-    printf 'native.%s.build=%s\n' "$component" "$(printf '%s' "${BUILD[$component]}" | tr -s ' ' | sed 's/ $//')"
+    printf 'native.%s.version=%s\n' "$component" "$(pin version $component)"
+    printf 'native.%s.source=%s\n' "$component" "$(pin url $component)"
+    printf 'native.%s.source_sha256=%s\n' "$component" "$(pin sha $component)"
+    printf 'native.%s.build=%s\n' "$component" "$(printf '%s' "$(pin build $component)" | tr -s ' ' | sed 's/ $//')"
   done
 } >"$WORK/out/natives.properties"
 
