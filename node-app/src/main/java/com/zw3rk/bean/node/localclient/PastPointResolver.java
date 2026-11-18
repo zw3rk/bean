@@ -1,0 +1,330 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.network.protocols.ChainReader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.Tip;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler.AcquireOutcome;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * HC21: resolves a LocalStateQuery acquire target against the node's retained states and captures
+ * everything a session needs to answer at the acquired point, as upstream opens a read-only forker
+ * (ouroboros-consensus 0ce94ef21 {@code Storage/LedgerDB/V2.hs:613-643}).
+ *
+ * <p><b>Window.</b> The ledger-applied chain's newest {@code k} blocks and the point just below
+ * them, the <em>anchor</em> (upstream: the volatile {@code LedgerSeq} and its anchor, the immutable
+ * tip). The ledger's own journal names those points ({@link LedgerStateTracker#retainedPoints}),
+ * never the chain store's tip, which can lead the ledger during an adoption.
+ *
+ * <p><b>Outcomes.</b> {@code VolatileTip} acquires the newest point, {@code ImmutableTip} the
+ * anchor; neither fails. A {@code SpecificPoint} acquires when it equals a window point (hash
+ * exact); otherwise {@code PointTooOld} when its slot is below the anchor's, else {@code
+ * PointNotOnChain} (V2.hs:627-633). Origin ({@code []}) acquires only when the anchor is Origin.
+ *
+ * <p><b>Atomicity.</b> Resolution and capture run under the adoption ordering lock, so the ledger,
+ * governance and UTxO are all at the point. A component that cannot provide a window point fails
+ * the acquire closed ({@link IllegalStateException}: the server ends the connection), never a
+ * partial or wrong view.
+ */
+public final class PastPointResolver {
+
+  /** Runs an action under the node's adoption ordering lock (between two whole adoptions). */
+  @FunctionalInterface
+  public interface AdoptionOrdering {
+    <T> T run(Supplier<T> action);
+
+    /** No lock: single-threaded fixtures and offline tools. */
+    AdoptionOrdering NONE =
+        new AdoptionOrdering() {
+          @Override
+          public <T> T run(Supplier<T> action) {
+            return action.get();
+          }
+        };
+  }
+
+  /** A UTxO pinned at a point, and its release. */
+  public record PinnedUtxo(SnapshotUtxoView view, Runnable release) {}
+
+  /** Pins the UTxO at an exact retained point. */
+  @FunctionalInterface
+  public interface UtxoPins {
+    Optional<PinnedUtxo> pin(LedgerPoint point);
+  }
+
+  /** What a resolved acquire holds: the point's tip and query state, and their release. */
+  public record Capture(
+      Tip tip, Era era, NodeQueryState state, byte[] protocolParameters, Runnable release) {}
+
+  /** The resolution: a capture, or the acquire failure. */
+  public record Result(AcquireOutcome outcome, Capture capture) {
+    static Result failed(AcquireOutcome outcome) {
+      return new Result(outcome, null);
+    }
+  }
+
+  private final LedgerStateTracker ledger;
+  private final GovernanceTracker governance;
+  private final UtxoPins utxo;
+  private final NodeQueryState live;
+  private final ChainReader liveReader;
+  private final Function<LedgerPoint, OptionalLong> blockNoAt;
+  private final Function<LedgerPoint, Optional<Era>> eraAt;
+  private final AdoptionOrdering ordering;
+  private final int k;
+  private final java.util.function.BooleanSupplier serving;
+
+  /**
+   * @param ledger the live ledger tracker (its journal defines the window)
+   * @param governance the live governance tracker, or {@code null} on a path without one
+   * @param utxo pins the UTxO at a point
+   * @param live the node's query state; {@link NodeQueryState#atPoint} builds the pinned copies
+   * @param liveReader the chain reader the pinned copies delegate to (all but {@code tip()})
+   * @param blockNoAt the block number of a point the chain store holds, if it holds it
+   * @param eraAt the era of a point's block, if the chain store holds it
+   * @param ordering the adoption ordering lock
+   * @param k the network's security parameter (the window's length in blocks)
+   * @param serving whether past-point acquires are served (else the dispatcher only shadows)
+   */
+  public PastPointResolver(
+      LedgerStateTracker ledger,
+      GovernanceTracker governance,
+      UtxoPins utxo,
+      NodeQueryState live,
+      ChainReader liveReader,
+      Function<LedgerPoint, OptionalLong> blockNoAt,
+      Function<LedgerPoint, Optional<Era>> eraAt,
+      AdoptionOrdering ordering,
+      int k,
+      java.util.function.BooleanSupplier serving) {
+    if (k <= 0) {
+      throw new IllegalArgumentException("k must be positive: " + k);
+    }
+    this.ledger = java.util.Objects.requireNonNull(ledger, "ledger");
+    this.governance = governance;
+    this.utxo = java.util.Objects.requireNonNull(utxo, "utxo");
+    this.live = java.util.Objects.requireNonNull(live, "live");
+    this.liveReader = java.util.Objects.requireNonNull(liveReader, "liveReader");
+    this.blockNoAt = java.util.Objects.requireNonNull(blockNoAt, "blockNoAt");
+    this.eraAt = java.util.Objects.requireNonNull(eraAt, "eraAt");
+    this.ordering = java.util.Objects.requireNonNull(ordering, "ordering");
+    this.k = k;
+    this.serving = java.util.Objects.requireNonNull(serving, "serving");
+  }
+
+  /** Whether past-point acquires are served now ({@code false}: the dispatcher only shadows). */
+  public boolean serving() {
+    return serving.getAsBoolean();
+  }
+
+  /** The window: its anchor first, then up to {@code k} points, newest last. Empty if none. */
+  public List<LedgerPoint> window() {
+    List<LedgerPoint> all = ledger.retainedPoints();
+    int from = Math.max(0, all.size() - (k + 1));
+    return new ArrayList<>(all.subList(from, all.size()));
+  }
+
+  /** The newest retained point (the ledger-applied tip), if any. */
+  public Optional<LedgerPoint> tipPoint() {
+    List<LedgerPoint> all = ledger.retainedPoints();
+    return all.isEmpty() ? Optional.empty() : Optional.of(all.get(all.size() - 1));
+  }
+
+  /**
+   * Resolve and capture. {@code pointCbor} is the decoded point of a {@code SpecificPoint} target
+   * ({@code []} or {@code [slot, hash]}, already validated by the codec), {@code null} for {@code
+   * VolatileTip}; {@code immutableTip} names {@code ImmutableTip}.
+   */
+  public Result acquire(byte[] pointCbor, boolean immutableTip) {
+    return ordering.run(() -> resolveAndCapture(pointCbor, immutableTip));
+  }
+
+  private Result resolveAndCapture(byte[] pointCbor, boolean immutableTip) {
+    List<LedgerPoint> window = window();
+    if (window.isEmpty()) {
+      throw new IllegalStateException("no ledger state is retained yet");
+    }
+    LedgerPoint anchor = window.get(0);
+    LedgerPoint target;
+    if (immutableTip) {
+      target = anchor;
+    } else if (pointCbor == null) {
+      target = window.get(window.size() - 1);
+    } else {
+      Optional<LedgerPoint> requested = decode(pointCbor);
+      if (requested.isEmpty()) {
+        // Origin: upstream compares Origin < At slot, so it is too old unless the anchor is Origin;
+        // bean's journal anchor is always a block point, never Origin.
+        return Result.failed(AcquireOutcome.POINT_TOO_OLD);
+      }
+      LedgerPoint p = requested.get();
+      if (!window.contains(p)) {
+        return Result.failed(
+            p.slot() < anchor.slot()
+                ? AcquireOutcome.POINT_TOO_OLD
+                : AcquireOutcome.POINT_NOT_ON_CHAIN);
+      }
+      target = p;
+    }
+    return new Result(AcquireOutcome.ACQUIRED, capture(target, window));
+  }
+
+  private Capture capture(LedgerPoint p, List<LedgerPoint> window) {
+    List<Runnable> releases = new ArrayList<>();
+    Runnable releaseAll =
+        () -> {
+          for (int i = releases.size() - 1; i >= 0; i--) {
+            releases.get(i).run();
+          }
+          releases.clear();
+        };
+    try {
+      LedgerState.Pin pin =
+          ledger
+              .pinAt(p)
+              .orElseThrow(() -> new IllegalStateException("no ledger state retained at " + p));
+      releases.add(() -> ledger.releasePin(pin));
+      GovernanceTracker.PointState gov =
+          governance == null
+              ? null
+              : governance
+                  .pointState(p)
+                  .orElseThrow(() -> new IllegalStateException("no governance retained at " + p));
+      PinnedUtxo pinnedUtxo =
+          utxo.pin(p).orElseThrow(() -> new IllegalStateException("no UTxO retained at " + p));
+      releases.add(pinnedUtxo.release());
+      Tip tip = new Tip(new Point(p.slot(), p.hash()), blockNo(p, window));
+      OptionalLong epoch =
+          live instanceof SnapshotNodeQueryState sqs ? sqs.epochOfSlot(p.slot()) : OptionalLong.empty();
+      byte[] pparams =
+          epoch.isPresent()
+              ? live.protocolParametersInEpoch(epoch.getAsLong())
+              : live.protocolParametersCbor();
+      ChainReader reader = new FixedTipChainReader(liveReader, tip);
+      LedgerReadGate gate = LedgerReadGate.over(ledger, () -> ledger.ledgerState().viewOf(pin));
+      NodeQueryState at =
+          live.atPoint(
+              new PointSources(
+                  reader,
+                  pparams,
+                  pinnedUtxo.view(),
+                  gate,
+                  gov == null ? null : gov::delegationState,
+                  gov == null ? null : gov::govState));
+      if (at == null) {
+        throw new IllegalStateException("this query state cannot answer at a past point");
+      }
+      return new Capture(tip, era(p, window), at, pparams, once(releaseAll));
+    } catch (RuntimeException e) {
+      releaseAll.run();
+      throw e;
+    }
+  }
+
+  /** The era of {@code p}'s block: its header's, else the nearest newer window block's. */
+  private Era era(LedgerPoint p, List<LedgerPoint> window) {
+    for (int i = window.indexOf(p); i < window.size(); i++) {
+      Optional<Era> e = eraAt.apply(window.get(i));
+      if (e.isPresent()) {
+        return e.get();
+      }
+    }
+    throw new IllegalStateException("no era for " + p);
+  }
+
+  /** The block number of {@code p}: the chain store's, else derived from the window's tip. */
+  private long blockNo(LedgerPoint p, List<LedgerPoint> window) {
+    OptionalLong direct = blockNoAt.apply(p);
+    if (direct.isPresent()) {
+      return direct.getAsLong();
+    }
+    LedgerPoint tip = window.get(window.size() - 1);
+    OptionalLong tipNo = blockNoAt.apply(tip);
+    if (tipNo.isEmpty()) {
+      throw new IllegalStateException("no block number for " + p + " or the tip " + tip);
+    }
+    // The window is one chain of consecutive blocks.
+    return tipNo.getAsLong() - (window.size() - 1 - window.indexOf(p));
+  }
+
+  private static Runnable once(Runnable r) {
+    java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+    return () -> {
+      if (done.compareAndSet(false, true)) {
+        r.run();
+      }
+    };
+  }
+
+  /** {@code []} → empty (Origin); {@code [slot, hash]} → the point. */
+  static Optional<LedgerPoint> decode(byte[] pointCbor) {
+    CborReader r = new CborReader(MemorySegment.ofArray(pointCbor));
+    if (r.readArrayHeader() == 0) {
+      return Optional.empty();
+    }
+    long slot = r.readUInt();
+    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return Optional.of(new LedgerPoint(slot, hash));
+  }
+
+  /** The live chain reader with {@code tip()} answering the acquired point. */
+  static final class FixedTipChainReader implements ChainReader {
+    private final ChainReader live;
+    private final Tip tip;
+
+    FixedTipChainReader(ChainReader live, Tip tip) {
+      this.live = live;
+      this.tip = tip;
+    }
+
+    @Override
+    public Tip tip() {
+      return tip;
+    }
+
+    @Override
+    public Optional<Point> findIntersect(List<Point> points) {
+      return live.findIntersect(points);
+    }
+
+    @Override
+    public Optional<ChainReader.ServedHeader> nextHeader(Point cursor) {
+      return live.nextHeader(cursor);
+    }
+
+    @Override
+    public Optional<byte[]> block(Point point) {
+      return live.block(point);
+    }
+  }
+}

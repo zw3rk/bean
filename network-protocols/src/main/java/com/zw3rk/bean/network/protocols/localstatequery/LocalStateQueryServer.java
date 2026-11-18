@@ -84,20 +84,27 @@ public final class LocalStateQueryServer {
    * @return the session-pinned handler for an accepted acquisition, else {@code null}
    */
   private LocalStateQueryHandler acquire(byte[] pointCbor, boolean immutableTip) {
-    LocalStateQueryHandler.AcquireOutcome outcome =
-        immutableTip
-            ? handler.acquireImmutableTip()
-            : (pointCbor == null
-                ? LocalStateQueryHandler.AcquireOutcome.ACQUIRED
-                : handler.acquire(pointCbor));
-    if (outcome == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
+    LocalStateQueryHandler.Acquisition acquisition =
+        handler.acquireSession(pointCbor, immutableTip);
+    if (acquisition.outcome() == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
+      // HC21: the session is bound before MsgAcquired goes out, so it answers exactly the state the
+      // acquire resolved (NET3-2 bound it afterwards, so a block adopted in between moved it).
+      held = acquisition.release();
       channel.send(LocalStateQuery.acquired());
-      // NET3-2: bind the point-pinned view for this session (also for a volatile-tip acquire):
-      // every MsgQuery below is answered from this snapshot, not from the live tip.
-      return handler.snapshotForSession();
+      return acquisition.session();
     }
-    channel.send(LocalStateQuery.failure(outcome.failureCode()));
+    channel.send(LocalStateQuery.failure(acquisition.outcome().failureCode()));
     return null;
+  }
+
+  /** HC21: releases the state the current acquisition holds; a no-op when nothing is held. */
+  private Runnable held = () -> {};
+
+  /** HC21: release the held state (upstream closes the forker: Server.hs:68-72). */
+  private void release() {
+    Runnable r = held;
+    held = () -> {};
+    r.run();
   }
 
   /**
@@ -116,8 +123,20 @@ public final class LocalStateQueryServer {
     }
   }
 
-  /** Serve queries until the client sends {@code MsgDone} or the channel closes. */
+  /**
+   * Serve queries until the client sends {@code MsgDone} or the channel closes. HC21: whatever the
+   * session still holds is released on the way out, as upstream's per-connection resource
+   * registry releases a held forker.
+   */
   public void run() {
+    try {
+      serve();
+    } finally {
+      release();
+    }
+  }
+
+  private void serve() {
     LocalStateQueryHandler pinned = null;
     while (true) {
       LocalStateQueryMessage message;
@@ -153,6 +172,8 @@ public final class LocalStateQueryServer {
             if (pinned == null) {
               failState("LocalStateQuery: ReAcquire is not valid in StIdle");
             }
+            pinned = null;
+            release(); // upstream: close; handleAcquire (Server.hs:68)
             pinned = acquire(a.pointCbor(), a.immutableTip());
           }
           case LocalStateQueryMessage.Query q -> {
@@ -184,6 +205,7 @@ public final class LocalStateQueryServer {
               failState("LocalStateQuery: Release is not valid in StIdle");
             }
             pinned = null;
+            release();
           }
           case LocalStateQueryMessage.Done ignored -> {
             if (pinned != null) {

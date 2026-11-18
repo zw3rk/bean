@@ -686,6 +686,19 @@ public final class FullNodeMain {
       FollowSinkStage.FollowSinks followSinks =
           FollowSinkStage.compose(
               bootConfig, bootStorage, ledgerContext, peerSelection, armedValidation, foldSinks);
+      // HC21: past-point LocalStateQuery acquires (or their shadow) need every sink composed.
+      PastPointWiring.bind(
+          localServices.queries(),
+          localServices.snapshotQueryState() != null
+              ? localServices.snapshotQueryState()
+              : localServices.chainQueryState(),
+          bootStorage.reader(),
+          ledgerContext.ledgerStateTracker(),
+          ledgerContext.governanceTracker(),
+          foldSinks.multiForkSink(),
+          bootStorage.chainDb(),
+          followSinks.localAdoptionSink(),
+          bootConfig.securityParamK());
       hooks.onStage("production");
       ProductionStage.Production production =
           ProductionStage.start(

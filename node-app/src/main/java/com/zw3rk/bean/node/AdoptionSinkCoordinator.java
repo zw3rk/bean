@@ -133,6 +133,20 @@ final class AdoptionSinkCoordinator implements BlockSink {
    * reorg-in-flight only once this thread owns the order. Closing releases the delegate scope and
    * then the lock, in a {@code finally}.
    */
+  /**
+   * HC21: run {@code action} between two whole adoptions (under the ordering lock alone, without
+   * opening the sinks' adoption scopes), so a LocalStateQuery acquire sees every sink at the same
+   * point.
+   */
+  <T> T underOrderingLock(java.util.function.Supplier<T> action) {
+    lock.lock();
+    try {
+      return action.get();
+    } finally {
+      lock.unlock();
+    }
+  }
+
   @Override
   public AdoptionScope adoptionScope() {
     lock.lock();

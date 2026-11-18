@@ -106,6 +106,50 @@ public interface LocalStateQueryHandler {
    * Shelley/Ledger/Query.hs:1105-1125}). The default returns {@code this} (a handler whose answers
    * do not depend on the version).
    */
+  /**
+   * HC21: the result of an atomic acquire — the outcome and, when acquired, the handler bound to
+   * the acquired state for the whole session, plus what releases that state. Upstream opens a
+   * read-only forker at the target and answers every query of the session from it, closing it on
+   * {@code MsgRelease}, before a re-acquire, and when the connection ends (ouroboros-consensus
+   * 0ce94ef21 {@code MiniProtocol/LocalStateQuery/Server.hs:43-81}).
+   *
+   * @param outcome {@link AcquireOutcome#ACQUIRED} or the failure
+   * @param session the session's handler when acquired, else {@code null}
+   * @param release releases the acquired state; idempotent; a no-op on failure
+   */
+  record Acquisition(AcquireOutcome outcome, LocalStateQueryHandler session, Runnable release) {
+    public Acquisition {
+      java.util.Objects.requireNonNull(outcome, "outcome");
+      java.util.Objects.requireNonNull(release, "release");
+      if ((outcome == AcquireOutcome.ACQUIRED) != (session != null)) {
+        throw new IllegalArgumentException("a session exactly when acquired");
+      }
+    }
+
+    /** A failed acquire: nothing is held. */
+    public static Acquisition failed(AcquireOutcome outcome) {
+      return new Acquisition(outcome, null, () -> {});
+    }
+  }
+
+  /**
+   * HC21: resolve the target and bind the session in one step, so the state the session answers
+   * from is exactly the state the acquire resolved. {@code pointCbor} is the decoded point of a
+   * {@code SpecificPoint} target, {@code null} for {@code VolatileTip}; {@code immutableTip} names
+   * {@code ImmutableTip}. The default composes {@link #acquire}, {@link #acquireImmutableTip} and
+   * {@link #snapshotForSession}; a handler that retains past states overrides it.
+   */
+  default Acquisition acquireSession(byte[] pointCbor, boolean immutableTip) {
+    AcquireOutcome outcome =
+        immutableTip
+            ? acquireImmutableTip()
+            : (pointCbor == null ? AcquireOutcome.ACQUIRED : acquire(pointCbor));
+    if (outcome != AcquireOutcome.ACQUIRED) {
+      return Acquisition.failed(outcome);
+    }
+    return new Acquisition(outcome, snapshotForSession(), () -> {});
+  }
+
   default LocalStateQueryHandler forNodeToClientVersion(int version) {
     return this;
   }

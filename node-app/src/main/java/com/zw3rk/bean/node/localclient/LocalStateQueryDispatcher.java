@@ -380,7 +380,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   @Override
   public LocalStateQueryHandler snapshotForSession() {
     Era pinnedEra = currentEra.get();
-    return new LocalStateQueryDispatcher(
+    return withPastPoints(new LocalStateQueryDispatcher(
         networkMagic,
         new PinnedTipState(state, state.tip(), state.protocolParametersCbor()),
         () -> pinnedEra,
@@ -390,7 +390,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         safeFromTipSlots,
         shelleySlotLengthMs,
         shelleyGenesis,
-        nodeToClientVersion);
+        nodeToClientVersion));
+  }
+
+  private LocalStateQueryDispatcher withPastPoints(LocalStateQueryDispatcher copy) {
+    copy.pastPoints = pastPoints;
+    return copy;
   }
 
   /**
@@ -403,17 +408,18 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         || version > NodeToClientHandshake.MAX_VERSION) {
       throw new IllegalArgumentException("NodeToClient version " + version + " is not served");
     }
-    return new LocalStateQueryDispatcher(
-        networkMagic,
-        state,
-        currentEra,
-        systemStartMs,
-        epochScheduleOverride,
-        generation,
-        safeFromTipSlots,
-        shelleySlotLengthMs,
-        shelleyGenesis,
-        version);
+    return withPastPoints(
+        new LocalStateQueryDispatcher(
+            networkMagic,
+            state,
+            currentEra,
+            systemStartMs,
+            epochScheduleOverride,
+            generation,
+            safeFromTipSlots,
+            shelleySlotLengthMs,
+            shelleyGenesis,
+            version));
   }
 
   /**
@@ -1655,6 +1661,68 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       return AcquireOutcome.ACQUIRED;
     }
     return slot < tipSlot ? AcquireOutcome.POINT_TOO_OLD : AcquireOutcome.POINT_NOT_ON_CHAIN;
+  }
+
+  /**
+   * HC21: {@code -Dcardano.bean.n2c.lsq.pastPoints=true} serves acquires of any point in the
+   * window ({@link PastPointResolver}) and answers every query of a session at its point. Off (the
+   * default) keeps the tip-only acquire below and, with a resolver bound, counts in the shadow
+   * ({@link PastPointShadow}) whether pinned sessions answer as the live state does.
+   */
+  public static final String PAST_POINTS_PROPERTY = "cardano.bean.n2c.lsq.pastPoints";
+
+  /** HC21: the past-point resolver, shared by this dispatcher and its per-connection copies. */
+  private java.util.concurrent.atomic.AtomicReference<PastPointResolver> pastPoints =
+      new java.util.concurrent.atomic.AtomicReference<>();
+
+  /** HC21: bind the resolver once the ledger, governance and UTxO it pins exist. */
+  public void bindPastPoints(PastPointResolver resolver) {
+    pastPoints.set(resolver);
+  }
+
+  static boolean pastPointsEnabled() {
+    return Boolean.getBoolean(PAST_POINTS_PROPERTY);
+  }
+
+  @Override
+  public Acquisition acquireSession(byte[] pointCbor, boolean immutableTip) {
+    PastPointResolver resolver = pastPoints.get();
+    if (resolver == null || !resolver.serving()) {
+      Acquisition live = LocalStateQueryHandler.super.acquireSession(pointCbor, immutableTip);
+      return resolver == null
+          ? live
+          : PastPointShadow.observe(this, resolver, pointCbor, immutableTip, live);
+    }
+    PastPointResolver.Result r = resolver.acquire(pointCbor, immutableTip);
+    if (r.outcome() != AcquireOutcome.ACQUIRED) {
+      return Acquisition.failed(r.outcome());
+    }
+    return new Acquisition(AcquireOutcome.ACQUIRED, sessionAt(r.capture()), r.capture().release());
+  }
+
+  /** HC21: the live tip this dispatcher's state names now (the shadow compares sessions at it). */
+  Optional<Tip> liveTip() {
+    return state.tip();
+  }
+
+  /** HC21: a session dispatcher answering every query at {@code capture}'s point. */
+  LocalStateQueryDispatcher sessionAt(PastPointResolver.Capture capture) {
+    Era era = capture.era();
+    LocalStateQueryDispatcher session =
+        new LocalStateQueryDispatcher(
+            networkMagic,
+            new PinnedTipState(
+                capture.state(), Optional.of(capture.tip()), capture.protocolParameters()),
+            () -> era,
+            systemStartMs,
+            epochScheduleOverride,
+            generation,
+            safeFromTipSlots,
+            shelleySlotLengthMs,
+            shelleyGenesis,
+            nodeToClientVersion);
+    session.pastPoints = pastPoints;
+    return session;
   }
 
   /**
