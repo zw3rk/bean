@@ -26,6 +26,8 @@ import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
+import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.era.GenTxWire;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -814,7 +816,9 @@ public final class TxSubmission2Server implements Responders.Restartable {
     }
     for (int t : answered) {
       byte[] tx = txs.txs().get(t);
-      owner(() -> consumer.receive(tx));
+      int arm = txs.eraOf(t);
+      // issue#1: hand over the tx's arm, so the mempool can match a historical-era tx to its tip.
+      owner(() -> consumer.receive(tx, arm));
     }
   }
 
@@ -1011,24 +1015,37 @@ public final class TxSubmission2Server implements Responders.Restartable {
    * holding a header-first record ({@code 9f ff f1 … fk}) verbatim — its body is memoized — and
    * refusing it here cut tx ingest from every stock peer that relayed one. {@code era} is {@code
    * -1} for a reply that did not come off the wire; that tx is read at version 12.
+   *
+   * <p>issue#1: {@code era} is an arm code ({@link GenTxWire}). A historical Shelley-family arm is
+   * read at its own era's decoder version ({@code eraProtVerLow}: Shelley 2, Allegra 3, Mary 4,
+   * Alonzo 5, Babbage 7), as upstream's source-era codec reads it; it used to fall through to 12. A
+   * Byron arm's id is its {@code MempoolPayload}'s ({@link GenTxWire#byronPayloadId}).
    */
   static byte[] txIdOf(byte[] standaloneTx, int era) {
     try {
+      if (GenTxWire.eraOf(era) == GenTxWire.BYRON) {
+        GenTxWire.requireByronPayload(standaloneTx);
+        return GenTxWire.byronPayloadId(standaloneTx);
+      }
       // Body-only: the id hashes the body, so skip the witness-set/auxiliary copies and the
-      // typed arm decode — readBody validates the envelope exactly as read does. Conway's arm
-      // reads at 9, Dijkstra's (and an unknown arm, which only a bean-built reply carries) at 12.
-      return Blake2b.hash256(
-          TxEnvelope.readBody(
-              standaloneTx,
-              era == TxSubmission2.CONWAY_ERA
-                  ? TxEnvelope.CONWAY_DECODER_VERSION
-                  : TxEnvelope.DIJKSTRA_DECODER_VERSION));
+      // typed arm decode — readBody validates the envelope exactly as read does. Each arm reads at
+      // its era's version; an unknown arm (-1, which only a bean-built reply carries) at 12.
+      return Blake2b.hash256(TxEnvelope.readBody(standaloneTx, decoderVersionOfArm(era)));
     } catch (TxEnvelope.Malformed malformed) {
       throw new ProtocolException(
           "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
     } catch (RuntimeException malformed) {
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
     }
+  }
+
+  /** The decoder version ({@code eraProtVerLow}) of a Shelley-family arm code; 12 when unknown. */
+  private static int decoderVersionOfArm(int arm) {
+    int era = GenTxWire.eraOf(arm);
+    return Era.forTelescopeIndex(era)
+        .filter(e -> e != Era.BYRON)
+        .map(e -> TxEnvelope.decoderVersionFor(e.protocolMajorLow()))
+        .orElse(TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
   /** {@link #txIdOf(byte[], int)} for a tx whose era arm is not known: read at version 12. */
