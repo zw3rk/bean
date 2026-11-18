@@ -97,10 +97,12 @@ else
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openjdk-25-jre-headless
   else
     echo "this release has no openjdk-25 package: using the Adoptium apt repository"
-    sudo apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
-    sudo install -d -m 0755 /etc/apt/keyrings
-    curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | sudo tee /etc/apt/keyrings/adoptium.gpg >/dev/null
-    echo "deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(. /etc/os-release && echo "$VERSION_CODENAME") main" | sudo tee /etc/apt/sources.list.d/adoptium.list >/dev/null
+    if ! grep -rqs 'packages.adoptium.net' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+      sudo apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+      sudo install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor | sudo tee /etc/apt/keyrings/adoptium.gpg >/dev/null
+      echo "deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb $(. /etc/os-release && echo "$VERSION_CODENAME") main" | sudo tee /etc/apt/sources.list.d/adoptium.list >/dev/null
+    fi
     sudo apt-get update -qq
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends temurin-25-jre
   fi

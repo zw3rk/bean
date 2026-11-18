@@ -36,13 +36,19 @@ case "$(uname -s)" in
       java=$(ls -d /usr/lib/jvm/java-25-openjdk-*/bin/java | head -n 1)
     else
       printf '→ no openjdk-25 in this release; using the Adoptium apt repository (temurin-25-jre)\n'
-      $SUDO apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
-      $SUDO install -d -m 0755 /etc/apt/keyrings
-      curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
-        | gpg --dearmor | $SUDO tee /etc/apt/keyrings/adoptium.gpg >/dev/null
-      codename=$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")
-      printf 'deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb %s main\n' \
-        "$codename" | $SUDO tee /etc/apt/sources.list.d/adoptium.list >/dev/null
+      # A host (a CI image, say) may already list the Adoptium repository; a second entry with
+      # another signed-by would make apt refuse both.
+      if grep -rqs 'packages.adoptium.net' /etc/apt/sources.list /etc/apt/sources.list.d/; then
+        printf '→ the Adoptium repository is already configured\n'
+      else
+        $SUDO apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg
+        $SUDO install -d -m 0755 /etc/apt/keyrings
+        curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
+          | gpg --dearmor | $SUDO tee /etc/apt/keyrings/adoptium.gpg >/dev/null
+        codename=$(. /etc/os-release && printf '%s' "$VERSION_CODENAME")
+        printf 'deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb %s main\n' \
+          "$codename" | $SUDO tee /etc/apt/sources.list.d/adoptium.list >/dev/null
+      fi
       $SUDO apt-get update -qq
       $SUDO apt-get install -y -qq --no-install-recommends temurin-25-jre
       java=$(ls -d /usr/lib/jvm/temurin-25-jre*/bin/java | head -n 1)

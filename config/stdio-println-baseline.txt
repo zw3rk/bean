@@ -58,4 +58,7 @@
 # Raised 165 -> 167 on 2026-11-15 (integration of hc/rules): CLI output, not library code:
 # replay/GenesisReplayMain prints the HC12 Byron-rule summary line (judged/abstained/refused) and one
 # line per Byron update event of the run (+2 call sites), the from-genesis scan's own result output.
-167
+# Raised 167 -> 169 on 2026-11-18: CLI output, not library code: localclient/NodeTipQueryMain is the
+# distribution's `cardano-bean query-tip`; it prints its one N2C_TIP result line (stdout) and its usage
+# line (stderr), which scripts and the walkthrough notebooks read.
+169
