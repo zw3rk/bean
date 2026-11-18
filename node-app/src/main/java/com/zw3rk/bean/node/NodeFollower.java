@@ -1388,12 +1388,13 @@ public final class NodeFollower {
           // The reorg switched the ChainDb + re-folded the sink (UTxO + CertState) along the
           // branch;
           // refresh the mempool against the now-advanced live UTxO at the new tip (drop confirmed /
-          // now-invalid txs), and complete the adoption pipeline for JFR.
+          // now-invalid txs).
           if (mempool != null) {
             mempool.setCurrentSlot(hdr.slot());
             mempool.revalidate();
           }
-          emitAdopted(networkMagic, hdr);
+          // bean.block.Adopted for each switched-in block comes from the chain store's adoption
+          // seam (FullNodeMain#openChainDb), not from here.
           traceSinglePeerReorg(r, hdr);
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
@@ -1608,9 +1609,10 @@ public final class NodeFollower {
   }
 
   /**
-   * As above, attributing the emitted {@code bean.block.Validated}/{@code bean.block.Adopted}
-   * events to {@code networkMagic} (A5 of the de-static plan; see {@link
-   * com.zw3rk.bean.node.perf.jfr.BlockEvents#networkMagic}).
+   * As above, attributing the emitted {@code bean.block.Validated} event to {@code networkMagic}
+   * (A5 of the de-static plan; see {@link com.zw3rk.bean.node.perf.jfr.BlockEvents#networkMagic}).
+   * {@code bean.block.Adopted} is not emitted here: the chain store's adoption seam emits it, with
+   * the store's own network ({@link FullNodeMain#openChainDb}).
    */
   public static void adoptDecodedBlock(
       long networkMagic,
@@ -1671,8 +1673,8 @@ public final class NodeFollower {
             mempool.revalidate();
           });
     }
-    // bean.block.Adopted (adoption pipeline complete for this block)
-    emitAdopted(networkMagic, header);
+    // bean.block.Adopted is emitted by the chain store's adoption seam when persistFollowedBlock
+    // links the block (FullNodeMain#openChainDb installs it), once for every adoption path.
   }
 
   // --- bean.block.* JFR emission (live-performance framework A3). Each guards on
@@ -1717,17 +1719,6 @@ public final class NodeFollower {
     if (ev.shouldCommit()) {
       ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
       ev.validateMode = "check";
-      ev.networkMagic = networkMagic;
-      ev.commit();
-    }
-  }
-
-  private static void emitAdopted(long networkMagic, BlockHeader header) {
-    BlockEvents.Adopted ev = new BlockEvents.Adopted();
-    if (ev.shouldCommit()) {
-      ev.blockHash = java.util.HexFormat.of().formatHex(header.headerHash());
-      ev.slot = header.slot();
-      ev.blockNo = header.blockNo();
       ev.networkMagic = networkMagic;
       ev.commit();
     }

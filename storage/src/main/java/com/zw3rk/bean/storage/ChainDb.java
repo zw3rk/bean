@@ -114,6 +114,28 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The adoption seam: told once per block that became part of the current chain, in chain order.
+   * Every way a block is adopted reaches it, because every way ends in this store: a forward append
+   * ({@link #addBlock} / {@link #addBlockTimed} — the single-peer follower, the settled catch-up
+   * stage, the forge) and each new block of a committed fork switch ({@link #switchToFork} / {@link
+   * #switchToForkGuarded} — the multi-peer follower, single-peer reorgs, re-anchors). Nothing else
+   * calls it: not opening the store or recovering its volatile suffix (the resumed tip is not an
+   * adoption — cardano-node's initial chain selection sets no tip metric either), not a refused
+   * append, not a refused or failed switch, not a bare rollback, and not the restore of a displaced
+   * suffix.
+   *
+   * <p>It runs under this store's monitor, so calls arrive in adoption order. It must be cheap,
+   * must not block, and must not take a lock that is ever held while entering this store. A {@link
+   * RuntimeException} it throws is logged and dropped: telemetry never changes the chain.
+   */
+  @FunctionalInterface
+  public interface AdoptionObserver {
+    void adopted(long blockNo, long slotNo, byte[] hash);
+  }
+
+  private static final AdoptionObserver NO_ADOPTION_OBSERVER = (blockNo, slotNo, hash) -> {};
+
+  /**
    * A block extending the chain: its position, hashes, the verbatim ns8 header, and the whole-block
    * bytes (the relay re-serves header and body byte-for-byte).
    */
@@ -245,6 +267,10 @@ public final class ChainDb implements AutoCloseable {
   // re-append. Written only under `this`; volatile so appendCount() reads it lock-free.
   private volatile long appends;
   private volatile boolean closed;
+
+  // The adoption seam (see AdoptionObserver). Set once by node wiring right after construction;
+  // volatile so the setter needs no monitor.
+  private volatile AdoptionObserver adoptionObserver = NO_ADOPTION_OBSERVER;
 
   // PERF-15 — a DEDICATED tip-change condition, separate from the `this` monitor. Parked ChainSync
   // responders wait here (awaitTipChange); a forward append/rollback signals it (signalTipChanged),
@@ -636,7 +662,7 @@ public final class ChainDb implements AutoCloseable {
     // 4096-block watermark.
     awaitBacklogRoom(null);
     synchronized (this) {
-      return countAppend(addBlockLocked(block));
+      return countAppend(addBlockLocked(block), block);
     }
   }
 
@@ -652,12 +678,34 @@ public final class ChainDb implements AutoCloseable {
     return appends;
   }
 
-  /** Called under {@code this}: count a successful public append. */
-  private boolean countAppend(boolean linked) {
+  /** Called under {@code this}: count a successful public append and report its adoption. */
+  private boolean countAppend(boolean linked, Block block) {
     if (linked) {
       appends++;
+      notifyAdopted(block);
     }
     return linked;
+  }
+
+  /**
+   * Install the {@link AdoptionObserver} (replacing any earlier one); {@code null} removes it. Only
+   * adoptions after this call are reported.
+   */
+  public void adoptionObserver(AdoptionObserver observer) {
+    this.adoptionObserver = observer == null ? NO_ADOPTION_OBSERVER : observer;
+  }
+
+  /** Called under {@code this} once {@code block} is part of the current chain. */
+  private void notifyAdopted(Block block) {
+    AdoptionObserver observer = adoptionObserver;
+    if (observer == NO_ADOPTION_OBSERVER) {
+      return;
+    }
+    try {
+      observer.adopted(block.blockNo(), block.slotNo(), block.hash());
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "adoption observer failed (ignored): " + e);
+    }
   }
 
   /** Index of the backlog-valve wait (ns) in the array filled by {@link #addBlockTimed}. */
@@ -696,7 +744,7 @@ public final class ChainDb implements AutoCloseable {
     synchronized (this) {
       long t2 = System.nanoTime();
       try {
-        return countAppend(addBlockLocked(block));
+        return countAppend(addBlockLocked(block), block);
       } finally {
         long t3 = System.nanoTime();
         out[TIMED_BACKLOG] = Math.max(0L, t1 - t0 - valveMonitor);
@@ -1900,6 +1948,12 @@ public final class ChainDb implements AutoCloseable {
           // Unreachable after the linkage pre-check, but guard rather than corrupt the chain.
           throw new IllegalStateException("validated fork block unexpectedly failed to link");
         }
+      }
+      // The switch is committed: report each new block, oldest first (the adoption seam). Only
+      // after every append linked, so a failed switch reports nothing; notifyAdopted never throws,
+      // so it cannot trigger the restore below.
+      for (Block b : newBlocks) {
+        notifyAdopted(b);
       }
       return true;
     } catch (RuntimeException failure) {

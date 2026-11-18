@@ -52,6 +52,7 @@ import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.node.perf.jfr.BlockAdoptionEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
@@ -1187,27 +1188,34 @@ public final class FullNodeMain {
                 snapshotChainTip.blockNo(),
                 snapshotChainTip.point().slot(),
                 snapshotChainTip.point().hash());
-    return new ChainDb(
-        new ImmutableDb(
-            dbDir.resolve("immutable"),
-            HistoryRetention.sealPolicy(immutableChunk, target, genesisEpochLength),
-            new ImmutableDb.SettledContentVerifier() {
-              @Override
-              public boolean verify(ImmutableDb.StoredBlock block) {
-                return FullNodeMain.verifySettledBlockContent(block);
-              }
+    ChainDb chainDb =
+        new ChainDb(
+            new ImmutableDb(
+                dbDir.resolve("immutable"),
+                HistoryRetention.sealPolicy(immutableChunk, target, genesisEpochLength),
+                new ImmutableDb.SettledContentVerifier() {
+                  @Override
+                  public boolean verify(ImmutableDb.StoredBlock block) {
+                    return FullNodeMain.verifySettledBlockContent(block);
+                  }
 
-              @Override
-              public boolean verifyHeader(ImmutableDb.StoredHeader header) {
-                return FullNodeMain.verifySettledHeaderContent(header);
-              }
-            }),
-        securityParamK,
-        dbDir.resolve("volatile-fragment"),
-        FullNodeMain::validateRecoveredVolatileBlock,
-        bootstrapParent,
-        enforceExactChainExtensions,
-        NodeFatal.HANDLER); // WS78: the settler and the syncer are node-wide
+                  @Override
+                  public boolean verifyHeader(ImmutableDb.StoredHeader header) {
+                    return FullNodeMain.verifySettledHeaderContent(header);
+                  }
+                }),
+            securityParamK,
+            dbDir.resolve("volatile-fragment"),
+            FullNodeMain::validateRecoveredVolatileBlock,
+            bootstrapParent,
+            enforceExactChainExtensions,
+            NodeFatal.HANDLER); // WS78: the settler and the syncer are node-wide
+    // The adoption seam: every path that adopts a block (single-/multi-peer follow, the settled
+    // catch-up stage, fork switches, the forge) ends in this store, so bean.block.Adopted — and
+    // with it bean_blocks_adopted_total / bean_last_adopted_slot — is emitted here, once per
+    // block. Installed after construction: recovering the volatile suffix adopts nothing.
+    chainDb.adoptionObserver(BlockAdoptionEvents.observer(target.magic()));
+    return chainDb;
   }
 
   /**

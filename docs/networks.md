@@ -260,3 +260,9 @@ With `--metrics-port <port>`, Bean serves Prometheus text on `http://<bind>:<por
 tip, block propagation and adoption, peer liveness, forge results, Mithril signer state, and JVM
 resources. The node also prints a one-line summary to its log at intervals. For an off-box
 Prometheus, bind a private interface with `--metrics-bind <addr>` and firewall the port.
+
+`bean_blocks_adopted_total` counts the blocks this process adopted since it started, on every path
+(follow, catch-up after a snapshot, fork switches, forged blocks). `bean_last_adopted_slot` is the
+slot of the most recent of them. After a start or restart they read `0` and `-1` until the first
+block is adopted, as cardano-node's `slotNum`/`blockNum` stay unset until its first chain change;
+`cardano-cli query tip` shows the resumed tip meanwhile.
