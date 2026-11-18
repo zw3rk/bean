@@ -2150,8 +2150,14 @@ public final class GovernanceTracker implements BlockSink {
       registeredOverrides.putAll(c.priorRegistered());
       drepSetOverrides.putAll(c.priorDrepDelegs());
     }
-    if (!found && !(historyFloor != null && historyFloor.equals(point)
-        && (history.isEmpty() || history.peekFirst().point().slot() > point.slot()))) {
+    // The state below the oldest retained checkpoint: the floor's, or — while no checkpoint has
+    // been dropped — the seed's, at the anchor the boot named (seedAnchor).
+    boolean belowOldest =
+        (historyFloor != null
+                ? historyFloor.equals(point)
+                : seedAnchor != null && seedAnchor.equals(point))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
       return java.util.Optional.empty();
     }
     GovState gov =

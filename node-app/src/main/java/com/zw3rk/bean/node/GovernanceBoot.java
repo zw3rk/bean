@@ -1224,6 +1224,9 @@ final class GovernanceBoot {
       // CON11-1: the resumed tracker's first fold attributes its pre-tick EB closure to this
       // seeded parent point's epoch, not the incoming child block's epoch.
       governanceTracker.seedPoint(ledgerResume.get().settledPoint());
+      // HC21: the resume point is the ledger journal's anchor too (SnapshotLedgerStateFactory), the
+      // oldest point a past-point LocalStateQuery acquire can name.
+      governanceTracker.seedAnchor(ledgerResume.get().settledPoint());
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -1271,6 +1274,18 @@ final class GovernanceBoot {
                       govEpochs::epochOf,
                       liveGovActionLifetime))
               : null;
+      // HC21: the snapshot point is the ledger journal's anchor (SnapshotLedgerStateFactory), the
+      // oldest point a past-point LocalStateQuery acquire can name; the seed state is the state
+      // there.
+      if (governanceTracker != null && snapshotStateBytes != null) {
+        try {
+          governanceTracker.seedAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "snapshot point unreadable: past-point acquires of the anchor fail closed: " + e);
+        }
+      }
       // WS87: seed the fresh-boot tracker with the snapshot's own pulser too (mirrors the
       // bindSnapshotPulser computation in bindLiveLedgerIntoQueries below), so a LATER
       // re-checkpoint of this SAME tracker (not just the settled one, see LedgerStage's own
