@@ -140,6 +140,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** The settled backing (overlay over base/tables) the volatile {@link #head} falls through to. */
   private final SettledStore settled;
 
+  /** HC21: the open point pins over {@link #settled} and their undo logs. */
+  private final UtxoPinRegistry pins;
+
   /**
    * The volatile (&lt;k) window: an immutable chain of per-block diff layers over {@link #settled}.
    */
@@ -347,6 +350,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return undoLog.size();
   }
 
+  /** Test seam (HC21): the single-peer path's current head, to pin it directly. */
+  LedgerHandle headForTest() {
+    return head;
+  }
+
   /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
   public SnapshotUtxoLsm(
       Path tables,
@@ -375,6 +383,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       overlay.setBaseFloor((txId, ix) -> base.get(txId, ix).isPresent());
     }
     this.settled = new SnapshotSettled();
+    this.pins = new UtxoPinRegistry(settled);
     this.head = LedgerHandle.base(settled);
     this.settledPoint = basePoint;
     this.currentPoint = basePoint;
@@ -465,6 +474,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     // cached answer.
     @Override
     public void put(byte[] txId, long ix, byte[] value, long slot) {
+      pins.settledWriteOutsideFold(); // HC21: an unattributed write invalidates the pins
       overlay.put(txId, ix, value, slot);
       // PERF-13: AFTER the mutation, never before. Bumping first publishes a new generation while
       // the old contents are still live, so a query racing the last write of a fold can cache a
@@ -474,6 +484,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
     @Override
     public void delete(byte[] txId, long ix, long slot) {
+      pins.settledWriteOutsideFold();
       overlay.delete(txId, ix, slot);
       invalidateQueryCaches(); // after the mutation — see put()
     }
@@ -489,6 +500,23 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     @Override
     public long highestFlushedSlot() {
       return overlay.highestFlushedSlot();
+    }
+
+    // HC21: every fold into this store goes through LedgerHandle#foldThrough, which drives these;
+    // the pins' undo logs record their priors in beforeFoldWrites, before the first write.
+    @Override
+    public long beginFold(long settledSlot) {
+      return pins.beginFold(settledSlot);
+    }
+
+    @Override
+    public void beforeFoldWrites(long settledSlot, Map<UtxoKey, Long> sourceSlots) {
+      pins.beforeFoldWrites(settledSlot, sourceSlots);
+    }
+
+    @Override
+    public void endFold(long settledSlot) {
+      pins.endFold(settledSlot);
     }
   }
 
@@ -620,6 +648,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * production.
    */
   volatile Runnable byAddressScanHookForTest;
+
+  /**
+   * Test hook (HC21): runs in a pinned {@code wholeCbor} scan right after the pin's net is built,
+   * holding the scan gate. Null in production.
+   */
+  volatile Runnable wholeScanHookForTest;
 
   /**
    * Tests: answer {@code queries} (each with its own {@code maxBytes}) in ONE batched scan (plus
@@ -794,7 +828,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         }
         Remaining remaining = new Remaining(shares, budget);
         try {
-          scanByAddressInto(owners, shares, remaining);
+          scanByAddressInto(head.volatileNet(), owners, shares, remaining);
         } catch (AllOverBudget everyShareRetired) {
           // every share is retired; the rest of the scan cannot change an answer
         }
@@ -877,10 +911,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
   }
 
-  /** The scan body of {@link #scanByAddressBatch}, filling each request's share. */
+  /**
+   * The scan body of {@link #scanByAddressBatch}, filling each request's share. {@code net} is the
+   * net effect of the layers over the settled store: the live head's volatile window, or a pin's
+   * layers and undo log ({@link #byAddressAt}).
+   */
   private void scanByAddressInto(
-      AddressOwners owners, ByAddressShare[] shares, Remaining remaining) {
-    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+      Map<UtxoKey, UtxoLookup> net,
+      AddressOwners owners,
+      ByAddressShare[] shares,
+      Remaining remaining) {
     // Base snapshot outputs paying a wanted address, excluding any spent — by a settled overlay
     // tombstone or a volatile-layer tombstone.
     if (tables != null) {
@@ -1045,7 +1085,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     while (true) {
       long fence = awaitRestoreQuiescent();
       try {
-        byte[] scanned = wholeCborScan(maxBytes);
+        byte[] scanned = wholeCborScan(maxBytes, () -> head.volatileNet());
         if (restoreEpoch == fence) {
           return scanned;
         }
@@ -1058,10 +1098,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
   }
 
-  private byte[] wholeCborScan(int maxBytes) {
+  /**
+   * The {@link #wholeCbor} stream. {@code netSource} yields the net effect of the layers over the
+   * settled store, read inside the scan gate: the live head's volatile window, or a pin's layers and
+   * undo log ({@link #wholeCborAt}).
+   */
+  private byte[] wholeCborScan(
+      int maxBytes, java.util.function.Supplier<Map<UtxoKey, UtxoLookup>> netSource) {
     utxoScanSingleFlight.acquireUninterruptibly();
     try {
-      Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+      Map<UtxoKey, UtxoLookup> net = netSource.get(); // the layers' net effect over the settled store
 
       // The overlay's settled live entries, excluding any volatile-layer spend, plus the volatile
       // layer's own creates — one small sorted structure, bounded by chain activity since the
@@ -1378,6 +1424,185 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return epoch;
   }
 
+  // ------------------------------------------------------- HC21 point pins
+
+  /**
+   * HC21: pin the UTxO exactly at {@code point}, whose hash-exact immutable handle is {@code
+   * handle} (from {@code MultiForkUtxoSink.handleAt}, under the sink's monitor). The pin keeps
+   * answering {@code point} however this store settles afterwards: {@link UtxoPinRegistry} logs,
+   * per pin, the pin's own answer for every key a later fold overwrites from a block above the
+   * pin's threshold, before the write. Empty when the handle does not read through this store's
+   * {@link #settledBacking()}, when a restore is incomplete, or when the settled store already
+   * holds writes above {@code point} (the flushed frontier or a running fold is past it — e.g. the
+   * runs a realign restart left ahead of the chain).
+   */
+  public Optional<UtxoPin> pin(LedgerPoint point, LedgerHandle handle) {
+    if (point == null || handle == null || !handle.readsThrough(settled) || restoreIncomplete) {
+      return Optional.empty();
+    }
+    return pins.register(this, point, handle);
+  }
+
+  /** HC21 metrics: the number of open pins. */
+  public int pinCount() {
+    return pins.count();
+  }
+
+  /** HC21 metrics: the undo-log entries all open pins hold together. */
+  public long pinLogEntries() {
+    return pins.logEntries();
+  }
+
+  /** HC21 metrics: an estimate of the heap those undo-log entries take, in bytes. */
+  public long pinLogBytes() {
+    return pins.logBytes();
+  }
+
+  /**
+   * HC21 observability: the fold-written keys the pin registry has examined since construction,
+   * cumulative. Zero while no fold ever wrote above an open pin's threshold — the "no pin, no log
+   * work" property.
+   */
+  public long pinFoldKeysExamined() {
+    return pins.keysExamined();
+  }
+
+  /**
+   * HC21: the selected chain was cut back to {@code forkPoint} (a rollback or realign). Every pin
+   * whose point lies above it is now off the chain the store will settle, so its threshold drops to
+   * {@code forkPoint}'s slot: from then on every settled write above that slot is logged for it.
+   */
+  public void lowerPinThresholds(LedgerPoint forkPoint) {
+    if (forkPoint != null) {
+      pins.lowerThresholds(forkPoint);
+    }
+  }
+
+  /** {@code GetUTxOByTxIn} at a pin: each queried key resolved through the pin, one by one. */
+  byte[] byTxInAt(SettledUtxoPin pin, byte[] txInSetCbor) {
+    pin.checkUsable();
+    Set<Transaction.Input> wanted = decodeTxInSet(txInSetCbor);
+    Map<Transaction.Input, byte[]> result = new LinkedHashMap<>();
+    try {
+      for (Transaction.Input w : wanted) {
+        if (pin.exact(new UtxoKey(w.txIdReadOnly(), w.index())) instanceof UtxoLookup.Present p) {
+          result.put(w, p.value());
+        }
+      }
+    } catch (RuntimeException readFailed) {
+      pin.checkUsable(); // a read torn by an invalidating reset reports the invalidation
+      throw readFailed;
+    }
+    pin.checkUsable();
+    return encodeUtxoMap(result);
+  }
+
+  /**
+   * {@code GetUTxOByAddress} at a pin: one lone scan (never coalesced with the live head's scans,
+   * whose layers differ) over the settled store corrected by the pin's net, under the same
+   * single-flight gate and the same per-request byte accounting as a live scan. Retried when the
+   * pin's undo log grew during the scan, so a fold racing the scan is never served.
+   */
+  byte[] byAddressAt(
+      SettledUtxoPin pin,
+      byte[] addressSetCbor,
+      int maxBytes,
+      java.util.function.BooleanSupplier clientOpen) {
+    pin.checkUsable();
+    AddressSet wanted = decodeAddressSet(addressSetCbor);
+    if (wanted.isEmpty()) {
+      return encodeUtxoMap(Map.of());
+    }
+    AddressOwners owners = AddressOwners.of(List.of(wanted));
+    while (true) {
+      if (clientOpen != null && !clientOpen.getAsBoolean()) {
+        throw new ByAddressBatcher.QueryAbandonedException(
+            "GetUTxOByAddress at a pinned point dropped: the client went away");
+      }
+      pin.checkUsable();
+      long version = pin.logVersion();
+      ByAddressShare share = new ByAddressShare(0, maxBytes);
+      utxoScanSingleFlight.acquireUninterruptibly();
+      try {
+        Map<UtxoKey, UtxoLookup> net = pin.scanNet();
+        // For a pin the test hook runs after the net is built: the window a racing fold lands in.
+        Runnable hook = byAddressScanHookForTest;
+        if (hook != null) {
+          hook.run();
+        }
+        ByAddressShare[] shares = {share};
+        try {
+          scanByAddressInto(net, owners, shares, new Remaining(shares, maxBytes));
+        } catch (AllOverBudget everyShareRetired) {
+          // the one share is retired; the rest of the scan cannot change its answer
+        }
+      } catch (RuntimeException scanFailed) {
+        pin.checkUsable();
+        throw scanFailed;
+      } finally {
+        utxoScanSingleFlight.release();
+      }
+      if (pin.logVersion() != version) {
+        continue; // a fold logged new priors mid-scan: the scan may have seen its writes
+      }
+      pin.checkUsable();
+      if (share.over) {
+        throw overLimit(maxBytes);
+      }
+      if (share.failure != null) {
+        throw share.failure;
+      }
+      byte[] encoded = encodeUtxoMap(share.result);
+      if (encoded.length > maxBytes) {
+        throw overLimit(maxBytes);
+      }
+      return encoded;
+    }
+  }
+
+  /**
+   * {@code GetUTxOWhole} at a pin: the {@link #wholeCbor} stream over the settled store corrected
+   * by the pin's net; retried when the pin's undo log grew during the scan. {@code null} without a
+   * base store, as {@link #wholeCbor}.
+   */
+  byte[] wholeCborAt(SettledUtxoPin pin, int maxBytes) {
+    pin.checkUsable();
+    if (base == null) {
+      return null;
+    }
+    while (true) {
+      long version = pin.logVersion();
+      byte[] scanned;
+      try {
+        scanned =
+            wholeCborScan(
+                maxBytes,
+                () -> {
+                  Map<UtxoKey, UtxoLookup> net = pin.scanNet();
+                  Runnable hook = wholeScanHookForTest;
+                  if (hook != null) {
+                    hook.run(); // the window a racing fold lands in
+                  }
+                  return net;
+                });
+      } catch (UtxoQueryLimitExceededException overBudget) {
+        if (pin.logVersion() != version) {
+          continue; // the overrun may itself be torn - re-scan rather than fail
+        }
+        pin.checkUsable();
+        throw overBudget;
+      } catch (RuntimeException scanFailed) {
+        pin.checkUsable();
+        throw scanFailed;
+      }
+      if (pin.logVersion() == version) {
+        pin.checkUsable();
+        return scanned;
+      }
+      pin.checkUsable();
+    }
+  }
+
   // ------------------------------------------------------- block application
 
   @Override
@@ -1671,6 +1896,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (pointFile != null) {
       writeRestoreMarker(target);
     }
+    // HC21: the restore rewrites folded keys back to the target with no block to attribute them to,
+    // which no pin's undo log can follow — invalidate the pins before the first write.
+    pins.invalidateAll("a below-frontier restore to " + target);
     // From here on the backing is mutated: a throw leaves it half-restored (ZD119).
     restoreIncomplete = true;
     // Apply: restoreSettled's three cases are decided AT APPLY TIME (the Absent branch consults
@@ -2132,6 +2360,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   @Override
   public synchronized void reset(LedgerPoint base) {
+    // HC21: the overlay is discarded wholesale; no pin can follow. Invalidate before the truncate.
+    pins.invalidateAll("a reset of the UTxO overlay to " + base);
     // T118 (ZD28): fence the truncate-then-swap for lock-free readers exactly as rollbackTo fences
     // a below-frontier restore. Between the truncate and the head swap a reader would resolve the
     // orphaned head's volatile layers against the already-truncated settled backing - a per-key
@@ -2354,6 +2584,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   private void discardOverlayAfterInvalidCheckpoint() {
+    pins.invalidateAll("the overlay was discarded (invalid checkpoint)"); // HC21, as reset()
     try {
       overlay.truncate();
     } catch (IOException e) {
