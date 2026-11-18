@@ -265,4 +265,6 @@ Prometheus, bind a private interface with `--metrics-bind <addr>` and firewall t
 (follow, catch-up after a snapshot, fork switches, forged blocks). `bean_last_adopted_slot` is the
 slot of the most recent of them. After a start or restart they read `0` and `-1` until the first
 block is adopted, as cardano-node's `slotNum`/`blockNum` stay unset until its first chain change;
-`cardano-cli query tip` shows the resumed tip meanwhile.
+`cardano-cli query tip` shows the resumed tip meanwhile. Blocks the node already holds are not
+adopted again: after a fresh snapshot a single-peer (`--target`) node re-follows blocks its store
+already has while its ledger catches up, and those do not count (earlier versions counted them).
