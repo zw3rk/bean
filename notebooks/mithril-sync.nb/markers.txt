@@ -12,3 +12,4 @@ re:^BEAN_FOLLOWED network=[a-z]+ blocks=[0-9]+
 re:^BEAN_TIP_AGREES network=[a-z]+ block=[0-9]+ slot=[0-9]+
 re:^BEAN_NO_REFUSALS network=
 re:^BEAN_NODE_STOPPED network=
+re:^BEAN_METRICS_OK network=

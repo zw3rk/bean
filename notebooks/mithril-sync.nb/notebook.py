@@ -53,7 +53,7 @@ runner, so CI runs preprod by default and mainnet only on a larger runner you na
 
 Knobs (environment variables): `BEAN_NETWORK`, `BEAN_HEAP`, `BEAN_FOLLOW_BLOCKS` (default 20),
 `BEAN_TIP_WINDOW_SECONDS` (default 300), `BEAN_CATCHUP_MINUTES` (default 180),
-`BEAN_FOLLOW_MINUTES` (default 45), plus `BEAN_PACKAGE` / `BEAN_RELEASE_TAG` and `BEAN_WORK` as in
+`BEAN_FOLLOW_MINUTES` (default 45), `BEAN_STALL_MINUTES` (default 10), plus `BEAN_PACKAGE` / `BEAN_RELEASE_TAG` and `BEAN_WORK` as in
 [`install.nb`](../install.nb/).
 """
 
@@ -70,6 +70,8 @@ NET=${BEAN_NETWORK:-preprod}
 FOLLOW_BLOCKS=${BEAN_FOLLOW_BLOCKS:-20}
 TIP_WINDOW=${BEAN_TIP_WINDOW_SECONDS:-300}
 CATCHUP_MINUTES=${BEAN_CATCHUP_MINUTES:-180}
+STALL_MINUTES=${BEAN_STALL_MINUTES:-10}
+METRICS=http://127.0.0.1:12798
 FOLLOW_MINUTES=${BEAN_FOLLOW_MINUTES:-45}
 case "$NET" in
   mainnet)
@@ -102,10 +104,45 @@ conway-genesis.json 8084f642f123b534e7a728ce39a475e347edb7cf98383601d1c968df6243
   *) NET=invalid ;;
 esac
 wall_slot() { echo $(( SHELLEY_SLOT + $(date +%s) - SHELLEY_TIME )); }
+socket_tip() { cardano-bean query-tip --socket "$SOCKET" --magic "$MAGIC" 2>/dev/null || true; }
+metric() { curl -fsS --max-time 10 "$METRICS/metrics" 2>/dev/null | awk -v m="$1" '$1 == m { printf "%d\n", $2; exit }'; }
+# What counts as progress: the socket tip, the newest logged adoption, or a new non-zero
+# [sync-mon] line of the settled catch-up stage. It does NOT use the node's adoption metrics.
+progress_mark() {
+  echo "$(socket_tip | sed -n 's/.*slot=\([0-9]*\).*/\1/p')|$(tail -n 5000 "$LOG" | grep -E 'adopted run via|followed block [0-9]+ at slot' | tail -n 1 | sed -n 's/.*at slot \([0-9]*\).*/\1/p')|$(tail -n 5000 "$LOG" | grep '\[sync-mon\]' | grep -v '\] 0 blk/s' | tail -n 1 | cut -c1-40)"
+}
+# A stall fails loudly, after collecting what explains it; the node is never restarted to recover.
+stall_dump() {
+  d=$BEAN_WORK/stall-$NET
+  mkdir -p "$d"
+  echo "$1" >"$d/reason.txt"
+  tail -n 500 "$LOG" >"$d/node-log-tail.txt"
+  curl -fsS --max-time 10 "$METRICS/metrics" >"$d/metrics.txt" 2>&1
+  curl -fsS --max-time 10 "$METRICS/peers" >"$d/peers.json" 2>&1
+  { command -v ss >/dev/null && ss -tnp 2>/dev/null | grep -E "pid=$NODE_PID[,)]"; } >"$d/connections.txt" \
+    || lsof -nP -a -p "$NODE_PID" -iTCP >"$d/connections.txt" 2>&1 || true
+  jcmd=$(command -v jcmd 2>/dev/null || echo "$(dirname "$(readlink -f "$(command -v java)")")/jcmd")
+  if [ -x "$jcmd" ]; then
+    "$jcmd" "$NODE_PID" Thread.print >"$d/threads.txt" 2>&1
+  else
+    # A JRE package has no jcmd: SIGQUIT makes the JVM print every thread to its stdout (the log)
+    # and keep running.
+    kill -QUIT "$NODE_PID" 2>/dev/null; sleep 3
+    tail -n 4000 "$LOG" >"$d/threads.txt"
+    echo "(no jcmd in this runtime: thread dump via SIGQUIT, from the node log)" >>"$d/reason.txt"
+  fi
+  echo "--- diagnostics in $d:"; ls -l "$d"
+  echo "--- connections:"; head -n 30 "$d/connections.txt"
+  echo "--- log tail:"; tail -n 30 "$d/node-log-tail.txt" | cut -c1-240
+  echo "BEAN_STALL network=$NET $1"
+}
 CFG=$BEAN_WORK/config/$NET
 SNAP=$BEAN_WORK/snapshots/$NET
 DB=$BEAN_WORK/db/$NET
-SOCKET=$DB/node.socket
+# AF_UNIX paths are limited to ~104 bytes, so the socket lives in a short directory of its own.
+SOCKET_DIR=/tmp/bean-$(id -u)-$NET
+mkdir -p "$SOCKET_DIR"
+SOCKET=$SOCKET_DIR/node.socket
 LOG=$BEAN_WORK/node-$NET.log
 T0=$(date +%s)
 # Stage marks: each step that a later step depends on leaves one, so after a failure the later
@@ -192,7 +229,7 @@ BEAN_JAVA_OPTS="-Xmx$HEAP -XX:+ExitOnOutOfMemoryError -Dcardano.bean.sync.fastCa
     --snapshot "$SNAP/ledger/$SNAPSHOT_SLOT" \
     --db-dir "$DB" --socket "$SOCKET" \
     --peers "$PEERS" --ledger-peers 20 \
-    --metrics-port 12798 >"$LOG" 2>&1 &
+    --metrics-port 12798 --metrics-bind 127.0.0.1 >"$LOG" 2>&1 &
 NODE_PID=$!
 echo "$NODE_PID" >"$BEAN_WORK/node-$NET.pid"
 fi
@@ -218,6 +255,14 @@ CATCHUP_MD = r"""
 Poll the node's tip over its N2C socket (`cardano-bean query-tip`) until it is within
 `BEAN_TIP_WINDOW_SECONDS` (5 minutes) of the wall-clock slot, for at most
 `BEAN_CATCHUP_MINUTES`. Progress prints every two minutes.
+
+**Stall detection.** Progress is the socket tip, the newest adoption the node logged, or a new
+non-zero `[sync-mon]` line of the settled catch-up stage. If none of them moves for
+`BEAN_STALL_MINUTES` (10), the cell collects diagnostics into `stall-$NET/` (log tail, `/metrics`,
+`/peers`, the node's TCP connections, a thread dump: `jcmd` when the runtime has it, otherwise
+SIGQUIT; neither `openjdk-25-jre-headless` nor the Temurin JRE ships `jcmd`, which is in
+`openjdk-25-jdk-headless`), prints `BEAN_STALL` and fails. It never restarts the
+node: a stall is a finding, not something to paper over.
 """
 
 CATCHUP = r"""
@@ -225,9 +270,10 @@ CATCHUP = r"""
   [ -f "$BEAN_WORK/stage-boot-$NET" ] || { echo "✗ the node did not boot from a verified snapshot (step 4)" >&2; exit 1; }
   deadline=$(( $(date +%s) + CATCHUP_MINUTES * 60 ))
   last_print=0
+  mark=$(progress_mark); moved=$(date +%s)
   while :; do
     kill -0 "$NODE_PID" 2>/dev/null || { tail -n 80 "$LOG"; echo "✗ the node exited while catching up" >&2; exit 1; }
-    tip=$(cardano-bean query-tip --socket "$SOCKET" --magic "$MAGIC" 2>/dev/null || true)
+    tip=$(socket_tip)
     slot=$(echo "$tip" | sed -n 's/.*slot=\([0-9]*\).*/\1/p')
     now=$(date +%s)
     if [ -n "$slot" ]; then
@@ -239,8 +285,14 @@ CATCHUP = r"""
         break
       fi
     fi
+    m=$(progress_mark)
+    if [ "$m" != "$mark" ]; then mark=$m; moved=$now; fi
+    if [ $(( now - moved )) -ge $(( STALL_MINUTES * 60 )) ]; then
+      stall_dump "phase=catch-up no progress for ${STALL_MINUTES} min; socket tip: ${tip:-none}; behind: ${lag:-?} s"
+      exit 1
+    fi
     if [ $(( now - last_print )) -ge 120 ]; then
-      echo "$(date -u +%H:%M:%S) tip: ${tip:-<socket not answering yet>}  behind: ${lag:-?} s"
+      echo "$(date -u +%H:%M:%S) tip: ${tip:-<socket not answering yet>}  behind: ${lag:-?} s  last progress $(( now - moved )) s ago"
       grep -E '\[sync-mon\]|settled catch-up done|settled-catch-up\]' "$LOG" | tail -n 1 | cut -c1-200
       last_print=$now
     fi
@@ -255,30 +307,67 @@ FOLLOW_MD = r"""
 
 From the tip reached above, wait until the node has adopted `BEAN_FOLLOW_BLOCKS` (20) more blocks,
 each validated in full, for at most `BEAN_FOLLOW_MINUTES`. A block arrives about every 20 seconds.
+The same stall detection applies. The node's adoption metrics are sampled at both ends for step 6b.
 """
 
 FOLLOW = r"""
 ( set -uo pipefail
-  block_of() { cardano-bean query-tip --socket "$SOCKET" --magic "$MAGIC" 2>/dev/null | sed -n 's/.*block=\([0-9]*\).*/\1/p'; }
+  block_of() { socket_tip | sed -n 's/.*block=\([0-9]*\).*/\1/p'; }
   [ -f "$BEAN_WORK/stage-tip-$NET" ] || { echo "✗ the node never reached the tip (step 5); not following" >&2; exit 1; }
   start=$(date +%s)
   b0=$(block_of)
   [ -n "$b0" ] || { echo "✗ no tip over the socket" >&2; exit 1; }
+  echo "$(metric bean_last_adopted_slot) $(metric bean_blocks_adopted_total)" >"$BEAN_WORK/metrics-start-$NET"
   target=$(( b0 + FOLLOW_BLOCKS ))
   echo "following from block $b0 to block $target"
   deadline=$(( start + FOLLOW_MINUTES * 60 ))
-  last=$b0
+  last=$b0; moved=$start
   while :; do
     kill -0 "$NODE_PID" 2>/dev/null || { tail -n 80 "$LOG"; echo "✗ the node exited while following" >&2; exit 1; }
     b=$(block_of)
-    if [ -n "$b" ] && [ "$b" != "$last" ]; then echo "$(date -u +%H:%M:%S) block $b"; last=$b; fi
+    now=$(date +%s)
+    if [ -n "$b" ] && [ "$b" != "$last" ]; then echo "$(date -u +%H:%M:%S) block $b"; last=$b; moved=$now; fi
     if [ -n "$b" ] && [ "$b" -ge "$target" ]; then
-      echo "BEAN_FOLLOWED network=$NET blocks=$(( b - b0 )) from=$b0 to=$b seconds=$(( $(date +%s) - start ))"
+      echo "$(socket_tip | sed -n 's/.*slot=\([0-9]*\).*/\1/p') $(metric bean_last_adopted_slot) $(metric bean_blocks_adopted_total) $(( b - b0 ))" >"$BEAN_WORK/metrics-end-$NET"
+      touch "$BEAN_WORK/stage-followed-$NET"
+      echo "BEAN_FOLLOWED network=$NET blocks=$(( b - b0 )) from=$b0 to=$b seconds=$(( now - start ))"
       break
     fi
-    [ "$(date +%s)" -lt "$deadline" ] || { echo "✗ only $(( ${b:-$b0} - b0 )) new blocks in ${FOLLOW_MINUTES} min" >&2; exit 1; }
+    if [ $(( now - moved )) -ge $(( STALL_MINUTES * 60 )) ]; then
+      stall_dump "phase=follow no new block for ${STALL_MINUTES} min; tip block ${b:-?}"
+      exit 1
+    fi
+    [ "$now" -lt "$deadline" ] || { echo "✗ only $(( ${b:-$b0} - b0 )) new blocks in ${FOLLOW_MINUTES} min" >&2; exit 1; }
     sleep 10
   done
+)
+"""
+
+METRICS_MD = r"""
+## 6b. The node's adoption metrics
+
+`/metrics` (Prometheus, bound to loopback with `--metrics-bind 127.0.0.1`) must agree with what the
+socket shows: `bean_last_adopted_slot` advanced while following and is within 120 slots of the
+socket tip, and `bean_blocks_adopted_total` rose by at least the number of blocks followed.
+
+Until the fix on branch `fix/adopted-metrics` is merged, the node leaves these at -1 and 0 after a
+Mithril boot, so this step fails. That is intended: it is the regression check for that fix.
+"""
+
+METRICS_CELL = r"""
+( set -uo pipefail
+  [ -f "$BEAN_WORK/stage-followed-$NET" ] || { echo "✗ the node did not follow (step 6)" >&2; exit 1; }
+  read -r slot0 count0 <"$BEAN_WORK/metrics-start-$NET"
+  read -r tip_slot slot1 count1 followed <"$BEAN_WORK/metrics-end-$NET"
+  curl -fsS --max-time 10 "$METRICS/metrics" | grep -E '^bean_(last_adopted_slot|blocks_adopted_total) '
+  echo "bean_last_adopted_slot: ${slot0:-?} -> ${slot1:-?} (socket tip slot $tip_slot)"
+  echo "bean_blocks_adopted_total: ${count0:-?} -> ${count1:-?} (blocks followed: $followed)"
+  [ -n "$slot0" ] && [ -n "$slot1" ] && [ -n "$count0" ] && [ -n "$count1" ] || { echo "✗ /metrics did not report both metrics" >&2; exit 1; }
+  [ "$slot1" -gt "$slot0" ] || { echo "✗ bean_last_adopted_slot did not advance" >&2; exit 1; }
+  d=$(( tip_slot - slot1 )); [ "$d" -lt 0 ] && d=$(( -d ))
+  [ "$d" -le 120 ] || { echo "✗ bean_last_adopted_slot is $d slots from the socket tip" >&2; exit 1; }
+  [ $(( count1 - count0 )) -ge "$followed" ] || { echo "✗ bean_blocks_adopted_total rose by $(( count1 - count0 )), fewer than $followed" >&2; exit 1; }
+  echo "BEAN_METRICS_OK network=$NET last_adopted_slot=$slot1 tip_slot=$tip_slot adopted_delta=$(( count1 - count0 ))"
 )
 """
 
@@ -288,6 +377,14 @@ CHECK_MD = r"""
 * The tip over the N2C socket must equal the last tip the node logged (block and slot).
 * The log must hold no refused block, no ban, no failed verification and no divergence. The
   settled catch-up stage's own summary must count zero refusals.
+
+The tip comes from Bean's own client, `cardano-bean query-tip` (N2C handshake plus the
+LocalStateQuery `GetChainPoint` and `GetChainBlockNo` queries). `cardano-cli` is not part of the
+release, but it works against Bean's socket too, if you have it:
+
+```sh
+CARDANO_NODE_SOCKET_PATH=$SOCKET cardano-cli query tip --testnet-magic $MAGIC   # or --mainnet
+```
 """
 
 CHECK = r"""
@@ -373,6 +470,8 @@ def cells():
             ("code", "catchup", CATCHUP),
             ("markdown", "follow-md", FOLLOW_MD),
             ("code", "follow", FOLLOW),
+            ("markdown", "metrics-md", METRICS_MD),
+            ("code", "metrics", METRICS_CELL),
             ("markdown", "check-md", CHECK_MD),
             ("code", "check", CHECK),
             ("markdown", "stop-md", STOP_MD),

@@ -226,4 +226,6 @@ jobs:
             ${{ runner.temp }}/bean-walkthrough/summary-*.txt
             ${{ runner.temp }}/bean-walkthrough/node-*-tail.log
             ${{ runner.temp }}/bean-walkthrough/mithril-*.log
+            ${{ runner.temp }}/bean-walkthrough/metrics-*
+            ${{ runner.temp }}/bean-walkthrough/stall-*/
           if-no-files-found: warn
