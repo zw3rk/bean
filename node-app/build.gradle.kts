@@ -577,6 +577,25 @@ tasks.register<JavaExec>("kStateMeasure") {
     }
 }
 
+// HC21 replay oracle: past-point LocalStateQuery answers on real data must equal the live answers
+// recorded at the point (sessions held across settles), and the cost of a pin held a day.
+//   gradle :node-app:pastPointOracle -PoracleArgs="--snapshot <dir> --chunks <dir> --network preview
+//     --out <report.json> --work <dir> [--blocks 6000] [--sample 50] [--check 200]"
+tasks.register<JavaExec>("pastPointOracle") {
+    group = "verification"
+    description = "Replay real blocks and check held past-point LocalStateQuery sessions."
+    mainClass.set("com.zw3rk.bean.node.PastPointOracleMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("oracleHeap")?.toString() ?: "6g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("oracleArgs")) {
+        args((project.property("oracleArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // The catch-up parity gate: one driver (conventional, stage or the retired residue path) over the real
 // blocks after a snapshot, on the production composition, or the comparison of two digest files.
 //   gradle :node-app:catchUpParity -PparityArgs="--driver stage --snapshot <dir> --chunks <dir> ..."
