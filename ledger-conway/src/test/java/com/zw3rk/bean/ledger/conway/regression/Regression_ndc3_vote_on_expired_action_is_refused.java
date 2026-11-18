@@ -17,12 +17,11 @@
 package com.zw3rk.bean.ledger.conway.regression;
 
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.admissionValidator;
+import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.applySigned;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.blockValidator;
-import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.filled;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.id;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.inBlock;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.input;
-import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.noWits;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.voting;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -38,6 +37,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -69,9 +69,9 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
   private static final byte[] TABLED_TX = id(0x70);
   private static final Governance.GovActionId ACTION = new Governance.GovActionId(TABLED_TX, 0);
   private static final Governance.Voter DREP =
-      new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x44));
+      new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x44));
   private static final Governance.Voter POOL =
-      new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0x55));
+      new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0x55));
 
   /** Epoch 1 at slot 150, epoch 2 at slot 250 (100 slots to an epoch). */
   private static final long EPOCH_ONE = 150;
@@ -105,7 +105,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
     Transaction vote = voting(1, input(1), DREP, ACTION);
 
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> v.applyTransaction(vote, noWits()));
+        assertThrows(ValidationException.class, () -> applySigned(v, vote));
 
     ConwayApplyTxErr.VotingOnExpiredActions err =
         assertInstanceOf(
@@ -136,7 +136,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
                     Map.of(ACTION, Governance.Vote.ABSTAIN))));
 
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> v.applyTransaction(both, noWits()));
+        assertThrows(ValidationException.class, () -> applySigned(v, both));
 
     ConwayApplyTxErr.VotingOnExpiredActions err =
         (ConwayApplyTxErr.VotingOnExpiredActions) refused.structuredError().orElseThrow();
@@ -181,8 +181,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
 
     ValidationException refused =
         assertThrows(
-            ValidationException.class,
-            () -> v.applyTransaction(voting(1, input(1), POOL, ACTION), noWits()));
+            ValidationException.class, () -> applySigned(v, voting(1, input(1), POOL, ACTION)));
 
     ConwayApplyTxErr.VotingOnExpiredActions err =
         assertInstanceOf(
@@ -210,8 +209,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
 
     ValidationException refused =
         assertThrows(
-            ValidationException.class,
-            () -> v.applyTransaction(voting(1, input(1), POOL, ACTION), noWits()));
+            ValidationException.class, () -> applySigned(v, voting(1, input(1), POOL, ACTION)));
 
     assertInstanceOf(
         ConwayApplyTxErr.DisallowedVoters.class, refused.structuredError().orElseThrow());
@@ -223,7 +221,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
   @Test
   void aVoteInTheLastEpochIsAccepted() {
     LedgerValidator v = admission(govWithExpiry(1), EPOCH_ONE);
-    assertDoesNotThrow(() -> v.applyTransaction(voting(1, input(1), DREP, ACTION), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, voting(1, input(1), DREP, ACTION)));
     assertEquals(1, v.monitoredJudged(MonitoredRule.GOV_VOTE_EXPIRY), "the epochs were compared");
   }
 
@@ -260,7 +258,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
                 List.of(own),
                 Map.of(DREP, Map.of(new Governance.GovActionId(txId, 0), Governance.Vote.YES))));
 
-    assertDoesNotThrow(() -> v.applyTransaction(proposeAndVote, noWits()));
+    assertDoesNotThrow(() -> applySigned(v, proposeAndVote));
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_VOTE_EXPIRY), "nothing to compare");
   }
 
@@ -276,7 +274,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
             Map.of());
     LedgerValidator v = admission(seeded, EPOCH_TWO);
 
-    assertDoesNotThrow(() -> v.applyTransaction(voting(1, input(1), DREP, ACTION), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, voting(1, input(1), DREP, ACTION)));
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_VOTE_EXPIRY));
   }
 
@@ -286,7 +284,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
     LedgerValidator v = admissionValidator(input(1));
     v.setGovState(govWithExpiry(1));
 
-    assertDoesNotThrow(() -> v.applyTransaction(voting(1, input(1), DREP, ACTION), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, voting(1, input(1), DREP, ACTION)));
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_VOTE_EXPIRY));
   }
 
@@ -297,7 +295,7 @@ final class Regression_ndc3_vote_on_expired_action_is_refused {
     v.setGovState(govWithExpiry(1));
     v.setAdmissionSlotSource(() -> EPOCH_TWO);
 
-    assertDoesNotThrow(() -> v.applyTransaction(voting(1, input(1), DREP, ACTION), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, voting(1, input(1), DREP, ACTION)));
   }
 
   // ---- NDC-B6: the mempool judges at epoch(tip slot + 1), not at the wall clock ----------------

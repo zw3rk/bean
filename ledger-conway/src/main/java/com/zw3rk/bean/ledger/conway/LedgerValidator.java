@@ -2337,14 +2337,18 @@ public final class LedgerValidator implements AdmissionRules {
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
     noteTextMeasure(tx, blockTx, phase2);
-    // B11 (LED-5): for a FOLLOWED block the chain's is_valid flag is authoritative; live phase-2 is
-    // MONITOR-ONLY (§M5). Record a disagreement between bean's phase-2 verdict and the chain flag
-    // as
-    // a monitor signal — a bean-side phase-2 desync (e.g. a flat-decode divergence) — but NEVER let
-    // it change the state transition. Only meaningful when the tx actually carries phase-2
-    // artefacts
-    // (a redeemer/Plutus script), matching BlockValidator.phase2Divergences; a non-plutus tx has a
-    // trivially-valid phase-2 result and is not a real disagreement.
+    // The is_valid claim against bean's phase-2 verdict. With the script-purpose plan built
+    // (scriptPlan != null: the node's block path and mempool enforce the plan unless
+    // -Dcardano.bean.script-plan.enforce=false, BlockValidator.scriptPlanEnforceDefault and
+    // Mempool; a bare LedgerValidator leaves it off) a disagreement REFUSES the transaction:
+    // upstream full validation re-judges the claim on a followed block and fails a mismatch with
+    // ValidationTagMismatch (cardano-ledger a8202cd7f3 Babbage/Rules/Utxos.hs:201-222, reached
+    // from BBODY through consensus tickThenApply, Ledger/Abstract.hs:202-221); only the trusted
+    // replay path (tickThenReapply) skips it. Without the plan (ScriptPurposePlan enforcement
+    // switched off) the verdict is not authoritative, so B11 (LED-5) keeps the old posture there:
+    // the mismatch is counted and logged as a monitor signal (a bean-side phase-2 desync), the
+    // chain's flag decides the transition, and only a tx that carries Plutus artefacts counts,
+    // matching BlockValidator.phase2Divergences.
     if (scriptPlan != null && phase2.valid() != blockTx.valid()) {
       throw new ValidationException(
           "declared is_valid="
@@ -2366,10 +2370,10 @@ public final class LedgerValidator implements AdmissionRules {
               + phase2.valid()
               + " (monitor-only, not enforced — LED-5)");
     }
-    // Honour the CHAIN's is_valid ALONE for the apply-valid/apply-invalid decision. A chain-invalid
-    // tx consumes its collateral (not its inputs); a chain-valid tx applies normally even when
-    // bean's
-    // phase-2 disagreed (the divergence above is the only signal it raises).
+    // The CHAIN's is_valid decides apply-valid/apply-invalid (a disagreeing verdict with the plan
+    // built was refused above). A chain-invalid tx consumes its collateral (not its inputs); with
+    // the plan off, a chain-valid tx applies even when bean's phase-2 disagreed (the counted
+    // divergence above is the only signal it raises).
     if (!blockTx.valid()) {
       applyInvalid(blockTx); // chain-invalid: collateral is consumed, not the inputs
       return;
@@ -3157,8 +3161,11 @@ public final class LedgerValidator implements AdmissionRules {
     requireCollateralRules(tx);
     witnesses.requireWitnesses(
         tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
-    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here.
-    // Monitor-only until real data shows they never disagree on a chain-invalid tx.
+    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here, as
+    // upstream runs UTXOW outside the is_valid split (cardano-ledger a8202cd7f3
+    // Conway/Rules/Ledger.hs:444-455). ENFORCED by default since WS65 (2026-10-01, owner decision;
+    // MonitoredRule.DEFAULT_ENFORCED); -Dcardano.bean.invalidTxRules.blockEnforce=false is the
+    // kill-switch back to count-only. RV2 (2026-11-17) re-confirmed enforce as the owner default.
     blockMonitored(MonitoredRule.INVALID_TX_RULES, () -> requireInvalidTxUtxoRules(blockTx));
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
@@ -4579,7 +4586,12 @@ public final class LedgerValidator implements AdmissionRules {
     // reports one, and the follower treats ProposalDepositIncorrect as monitor-only while the
     // served govActionDeposit can be stale (BlockValidator.check), so a deposit report raised
     // first, for this proposal or an earlier one, would hide a version that cannot follow.
+    // RV3: processProposal tests checkBootstrapProposal first (Gov.hs:483-484), then
+    // ProposalCantFollow (:488-499). The two never fail on the same proposal (a hard fork is a
+    // bootstrap action), so testing them proposal by proposal reports the first failure upstream
+    // reports among them.
     for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      requireBootstrapProposal(tx, proposal);
       requireHardForkSuccessor(tx, proposal);
     }
     // A10: MalformedProposal, the test conwayGovTransition runs next (Gov.hs:501-502). For every
@@ -5400,11 +5412,59 @@ public final class LedgerValidator implements AdmissionRules {
       Governance.Role role, Governance.GovAction action) {
     return switch (role) {
       case DREP_KEY, DREP_SCRIPT -> action instanceof Governance.GovAction.InfoAction;
-      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY ->
-          action instanceof Governance.GovAction.ParameterChange
-              || action instanceof Governance.GovAction.HardForkInitiation
-              || action instanceof Governance.GovAction.InfoAction;
+      case CC_HOT_KEY, CC_HOT_SCRIPT, POOL_KEY -> isBootstrapAction(action);
     };
+  }
+
+  /**
+   * {@code isBootstrapAction} (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Gov.hs:633-
+   * 639}): {@code ParameterChange} (any update), {@code HardForkInitiation} and {@code InfoAction}.
+   */
+  private static boolean isBootstrapAction(Governance.GovAction action) {
+    return action instanceof Governance.GovAction.ParameterChange
+        || action instanceof Governance.GovAction.HardForkInitiation
+        || action instanceof Governance.GovAction.InfoAction;
+  }
+
+  /**
+   * RV3: GOV {@code checkBootstrapProposal} for every proposal of {@code tx}, in order (see {@link
+   * #requireBootstrapProposal}). Public for the mempool's early phase-1 GOV read (NDC-12), which
+   * runs ahead of the scripts as {@link #requireWellFormedProposals} does.
+   */
+  public void requireBootstrapProposals(Transaction tx) {
+    for (Governance.ProposalProcedure proposal : tx.governanceProposals()) {
+      requireBootstrapProposal(tx, proposal);
+    }
+  }
+
+  /**
+   * RV3: GOV {@code checkBootstrapProposal} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Gov.hs:435-443}): while {@code hardforkConwayBootstrapPhase} holds (protocol major
+   * 9, {@code Conway/Era.hs:257-258}) a proposal whose action is not a bootstrap action ({@link
+   * #isBootstrapAction}) fails with {@code DisallowedProposalDuringBootstrap} (GOV Sum 12). It is
+   * the first test {@code processProposal} runs ({@code Gov.hs:483-484}), unconditional on every
+   * path that runs GOV, gated on the protocol major exactly as the vote half ({@link
+   * #requireVoteActionsAndBootstrap}) is.
+   */
+  private void requireBootstrapProposal(Transaction tx, Governance.ProposalProcedure proposal) {
+    if (protocolMajor == CONWAY_BOOTSTRAP_MAJOR && !isBootstrapAction(proposal.action())) {
+      String reason =
+          proposal.action().getClass().getSimpleName()
+              + " may not be proposed during the bootstrap phase"
+              + " (DisallowedProposalDuringBootstrap) in tx "
+              + id(tx);
+      byte[] encoded;
+      try {
+        // RV3 review N3-1: the envelope carries the procedure, as upstream's does.
+        encoded = ConwayEncoders.proposalProcedure(proposal);
+      } catch (RuntimeException notEncodable) {
+        // A typed procedure that cannot give upstream's bytes (no anchor: only a hand-built one)
+        // is refused with the text reason alone, never with an envelope a client cannot decode.
+        throw new ValidationException(reason);
+      }
+      throw new ValidationException(
+          reason, new ConwayApplyTxErr.DisallowedProposalDuringBootstrap(encoded));
+    }
   }
 
   /** The transaction's serialized size must not exceed the {@code maxTxSize} parameter. */

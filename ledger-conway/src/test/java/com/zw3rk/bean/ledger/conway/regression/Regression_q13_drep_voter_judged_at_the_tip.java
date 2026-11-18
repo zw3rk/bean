@@ -280,7 +280,12 @@ final class Regression_q13_drep_voter_judged_at_the_tip {
     blockPath.setGovState(GOV);
     ConwayBlockBody.BlockTransaction inBlock =
         new ConwayBlockBody.BlockTransaction(
-            vote(15, in, VOTER), filled(10, 0), noWits(), filled(10, 0), null, true);
+            vote(15, in, VOTER),
+            filled(10, 0),
+            MempoolTxs.voterSignatures(vote(15, in, VOTER)),
+            filled(10, 0),
+            null,
+            true);
 
     blockPath.beginBlock();
     assertDoesNotThrow(() -> blockPath.applyBlockTransaction(inBlock));

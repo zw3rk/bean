@@ -187,7 +187,7 @@ final class Regression_adversarial_h05_governance_wiring {
     return new ConwayBlockBody(
         List.of(
             new ConwayBlockBody.BlockTransaction(
-                tx, new byte[1], new WitnessSet(List.of()), new byte[1], null, true)));
+                tx, new byte[1], MempoolTxs.voterSignatures(tx), new byte[1], null, true)));
   }
 
   private static Map<Transaction.Input, UtxoEntry> tip(Transaction.Input in) {

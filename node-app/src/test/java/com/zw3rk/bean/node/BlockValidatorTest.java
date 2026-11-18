@@ -70,8 +70,9 @@ final class BlockValidatorTest {
 
   private static final byte[] SEED = filled(32, 0x01);
 
+  /** {@code tx} with no witnesses but a ring signature per key voter it has (RV1). */
   private static ConwayBlockBody.BlockTransaction blockTx(Transaction tx) {
-    return blockTxWith(tx, new WitnessSet(List.of()));
+    return blockTxWith(tx, MempoolTxs.voterSignatures(tx));
   }
 
   private static ConwayBlockBody.BlockTransaction blockTxWith(Transaction tx, WitnessSet ws) {
@@ -160,7 +161,8 @@ final class BlockValidatorTest {
         new Governance.ProposalProcedure(
             100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
     GovState govState = GovState.seeded(Map.of(tabledId, tabled), Map.of());
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x09));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x09));
 
     Transaction.Input spent = new Transaction.Input(filled(32, 0x05), 0);
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
@@ -193,7 +195,8 @@ final class BlockValidatorTest {
         new Governance.ProposalProcedure(
             100, filled(29, 0xE0), new Governance.GovAction.InfoAction());
     GovState govState = GovState.seeded(Map.of(tabledId, tabled), Map.of());
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x09));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x09));
 
     Transaction tx =
         txWithVotes(
@@ -502,7 +505,7 @@ final class BlockValidatorTest {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(a, UtxoEntry.ofCoin(1000));
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
     Transaction tx = voteTx(a, Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
     // The live GovState tables the voted action as a TreasuryWithdrawals (SPO disallowed).
     Governance.ProposalProcedure tabled =
@@ -523,7 +526,7 @@ final class BlockValidatorTest {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(a, UtxoEntry.ofCoin(1000));
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
     Transaction tx = voteTx(a, Map.of(spo, Map.of(actionId, Governance.Vote.YES)));
     BlockValidator validator = new BlockValidator(live, null, -1); // no setGovStateSource
     assertEquals(
@@ -538,7 +541,8 @@ final class BlockValidatorTest {
     Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
     live.put(a, UtxoEntry.ofCoin(1000));
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x19), 0);
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xAB));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0xAB));
     Transaction tx = voteTx(a, Map.of(drep, Map.of(actionId, Governance.Vote.YES)));
     ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
     BlockValidator parent = new BlockValidator(live, null, -1);

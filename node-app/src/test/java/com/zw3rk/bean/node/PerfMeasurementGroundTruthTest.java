@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.node.perf.LiveMetrics;
+import com.zw3rk.bean.node.perf.jfr.BlockAdoptionEvents;
 import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -55,24 +56,30 @@ final class PerfMeasurementGroundTruthTest {
   void measuredFetchedToAdoptedRecoversTheInjectedDelay(@TempDir Path dir) throws Exception {
     Path jfr = Files.createTempFile("bean-groundtruth", ".jfr");
     List<RecordedEvent> events;
-    try (Recording r = new Recording();
-        ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+    try (Recording r = new Recording()) {
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
       for (int i = 0; i < BLOCKS; i++) {
-        // Distinct slot → distinct header hash → a distinct block timeline per iteration.
-        byte[] header =
-            BlockFixtures.conwayHeader(i, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
-        byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
-        BlockView view = BlockView.decode(raw);
-        // Fetched is emitted here (validateFetchedBlock)…
-        NodeFollower.DecodedBlock decoded =
-            NodeFollower.validateFetchedBlock(
-                raw, view.headerHash(), Point.at(view.header().slot(), view.headerHash()));
-        Thread.sleep(DELAY_MS); // …the injected propagation/processing delay…
-        // …and Adopted is emitted here (adoptDecodedBlock). No ledger/mempool/validator needed.
-        NodeFollower.adoptDecodedBlock(chainDb, null, null, null, header, decoded, StageTimer.NOOP);
+        // The fixture blocks do not chain (each is block 1 with no parent), so each one is adopted
+        // onto its own empty store, opened before the timed window and wired with the adoption
+        // seam exactly as FullNodeMain#openChainDb wires it.
+        try (ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable-" + i)), 2160)) {
+          chainDb.adoptionObserver(BlockAdoptionEvents.observer(0L));
+          // Distinct slot → distinct header hash → a distinct block timeline per iteration.
+          byte[] header =
+              BlockFixtures.conwayHeader(i, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+          byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
+          BlockView view = BlockView.decode(raw);
+          // Fetched is emitted here (validateFetchedBlock)…
+          NodeFollower.DecodedBlock decoded =
+              NodeFollower.validateFetchedBlock(
+                  raw, view.headerHash(), Point.at(view.header().slot(), view.headerHash()));
+          Thread.sleep(DELAY_MS); // …the injected propagation/processing delay…
+          // …and Adopted is emitted when adoptDecodedBlock links it (the store's adoption seam).
+          NodeFollower.adoptDecodedBlock(
+              chainDb, null, null, null, header, decoded, StageTimer.NOOP);
+        }
       }
       r.stop();
       r.dump(jfr);

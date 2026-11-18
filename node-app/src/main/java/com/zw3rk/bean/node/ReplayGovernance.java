@@ -41,9 +41,12 @@ import java.util.Optional;
  * expired or removed one ({@link RatifyMonitor#removedDueToEnactmentForEpoch}). Without this sink
  * the soak's proposal-deposit total is not the follower's.
  *
- * <p>No block validator or mempool is handed to the enactors, so the harness's own validator keeps
- * its parameters. The monitor applies nothing consensus-visible unless {@code
- * -Dcardano.bean.ratify.enact} is set, as on the node.
+ * <p>V3CM: the harness's block validator is handed to the one-shot enactor and the RATIFY monitor,
+ * as {@link LedgerStage} and {@link ValidationStage} hand the node's. It then follows the
+ * parameters each boundary enacts and the served protocol major, and it holds where they may be
+ * unknown (C5-PP). Without it the validator judged every epoch under the snapshot's array: from
+ * preview's epoch-736 PlutusV3 cost-model growth on, the soak hashed V3 language views with the
+ * stale vector. No mempool is handed over (the harness has none).
  */
 public final class ReplayGovernance {
 
@@ -67,9 +70,9 @@ public final class ReplayGovernance {
    * SOAK-WIRE: hand {@code validator} the enacted governance view the node's block validator reads
    * (the prev-action roots, the constitution's guardrails), from the same lambdas {@link
    * GovernanceBoot#wireEnactedGovView} installs on a node: the served pparams and {@code
-   * governed}'s monitor's enacted chain. {@link #snapshotBoot} hands the enactors no validator, so
-   * without this call the validator's {@code GOV_PREV_ACTION} roots half and {@code GOV_GUARDRAILS}
-   * judge nothing and report {@code judged == 0}, a vacuous pass.
+   * governed}'s monitor's enacted chain. Only for a validator {@link #snapshotBoot} was not given:
+   * for one it was given, the monitor already wired the node's own view (with its staleness test
+   * and boot relation), and this call would replace it with a looser one.
    */
   public static void wireEnactedGovView(BlockValidator validator, Wiring governed) {
     wireEnactedGovView(validator, governed.served()::protocolParametersCbor, governed.monitor());
@@ -103,7 +106,8 @@ public final class ReplayGovernance {
       ChainDb chainDb,
       String network,
       LedgerPoint basePoint,
-      LedgerStateTracker ledger) {
+      LedgerStateTracker ledger,
+      BlockValidator validator) {
     return snapshotBoot(
         snapshotStateBytes,
         utxo,
@@ -111,12 +115,16 @@ public final class ReplayGovernance {
         network,
         basePoint,
         ledger,
-        com.zw3rk.bean.storage.CollateralFeeStore.inMemory());
+        com.zw3rk.bean.storage.CollateralFeeStore.inMemory(),
+        validator);
   }
 
   /**
    * As above, recording each block's forfeited collateral into {@code collateralFees} from the UTxO
    * slot and pointing {@code ledger} at it, as the node does (WS44).
+   *
+   * @param validator the harness's block validator, built from the snapshot's parameters, which the
+   *     enactors keep current; {@code null} only for a caller that judges no block
    */
   public static Wiring snapshotBoot(
       byte[] snapshotStateBytes,
@@ -125,7 +133,8 @@ public final class ReplayGovernance {
       String network,
       LedgerPoint basePoint,
       LedgerStateTracker ledger,
-      com.zw3rk.bean.storage.CollateralFeeStore collateralFees) {
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees,
+      BlockValidator validator) {
     Objects.requireNonNull(snapshotStateBytes, "snapshotStateBytes");
     Objects.requireNonNull(utxo, "utxo");
     Objects.requireNonNull(ledger, "ledger");
@@ -140,7 +149,7 @@ public final class ReplayGovernance {
             false,
             utxo,
             Optional.empty(),
-            null,
+            validator,
             null,
             () -> ledger.ledgerState().pots().map(Pots::treasury).orElse(0L),
             Optional.empty(),
@@ -159,7 +168,7 @@ public final class ReplayGovernance {
     }
     RatifyMonitor monitor =
         FullNodeMain.buildRatifyMonitor(
-            wiring.ratifySeed(), governance, ledger, served, null, null);
+            wiring.ratifySeed(), governance, ledger, served, validator, null);
     if (monitor == null) {
       throw new IllegalStateException("snapshot did not arm the RATIFY monitor");
     }

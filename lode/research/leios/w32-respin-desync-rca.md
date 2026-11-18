@@ -171,8 +171,9 @@ string in the old form, a uint in the new one), with both shapes accepted. Pinne
   one run, after a lot of fruitless inference. A throwaway non-producer instance (own `--db-dir`,
   own `--listen`) gets it without touching the live producer. On a snapshot-less net it needs
   `--producer` for the from-genesis seed.
-- **Never deploy one jar across the `io.iohk`/`io.iog` package split.** darwin-2 bundles are
-  `io.iohk`; master builds `io.iog`. Swapping a single jar produced
+- **Never deploy one jar across a package split** (`io.iohk` → `io.iog`, and since the 2026-11-12
+  rename `io.iog` → `com.zw3rk.bean`). At the time darwin-2 bundles were `io.iohk` and master built
+  `io.iog`; master now builds `com.zw3rk.bean`. Swapping a single jar produced
   `NoClassDefFoundError: io/iog/.../RelayHealthCheck$Host` and crash-looped the producer. Replace the
   **whole** `lib/` with one consistent build, keeping a `lib.bak-<ts>` for rollback.
 - `timeout(1)` does not exist on macOS; `python3` is broken on darwin-2.

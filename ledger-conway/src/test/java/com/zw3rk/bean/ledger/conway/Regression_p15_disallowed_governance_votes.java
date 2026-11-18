@@ -74,13 +74,13 @@ final class Regression_p15_disallowed_governance_votes {
   private static final Transaction.Input SPENT = new Transaction.Input(filled(32, 0x01), 0);
 
   private static final Governance.Voter SPO =
-      new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+      new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
   private static final Governance.Voter DREP =
-      new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xCC));
+      new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0xCC));
   private static final Governance.Voter DREP_SCRIPT =
       new Governance.Voter(Governance.Role.DREP_SCRIPT, filled(28, 0xCD));
   private static final Governance.Voter COMMITTEE =
-      new Governance.Voter(Governance.Role.CC_HOT_KEY, filled(28, 0xBB));
+      new Governance.Voter(Governance.Role.CC_HOT_KEY, MempoolTxs.keyHash(0xBB));
 
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
@@ -142,8 +142,8 @@ final class Regression_p15_disallowed_governance_votes {
         validator ->
             validator.applyBlockTransaction(
                 new ConwayBlockBody.BlockTransaction(
-                    tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true)),
-        validator -> validator.applyTransaction(tx, new WitnessSet(List.of())));
+                    tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true)),
+        validator -> validator.applyTransaction(tx, MempoolTxs.voterSignatures(tx)));
   }
 
   private static void refused(

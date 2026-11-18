@@ -17,12 +17,11 @@
 package com.zw3rk.bean.ledger.conway.regression;
 
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.admissionValidator;
+import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.applySigned;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.blockValidator;
-import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.filled;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.id;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.inBlock;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.input;
-import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.noWits;
 import static com.zw3rk.bean.ledger.conway.regression.NdcGovFixtures.voting;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -41,6 +40,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -71,7 +71,7 @@ import org.junit.jupiter.api.Test;
  */
 final class Regression_ndc4_pool_voters_must_exist {
 
-  private static final byte[] POOL_HASH = filled(28, 0x55);
+  private static final byte[] POOL_HASH = MempoolTxs.keyHash(0x55);
   private static final String POOL_HEX = HexFormat.of().formatHex(POOL_HASH);
   private static final Governance.Voter POOL =
       new Governance.Voter(Governance.Role.POOL_KEY, POOL_HASH);
@@ -108,7 +108,7 @@ final class Regression_ndc4_pool_voters_must_exist {
     LedgerValidator v = admission(CertState.EMPTY);
 
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> v.applyTransaction(poolVote(), noWits()));
+        assertThrows(ValidationException.class, () -> applySigned(v, poolVote()));
 
     ConwayApplyTxErr.VotersDoNotExist err =
         assertInstanceOf(
@@ -125,7 +125,7 @@ final class Regression_ndc4_pool_voters_must_exist {
     v.requireCertState();
 
     ValidationException refused =
-        assertThrows(ValidationException.class, () -> v.applyTransaction(poolVote(), noWits()));
+        assertThrows(ValidationException.class, () -> applySigned(v, poolVote()));
     assertTrue(
         refused.getMessage().contains("certificate state unavailable"), refused.getMessage());
   }
@@ -136,7 +136,7 @@ final class Regression_ndc4_pool_voters_must_exist {
   @Test
   void aRegisteredPoolVoterIsAccepted() {
     LedgerValidator v = admission(CertState.EMPTY.registerPool(POOL_HEX, 0));
-    assertDoesNotThrow(() -> v.applyTransaction(poolVote(), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, poolVote()));
     assertEquals(1, v.monitoredJudged(MonitoredRule.GOV_VOTERS_EXIST));
   }
 
@@ -153,7 +153,7 @@ final class Regression_ndc4_pool_voters_must_exist {
             new Governance.TxGovernance(
                 List.of(), Map.of(POOL, Map.of(ACTION, Governance.Vote.YES))));
 
-    assertDoesNotThrow(() -> v.applyTransaction(tx, noWits()));
+    assertDoesNotThrow(() -> applySigned(v, tx));
   }
 
   /**
@@ -170,14 +170,14 @@ final class Regression_ndc4_pool_voters_must_exist {
             new Governance.TxGovernance(
                 List.of(), Map.of(POOL, Map.of(ACTION, Governance.Vote.YES))));
 
-    assertDoesNotThrow(() -> v.applyTransaction(tx, noWits()));
+    assertDoesNotThrow(() -> applySigned(v, tx));
   }
 
   /** (+) With no certificate state and none required, nothing is judged. */
   @Test
   void withoutCertificateStateNothingIsJudged() {
     LedgerValidator v = admission(null);
-    assertDoesNotThrow(() -> v.applyTransaction(poolVote(), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, poolVote()));
     assertEquals(0, v.monitoredJudged(MonitoredRule.GOV_VOTERS_EXIST));
   }
 
@@ -187,7 +187,7 @@ final class Regression_ndc4_pool_voters_must_exist {
     LedgerValidator v = blockValidator(input(1));
     v.setGovState(tabledInfo());
     v.setCertState(CertState.EMPTY);
-    assertDoesNotThrow(() -> v.applyTransaction(poolVote(), noWits()));
+    assertDoesNotThrow(() -> applySigned(v, poolVote()));
   }
 
   // ---- the block path ----------------------------------------------------------------------
@@ -219,7 +219,8 @@ final class Regression_ndc4_pool_voters_must_exist {
   /** The block path counts DRep voters too, one list for both kinds. */
   @Test
   void theBlockPathCountsAnUnknownDRepVoterAlongsideAPool() {
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0x44));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0x44));
     Transaction both =
         NdcGovFixtures.tx(
             1,
@@ -300,7 +301,8 @@ final class Regression_ndc4_pool_voters_must_exist {
     assertTrue(asked.stream().anyMatch(pools -> pools.contains(POOL_HEX)), asked.toString());
 
     // (-) the same vote by a pool the tip does not hold is refused through the same source.
-    Governance.Voter stranger = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0x56));
+    Governance.Voter stranger =
+        new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0x56));
     assertFalse(mempool.add(NdcGovFixtures.held(voting(2, input(2), stranger, ACTION))));
   }
 }

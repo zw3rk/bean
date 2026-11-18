@@ -191,9 +191,27 @@ final class NdcGovFixtures {
     };
   }
 
+  /**
+   * {@code tx} in a block, with a ring signature for every key voter the ring owns (RV1: a
+   * key-credential voter must sign, cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/UTxO.hs:182-195}).
+   */
   static ConwayBlockBody.BlockTransaction inBlock(Transaction tx) {
     return new ConwayBlockBody.BlockTransaction(
-        tx, filled(10, 0), noWits(), filled(10, 0), null, true);
+        tx, filled(10, 0), MempoolTxs.voterSignatures(tx), filled(10, 0), null, true);
+  }
+
+  /**
+   * The witnesses {@code tx}'s key voters owe (RV1), signed by the test key ring: {@link #noWits()}
+   * plus a signature for every key voter the ring owns.
+   */
+  static WitnessSet voterWits(Transaction tx) {
+    return MempoolTxs.voterSignatures(tx);
+  }
+
+  /** {@code v.applyTransaction(tx, voterWits(tx))}: admission with the voters' signatures. */
+  static void applySigned(LedgerValidator v, Transaction tx) {
+    v.applyTransaction(tx, voterWits(tx));
   }
 
   /**

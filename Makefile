@@ -25,7 +25,7 @@ INTEGRATION_RESULT_DIRS := \
   ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
-  forge-bench forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
+  forge-bench soak-regression forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
   producer-profile-check install-hooks man man-check publish release deploy materialize \
   notebook notebook-strip notebook-check notebook-run
 
@@ -42,6 +42,7 @@ help:
 	  'test-report-selftest  Prove that gate REJECTS unreadable/empty/failing evidence' \
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
 	  'forge-bench  Budgeted forge-body benchmark (10k-tx mempool, fresh and pre-build hit); fails on work-count bounds, ms budget advisory unless BEAN_FORGE_BENCH_STRICT_MS=1; report in build/forge-bench/report.txt; never in check' \
+	  'soak-regression  Real-data monitored-soak regression over preview e646..e736 (~40 min): V3CM_SNAPSHOT=<snap646 dir> V3CM_CHUNKS=<chunk dir>; never in check' \
 	  'forge-slo  Check a live forge-stage-detail CSV against the forge SLOs: CSV=... [LOG=...] [SINCE=...]; forge-slo-test runs its tests' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
@@ -284,6 +285,20 @@ forge-bench:
 	  timeout -k 30 $(FORGE_BENCH_TIMEOUT) $(GRADLE) --no-daemon --max-workers=1 :node-app:forgeBench \
 	  2>&1 | tee build/forge-bench/gradle.log; test $${PIPESTATUS[0]} -eq 0
 	@cat build/forge-bench/report.txt
+
+# V3CM: the monitored soak must judge each epoch under the parameters its own governance enacted.
+# Replays the preview epoch-646 Mithril snapshot over chunks 12939..14726 (across the epoch-736
+# PlutusV3 cost-model growth) and requires zero phase-1 divergences. NOT part of `check`/`test`
+# (the test task excludes it). Local real chain data, never committed. Bounded by
+# SOAK_REGRESSION_TIMEOUT seconds.
+SOAK_REGRESSION_TIMEOUT ?= 7200
+soak-regression: SHELL := bash
+soak-regression:
+	@test -n "$(V3CM_SNAPSHOT)" -a -n "$(V3CM_CHUNKS)" || { echo "set V3CM_SNAPSHOT and V3CM_CHUNKS" >&2; exit 2; }
+	@mkdir -p build/soak-regression
+	timeout -k 30 $(SOAK_REGRESSION_TIMEOUT) $(GRADLE) --no-daemon --max-workers=2 :node-app:soakRegression \
+	  -Dbean.v3cm.snapshot='$(V3CM_SNAPSHOT)' -Dbean.v3cm.chunks='$(V3CM_CHUNKS)' \
+	  2>&1 | tee build/soak-regression/gradle.log; test $${PIPESTATUS[0]} -eq 0
 
 # Live forge SLO check over a forge-stage-detail-<net>.csv (and optionally the node log):
 #   make forge-slo CSV=forge-stage-detail-preview.csv [LOG=node.log] [SINCE=2026-10-28T00:00:00Z]

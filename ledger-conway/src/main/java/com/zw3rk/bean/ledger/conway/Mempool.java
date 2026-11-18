@@ -8848,6 +8848,8 @@ public final class Mempool {
           return Optional.of(Reject.of(withdrawals));
         }
         try {
+          // RV3: checkBootstrapProposal is processProposal's first test (Gov.hs:483-484).
+          validator.requireBootstrapProposals(tx.transaction());
           validator.requireWellFormedProposals(tx.transaction());
         } catch (ValidationException malformed) {
           return Optional.of(Reject.of(malformed));

@@ -493,7 +493,7 @@ final class Regression_adversarial_h05_governance_state {
   }
 
   private static boolean applies(LedgerValidator validator, Transaction tx) {
-    validator.applyTransaction(tx, noWits());
+    validator.applyTransaction(tx, MempoolTxs.voterSignatures(tx));
     return true;
   }
 

@@ -522,6 +522,104 @@ public final class ConwayEncoders {
     }
   }
 
+  /**
+   * {@code proposal_procedure = [deposit : coin, reward_account, gov_action, anchor]} of a typed
+   * procedure, as the stock node encodes it: written from the typed fields, then re-encoded through
+   * {@link StockShapes#proposalProcedure} (map order, container framing, rational form), the {@code
+   * EncCBOR (ProposalProcedure era)} of cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/Governance/Procedures.hs:574-581}. Throws {@link IllegalStateException} when the typed
+   * procedure lacks a byte upstream needs (an absent anchor: upstream's is mandatory).
+   */
+  public static byte[] proposalProcedure(Governance.ProposalProcedure p) {
+    Cert.Anchor anchor =
+        p.anchor()
+            .orElseThrow(
+                () -> new IllegalStateException("proposal_procedure: the typed anchor is absent"));
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(4).writeUInt(p.deposit()).writeBytes(p.rewardAccount());
+    writeGovAction(w, p.action());
+    writeAnchorOrNil(w, anchor);
+    return StockCbor.reencode(
+        StockShapes.proposalProcedure(LeiosPrototype.active()), w.toByteArray());
+  }
+
+  /** {@code gov_action} (Conway CDDL tags 0..6) of a typed action. */
+  private static void writeGovAction(CborWriter w, Governance.GovAction action) {
+    switch (action) {
+      case Governance.GovAction.ParameterChange a -> {
+        w.writeArrayHeader(4).writeUInt(0);
+        writeOptGovActionId(w, a.prevActionId());
+        w.writeEncoded(a.protocolParamUpdate());
+        writeOptHash(w, a.guardrailScriptHash());
+      }
+      case Governance.GovAction.HardForkInitiation a -> {
+        w.writeArrayHeader(3).writeUInt(1);
+        writeOptGovActionId(w, a.prevActionId());
+        w.writeArrayHeader(2)
+            .writeUInt(a.protocolVersion().major())
+            .writeInteger(a.protocolVersion().exactMinor());
+      }
+      case Governance.GovAction.TreasuryWithdrawals a -> {
+        if (a.coins() == null || a.coins().size() != a.rewardAccounts().size()) {
+          throw new IllegalStateException("treasury_withdrawals: no per-account coins");
+        }
+        w.writeArrayHeader(3).writeUInt(2).writeMapHeader(a.rewardAccounts().size());
+        for (int i = 0; i < a.rewardAccounts().size(); i++) {
+          w.writeBytes(a.rewardAccounts().get(i)).writeUInt(a.coins().get(i));
+        }
+        writeOptHash(w, a.guardrailScriptHash());
+      }
+      case Governance.GovAction.NoConfidence a -> {
+        w.writeArrayHeader(2).writeUInt(3);
+        writeOptGovActionId(w, a.prevActionId());
+      }
+      case Governance.GovAction.UpdateCommittee a -> {
+        w.writeArrayHeader(5).writeUInt(4);
+        writeOptGovActionId(w, a.prevActionId());
+        w.writeArrayHeader(a.removed().size());
+        for (Credential c : a.removed()) {
+          w.writeEncoded(credential(c));
+        }
+        w.writeMapHeader(a.added().size());
+        for (Governance.CommitteeMember m : a.added()) {
+          w.writeEncoded(credential(m.coldCredential())).writeUInt(m.epoch());
+        }
+        w.writeTag(30)
+            .writeArrayHeader(2)
+            .writeInteger(a.quorum().numerator())
+            .writeInteger(a.quorum().denominator());
+      }
+      case Governance.GovAction.NewConstitution a -> {
+        w.writeArrayHeader(3).writeUInt(5);
+        writeOptGovActionId(w, a.prevActionId());
+        w.writeArrayHeader(2);
+        writeAnchorOrNil(
+            w,
+            a.anchor()
+                .orElseThrow(
+                    () -> new IllegalStateException("new_constitution: the anchor is absent")));
+        writeOptHash(w, a.scriptHash());
+      }
+      case Governance.GovAction.InfoAction ignored -> w.writeArrayHeader(1).writeUInt(6);
+    }
+  }
+
+  private static void writeOptGovActionId(CborWriter w, Optional<Governance.GovActionId> id) {
+    if (id.isPresent()) {
+      w.writeArrayHeader(2).writeBytes(id.get().txId()).writeUInt(id.get().index());
+    } else {
+      w.writeNull();
+    }
+  }
+
+  private static void writeOptHash(CborWriter w, Optional<byte[]> hash) {
+    if (hash.isPresent()) {
+      w.writeBytes(hash.get());
+    } else {
+      w.writeNull();
+    }
+  }
+
   /** {@code anchor / nil}; {@code anchor = [url : text, data_hash : bytes]}. */
   private static void writeAnchorOrNil(CborWriter w, Cert.Anchor anchor) {
     if (anchor == null) {

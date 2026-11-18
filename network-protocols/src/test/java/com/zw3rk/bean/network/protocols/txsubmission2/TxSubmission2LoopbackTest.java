@@ -77,6 +77,20 @@ final class TxSubmission2LoopbackTest {
         .toByteArray();
   }
 
+  /** {@link #tx}'s body with a small metadata item: the same txid, different bytes (RV4). */
+  private static byte[] taggedTx(int n) {
+    byte[] body = new CborWriter().writeMapHeader(1).writeUInt(0).writeUInt(n).toByteArray();
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeMapHeader(1)
+        .writeUInt(0)
+        .writeText("v")
+        .toByteArray();
+  }
+
   private static byte[] txIdOf(byte[] tx) {
     CborReader reader = new CborReader(MemorySegment.ofArray(tx));
     reader.readArrayHeader();
@@ -360,6 +374,68 @@ final class TxSubmission2LoopbackTest {
     s.serverThread().join(2_000);
     assertFalse(s.serverThread().isAlive(), "wrong tx order ends the responder");
     assertTrue(s.received().isEmpty(), "an out-of-order tx reply admits nothing");
+  }
+
+  /**
+   * RV4: upstream V1 builds {@code txsMap = Map.fromList [(txId tx, tx) | tx <- txs]} and checks
+   * only that its keys are a subset of the requested ids (ouroboros-network {@code 34831d6} {@code
+   * Inbound/V1.hs:325-339}), so a repeated txid is one entry, the last body. A provider that sends
+   * one body twice keeps its session.
+   */
+  @Test
+  @Timeout(20)
+  void aRepeatedTxBodyIsDeduplicatedAndTheSessionSurvives() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(41);
+    byte[] tx2 = tx(42);
+    advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(tx1), idAndSize(tx2)));
+
+    s.provider()
+        .send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1, tx1, tx2))));
+
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class,
+        s.provider().receive(TxSubmission2::decode),
+        "after a repeated body the consumer continues the protocol");
+    assertTrue(s.serverThread().isAlive(), "a repeated body must not end the responder");
+    assertEquals(2, s.received().size(), "each txid delivered once");
+    assertArrayEquals(tx1, s.received().get(0));
+    assertArrayEquals(tx2, s.received().get(1));
+  }
+
+  /** RV4: of two bodies with one txid, the last is delivered ({@code Map.fromList}). */
+  @Test
+  @Timeout(20)
+  void ofTwoBodiesWithOneTxIdTheLastIsDelivered() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(43);
+    byte[] variant = taggedTx(43);
+    assertArrayEquals(txIdOf(tx1), txIdOf(variant), "the same body, so the same txid");
+    advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(tx1)));
+
+    s.provider()
+        .send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1, variant))));
+
+    assertInstanceOf(
+        TxSubmission2Message.RequestTxIds.class, s.provider().receive(TxSubmission2::decode));
+    assertEquals(1, s.received().size());
+    assertArrayEquals(variant, s.received().get(0), "the last body wins");
+  }
+
+  /** RV4: a repeat does not relax the subset rule; an unrequested body still ends the responder. */
+  @Test
+  @Timeout(20)
+  void aRepeatedBodyBesideAnUnrequestedOneEndsTheResponder() throws Exception {
+    ManualSession s = startManualSession();
+    byte[] tx1 = tx(44);
+    advertiseAndAwaitTxRequest(s.provider(), List.of(idAndSize(tx1)));
+
+    s.provider()
+        .send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(List.of(tx1, tx1, tx(45)))));
+
+    s.serverThread().join(2_000);
+    assertFalse(s.serverThread().isAlive(), "an unrequested body ends the responder");
+    assertTrue(s.received().isEmpty(), "a faulty reply admits nothing");
   }
 
   @Test

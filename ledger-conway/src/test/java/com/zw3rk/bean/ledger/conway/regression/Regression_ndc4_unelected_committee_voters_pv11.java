@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.ConstitutionalCommitteeState;
 import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.MempoolTxs;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import java.util.Map;
@@ -77,6 +78,21 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
 
   private static ConstitutionalCommitteeState withUnelected() {
     return committee(Map.of(MEMBER, Optional.of(HOT), UNELECTED, Optional.of(HOT_OTHER)), MEMBER);
+  }
+
+  /**
+   * RV1: hot keys the test key ring owns. A followed block's vote carries its voter's signature
+   * (Conway/UTxO.hs:182-195), so the block-path cases vote with these.
+   */
+  private static final Credential SIGNING_HOT = Credential.keyHash(MempoolTxs.keyHash(0x11));
+
+  private static final Credential SIGNING_HOT_OTHER = Credential.keyHash(MempoolTxs.keyHash(0x12));
+
+  /** {@link #withUnelected()} over {@link #SIGNING_HOT} and {@link #SIGNING_HOT_OTHER}. */
+  private static ConstitutionalCommitteeState withUnelectedSigning() {
+    return committee(
+        Map.of(MEMBER, Optional.of(SIGNING_HOT), UNELECTED, Optional.of(SIGNING_HOT_OTHER)),
+        MEMBER);
   }
 
   // ---- admission at major 11 ------------------------------------------------------------------
@@ -254,21 +270,21 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
   /** (+) Major 10 block: nothing is counted for an unelected voter (the rule is the mempool's). */
   @Test
   void aMajorTenBlockIsNotJudgedForUnelectedVoters() {
-    LedgerValidator block = validator(certState(withUnelected()), gov(), 10);
+    LedgerValidator block = validator(certState(withUnelectedSigning()), gov(), 10);
     block.beginBlock();
     assertDoesNotThrow(
-        () -> block.applyBlockTransaction(inBlock(withVotes(12, hotKey(HOT_OTHER)))));
+        () -> block.applyBlockTransaction(inBlock(withVotes(12, hotKey(SIGNING_HOT_OTHER)))));
     assertEquals(0, block.monitoredDivergenceCount(MonitoredRule.COMMITTEE_VOTERS));
   }
 
   /** (+) Major 11 block: counted under COMMITTEE_VOTERS, the block still applies. */
   @Test
   void aMajorElevenBlockCountsTheUnelectedVoterAndAppliesIt() {
-    LedgerValidator block = validator(certState(withUnelected()), gov(), 11);
+    LedgerValidator block = validator(certState(withUnelectedSigning()), gov(), 11);
     block.setBlockEnforce(MonitoredRule.COMMITTEE_VOTERS, false);
     block.beginBlock();
     assertDoesNotThrow(
-        () -> block.applyBlockTransaction(inBlock(withVotes(13, hotKey(HOT_OTHER)))));
+        () -> block.applyBlockTransaction(inBlock(withVotes(13, hotKey(SIGNING_HOT_OTHER)))));
     assertEquals(1, block.monitoredDivergenceCount(MonitoredRule.COMMITTEE_VOTERS));
     assertEquals(1, block.monitoredJudged(MonitoredRule.COMMITTEE_VOTERS));
     assertTrue(
@@ -281,10 +297,11 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
   /** (+) Major 11 block, the elected member votes: judged, no divergence. */
   @Test
   void aMajorElevenBlockJudgesAnElectedVoterWithoutADivergence() {
-    LedgerValidator block = validator(certState(withUnelected()), gov(), 11);
+    LedgerValidator block = validator(certState(withUnelectedSigning()), gov(), 11);
     block.setBlockEnforce(MonitoredRule.COMMITTEE_VOTERS, false);
     block.beginBlock();
-    assertDoesNotThrow(() -> block.applyBlockTransaction(inBlock(withVotes(14, hotKey(HOT)))));
+    assertDoesNotThrow(
+        () -> block.applyBlockTransaction(inBlock(withVotes(14, hotKey(SIGNING_HOT)))));
     assertEquals(0, block.monitoredDivergenceCount(MonitoredRule.COMMITTEE_VOTERS));
     assertEquals(1, block.monitoredJudged(MonitoredRule.COMMITTEE_VOTERS));
   }
@@ -309,7 +326,7 @@ final class Regression_ndc4_unelected_committee_voters_pv11 {
     LedgerValidator block = validator(certState(ConstitutionalCommitteeState.UNKNOWN), gov(), 11);
     block.beginBlock();
     assertDoesNotThrow(
-        () -> block.applyBlockTransaction(inBlock(withVotes(16, hotKey(HOT_OTHER)))));
+        () -> block.applyBlockTransaction(inBlock(withVotes(16, hotKey(SIGNING_HOT_OTHER)))));
     assertEquals(0, block.monitoredJudged(MonitoredRule.COMMITTEE_VOTERS));
     assertEquals(0, block.monitoredDivergenceCount(MonitoredRule.COMMITTEE_VOTERS));
   }

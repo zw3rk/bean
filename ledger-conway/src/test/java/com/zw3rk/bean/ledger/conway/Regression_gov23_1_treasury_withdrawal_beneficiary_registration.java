@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,8 +92,39 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
 
   private static Transaction txWithProposal(
       byte[] txId, Transaction.Input spent, long out, Certificates certs, byte[] beneficiary) {
-    Governance.ProposalProcedure proposal =
-        new Governance.ProposalProcedure(0, account(filled(28, 0x10)), withdrawals(beneficiary));
+    return txCarrying(
+        txId,
+        spent,
+        out,
+        certs,
+        new Governance.ProposalProcedure(0, account(filled(28, 0x10)), withdrawals(beneficiary)));
+  }
+
+  /**
+   * As {@link #txWithProposal}, with a fully typed procedure (per-account coins and an anchor), so
+   * a refusal's envelope can carry it (review N3-1).
+   */
+  private static Transaction txWithFullProposal(
+      byte[] txId, Transaction.Input spent, long out, Certificates certs, byte[] beneficiary) {
+    return txCarrying(
+        txId,
+        spent,
+        out,
+        certs,
+        new Governance.ProposalProcedure(
+            0,
+            account(filled(28, 0x10)),
+            new Governance.GovAction.TreasuryWithdrawals(
+                List.of(beneficiary), List.of(1_000_000L), 1_000_000L, java.util.Optional.empty()),
+            java.util.Optional.of(new Cert.Anchor("https://a.example", filled(32, 0x09)))));
+  }
+
+  private static Transaction txCarrying(
+      byte[] txId,
+      Transaction.Input spent,
+      long out,
+      Certificates certs,
+      Governance.ProposalProcedure proposal) {
     return new Transaction(
         txId,
         List.of(spent),
@@ -224,16 +256,27 @@ final class Regression_gov23_1_treasury_withdrawal_beneficiary_registration {
         () -> validator(spent, INPUT, certState, 10).applyTransaction(tx, witnessFor(txId)));
   }
 
-  /** (+) The bootstrap phase (protocol major 9) does not judge beneficiary registration. */
+  /**
+   * The bootstrap phase (protocol major 9) does not judge beneficiary registration. RV3: it refuses
+   * the TreasuryWithdrawals proposal itself first, with {@code DisallowedProposalDuringBootstrap}
+   * (cardano-ledger a8202cd7f3 Conway/Rules/Gov.hs:435-443, 483-484), never with the beneficiary
+   * failure. This test used to expect acceptance.
+   */
   @Test
   void bootstrapPhaseDoesNotJudgeBeneficiaries() {
     byte[] beneficiary = account(filled(28, 0x21));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x05), 0);
     byte[] txId = Blake2b.hash256(new byte[] {0x23, 0x05});
-    Transaction tx = txWithProposal(txId, spent, INPUT, Certificates.NONE, beneficiary);
+    Transaction tx = txWithFullProposal(txId, spent, INPUT, Certificates.NONE, beneficiary);
 
-    assertDoesNotThrow(
-        () -> validator(spent, INPUT, CertState.EMPTY, 9).applyTransaction(tx, witnessFor(txId)));
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                validator(spent, INPUT, CertState.EMPTY, 9).applyTransaction(tx, witnessFor(txId)));
+    assertInstanceOf(
+        ConwayApplyTxErr.DisallowedProposalDuringBootstrap.class,
+        refused.structuredError().orElseThrow());
   }
 
   /** (+) The credential projection covers every withdrawal target. */

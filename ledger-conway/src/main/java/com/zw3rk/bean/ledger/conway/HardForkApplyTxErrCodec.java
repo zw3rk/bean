@@ -268,8 +268,10 @@ public final class HardForkApplyTxErrCodec {
         if (govTag == 15) { // ZeroTreasuryWithdrawals (GovAction arg unread — 3168 needs no data)
           return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
         }
-        if (govTag == 12) { // DisallowedProposalDuringBootstrap (arg unread — 3165 needs no data)
-          return Optional.of(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+        if (govTag == 12) { // DisallowedProposalDuringBootstrap [12, proposal_procedure]
+          return Optional.of(
+              new ConwayApplyTxErr.DisallowedProposalDuringBootstrap(
+                  govLen == 2 ? CborSegments.bytes(r.readRawItem()) : new byte[0]));
         }
         if (govTag == 2 && govLen == 3) { // ProposalProcedureNetworkIdMismatch [2, account, net]
           byte[] account = CborSegments.bytes(r.readByteString());
@@ -1141,9 +1143,15 @@ public final class HardForkApplyTxErrCodec {
         }
         endColl(w, indef);
       }
-      case ConwayApplyTxErr.DisallowedProposalDuringBootstrap() ->
-          // ConwayGovFailure(3) → DisallowedProposalDuringBootstrap (GOV Sum 12); arg dropped.
-          w.writeArrayHeader(2).writeUInt(3).writeArrayHeader(1).writeUInt(12);
+      case ConwayApplyTxErr.DisallowedProposalDuringBootstrap d ->
+          // ConwayGovFailure(3) → DisallowedProposalDuringBootstrap (GOV Sum 12) with its
+          // ProposalProcedure: `Sum DisallowedProposalDuringBootstrap 12 !> To proposal`
+          // (cardano-ledger a8202cd7f3 Conway/Rules/Gov.hs:285-286; decoder :249 reads the arg).
+          w.writeArrayHeader(2)
+              .writeUInt(3)
+              .writeArrayHeader(2)
+              .writeUInt(12)
+              .writeEncoded(d.proposal());
       case ConwayApplyTxErr.ProposalNetworkMismatch pnm -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
         // ProposalProcedureNetworkIdMismatch (GOV Sum 2) [2, rewardAccount, expectedNet].
@@ -2241,7 +2249,9 @@ public final class HardForkApplyTxErrCodec {
         return Optional.of(new ConwayApplyTxErr.ZeroTreasuryWithdrawals());
       }
       if (govTag == 12) {
-        return Optional.of(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
+        return Optional.of(
+            new ConwayApplyTxErr.DisallowedProposalDuringBootstrap(
+                govLen == 2 ? CborSegments.bytes(r.readRawItem()) : new byte[0]));
       }
       if (govTag == 2 && govLen == 3) {
         byte[] account = CborSegments.bytes(r.readByteString());

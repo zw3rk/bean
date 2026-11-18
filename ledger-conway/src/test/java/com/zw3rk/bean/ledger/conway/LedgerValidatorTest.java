@@ -1403,7 +1403,7 @@ final class LedgerValidatorTest {
   void rejectsDisallowedSpoVoteOnTreasuryWithdrawal() {
     // A stake pool may not vote on a TreasuryWithdrawals action (DisallowedVoters).
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -1415,7 +1415,7 @@ final class LedgerValidatorTest {
     var resolver = resolverOf(actionId, new Governance.GovAction.TreasuryWithdrawals());
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
-            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+            tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true);
     ValidationException ex =
         assertThrows(
             ValidationException.class,
@@ -1429,7 +1429,8 @@ final class LedgerValidatorTest {
   void rejectsDisallowedCommitteeVoteOnNoConfidence() {
     // The constitutional committee may not vote on a NoConfidence action (DisallowedVoters).
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter cc = new Governance.Voter(Governance.Role.CC_HOT_KEY, filled(28, 0xBB));
+    Governance.Voter cc =
+        new Governance.Voter(Governance.Role.CC_HOT_KEY, MempoolTxs.keyHash(0xBB));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -1442,7 +1443,7 @@ final class LedgerValidatorTest {
         resolverOf(actionId, new Governance.GovAction.NoConfidence(java.util.Optional.empty()));
     ConwayBlockBody.BlockTransaction blockTx =
         new ConwayBlockBody.BlockTransaction(
-            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+            tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true);
     ValidationException ex =
         assertThrows(
             ValidationException.class,
@@ -1456,7 +1457,8 @@ final class LedgerValidatorTest {
   void acceptsDRepVoteOnAnyResolvedAction() {
     // DReps may vote on every action — even NoConfidence — so a resolved DRep vote is accepted.
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter drep = new Governance.Voter(Governance.Role.DREP_KEY, filled(28, 0xCC));
+    Governance.Voter drep =
+        new Governance.Voter(Governance.Role.DREP_KEY, MempoolTxs.keyHash(0xCC));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {8});
     Transaction tx =
@@ -1470,7 +1472,7 @@ final class LedgerValidatorTest {
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1000), null, -1, resolver);
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
-            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+            tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "DRep vote on any action is allowed");
   }
 
@@ -1481,7 +1483,7 @@ final class LedgerValidatorTest {
     // bean does not make the GovActionsDoNotExist judgement, so an incomplete view never
     // false-rejects.
     Governance.GovActionId actionId = new Governance.GovActionId(filled(32, 0x09), 0);
-    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, filled(28, 0xAA));
+    Governance.Voter spo = new Governance.Voter(Governance.Role.POOL_KEY, MempoolTxs.keyHash(0xAA));
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction tx =
@@ -1494,7 +1496,7 @@ final class LedgerValidatorTest {
     LedgerValidator validator = new LedgerValidator(utxoWith(spent, 1000));
     validator.applyBlockTransaction(
         new ConwayBlockBody.BlockTransaction(
-            tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true));
+            tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true));
     assertFalse(validator.contains(spent), "vote on an unresolved action is deferred (applied)");
   }
 

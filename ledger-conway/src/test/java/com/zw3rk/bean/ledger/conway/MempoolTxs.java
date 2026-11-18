@@ -365,6 +365,7 @@ public final class MempoolTxs {
     java.util.LinkedHashSet<String> needed = new java.util.LinkedHashSet<>();
     decoded.requiredKeyWitnesses().forEach(h -> needed.add(HEX.formatHex(h)));
     decoded.requiredSigners().forEach(h -> needed.add(HEX.formatHex(h)));
+    keyVoterHashes(decoded).forEach(h -> needed.add(HEX.formatHex(h)));
     for (WitnessSet.VkeyWitness v : ws.vkeyWitnesses()) {
       needed.remove(HEX.formatHex(Blake2b.hash224(v.vkey())));
     }
@@ -387,6 +388,62 @@ public final class MempoolTxs {
         ws.plutusV3Scripts(),
         ws.plutusDatums(),
         ws.redeemers());
+  }
+
+  /**
+   * RV1: the key hashes the votes of {@code tx} require — every key-credential committee or DRep
+   * voter and every stake-pool voter (cardano-ledger {@code a8202cd7f3} {@code
+   * Conway/UTxO.hs:182-195}, {@code voterWitnesses}).
+   */
+  public static List<byte[]> keyVoterHashes(Transaction tx) {
+    List<byte[]> out = new ArrayList<>();
+    if (tx.governance() == null) {
+      return out;
+    }
+    for (Governance.Voter voter : tx.governance().votes().keySet()) {
+      switch (voter.role()) {
+        case CC_HOT_KEY, DREP_KEY, POOL_KEY -> out.add(voter.hash());
+        default -> {}
+      }
+    }
+    return out;
+  }
+
+  /**
+   * RV1: a witness set signing {@code tx.txId()} (the typed id, which a validator fed the typed
+   * transaction verifies against) with the ring key of every key voter of {@code tx}, plus the vkey
+   * witnesses of {@code ws}. For a test that applies a hand-built vote to a validator directly. A
+   * voter hash no ring key owns stays unsigned (the validator then reports it missing), so a
+   * fixture may call this on any transaction.
+   */
+  public static WitnessSet withVoterSignatures(Transaction tx, WitnessSet ws) {
+    List<WitnessSet.VkeyWitness> vkeys = new ArrayList<>(ws.vkeyWitnesses());
+    java.util.Set<String> present = new java.util.HashSet<>();
+    for (WitnessSet.VkeyWitness v : vkeys) {
+      present.add(HEX.formatHex(Blake2b.hash224(v.vkey())));
+    }
+    for (byte[] hash : keyVoterHashes(tx)) {
+      String hex = HEX.formatHex(hash);
+      TestKey key = BY_HASH.get(hex);
+      if (key != null && present.add(hex)) {
+        vkeys.add(key.sign(tx.txId()));
+      }
+    }
+    return new WitnessSet(
+        vkeys,
+        ws.bootstrapWitnesses(),
+        ws.bootstrapWitnessesPresent(),
+        ws.nativeScripts(),
+        ws.plutusV1Scripts(),
+        ws.plutusV2Scripts(),
+        ws.plutusV3Scripts(),
+        ws.plutusDatums(),
+        ws.redeemers());
+  }
+
+  /** As {@link #withVoterSignatures(Transaction, WitnessSet)} over an empty witness set. */
+  public static WitnessSet voterSignatures(Transaction tx) {
+    return withVoterSignatures(tx, new WitnessSet(List.of()));
   }
 
   // ---- transaction body -------------------------------------------------------------------

@@ -18,7 +18,6 @@ package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
@@ -30,13 +29,10 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Enact;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.BlockValidator;
@@ -47,6 +43,7 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.ReorgCoordinator;
+import com.zw3rk.bean.node.ReplayGovernance;
 import com.zw3rk.bean.node.SecurityParam;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.ChainDb;
@@ -261,6 +258,7 @@ public final class MultiPeerGateLatencyMain {
     long monitorDropped = 0;
     long monitorStale = 0;
     long monitorJudged = 0;
+    int enactedMajorAtEnd = major;
     boolean started = false;
     boolean stop = false;
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
@@ -281,15 +279,21 @@ public final class MultiPeerGateLatencyMain {
       if (ledger == null) {
         throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
       }
-      GovernanceTracker governance = governance(stateBytes, epochs);
+      // V3CM: the validator is built BEFORE the governance and handed to it, as the node's is
+      // (LedgerStage/ValidationStage), so it follows the parameters each boundary enacts and the
+      // served protocol major. A governance tracker alone enacts nothing: every block past the
+      // snapshot's epoch was judged under the snapshot's array and major.
       BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
       validator.setSlotTime(SlotTime.forNetwork(network));
       validator.setEpochOfSlot(epochs::epochOf);
-      validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
       validator.setRewardHistory(ledger::lookupAt);
       validator.setRewardHistoryClock(ledger::historyPinStale);
+      ReplayGovernance.Wiring governed =
+          ReplayGovernance.snapshotBoot(
+              stateBytes, utxo, chainDb, network, point, ledger, validator);
+      GovernanceTracker governance = governed.governance();
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setDrepStateSource(governance::delegationState);
@@ -308,7 +312,7 @@ public final class MultiPeerGateLatencyMain {
       ConcurrentLinkedQueue<ChainDbReorgExecutor.BranchLedgerValidator.Verdict> asyncVerdicts =
           new ConcurrentLinkedQueue<>();
       gate.setAsyncVerdictSink(asyncVerdicts::add);
-      BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
+      BlockSink sink = governed.sink(); // the follower's composition, enactors included
       byte[] pointHash = point.hash();
 
       for (Path file : files) {
@@ -380,6 +384,7 @@ public final class MultiPeerGateLatencyMain {
       monitorDropped = gate.monitorDropped();
       monitorStale = gate.monitorStale();
       monitorJudged = gate.monitorJudged();
+      enactedMajorAtEnd = servedMajor(governed, major);
       gate.close();
     } finally {
       deleteRecursively(chainTmp);
@@ -390,7 +395,8 @@ public final class MultiPeerGateLatencyMain {
     root.put("network", network);
     root.put("securityParamK", securityParamK);
     root.put("snapshotSlot", point.slot());
-    root.put("enactedProtocolMajor", major);
+    root.put("snapshotProtocolMajor", major);
+    root.put("enactedProtocolMajor", enactedMajorAtEnd); // served at the end of the replay
     root.put("fromChunk", fromChunk);
     root.put("toChunk", toChunk);
     root.put("warmupRequested", warmup);
@@ -470,7 +476,6 @@ public final class MultiPeerGateLatencyMain {
     int networkId = NetworkTarget.resolve(network).magic() == 764824073L ? 1 : 0;
     int securityParamK = resolveSecurityParamK(network);
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
-    int major = enactedMajor(stateBytes);
     List<Path> files = chunkFiles(chunks);
     double loadStart = ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
     int cpus = Runtime.getRuntime().availableProcessors();
@@ -519,15 +524,21 @@ public final class MultiPeerGateLatencyMain {
       if (ledger == null) {
         throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
       }
-      GovernanceTracker governance = governance(stateBytes, epochs);
+      // V3CM: the validator is built BEFORE the governance and handed to it, as the node's is
+      // (LedgerStage/ValidationStage), so it follows the parameters each boundary enacts and the
+      // served protocol major. A governance tracker alone enacts nothing: every block past the
+      // snapshot's epoch was judged under the snapshot's array and major.
       BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
       validator.setSlotTime(SlotTime.forNetwork(network));
       validator.setEpochOfSlot(epochs::epochOf);
-      validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
       validator.setRewardHistory(ledger::lookupAt);
       validator.setRewardHistoryClock(ledger::historyPinStale);
+      ReplayGovernance.Wiring governed =
+          ReplayGovernance.snapshotBoot(
+              stateBytes, utxo, chainDb, network, point, ledger, validator);
+      GovernanceTracker governance = governed.governance();
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setDrepStateSource(governance::delegationState);
@@ -542,7 +553,7 @@ public final class MultiPeerGateLatencyMain {
       if (gate == null) {
         throw new IllegalStateException("MONITOR gate did not install");
       }
-      BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
+      BlockSink sink = governed.sink(); // the follower's composition, enactors included
       byte[] pointHash = point.hash();
 
       long start = System.nanoTime();
@@ -849,16 +860,13 @@ public final class MultiPeerGateLatencyMain {
     Files.writeString(out, Json.write(root) + "\n");
   }
 
-  private static GovernanceTracker governance(byte[] stateBytes, EpochSchedule epochs) {
-    VoteDelegationState votes =
-        VoteDelegationState.restore(
-            SnapshotLoader.loadVoteDelegations(stateBytes),
-            SnapshotGovStateLoader.decodeRegisteredDReps(SnapshotLoader.rawVState(stateBytes)));
-    GovState gov =
-        SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(stateBytes)).govState();
-    long lifetime =
-        SnapshotLoader.loadGovActionLifetime(SnapshotLoader.rawProtocolParams(stateBytes));
-    return new GovernanceTracker(gov, votes, epochs::epochOf, () -> lifetime);
+  /** The protocol major the replay's governance serves now, or {@code fallback} if unreadable. */
+  private static int servedMajor(ReplayGovernance.Wiring governed, int fallback) {
+    try {
+      return (int) Enact.protocolVersionOf(governed.served().protocolParametersCbor()).major();
+    } catch (RuntimeException unreadable) {
+      return fallback;
+    }
   }
 
   private static int enactedMajor(byte[] stateBytes) {

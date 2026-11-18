@@ -38,7 +38,6 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
-import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -252,7 +251,7 @@ final class Regression_g2_votes_without_governance_state_are_not_admitted {
 
   private static ConwayBlockBody.BlockTransaction block(Transaction tx) {
     return new ConwayBlockBody.BlockTransaction(
-        tx, filled(50, 0), new WitnessSet(List.of()), filled(20, 0), null, true);
+        tx, filled(50, 0), MempoolTxs.voterSignatures(tx), filled(20, 0), null, true);
   }
 
   /**

@@ -73,6 +73,16 @@ final class Regression_ndc4_committee_voters_judged_at_the_tip {
     return armed(certState(committee), gov(), PV10, true);
   }
 
+  /**
+   * RV1: hot keys the test key ring owns. A followed block's vote carries its voter's signature
+   * (Conway/UTxO.hs:182-195), so the block-path cases vote with these.
+   */
+  private static final Credential SIGNING_HOT =
+      Credential.keyHash(com.zw3rk.bean.ledger.conway.MempoolTxs.keyHash(0x11));
+
+  private static final Credential SIGNING_HOT_OTHER =
+      Credential.keyHash(com.zw3rk.bean.ledger.conway.MempoolTxs.keyHash(0x12));
+
   // ---- (+) the valid neighbours ---------------------------------------------------------------
 
   /** (+) An elected member's authorised hot credential votes. */
@@ -94,8 +104,8 @@ final class Regression_ndc4_committee_voters_judged_at_the_tip {
         Ndc4CommitteeFixture.inBlock(
             tx(
                 2,
-                Ndc4CommitteeFixture.certs(new Cert.AuthHotCommittee(MEMBER, HOT)),
-                votes(hotKey(HOT)))));
+                Ndc4CommitteeFixture.certs(new Cert.AuthHotCommittee(MEMBER, SIGNING_HOT)),
+                votes(hotKey(SIGNING_HOT)))));
     assertEquals(
         0,
         blockPath.monitoredDivergenceCount(
@@ -110,10 +120,12 @@ final class Regression_ndc4_committee_voters_judged_at_the_tip {
   @Test
   void anAuthorisedHotCredentialOfAnUnelectedMemberExists() {
     Credential unelected = Credential.keyHash(Ndc4CommitteeFixture.filled(28, 0x09));
-    ConstitutionalCommitteeState c = committee(Map.of(unelected, Optional.of(HOT_OTHER)), MEMBER);
+    ConstitutionalCommitteeState c =
+        committee(Map.of(unelected, Optional.of(SIGNING_HOT_OTHER)), MEMBER);
     LedgerValidator blockPath = Ndc4CommitteeFixture.validator(certState(c), gov(), PV10);
     blockPath.beginBlock();
-    blockPath.applyBlockTransaction(Ndc4CommitteeFixture.inBlock(withVotes(3, hotKey(HOT_OTHER))));
+    blockPath.applyBlockTransaction(
+        Ndc4CommitteeFixture.inBlock(withVotes(3, hotKey(SIGNING_HOT_OTHER))));
     assertEquals(
         0,
         blockPath.monitoredDivergenceCount(
