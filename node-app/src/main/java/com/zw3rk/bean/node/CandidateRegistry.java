@@ -135,6 +135,11 @@ public final class CandidateRegistry {
     return fragments.size();
   }
 
+  /** Peers banned for this process (the 📶 sync status line). */
+  public synchronized int bannedCount() {
+    return banned.size();
+  }
+
   /**
    * Each peer's current candidate tip (peers with no headers yet are omitted) — a snapshot copy.
    */

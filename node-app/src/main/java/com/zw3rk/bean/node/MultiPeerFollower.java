@@ -2399,10 +2399,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           case PRESERVE_DIFFUSION ->
               LOG.log(
                   System.Logger.Level.WARNING,
-                  String.format(
-                      "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
-                          + " preserving diffusion, awaiting fresh peers (no blanket reconnect)",
-                      STALL_RECOVERY_MILLIS / 1000, threads.size()));
+                  preserveDiffusionStallLine(
+                      STALL_RECOVERY_MILLIS / 1000,
+                      threads.size(),
+                      registry.candidateTips().size()));
         }
         if (response != StallResponse.PRESERVE_DIFFUSION) {
           forceReconnectAll(); // both RECONNECT_* responses take the blunt recovery
@@ -3491,6 +3491,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return Set.copyOf(sessions.keySet());
   }
 
+  /** Sessions open now (the 📶 sync status line). */
+  public int connectedPeerCount() {
+    return sessions.size();
+  }
+
   /**
    * #64: recompute which connected peers should be HOT (consume) vs WARM (hold + diffuse) and flip
    * their {@link #hotFlags}. Runs each reconcile when {@code --warm-pool} is on. Pins the connected
@@ -3693,6 +3698,28 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   static StallResponse stallResponse(
       long ourTipBlockNo, Collection<Long> candidateTipBlockNos, int consecutiveQuietStalls) {
     return stallResponse(ourTipBlockNo, candidateTipBlockNos, consecutiveQuietStalls, 0.0);
+  }
+
+  /**
+   * The PRESERVE_DIFFUSION stall diagnosis. mithril-boot-stall (2026-11-18): it used to say "all N
+   * peer(s) caught up to us" whenever no candidate was ahead, which is also what an EMPTY registry
+   * reads as — every peer refused (hash-only anchor), held, or silent. On a fresh snapshot boot six
+   * hours behind it told the operator the node was caught up. Only peers with a candidate chain can
+   * be caught up; with none, say so.
+   */
+  static String preserveDiffusionStallLine(long frozenSeconds, int peerThreads, int withCandidate) {
+    if (withCandidate == 0) {
+      return String.format(
+          "[multipeer] STALL: tip frozen >%ds and none of the %d peer(s) offers a candidate chain"
+              + " — NOT caught up: nothing to compare (refused, held or silent; the 📶 sync line"
+              + " names why) — preserving diffusion, awaiting fresh peers (no blanket reconnect)",
+          frozenSeconds, peerThreads);
+    }
+    return String.format(
+        "[multipeer] STALL: tip frozen >%ds but all %d peer(s) with a candidate chain (of %d)"
+            + " caught up to us — preserving diffusion, awaiting fresh peers (no blanket"
+            + " reconnect)",
+        frozenSeconds, withCandidate, peerThreads);
   }
 
   /**
