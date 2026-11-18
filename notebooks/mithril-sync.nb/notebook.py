@@ -384,7 +384,9 @@ CHECK_MD = r"""
 
 * The tip over the N2C socket must equal the last tip the node logged (block and slot).
 * The log must hold no refused block, no ban, no failed verification and no divergence. The
-  settled catch-up stage's own summary must count zero refusals.
+  settled catch-up stage's own summary must count zero refusals. The one exception: up to three
+  peers banned for sharing no point with our chain (far behind, or on another network) are
+  listed but allowed; four or more would mean this node is off the chain, so they fail.
 
 The tip comes from Bean's own client, `cardano-bean query-tip` (N2C handshake plus the
 LocalStateQuery `GetChainPoint` and `GetChainBlockNo` queries). `cardano-cli` is not part of the
@@ -416,8 +418,15 @@ CHECK = r"""
   echo "BEAN_TIP_AGREES network=$NET block=${agreed% *} slot=${agreed#* }"
 
   bad='REFUSING adoption|BANNED —|VERIFY-FAIL|ADOPT-STUCK|DIVERGENCE|monitor divergence|refusal:|QUARANTINED|⛔ REJECT|FATAL \[node-wide\]|stopped on an exception'
-  hits=$(grep -cE "$bad" "$LOG" || true)
+  # A public peer that shares none of our recent points (far behind, or on another network) is
+  # banned with "no intersection found"; that judges the peer, not our chain. Up to three of them
+  # among ~20 ledger peers is normal; many would mean WE are off the chain, so they still fail.
+  apart='BANNED — no intersection found'
+  hits=$(grep -E "$bad" "$LOG" | grep -cv "$apart" || true)
+  apart_hits=$(grep -c "$apart" "$LOG" || true)
   grep -E "$bad" "$LOG" | head -n 20 | cut -c1-240
+  [ "$apart_hits" -eq 0 ] || echo "peers with no intersection (not counted below 4): $apart_hits"
+  [ "$apart_hits" -lt 4 ] || hits=$((hits + apart_hits))
   done_line=$(grep 'settled catch-up done' "$LOG" | tail -n 1)
   echo "${done_line:-settled catch-up: no summary line (the follower did the whole catch-up)}" | cut -c1-260
   refused=$(echo "$done_line" | grep -oE '(headerRefused|bodyRefused|ledgerRefused|chainLinkViol)=[1-9][0-9]*' || true)
