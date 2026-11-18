@@ -801,7 +801,10 @@ public final class TxSubmission2Server implements Responders.Restartable {
         byte[] returnedId = txIdOf(tx, txs.eraOf(t));
         int found = -1;
         for (int i = cursor; i < toRequest.size(); i++) {
-          if (Arrays.equals(toRequest.get(i).txId(), returnedId)) {
+          // issue#1 review N2: the era-tagged GenTxId, as upstream keys it — a body served under
+          // another arm than the one requested was not requested.
+          if (Arrays.equals(toRequest.get(i).txId(), returnedId)
+              && armsAgree(toRequest.get(i).era(), txs.eraOf(t))) {
             found = i;
             break;
           }
@@ -1037,6 +1040,18 @@ public final class TxSubmission2Server implements Responders.Restartable {
     } catch (RuntimeException malformed) {
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
     }
+  }
+
+  /**
+   * issue#1 review N2: whether a body served under arm {@code served} answers an id requested under
+   * arm {@code requested}. Upstream's inbound keys the requested ids by the era-tagged {@code
+   * GenTxId} (an {@code NS} over the eras: {@code HardFork/Combinator/Mempool.hs:527-545} at
+   * ouroboros-consensus {@code 0ce94ef21}; {@code Inbound/V1.hs}/{@code V2.hs} check the received
+   * ids against the requested ones), so the same hash under another arm is a different id. An arm
+   * of {@code -1} (a reply or request not off the wire) agrees with any.
+   */
+  static boolean armsAgree(int requested, int served) {
+    return requested < 0 || served < 0 || requested == served;
   }
 
   /** The decoder version ({@code eraProtVerLow}) of a Shelley-family arm code; 12 when unknown. */

@@ -413,7 +413,9 @@ final class TxSubmission2InboundV2 {
       byte[] tx = reply.txs().get(t);
       TxInboundV2Registry.Key k =
           new TxInboundV2Registry.Key(TxSubmission2Server.txIdOf(tx, reply.eraOf(t)));
-      if (!requested.containsKey(k)) {
+      // issue#1 review N2: the era-tagged id — the same hash under another arm was not requested.
+      if (!requested.containsKey(k)
+          || !TxSubmission2Server.armsAgree(requested.get(k).era(), reply.eraOf(t))) {
         throw new TxSubmissionV2ProtocolError(
             TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
             "MsgReplyTxs body " + t + " answers a txid not requested");
