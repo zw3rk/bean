@@ -186,6 +186,16 @@ drivers refuse a report older than any file under `conformance/ndc/`, and the ra
 (`ledger-rules.ratchet.json`) is one of them, so a report written before the rewrite is "older than its
 sources" and must be rerun.
 
+## Fresh Mithril boot regression
+
+`make mithril-boot-regression SNAPSHOT=<snapshots/preview/ledger/<slot>> GENESIS=<shelley-genesis.json>`
+boots a node from a fresh snapshot with the relay flags (`--peers <bootstrap> --ledger-peers 20`)
+against the live network and requires it to adopt blocks and log a `📶 sync:` line within 300 s of
+wall-clock, with no hash-only-anchor refusal and no branch held by the ledger gate. It dials the
+public network, so it is never part of `check`. Bounded by `MITHRIL_BOOT_TIMEOUT` (1800 s); the node
+log is `build/mithril-boot-regression/node.log`. Run it inside `nix develop` so the libsodium path
+is forwarded.
+
 ## Catch-up parity gate
 
 `make catch-up-parity` shows that the settled catch-up stage leaves the node in the state the
