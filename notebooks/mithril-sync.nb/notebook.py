@@ -42,14 +42,16 @@ same on every network.
 
 | Network | Ancillary archive (download / unpacked)¹ | Heap (`-Xmx`)² | Disk | Wall time |
 |---|---|---|---|---|
-| preview | 267 MB / 710 MB | 4 GB | measured by the run (step 9) | measured by the run (step 9) |
-| preprod | 460 MB / 1.08 GB | 5 GB | measured by the run (step 9) | measured by the run (step 9) |
-| mainnet | 1.41 GB / 2.62 GB | 24 GB | measured by the run (step 9) | measured by the run (step 9) |
+| preview | 267 MB / 710 MB | 4 GB (at most 2.4 GB used)³ | 0.7 GB snapshot + 0.7 GB node state³ | download + verify 7 min, boot verification 32 s³ |
+| preprod | 460 MB / 1.08 GB | 5 GB | printed by step 8 | printed by step 8 |
+| mainnet | 1.41 GB / 2.62 GB | 24 GB | printed by step 8 | printed by step 8 |
 
 ¹ From the Mithril aggregators' latest `cardano-database` artifacts on 2026-11-17 (preview epoch
 1484, preprod epoch 326, mainnet epoch 668). ² The heaps the production nodes run with
 ([docs/networks.md](../../docs/networks.md#memory)). Mainnet does not fit a standard 8 GB GitHub
-runner, so CI runs preprod by default and mainnet only on a larger runner you name.
+runner, so CI runs preprod by default and mainnet only on a larger runner you name. ³ Measured on
+2026-11-18 on a macOS arm64 host (package 0.1.0-cut.226e6b23dbb3); that run stalled after the boot
+(step 5, see the report), so it has no catch-up or follow time.
 
 Knobs (environment variables): `BEAN_NETWORK`, `BEAN_HEAP`, `BEAN_FOLLOW_BLOCKS` (default 20),
 `BEAN_TIP_WINDOW_SECONDS` (default 300), `BEAN_CATCHUP_MINUTES` (default 180),
@@ -121,8 +123,13 @@ stall_dump() {
   curl -fsS --max-time 10 "$METRICS/peers" >"$d/peers.json" 2>&1
   { command -v ss >/dev/null && ss -tnp 2>/dev/null | grep -E "pid=$NODE_PID[,)]"; } >"$d/connections.txt" \
     || lsof -nP -a -p "$NODE_PID" -iTCP >"$d/connections.txt" 2>&1 || true
-  jcmd=$(command -v jcmd 2>/dev/null || echo "$(dirname "$(readlink -f "$(command -v java)")")/jcmd")
-  if [ -x "$jcmd" ]; then
+  # The jcmd beside the running java first; a `jcmd` on PATH may be another runtime's, or macOS's
+  # /usr/bin stub, so each candidate must answer `jcmd -l`.
+  jcmd=
+  for c in "$(dirname "$(readlink -f "$(command -v java)")")/jcmd" "$(command -v jcmd 2>/dev/null)"; do
+    if [ -x "$c" ] && "$c" -l >/dev/null 2>&1; then jcmd=$c; break; fi
+  done
+  if [ -n "$jcmd" ]; then
     "$jcmd" "$NODE_PID" Thread.print >"$d/threads.txt" 2>&1
   else
     # A JRE package has no jcmd: SIGQUIT makes the JVM print every thread to its stdout (the log)
@@ -436,7 +443,7 @@ STOP = r"""
     kill -0 "$NODE_PID" 2>/dev/null && { echo "SIGTERM ignored for 2 min: SIGKILL"; kill -KILL "$NODE_PID"; }
   fi
   tail -n 3000 "$LOG" >"$BEAN_WORK/node-$NET-tail.log"
-  heap=$(grep -oE 'heap=[0-9]+MiB' "$LOG" | sed 's/heap=//; s/MiB//' | sort -n | tail -n 1)
+  heap=$(grep -oE 'heap(_used)?=[0-9]+MiB' "$LOG" | sed 's/heap[_a-z]*=//; s/MiB//' | sort -n | tail -n 1)
   {
     echo "network: $NET (package $VERSION, $PLATFORM)"
     echo "snapshot slot: $SNAPSHOT_SLOT"
