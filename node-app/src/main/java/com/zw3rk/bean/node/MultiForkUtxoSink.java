@@ -21,6 +21,8 @@ import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
+import com.zw3rk.bean.consensus.utxo.UtxoPin;
+import com.zw3rk.bean.consensus.utxo.UtxoPinSource;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -83,7 +85,7 @@ import java.util.function.LongSupplier;
  * read a consistent snapshot with no extra lock. The sink itself adds no shared mutable state
  * beyond the (single-writer) {@link MultiForkUtxo} and the applied-point bookkeeping.
  */
-public final class MultiForkUtxoSink implements BlockSink {
+public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
 
   private static final System.Logger LOG = System.getLogger(MultiForkUtxoSink.class.getName());
 
@@ -552,6 +554,23 @@ public final class MultiForkUtxoSink implements BlockSink {
       return Optional.of(forks.handle(mainId).truncateTo(point.slot()));
     }
     return Optional.empty();
+  }
+
+  /**
+   * HC21: pin the UTxO exactly at {@code point} for a LocalStateQuery acquisition — the hash-exact
+   * {@link #handleAt} handle held by the live store. Empty when the exact point is not retained or
+   * there is no live store to pin against.
+   */
+  @Override
+  public synchronized Optional<UtxoPin> pin(LedgerPoint point) {
+    if (snapshotUtxo == null) {
+      return Optional.empty();
+    }
+    Optional<LedgerHandle> exact = handleAt(point);
+    if (exact.isEmpty()) {
+      return Optional.empty();
+    }
+    return snapshotUtxo.pin(point, exact.get());
   }
 
   /** Whether {@code p} lies above {@code target}: later slot, or a same-slot different block. */

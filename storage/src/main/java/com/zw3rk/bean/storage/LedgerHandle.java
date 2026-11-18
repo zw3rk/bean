@@ -88,6 +88,27 @@ public final class LedgerHandle {
     return settled.lookup(key.txIdReadOnly(), key.ix());
   }
 
+  /**
+   * HC21: the verdict of the newest volatile layer above {@code floorSlot} that touched {@code key}
+   * ({@link UtxoLookup.Present} or {@link UtxoLookup.Tombstone}), or {@link UtxoLookup#ABSENT} when
+   * none did. Never reads the settled backing. Layers are slot-ordered newest→oldest, so the walk
+   * stops at the first layer at or below {@code floorSlot}.
+   */
+  public UtxoLookup lookupLayersAbove(UtxoKey key, long floorSlot) {
+    for (OverlayLayer l = head; l != null && l.slot() > floorSlot; l = l.parent()) {
+      UtxoLookup r = l.lookup(key);
+      if (!(r instanceof UtxoLookup.Absent)) {
+        return r;
+      }
+    }
+    return UtxoLookup.ABSENT;
+  }
+
+  /** HC21: whether this handle falls through to exactly {@code store} (identity). */
+  public boolean readsThrough(SettledStore store) {
+    return settled == store;
+  }
+
   /** The live value at {@code (txId, ix)}, or empty if spent (tombstoned) or absent. */
   public Optional<byte[]> get(byte[] txId, long ix) {
     return lookup(txId, ix) instanceof UtxoLookup.Present p
