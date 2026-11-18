@@ -122,6 +122,8 @@ jobs:
         env:
           BEAN_PACKAGE: ${{ runner.temp }}/package
           BEAN_WORK: ${{ runner.temp }}/bean-walkthrough
+          # The images carry their own JDKs; install Java 25 with apt / Homebrew regardless.
+          BEAN_FORCE_JAVA_INSTALL: '1'
         run: make notebook-run NB=install
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -212,6 +214,8 @@ jobs:
         env:
           BEAN_PACKAGE: ${{ runner.temp }}/package
           BEAN_WORK: ${{ runner.temp }}/bean-walkthrough
+          # The images carry their own JDKs; install Java 25 with apt / Homebrew regardless.
+          BEAN_FORCE_JAVA_INSTALL: '1'
           BEAN_NETWORK: ${{ matrix.network }}
         run: make notebook-run NB=mithril-sync
       - if: always()

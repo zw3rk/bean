@@ -79,14 +79,17 @@ manager, as a user would:
 | Windows | `winget install EclipseAdoptium.Temurin.25.JRE` |
 
 The launcher takes `BEAN_JAVA`, else `$JAVA_HOME/bin/java`, else `java` on `PATH`. This
-walkthrough uses `java` on `PATH`. If several runtimes are installed, it selects Java 25 with
-`update-alternatives`.
+walkthrough uses `java` on `PATH`. It skips the install when a Java 25 is already there, unless
+`BEAN_FORCE_JAVA_INSTALL=1` (CI sets it). If several runtimes are installed, it selects Java 25
+with `update-alternatives`.
 """
 
 JAVA = r"""
 java_spec() { "$1" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java\.specification\.version = //p' | head -n 1; }
 is25() { j=$(command -v java 2>/dev/null) || return 1; v=$(java_spec "$j"); v=${v#1.}; [ -n "$v" ] && [ "$v" -ge 25 ] 2>/dev/null; }
-if is25; then
+# BEAN_FORCE_JAVA_INSTALL=1 installs even when a Java 25 is present (CI images carry their own JDKs,
+# and the point is the package manager's).
+if is25 && [ -z "${BEAN_FORCE_JAVA_INSTALL:-}" ]; then
   echo "a Java 25+ runtime is already on PATH: $(command -v java)"
 elif [ "$(uname -s)" = Darwin ]; then
   HOMEBREW_NO_AUTO_UPDATE=1 brew install openjdk@25

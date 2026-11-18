@@ -91,3 +91,7 @@ if ($none.Text -notlike '*needs Java 25 or newer*' -or $none.Text -notlike '*win
 }
 Write-Output "BEAN_SMOKE_NO_JAVA_OK exit=$($none.Code)"
 Write-Output "PASS: distribution smoke ($Version)"
+# The last native command (the no-Java launcher) set $LASTEXITCODE to 3 on purpose; the step's
+# PowerShell wrapper would report that as the script's exit status.
+$global:LASTEXITCODE = 0
+exit 0
