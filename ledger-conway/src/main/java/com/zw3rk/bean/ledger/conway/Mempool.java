@@ -657,6 +657,36 @@ public final class Mempool {
   /** The outcome of {@link #admit}. */
   public sealed interface Result permits Accepted, Rejected {}
 
+  /**
+   * issue#1: upstream's {@code MismatchEraInfo} of a transaction that does not match the ledger's
+   * era ({@code matchTx}, {@code HardFork/Combinator/InjectTxs.hs:215-247} at ouroboros-consensus
+   * {@code 0ce94ef21}): the transaction's HardFork era index and the ledger's. Its N2C wire form is
+   * {@link HardForkApplyTxErrCodec#encodeWrongEra}.
+   */
+  public record EraMismatch(int txEra, int ledgerEra) {
+    public EraMismatch {
+      if (txEra < 0 || txEra > 7 || ledgerEra < 0 || ledgerEra > 7 || txEra == ledgerEra) {
+        throw new IllegalArgumentException("not an era mismatch: " + txEra + " vs " + ledgerEra);
+      }
+    }
+
+    /** The wire form: {@code [[txEra, name], [ledgerEra, name]]}. */
+    public byte[] encode() {
+      return HardForkApplyTxErrCodec.encodeWrongEra(txEra, ledgerEra);
+    }
+
+    String txEraName() {
+      return HISTORICAL_ERA_NAMES.get(txEra);
+    }
+
+    String ledgerEraName() {
+      return HISTORICAL_ERA_NAMES.get(ledgerEra);
+    }
+  }
+
+  private static final List<String> HISTORICAL_ERA_NAMES =
+      List.of("Byron", "Shelley", "Allegra", "Mary", "Alonzo", "Babbage", "Conway", "Dijkstra");
+
   public record Accepted(byte[] txId) implements Result {}
 
   /**
@@ -668,20 +698,44 @@ public final class Mempool {
   public record Rejected(
       String reason,
       Optional<ConwayApplyTxErr> structured,
-      List<ConwayApplyTxErr> additionalStructuredErrors)
+      List<ConwayApplyTxErr> additionalStructuredErrors,
+      Optional<EraMismatch> wrongEra)
       implements Result {
     public Rejected {
       structured = structured == null ? Optional.empty() : structured;
       additionalStructuredErrors =
           additionalStructuredErrors == null ? List.of() : List.copyOf(additionalStructuredErrors);
+      wrongEra = wrongEra == null ? Optional.empty() : wrongEra;
     }
 
     public Rejected(String reason) {
-      this(reason, Optional.empty(), List.of());
+      this(reason, Optional.empty(), List.of(), Optional.empty());
     }
 
     public Rejected(String reason, Optional<ConwayApplyTxErr> structured) {
-      this(reason, structured, List.of());
+      this(reason, structured, List.of(), Optional.empty());
+    }
+
+    public Rejected(
+        String reason,
+        Optional<ConwayApplyTxErr> structured,
+        List<ConwayApplyTxErr> additionalStructuredErrors) {
+      this(reason, structured, additionalStructuredErrors, Optional.empty());
+    }
+
+    /** issue#1: the {@code HardForkApplyTxErrWrongEra} reject of {@code mismatch}. */
+    public static Rejected wrongEra(EraMismatch mismatch, String why) {
+      return new Rejected(
+          "era mismatch: a "
+              + mismatch.txEraName()
+              + " transaction does not match the "
+              + mismatch.ledgerEraName()
+              + " ledger ("
+              + why
+              + ")",
+          Optional.empty(),
+          List.of(),
+          Optional.of(mismatch));
     }
 
     /**
@@ -1275,6 +1329,7 @@ public final class Mempool {
 
   /** w45a: set when a recompute lowered the budget; cleared once the pool is back within it. */
   private volatile boolean loweredBudget;
+
   private volatile boolean fullValidation; // false => relaxed (witnesses only, no tip UTxO)
 
   /**
@@ -3724,6 +3779,79 @@ public final class Mempool {
    */
   public Result admit(byte[] standaloneTxCbor) {
     return admit(standaloneTxCbor, false);
+  }
+
+  /**
+   * issue#1: the HardFork index of the era this mempool admits into — Dijkstra (7) on a Dijkstra
+   * tip ({@link #setDijkstraTip}), else Conway (6). Upstream's mempool holds every transaction in
+   * its ledger's era ({@code applyHelper} injects the validated tx at the ledger's index, {@code
+   * HardFork/Combinator/Mempool.hs:523} at {@code 0ce94ef21}), so this is the era arm every held
+   * transaction is served and diffused under.
+   */
+  public int tipEraIndex() {
+    return dijkstraTip.getAsBoolean()
+        ? HardForkApplyTxErrCodec.DIJKSTRA_ERA_INDEX
+        : HardForkApplyTxErrCodec.CONWAY_ERA_INDEX;
+  }
+
+  /**
+   * issue#1: admit a transaction that arrived under the HardFork era arm {@code sourceEra} — the
+   * {@code matchTx} step of upstream's mempool ({@code HardFork/Combinator/InjectTxs.hs:215-247},
+   * reached from {@code applyHelper}, {@code Mempool.hs:445-525}, and checked first by {@code
+   * txMeasurePhase1}, {@code Mempool/Update.hs:206}; all at ouroboros-consensus {@code 0ce94ef21},
+   * unchanged at {@code 817363d62}).
+   *
+   * <ul>
+   *   <li>Conway (6), Dijkstra (7) or unknown ({@code < 0}): {@link #admit(byte[], boolean)},
+   *       unchanged. The Conway↔Dijkstra cases keep bean's existing admission (which already
+   *       decodes either arm at the tip's version and stores the tip's shape).
+   *   <li>Byron (0): never matches. {@code matchTx} re-serialises the source tx and decodes it as a
+   *       tip-era {@code GenTx}, whose decoder begins with tag 24; a Byron {@code MempoolPayload}
+   *       begins with an array. So it is {@link Rejected#wrongEra} at once.
+   *   <li>Shelley … Babbage (1..5): {@code matchTx}'s re-serialisation is {@code #6.24(bstr(tx))}
+   *       where {@code tx} is the source era's {@code encCBOR}: a definite {@code Rec} envelope
+   *       around the body, witnesses and aux, which are memoised and so the received bytes
+   *       (cardano-ledger {@code a8202cd7f3} {@code Shelley/Tx.hs:247-256}, {@code
+   *       Alonzo/Tx.hs:489-513}). bean decodes the received envelope; {@code TxEnvelope.read}
+   *       accepts every framing of it upstream's decoder accepts, and the parts are the same bytes,
+   *       so the tip-era decode reaches the same verdict. That decode, with full consumption, is
+   *       the one this mempool's admission runs (strict wire, then {@code Tx.decode} at the tip's
+   *       major, {@code eraProtVerLow}: 9 for Conway, 12 for Dijkstra). If it fails, the result is
+   *       {@link Rejected#wrongEra}; if it succeeds, the transaction is admitted under the tip-era
+   *       rules ({@link #admit(byte[], boolean)}) — same txid, same witnesses — and stored, served
+   *       and forged as a tip-era transaction in the tip era's envelope ({@link
+   *       Tx#asCanonicalShape}), as upstream holds and re-encodes the matched tx.
+   * </ul>
+   *
+   * The source-era decode that upstream's codec runs first is the caller's (the N2C and N2N codecs,
+   * {@code GenTxWire.requireHistoricalShape}).
+   *
+   * @param sourceEra the HardFork era index the transaction arrived under ({@code -1} if unknown)
+   * @param tx the inner standalone transaction (for Byron, its {@code MempoolPayload})
+   * @param localOrigin as {@link #admit(byte[], boolean)}
+   */
+  public Result admitFromEra(int sourceEra, byte[] tx, boolean localOrigin) {
+    int tipEra = tipEraIndex();
+    if (sourceEra < 0 || sourceEra >= HardForkApplyTxErrCodec.CONWAY_ERA_INDEX) {
+      return admit(tx, localOrigin);
+    }
+    EraMismatch mismatch = new EraMismatch(sourceEra, tipEra);
+    if (sourceEra == 0) {
+      return Rejected.wrongEra(mismatch, "a Byron transaction never decodes as a tip-era one");
+    }
+    boolean dijkstra = tipEra == HardForkApplyTxErrCodec.DIJKSTRA_ERA_INDEX;
+    try {
+      StrictWireValidation.enforceStandalone(tx, strictWireEnforce && !dijkstra);
+      Tx.decode(tx, dijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor, activeTxAdmissionSeam());
+    } catch (RuntimeException | StackOverflowError undecodable) {
+      return Rejected.wrongEra(
+          mismatch,
+          "its bytes do not decode as a tip-era transaction: "
+              + (undecodable.getMessage() != null ? undecodable.getMessage() : undecodable));
+    } finally {
+      activeTxAdmissionSeam().clearDecodeCache();
+    }
+    return admit(tx, localOrigin);
   }
 
   /**
