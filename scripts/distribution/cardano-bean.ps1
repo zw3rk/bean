@@ -94,8 +94,12 @@ $Java = Find-Java
 $JavaOpts = @()
 if ($env:BEAN_JAVA_OPTS) { $JavaOpts = @($env:BEAN_JAVA_OPTS -split '\s+' | Where-Object { $_ }) }
 $Native = Join-Path $Here 'lib-native'
+# -XX:-UseBASE64Intrinsics: CVE-2026-114938 (HotSpot Base64 intrinsic overflow, x86-64 AVX-512 VBMI).
+# Bean decodes Base64 only at startup, from operator files, so this costs nothing measurable; it
+# precedes BEAN_JAVA_OPTS, so an operator can re-enable it there. Drop it once the JDK floor is fixed.
 & $Java --enable-native-access=ALL-UNNAMED `
   --add-exports=java.base/sun.net.dns=ALL-UNNAMED `
+  -XX:-UseBASE64Intrinsics `
   @JavaOpts `
   "-Dcardano.bean.libsodium.path=$(Join-Path $Native 'libsodium.dll')" `
   "-Dcardano.bean.libblst.path=$(Join-Path $Native 'libblst.dll')" `

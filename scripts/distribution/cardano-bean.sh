@@ -103,8 +103,12 @@ java_opts=()
 if [[ -n "${BEAN_JAVA_OPTS:-}" ]]; then
   read -r -a java_opts <<<"$BEAN_JAVA_OPTS"
 fi
+# -XX:-UseBASE64Intrinsics: CVE-2026-114938 (HotSpot Base64 intrinsic overflow, x86-64 AVX-512 VBMI).
+# Bean decodes Base64 only at startup, from operator files, so this costs nothing measurable; it
+# precedes BEAN_JAVA_OPTS, so an operator can re-enable it there. Drop it once the JDK floor is fixed.
 exec "$JAVA" --enable-native-access=ALL-UNNAMED \
   --add-exports=java.base/sun.net.dns=ALL-UNNAMED \
+  -XX:-UseBASE64Intrinsics \
   ${java_opts[@]+"${java_opts[@]}"} \
   -Dcardano.bean.libsodium.path="$HERE/lib-native/libsodium.$EXT" \
   -Dcardano.bean.libblst.path="$HERE/lib-native/libblst.$EXT" \
