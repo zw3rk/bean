@@ -110,18 +110,51 @@ final class Regression_lsq_byaddress_collapse_harness {
   /**
    * One round: every wallet asks for its own address at once. With {@code goneEvery > 0} every
    * {@code goneEvery}-th client reports its connection closed from the moment the round starts.
+   *
+   * <p>The round's first scan is held until every query is queued (or answered without the queue,
+   * by the memo), so all of them arrive "while a scan runs", as on the producer. Releasing them on
+   * one latch is not enough: on a starved host (2 vCPUs in CI; {@code -XX:ActiveProcessorCount=1}
+   * reproduces it every time) a virtual thread often reaches the batcher only after the previous
+   * scan ended, finds the queue empty and leads a scan of its own — up to one scan per query. A
+   * query counts as queued the first time the batcher probes its client: that happens under the
+   * batcher lock, right after the enqueue, while it is drained or while it waits behind a scan.
    */
   static Round round(SnapshotUtxoLsm utxo, int wallets, int goneEvery) throws Exception {
     ByAddressScanMetrics.Stats before = utxo.byAddressStats();
     CountDownLatch go = new CountDownLatch(1);
     AtomicBoolean started = new AtomicBoolean();
+    CountDownLatch queued = new CountDownLatch(wallets);
+    AtomicBoolean held = new AtomicBoolean();
+    AtomicBoolean allQueued = new AtomicBoolean(true);
     List<Future<Integer>> answers = new ArrayList<>();
     long wallStart;
+    utxo.byAddressScanHookForTest =
+        () -> {
+          if (held.compareAndSet(false, true)) { // the round's first scan only
+            try {
+              allQueued.set(queued.await(60, TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+              allQueued.set(false);
+              Thread.currentThread().interrupt();
+            }
+          }
+        };
     try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
       for (int w = 0; w < wallets; w++) {
         byte[] q = addrQuery(walletAddr(w));
         boolean goes = goneEvery > 0 && w % goneEvery == 0;
-        BooleanSupplier open = () -> !(goes && started.get());
+        AtomicBoolean counted = new AtomicBoolean();
+        Runnable queuedOnce =
+            () -> {
+              if (!counted.getAndSet(true)) {
+                queued.countDown();
+              }
+            };
+        BooleanSupplier open =
+            () -> {
+              queuedOnce.run();
+              return !(goes && started.get());
+            };
         answers.add(
             pool.submit(
                 () -> {
@@ -130,6 +163,8 @@ final class Regression_lsq_byaddress_collapse_harness {
                     return mapSize(utxo.byAddress(q, open));
                   } catch (ByAddressBatcher.QueryAbandonedException abandoned) {
                     return -1;
+                  } finally {
+                    queuedOnce.run(); // a memo hit never reaches the queue, so its probe never runs
                   }
                 }));
       }
@@ -143,7 +178,10 @@ final class Regression_lsq_byaddress_collapse_harness {
           assertEquals(PER_WALLET, got, "each wallet sees exactly its own outputs");
         }
       }
+    } finally {
+      utxo.byAddressScanHookForTest = null;
     }
+    assertTrue(allQueued.get(), "every query queued behind the round's first scan");
     long wallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - wallStart);
     ByAddressScanMetrics.Stats after = utxo.byAddressStats();
     return new Round(
