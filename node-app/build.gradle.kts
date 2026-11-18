@@ -539,6 +539,44 @@ tasks.register<JavaExec>("monitoredSoak") {
     }
 }
 
+// HC21 Phase A: the cost of keeping queryable ledger states for the last k blocks, measured on a
+// snapshot plus the chunks after it (retained heap, per-block deltas, reconstruction at depth d).
+//   gradle :node-app:kStateMeasure -PkStateArgs="--snapshot <dir> --chunks <dir> --network preview
+//     --out <prefix> --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]"
+// It writes build/kstate.classpath, for running the same main on GraalVM by hand. No connection.
+tasks.register<JavaExec>("kStateMeasure") {
+    group = "verification"
+    description = "Measure the retained size and reconstruction cost of past ledger states."
+    mainClass.set("com.zw3rk.bean.node.bench.KStateMeasureMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("kStateHeap")?.toString() ?: "6g"
+    // The classpath, for running the same main on another JVM (GraalVM) by hand.
+    doFirst {
+        layout.buildDirectory.file("kstate.classpath").get().asFile.writeText(classpath.asPath)
+    }
+    jvmArgs(
+        "--enable-native-access=ALL-UNNAMED",
+        "--add-opens=java.base/java.util=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang=ALL-UNNAMED",
+        "--add-opens=java.base/java.math=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.concurrent.locks=ALL-UNNAMED",
+        "--add-opens=java.base/java.nio=ALL-UNNAMED",
+        "--add-opens=java.base/java.time=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.function=ALL-UNNAMED",
+        "--add-opens=java.base/jdk.internal.util=ALL-UNNAMED",
+        "--add-opens=java.base/java.util.stream=ALL-UNNAMED",
+        "--add-opens=java.base/java.lang.ref=ALL-UNNAMED",
+    )
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("kStateArgs")) {
+        args((project.property("kStateArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // The catch-up parity gate: one driver (conventional, stage or the retired residue path) over the real
 // blocks after a snapshot, on the production composition, or the comparison of two digest files.
 //   gradle :node-app:catchUpParity -PparityArgs="--driver stage --snapshot <dir> --chunks <dir> ..."
