@@ -748,7 +748,7 @@ public final class LedgerStateTracker
     // then cross any epoch boundary the block passes BEFORE folding its own transactions (the new
     // mark is frozen from the prior epoch's final state, matching the ledger's TICK) — all recorded
     // into the frame so a reorg undoes the whole block precisely.
-    ledgerState.beginBlock(point);
+    ledgerState.beginBlock(point, priorPoint);
     foldingPoint = point;
     try {
       // WS92: the closure of the EB this block certifies (or anchors) belongs to the epoch of the
@@ -2038,6 +2038,35 @@ public final class LedgerStateTracker
   public synchronized com.zw3rk.bean.ledger.conway.RewardAccountView.Accounts lookup(
       java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
     return ledgerState.lookup(credentials);
+  }
+
+  /**
+   * HC21: the points a past-point acquire can name, oldest first (the journal's anchor, then every
+   * retained block), read under this tracker's monitor.
+   */
+  public synchronized java.util.List<LedgerPoint> retainedPoints() {
+    return ledgerState.retainedPoints();
+  }
+
+  /** HC21: pin the ledger state at a retained point; see {@link LedgerState#pinAt}. */
+  public synchronized Optional<com.zw3rk.bean.ledger.conway.LedgerState.Pin> pinAt(
+      LedgerPoint point) {
+    return ledgerState.pinAt(point);
+  }
+
+  /** HC21: release a pin taken with {@link #pinAt}. Idempotent. */
+  public synchronized void releasePin(com.zw3rk.bean.ledger.conway.LedgerState.Pin pin) {
+    ledgerState.releasePin(pin);
+  }
+
+  /**
+   * HC21: run {@code read} on the ledger state at {@code pin}'s point, under this tracker's monitor
+   * (the view reads the live maps through an overlay, so it must not escape {@code read}).
+   */
+  public synchronized <R> R readAt(
+      com.zw3rk.bean.ledger.conway.LedgerState.Pin pin,
+      java.util.function.Function<com.zw3rk.bean.ledger.conway.LedgerState, R> read) {
+    return read.apply(ledgerState.viewOf(pin));
   }
 
   /** Exact, read-only reward-account projection at a retained canonical point. */
