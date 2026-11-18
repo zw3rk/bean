@@ -292,27 +292,40 @@ public final class GenTxWire {
   private static final Set<Integer> BABBAGE_WITS = Set.of(0, 1, 2, 3, 4, 5, 6);
 
   /**
-   * The source-era check of a historical Shelley-family transaction (eras 1..5), the part of
-   * upstream's source-era codec that decides whether bytes are that era's transaction at all.
+   * The source-era check of a historical Shelley-family transaction (eras 1..5): the bytes must be
+   * a transaction of THAT era, as upstream's source-era codec requires before {@code matchTx} runs
+   * (issue#1 review N4: "do not relabel old bytes as Conway"). bean's own block-path decoder of the
+   * era is a union decoder (it reads every segwit era's bodies), so the constructs that era's
+   * decoder has not got are checked here, one by one, against that era's upstream decoder
+   * (cardano-ledger {@code a8202cd7f3}):
    *
    * <ul>
    *   <li>The envelope grammar at the era's decoder version ({@code eraProtVerLow}: 2, 3, 4, 5, 7;
-   *       {@link TxEnvelope#read(byte[], int)}).
-   *   <li>Shelley, Allegra and Mary have no {@code is_valid} flag: their standalone tx is exactly
-   *       {@code [body, wits, aux/null]} ({@code ShelleyTx}); Alonzo and Babbage use the {@code
-   *       AlonzoTx} decoder, where the flag is optional (cardano-ledger {@code a8202cd7f3} {@code
-   *       Alonzo/Tx.hs:536-553}).
-   *   <li>The body and the witness set are maps whose keys exist in that era (CDDL; body: Shelley
-   *       0..7 with the {@code ttl} 3 required, Allegra + 8, Mary + 9, Alonzo + 11, 13, 14, 15,
-   *       Babbage + 16, 17, 18 — {@code Alonzo/TxBody.hs:465}, {@code Babbage/TxBody.hs:541};
-   *       witnesses: 0..2, Alonzo + 3..5, Babbage + 6 — {@code Alonzo/TxWits.hs:642-677}).
+   *       {@link TxEnvelope#read(byte[], int)}). Shelley, Allegra and Mary have no {@code is_valid}
+   *       flag ({@code ShelleyTx}); Alonzo and Babbage use {@code AlonzoTx}, where it is optional
+   *       ({@code Alonzo/Tx.hs:536-553}).
+   *   <li>Body and witness keys of the era (CDDL; body: Shelley 0..7 with the {@code ttl} 3
+   *       required, Allegra + 8, Mary + 9, Alonzo + 11, 13, 14, 15, Babbage + 16, 17, 18 — {@code
+   *       Alonzo/TxBody.hs:465}, {@code Babbage/TxBody.hs:541}; witnesses: 0..2, Alonzo + 3..5,
+   *       Babbage + 6 — {@code Alonzo/TxWits.hs:642-677}).
+   *   <li>No CBOR tag on a set: the 258 set tag is allowed from decoder version 9 only ({@code
+   *       decodeSet}, {@code Binary/Decoding/Decoder.hs:942-951}).
+   *   <li>Outputs: an array before Babbage — {@code [addr, value]} through Mary ({@code
+   *       Shelley/TxOut.hs:158}), {@code [addr, value, ?datum_hash]} in Alonzo ({@code
+   *       Alonzo/TxOut.hs:390}) — and the map form from Babbage. A value is a coin in Shelley and
+   *       Allegra and a coin or {@code [coin, multiasset]} from Mary.
+   *   <li>Certificates: tags 0..6 ({@code ShelleyTxCert}, {@code Shelley/TxCert.hs:478-487}); 7..18
+   *       are Conway's.
+   *   <li>Redeemers: the list form ({@code Alonzo/TxWits.hs:552-567}: the map form from version 9).
+   *   <li>Native scripts: Shelley's {@code MultiSig} has tags 0..3 ({@code
+   *       Shelley/Scripts.hs:267-278}); the timelock tags 4 and 5 are Allegra's.
+   *   <li>Auxiliary data: Shelley's is the metadata map ({@code Shelley/TxAuxData.hs:67-86});
+   *       Allegra and Mary add {@code [metadata, scripts]}; Alonzo and Babbage add {@code #6.259}.
    * </ul>
    *
-   * <p><b>Divergence (documented, issue#1).</b> This is not an era-exact decoder of every field
-   * value. Field values are judged by the tip-era decode that matching runs next ({@code matchTx}):
-   * a payload that passes this check and decodes fully as a Conway transaction, but that a stock
-   * node's source-era decoder would refuse for a field value, is admitted by bean under the Conway
-   * rules instead of ending the connection. It can only be a transaction the Conway ledger accepts.
+   * <p>The mempool then runs bean's block-path decoder of a historical transaction over the parts
+   * ({@code Mempool.admitFromEra}). What remains outside both, and is judged by the tip-era decode
+   * alone, are field-value details the union decoder reads for every era alike.
    *
    * @throws CborException when the bytes are not a transaction of {@code era}
    */
@@ -323,46 +336,261 @@ public final class GenTxWire {
     int version =
         TxEnvelope.decoderVersionFor(Era.forTelescopeIndex(era).orElseThrow().protocolMajorLow());
     TxEnvelope.Parts parts = TxEnvelope.read(standaloneTx, version);
+    String name = eraName(era);
     if (era <= Era.MARY.telescopeIndex() && parts.flagPresent()) {
       throw new CborException(
-          eraName(era) + " transaction carries an is_valid flag; it is [body, wits, aux/null]");
+          name + " transaction carries an is_valid flag; it is [body, wits, aux/null]");
     }
-    Set<Integer> bodyKeys =
-        switch (era) {
-          case 1 -> SHELLEY_BODY;
-          case 2 -> ALLEGRA_BODY;
-          case 3 -> MARY_BODY;
-          case 4 -> ALONZO_BODY;
-          default -> BABBAGE_BODY;
-        };
-    Set<Integer> witKeys = era <= 3 ? SHELLEY_WITS : era == 4 ? ALONZO_WITS : BABBAGE_WITS;
-    Set<Integer> seen = requireMapKeys(parts.body(), bodyKeys, eraName(era) + " transaction_body");
-    if (era == 1 && !seen.contains(3)) {
-      throw new CborException("Shelley transaction_body lacks its required ttl (key 3)");
+    requireBody(era, parts.body(), name + " transaction_body");
+    requireWitnesses(era, parts.witnessSet(), name + " transaction_witness_set");
+    if (parts.auxiliaryData() != null) {
+      requireAuxiliaryData(era, parts.auxiliaryData(), name + " auxiliary_data");
     }
-    requireMapKeys(parts.witnessSet(), witKeys, eraName(era) + " transaction_witness_set");
   }
 
-  private static Set<Integer> requireMapKeys(byte[] map, Set<Integer> allowed, String what) {
-    CborReader r = new CborReader(MemorySegment.ofArray(map));
+  private static final int ALLEGRA = 2;
+  private static final int MARY = 3;
+  private static final int ALONZO = 4;
+  private static final int BABBAGE = 5;
+
+  private static void requireBody(int era, byte[] body, String what) {
+    Set<Integer> allowed =
+        switch (era) {
+          case 1 -> SHELLEY_BODY;
+          case ALLEGRA -> ALLEGRA_BODY;
+          case MARY -> MARY_BODY;
+          case ALONZO -> ALONZO_BODY;
+          default -> BABBAGE_BODY;
+        };
+    CborReader r = reader(body);
+    long n = readMapHead(r, what);
+    boolean ttl = false;
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      int key = readKey(r, allowed, what);
+      switch (key) {
+        case 0, 13, 14, 18 -> requireUntaggedSet(r, what + " key " + key);
+        case 1 -> {
+          long outs = readArrayHead(r, what + " outputs");
+          for (long j = 0; outs < 0 ? !r.tryReadBreak() : j < outs; j++) {
+            requireOutput(era, r, what + " output");
+          }
+        }
+        case 16 -> requireOutput(era, r, what + " collateral return");
+        case 4 -> {
+          long certs = readArrayHead(r, what + " certificates");
+          for (long j = 0; certs < 0 ? !r.tryReadBreak() : j < certs; j++) {
+            requireShelleyCertificate(r, what);
+          }
+        }
+        default -> {
+          ttl |= key == 3;
+          r.skipValue();
+        }
+      }
+    }
+    if (era == 1 && !ttl) {
+      throw new CborException("Shelley transaction_body lacks its required ttl (key 3)");
+    }
+    requireConsumed(r, what);
+  }
+
+  private static void requireWitnesses(int era, byte[] wits, String what) {
+    Set<Integer> allowed = era <= MARY ? SHELLEY_WITS : era == ALONZO ? ALONZO_WITS : BABBAGE_WITS;
+    CborReader r = reader(wits);
+    long n = readMapHead(r, what);
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      int key = readKey(r, allowed, what);
+      switch (key) {
+        case 1 -> requireNativeScripts(era, r, what + " native scripts");
+        case 5 -> {
+          if (r.peekMajorType() != 4) {
+            throw new CborException(
+                what + ": redeemers are a list before Conway, not a map or a tagged value");
+          }
+          r.skipValue();
+        }
+        default -> requireUntaggedSet(r, what + " key " + key);
+      }
+    }
+    requireConsumed(r, what);
+  }
+
+  private static void requireAuxiliaryData(int era, byte[] aux, String what) {
+    int major = reader(aux).peekMajorType();
+    boolean ok =
+        major == 5
+            || (era >= ALLEGRA && major == 4)
+            || (era >= ALONZO && major == 6 && reader(aux).readTag() == 259);
+    if (!ok) {
+      throw new CborException(what + " is not of a form the era's decoder reads");
+    }
+  }
+
+  /**
+   * An output: an array of 2 (through Mary) or 2..3 (Alonzo), or from Babbage also the map form.
+   */
+  private static void requireOutput(int era, CborReader r, String what) {
+    int major = r.peekMajorType();
+    if (major == 5 && era >= BABBAGE) {
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        long key = -1;
+        if (r.peekMajorType() == 0) {
+          key = r.readUInt();
+        } else {
+          r.skipValue(); // a non-integer key: Babbage's decoder refuses it; the tip decode will too
+        }
+        if (key == 1) {
+          requireValue(era, r, what);
+        } else {
+          r.skipValue();
+        }
+      }
+      return;
+    }
+    if (major != 4) {
+      throw new CborException(what + " is not an array (the map form exists from Babbage)");
+    }
+    long n = r.readArrayHeader();
+    long max = era >= ALONZO ? 3 : 2;
+    if (n >= 0 && (n < 2 || n > max)) {
+      throw new CborException(
+          what + " has " + n + " elements; this era's has 2" + (max > 2 ? "..3" : ""));
+    }
+    r.skipValue(); // address
+    requireValue(era, r, what);
+    long seen = 2;
+    while (n < 0 ? !r.tryReadBreak() : seen < n) {
+      if (++seen > max) {
+        throw new CborException(what + " has more elements than this era's output");
+      }
+      r.skipValue();
+    }
+  }
+
+  /** A value: a coin through Allegra, a coin or {@code [coin, multiasset]} from Mary. */
+  private static void requireValue(int era, CborReader r, String what) {
+    int major = r.peekMajorType();
+    if (major != 0 && !(era >= MARY && major == 4)) {
+      throw new CborException(
+          what + " value is not a coin" + (era >= MARY ? " or [coin, assets]" : ""));
+    }
+    r.skipValue();
+  }
+
+  /** A {@code ShelleyTxCert}: an array whose tag is 0..6. */
+  private static void requireShelleyCertificate(CborReader r, String what) {
+    if (r.peekMajorType() != 4) {
+      throw new CborException(what + " certificate is not an array");
+    }
+    long n = r.readArrayHeader();
+    if (n == 0) {
+      throw new CborException(what + " certificate is empty");
+    }
+    long tag = r.peekMajorType() == 0 ? r.readUInt() : -1;
+    if (tag < 0 || tag > 6) {
+      throw new CborException(
+          what + " certificate tag " + tag + " is not a Shelley-era certificate (0..6)");
+    }
+    for (long i = 1; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      r.skipValue();
+    }
+  }
+
+  /**
+   * Native scripts: a list of scripts, each {@code [tag, …]}, nested through {@code [1, [s]]},
+   * {@code [2, [s]]}, {@code [3, n, [s]]}. Tags 0..3 in Shelley, 0..5 from Allegra. Iterative, so a
+   * deeply nested script cannot overflow the stack.
+   */
+  private static void requireNativeScripts(int era, CborReader r, String what) {
+    requireUntagged(r, what);
+    long maxTag = era == 1 ? 3 : 5;
+    // Each frame: {remaining items in a script list (-1: indefinite), whether the enclosing script
+    // record was indefinite and must be closed by a break when the list ends}.
+    java.util.ArrayDeque<long[]> frames = new java.util.ArrayDeque<>();
+    frames.push(new long[] {readArrayHead(r, what), 0});
+    while (!frames.isEmpty()) {
+      long[] top = frames.peek();
+      boolean done = top[0] == 0 || (top[0] < 0 && r.tryReadBreak());
+      if (done) {
+        frames.pop();
+        if (top[1] == 1 && !r.tryReadBreak()) {
+          throw new CborException(what + ": an indefinite script record is not closed");
+        }
+        continue;
+      }
+      if (top[0] > 0) {
+        top[0]--;
+      }
+      long n = readArrayHead(r, what + " script");
+      long tag = r.peekMajorType() == 0 ? r.readUInt() : -1;
+      if (tag < 0 || tag > maxTag) {
+        throw new CborException(
+            what + ": script tag " + tag + " is not a " + eraName(era) + " native script");
+      }
+      long close = n < 0 ? 1 : 0;
+      switch ((int) tag) {
+        case 1, 2 -> frames.push(new long[] {readArrayHead(r, what), close});
+        case 3 -> {
+          r.skipValue(); // the threshold
+          frames.push(new long[] {readArrayHead(r, what), close});
+        }
+        default -> {
+          r.skipValue();
+          if (close == 1 && !r.tryReadBreak()) {
+            throw new CborException(what + ": an indefinite script record is not closed");
+          }
+        }
+      }
+    }
+  }
+
+  private static void requireUntaggedSet(CborReader r, String what) {
+    requireUntagged(r, what);
+    r.skipValue();
+  }
+
+  private static void requireUntagged(CborReader r, String what) {
+    if (r.peekMajorType() == 6) {
+      throw new CborException(
+          what + " carries a CBOR tag (the set tag 258 exists from decoder version 9)");
+    }
+  }
+
+  private static CborReader reader(byte[] b) {
+    return new CborReader(MemorySegment.ofArray(b));
+  }
+
+  private static long readMapHead(CborReader r, String what) {
     if (r.peekMajorType() != 5) {
       throw new CborException(what + " is not a map");
     }
-    long n = r.readMapHeader();
-    java.util.HashSet<Integer> seen = new java.util.HashSet<>();
-    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
-      if (r.peekMajorType() != 0) {
-        throw new CborException(what + " has a non-integer key");
-      }
-      long key = r.readUInt();
-      if (key > Integer.MAX_VALUE || !allowed.contains((int) key)) {
-        throw new CborException(
-            what + " has key " + Long.toUnsignedString(key) + ", unknown in its era");
-      }
-      seen.add((int) key);
-      r.skipValue();
+    return r.readMapHeader();
+  }
+
+  private static long readArrayHead(CborReader r, String what) {
+    if (r.peekMajorType() != 4) {
+      throw new CborException(what + " is not an array");
     }
-    return seen;
+    return r.readArrayHeader();
+  }
+
+  private static int readKey(CborReader r, Set<Integer> allowed, String what) {
+    if (r.peekMajorType() != 0) {
+      throw new CborException(what + " has a non-integer key");
+    }
+    long key = r.readUInt();
+    if (key > Integer.MAX_VALUE || !allowed.contains((int) key)) {
+      throw new CborException(
+          what + " has key " + Long.toUnsignedString(key) + ", unknown in its era");
+    }
+    return (int) key;
+  }
+
+  private static void requireConsumed(CborReader r, String what) {
+    if (r.hasRemaining()) {
+      throw new CborException(what + ": trailing bytes");
+    }
   }
 
   private static String eraName(int era) {

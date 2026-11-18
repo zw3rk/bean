@@ -246,4 +246,36 @@ final class Regression_issue1_n2c_historical_era_submission {
               client.submit(genTxOf(HistoricalEraFixtures.chainTx("conway-payment"))));
         });
   }
+
+  @Test
+  @Timeout(60)
+  @DisplayName("(-) N4: a Conway tx relabelled with an older era gets a text reject, in band")
+  void relabelledConwayTxsAreRefusedAsMalformed() throws Exception {
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    withClient(
+        mempool,
+        client -> {
+          for (com.zw3rk.bean.testkit.MislabelledEraTxs.Case c :
+              com.zw3rk.bean.testkit.MislabelledEraTxs.all()) {
+            byte[] genTx =
+                new CborWriter()
+                    .writeArrayHeader(2)
+                    .writeUInt(c.era())
+                    .writeCborInCbor(c.tx())
+                    .toByteArray();
+            LocalTxSubmissionMessage.RejectTx r =
+                assertInstanceOf(
+                    LocalTxSubmissionMessage.RejectTx.class, client.submit(genTx), c.label());
+            assertEquals(
+                3,
+                new CborReader(MemorySegment.ofArray(r.reason())).peekMajorType(),
+                c.label() + ": a text reject (Q2), not an accept or a WrongEra");
+          }
+          assertInstanceOf(
+              LocalTxSubmissionMessage.AcceptTx.class,
+              client.submit(genTxOf(HistoricalEraFixtures.chainTx("conway-payment"))),
+              "the connection is still up");
+        });
+    assertEquals(1, mempool.size(), "only the Conway tx is held");
+  }
 }
