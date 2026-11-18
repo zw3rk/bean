@@ -167,4 +167,25 @@ final class Regression_issue1_mempool_matches_historical_eras {
     assertEquals(plain.getClass(), viaEra.getClass());
     assertEquals(b.size(), a.size());
   }
+
+  @Test
+  @DisplayName("(-) N4: a Conway tx relabelled Babbage fails the Babbage (block-path) decoder")
+  void sourceEraDecoderRefusesARelabelledConwayTx() {
+    com.zw3rk.bean.testkit.MislabelledEraTxs.Case c =
+        com.zw3rk.bean.testkit.MislabelledEraTxs.of("babbage-conway-cert");
+    Mempool mempool = Mempool.witnessesValid(4L << 20);
+    Mempool.Rejected r =
+        assertInstanceOf(Mempool.Rejected.class, mempool.admitFromEra(c.era(), c.tx(), true));
+    assertTrue(r.reason().startsWith("not a Babbage transaction"), r.reason());
+    assertTrue(r.wrongEra().isEmpty(), "a source-era decode failure, not a mismatch");
+    assertEquals(0, mempool.size());
+    // The real historical txs pass the same source-era decoder.
+    for (String label : MATCHABLE) {
+      ChainTx t = HistoricalEraFixtures.chainTx(label);
+      assertInstanceOf(
+          Mempool.Accepted.class,
+          Mempool.witnessesValid(4L << 20).admitFromEra(t.era(), t.tx(), true),
+          label);
+    }
+  }
 }

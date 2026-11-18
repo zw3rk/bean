@@ -684,6 +684,12 @@ public final class Mempool {
     }
   }
 
+  /**
+   * The first protocol major ({@code eraProtVerLow}) of each era by HardFork index, Byron …
+   * Babbage: the decoder version its transactions are read at.
+   */
+  private static final int[] HISTORICAL_PROTOCOL_MAJOR_LOW = {0, 2, 3, 4, 5, 7};
+
   private static final List<String> HISTORICAL_ERA_NAMES =
       List.of("Byron", "Shelley", "Allegra", "Mary", "Alonzo", "Babbage", "Conway", "Dijkstra");
 
@@ -3823,8 +3829,25 @@ public final class Mempool {
    *       Tx#asCanonicalShape}), as upstream holds and re-encodes the matched tx.
    * </ul>
    *
-   * The source-era decode that upstream's codec runs first is the caller's (the N2C and N2N codecs,
-   * {@code GenTxWire.requireHistoricalShape}).
+   * The source-era decode that upstream's codec runs first is done twice: by the N2C and N2N codecs
+   * ({@code GenTxWire.requireHistoricalShape}: the constructs the era's own decoder lacks), and
+   * here by bean's block-path decoder of a historical transaction over the parts ({@link
+   * ConwayBlockBody#requireHistoricalTxDecodes}, issue#1 review N4). A failure here is not a
+   * mismatch: it is {@code "not a <era> transaction"}, a text reject on N2C and a mempool rejection
+   * on N2N, where upstream's codec fails the connection (Q2, owner 2026-11-18).
+   *
+   * <p>Ordering (review N3). The tip-era match runs before {@link #admit}'s size, quarantine and
+   * byte-budget gates, as upstream's {@code txMeasurePhase1} runs {@code matchTx} before anything
+   * is measured ({@code Mempool/Update.hs:206}), so a historical tx that does not match is {@code
+   * WrongEra} whatever else is wrong with it. Moving those gates first would change that reject, so
+   * it is not done. The work is what upstream does too — its codec decodes the source era, then
+   * {@code matchTx} decodes the tip era — and the input is bounded by the mini-protocol frame.
+   *
+   * <p>Strict wire (review N5). With the opt-in {@code cardano.bean.strict-wire.enforce}, {@code
+   * StrictWireValidation.enforceStandalone} demands Conway's four-field record, so a matched
+   * 3-element Shelley, Allegra or Mary tx is {@code WrongEra} although upstream's Conway mempool
+   * decoder (3 or 4 elements, {@code Alonzo/Tx.hs:536-553} at cardano-ledger {@code a8202cd7f3})
+   * admits it. Default off; the same check already refuses a 3-element Conway tx.
    *
    * @param sourceEra the HardFork era index the transaction arrived under ({@code -1} if unknown)
    * @param tx the inner standalone transaction (for Byron, its {@code MempoolPayload})
@@ -3838,6 +3861,19 @@ public final class Mempool {
     EraMismatch mismatch = new EraMismatch(sourceEra, tipEra);
     if (sourceEra == 0) {
       return Rejected.wrongEra(mismatch, "a Byron transaction never decodes as a tip-era one");
+    }
+    // N4: the source era's decode first — the block path's decoder of a historical transaction.
+    try {
+      TxEnvelope.Parts parts =
+          TxEnvelope.read(
+              tx, TxEnvelope.decoderVersionFor(HISTORICAL_PROTOCOL_MAJOR_LOW[sourceEra]));
+      ConwayBlockBody.requireHistoricalTxDecodes(parts.body(), parts.witnessSet());
+    } catch (RuntimeException notOfItsEra) {
+      return new Rejected(
+          "not a "
+              + HISTORICAL_ERA_NAMES.get(sourceEra)
+              + " transaction: "
+              + (notOfItsEra.getMessage() != null ? notOfItsEra.getMessage() : notOfItsEra));
     }
     boolean dijkstra = tipEra == HardForkApplyTxErrCodec.DIJKSTRA_ERA_INDEX;
     try {
