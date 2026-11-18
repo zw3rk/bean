@@ -360,6 +360,11 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     // ChainDb is the authority there, so we still truncate (truncateTo below the bottom layer
     // yields
     // the bare base, reading straight from the settled backing).
+    // HC21: every pin above the target is off the chain this sink settles from now on; lower its
+    // threshold before any block of the new branch can fold.
+    if (snapshotUtxo != null) {
+      snapshotUtxo.lowerPinThresholds(point);
+    }
     Optional<LedgerHandle> exact = handleAt(point);
     LedgerHandle truncated =
         exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
@@ -395,6 +400,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     LedgerPoint at = currentPoint;
     if (resumePoint == null || at == null || resumePoint.slot() >= at.slot()) {
       return false;
+    }
+    if (snapshotUtxo != null) {
+      snapshotUtxo.lowerPinThresholds(resumePoint); // HC21, as in rollbackTo
     }
     Optional<LedgerHandle> exact = handleAt(resumePoint);
     LedgerHandle truncated =
@@ -557,9 +565,14 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   }
 
   /**
-   * HC21: pin the UTxO exactly at {@code point} for a LocalStateQuery acquisition — the hash-exact
-   * {@link #handleAt} handle held by the live store. Empty when the exact point is not retained or
-   * there is no live store to pin against.
+   * HC21: pin the UTxO exactly at {@code point} for a LocalStateQuery acquisition: the hash-exact
+   * {@link #handleAt} handle, registered with the live store's undo log so the pin keeps answering
+   * {@code point} forever (see {@code UtxoPinRegistry}). Empty when the exact point is not retained
+   * (another fork, below the settled point, an inexact window after a recovery) or there is no live
+   * store to pin against. Under this sink's monitor, so no fold or rollback interleaves.
+   *
+   * <p>Pins never clamp {@link #persistUpTo}: the window bound and the durable-tip fold contract
+   * are unchanged; each pin's undo log records what a fold past it overwrites instead.
    */
   @Override
   public synchronized Optional<UtxoPin> pin(LedgerPoint point) {
@@ -571,6 +584,21 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       return Optional.empty();
     }
     return snapshotUtxo.pin(point, exact.get());
+  }
+
+  @Override
+  public int pinCount() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinCount();
+  }
+
+  @Override
+  public long pinLogEntries() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinLogEntries();
+  }
+
+  @Override
+  public long pinLogBytes() {
+    return snapshotUtxo == null ? 0 : snapshotUtxo.pinLogBytes();
   }
 
   /** Whether {@code p} lies above {@code target}: later slot, or a same-slot different block. */

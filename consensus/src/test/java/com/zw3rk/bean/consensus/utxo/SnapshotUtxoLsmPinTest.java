@@ -136,6 +136,77 @@ final class SnapshotUtxoLsmPinTest {
     }
   }
 
+  /**
+   * The per-key race, made deterministic: a fold that spends a base output lands after the pin's
+   * first log look missed and before its handle read reaches the settled store. The read then sees
+   * the spend; the second log look finds the prior the fold logged first, so the pin still answers
+   * the output.
+   */
+  @Test
+  void aFoldLandingBetweenTheLogMissAndTheSettledReadIsCaughtByTheSecondLook(@TempDir Path dir)
+      throws Exception {
+    try (Fixture f = new Fixture(dir, 1000)) {
+      UtxoKey baseKey = new UtxoKey(txId(1000), 0);
+      for (int n = 1; n <= 3; n++) {
+        f.applySelected(100 + n, 0, Map.of(key(n), present(addr(1), n)));
+      }
+      byte[] want = f.lsm.byTxIn(txInSet(baseKey, key(4)));
+      SettledUtxoPin pin =
+          (SettledUtxoPin) f.lsm.pin(f.point(103, 0), f.forks.handle("main")).orElseThrow();
+      f.applySelected(104, 0, Map.of(baseKey, UtxoLookup.TOMBSTONE, key(4), present(addr(0), 4)));
+      AtomicBoolean fired = new AtomicBoolean();
+      pin.afterLogMissHookForTest =
+          () -> {
+            if (fired.compareAndSet(false, true)) {
+              f.forks.foldThrough(104); // spends the base output in the settled store
+            }
+          };
+      assertArrayEquals(want, pin.byTxIn(txInSet(baseKey, key(4))));
+      assertTrue(fired.get(), "the fold landed inside the read");
+      assertTrue(f.lsm.byTxIn(txInSet(baseKey)).length < want.length, "live: the output is spent");
+      pin.close();
+    }
+  }
+
+  /**
+   * The scan race, made deterministic: a fold that spends a base output and creates one at the
+   * same address lands after the pin's net was built and before the settled scan. The scan sees
+   * the fold's writes; the log version moved, so the scan is re-run and answers the point.
+   */
+  @Test
+  void aFoldLandingMidScanMakesThePinnedScanRunAgain(@TempDir Path dir) throws Exception {
+    try (Fixture f = new Fixture(dir, 1000)) {
+      UtxoKey baseKey = new UtxoKey(txId(1001), 0);
+      for (int n = 1; n <= 3; n++) {
+        f.applySelected(100 + n, 0, Map.of(key(n), present(addr(0), n)));
+      }
+      byte[] wantByAddress = f.lsm.byAddress(addrSet(addr(0)));
+      byte[] wantWhole = f.lsm.wholeCbor();
+      UtxoPin pin = f.lsm.pin(f.point(103, 0), f.forks.handle("main")).orElseThrow();
+      f.applySelected(104, 0, Map.of(baseKey, UtxoLookup.TOMBSTONE, key(4), present(addr(0), 4)));
+      f.applySelected(105, 0, Map.of(key(1), UtxoLookup.TOMBSTONE, key(5), present(addr(0), 5)));
+      AtomicBoolean first = new AtomicBoolean();
+      f.lsm.byAddressScanHookForTest =
+          () -> {
+            if (first.compareAndSet(false, true)) {
+              f.forks.foldThrough(104);
+            }
+          };
+      assertArrayEquals(wantByAddress, pin.byAddress(addrSet(addr(0))));
+      assertTrue(first.get(), "the fold landed inside the by-address scan");
+      AtomicBoolean second = new AtomicBoolean();
+      f.lsm.wholeScanHookForTest =
+          () -> {
+            if (second.compareAndSet(false, true)) {
+              f.forks.foldThrough(105);
+            }
+          };
+      assertArrayEquals(wantWhole, pin.wholeCbor());
+      assertTrue(second.get(), "the fold landed inside the whole scan");
+      pin.close();
+    }
+  }
+
   // ------------------------------------------------------------------ fixture
 
   /** An off-heap base with three outputs at address 0, an LSM overlay, the view, one fork. */
