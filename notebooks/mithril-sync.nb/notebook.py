@@ -43,7 +43,7 @@ same on every network.
 | Network | Ancillary archive (download / unpacked)¹ | Heap (`-Xmx`)² | Disk | Wall time |
 |---|---|---|---|---|
 | preview | 267 MB / 710 MB | 4 GB (at most 2.4 GB used)³ | 0.7 GB snapshot + 0.7 GB node state³ | download + verify 7 min, boot verification 32 s³ |
-| preprod | 460 MB / 1.08 GB | 5 GB | printed by step 8 | printed by step 8 |
+| preprod | 460 MB / 1.08 GB | 5 GB (at most 1.8 GB used)⁴ | 1.1 GB snapshot + 1.1 GB node state⁴ | 14 min: download + verify 105 s, boot 21 s, catch-up 328 s (2,066 blocks), 21 blocks followed in 373 s⁴ |
 | mainnet | 1.41 GB / 2.62 GB | 24 GB | printed by step 8 | printed by step 8 |
 
 ¹ From the Mithril aggregators' latest `cardano-database` artifacts on 2026-11-17 (preview epoch
@@ -51,7 +51,8 @@ same on every network.
 ([docs/networks.md](../../docs/networks.md#memory)). Mainnet does not fit a standard 8 GB GitHub
 runner, so CI runs preprod by default and mainnet only on a larger runner you name. ³ Measured on
 2026-11-18 on a macOS arm64 host (package 0.1.0-cut.226e6b23dbb3); that run stalled after the boot
-(step 5, see the report), so it has no catch-up or follow time.
+(step 5, see the report), so it has no catch-up or follow time. ⁴ CI, 2026-11-18, standard
+`ubuntu-24.04` runner (2 vCPU, 8 GB), release-smoke run 44223368310.
 
 Knobs (environment variables): `BEAN_NETWORK`, `BEAN_HEAP`, `BEAN_FOLLOW_BLOCKS` (default 20),
 `BEAN_TIP_WINDOW_SECONDS` (default 300), `BEAN_CATCHUP_MINUTES` (default 180),
