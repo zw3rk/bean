@@ -2078,6 +2078,95 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * HC21: the governance a LocalStateQuery at a past point reads — proposals and votes, the vote
+   * delegations and the DRep activity — as values that stay exact however the tracker moves on.
+   */
+  public record PointState(GovState govState, VoteDelegationState delegationState) {}
+
+  /**
+   * HC21: the governance at {@code point}, read-only: the current point, any retained checkpoint's
+   * point, or the history floor (the point just below the oldest retained checkpoint, whose state
+   * every retained delta together reconstructs). Empty for any other point. Both values are
+   * immutable or persistent, so the caller may keep them.
+   */
+  public synchronized java.util.Optional<PointState> pointState(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
+    if (!pendingDelegations.isEmpty()
+        || !pendingRegistered.isEmpty()
+        || !pendingDrepDelegs.isEmpty()
+        || !pendingTabled.isEmpty()
+        || !pendingMeta.isEmpty()
+        || !pendingVotes.isEmpty()
+        || pendingMajor != null
+        || pendingDRepActivity != null) {
+      // An open (uncommitted) window: the live values are between two points. A query acquires
+      // under the adoption lock, so this is not reached; refuse rather than mix.
+      return java.util.Optional.empty();
+    }
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(new PointState(govState, delegationState));
+    }
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+        tabledOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> metaOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+        votesOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
+    GovState orderBase = null;
+    Integer majorBase = null;
+    DRepActivity activityAtPoint = govState.drepActivity();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint c = it.next();
+      if (c.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (c.point().slot() <= point.slot()) {
+        break;
+      }
+      if (c.prePrune() != null) {
+        orderBase = c.prePrune();
+      }
+      if (c.priorMajor() != null) {
+        majorBase = c.priorMajor();
+      }
+      if (c.priorDRepActivity() != null) {
+        activityAtPoint = c.priorDRepActivity();
+      }
+      tabledOverrides.putAll(c.priorTabled());
+      metaOverrides.putAll(c.priorMeta());
+      votesOverrides.putAll(c.priorVotes());
+      delegationOverrides.putAll(c.priorDelegations());
+      registeredOverrides.putAll(c.priorRegistered());
+      drepSetOverrides.putAll(c.priorDrepDelegs());
+    }
+    if (!found && !(historyFloor != null && historyFloor.equals(point)
+        && (history.isEmpty() || history.peekFirst().point().slot() > point.slot()))) {
+      return java.util.Optional.empty();
+    }
+    GovState gov =
+        reconstructGovState(
+                orderBase != null ? orderBase : govState,
+                tabledOverrides,
+                metaOverrides,
+                votesOverrides)
+            .withDRepActivity(activityAtPoint);
+    VoteDelegationState delegations =
+        reconstructDelegationState(delegationOverrides, registeredOverrides, drepSetOverrides);
+    if (majorBase != null) {
+      delegations = delegations.withEnactedMajor(majorBase);
+    }
+    return java.util.Optional.of(new PointState(gov, delegations));
+  }
+
+  /**
    * Reconstruct governance at an exact retained canonical point without changing the live tracker
    * or consuming rollback history. Candidate-branch validation uses this read-only projection.
    */
