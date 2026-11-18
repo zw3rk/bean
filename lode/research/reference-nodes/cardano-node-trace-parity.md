@@ -1400,6 +1400,13 @@ section. All bean citations are at `BEAN` = `63ac62738`.
   node follows in multi-peer (`--peers`) mode. Deduced from the code; not
   confirmed by running a node. `APP/perf/LiveMetrics.java:132-146, 164-174`.
   `[B09 · INFERRED · 2/2]`
+  - 2026-11-18, fixed for the adoption series (confirmed by an external mainnet
+    relay report and by `Regression_adopted_metrics_every_adoption_path`):
+    `bean.block.Adopted` is now emitted once per adopted block by the chain
+    store's adoption seam (`ChainDb.AdoptionObserver`, installed in
+    `FullNodeMain.openChainDb`), not by the follower. `bean_blocks_noticed_total`
+    and the two latency summaries still need `Noticed`/`Fetched`, which the
+    multi-peer path still does not emit.
 - **The observability module.** `node-observability-api` is a dependency-free
   layer-0 module of 8 files and 581 lines holding the logger backend, the JFR
   name constants, a percentile summary and a tip-event SPI. Only node-app and

@@ -147,6 +147,15 @@ not enough. Source paths are in `cardano-bean`.
 
 ## Open queue
 
+### Metrics
+
+- [queue] Multi-peer follow emits no `bean.block.Noticed` / `bean.block.Fetched`, so on a `--peers` node
+  `bean_blocks_noticed_total` stays 0 and `bean_noticed_to_adopted_ms` / `bean_fetched_to_adopted_ms` stay empty.
+  `bean.block.Adopted` already comes from the chain store's adoption seam (fix/adopted-metrics, 2026-11-18). The
+  fix needs a first-seen-per-hash Noticed at the multi-peer header seam (N peers announce one block) and a Fetched at
+  its body fetch; decide the dedup semantics first. No tip/blockNo/density gauge exists yet either (see
+  `lode/plan/haskell-leios-telemetry.md` for the planned `cardano_node_metrics_*` aliases).
+
 ### Leios forge, EB and certification (darwin-2)
 
 - [queue] [step 0] E51 our certify rate. Eligible-cert ours 37% vs others 96%; 87 misses all no-cert-ready/below-tau;

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.bench.StageTimer;
+import com.zw3rk.bean.node.perf.jfr.BlockAdoptionEvents;
 import com.zw3rk.bean.observability.jfr.BeanEventNames;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -39,8 +40,10 @@ import org.junit.jupiter.api.io.TempDir;
  * Proves the block-lifecycle events fire on the adopt path with a single joining {@code blockHash}
  * and in the right order (lode/plan/live-performance-framework.md §8 A3). The two offline-drivable
  * seams are exercised: {@link NodeFollower#validateFetchedBlock} (emits {@code bean.block.Fetched})
- * then {@link NodeFollower#adoptDecodedBlock} (emits {@code bean.block.Adopted}). Noticed/Requested
- * sit on the network-driven follow loop and are covered by the live integration tests.
+ * then {@link NodeFollower#adoptDecodedBlock}, whose append reaches the chain store's adoption seam
+ * (emits {@code bean.block.Adopted}; the store carries the observer {@link
+ * FullNodeMain#openChainDb} installs). Noticed/Requested sit on the network-driven follow loop and
+ * are covered by the live integration tests.
  */
 final class BlockLifecycleEventsTest {
 
@@ -57,6 +60,8 @@ final class BlockLifecycleEventsTest {
     List<RecordedEvent> evs;
     try (Recording r = new Recording();
         ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      // The production adoption seam (FullNodeMain#openChainDb) emits Adopted.
+      chainDb.adoptionObserver(BlockAdoptionEvents.observer(0L));
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
@@ -103,6 +108,8 @@ final class BlockLifecycleEventsTest {
     List<RecordedEvent> evs;
     try (Recording r = new Recording();
         ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      // The production adoption seam (FullNodeMain#openChainDb) emits Adopted.
+      chainDb.adoptionObserver(BlockAdoptionEvents.observer(previewMagic));
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
@@ -142,6 +149,8 @@ final class BlockLifecycleEventsTest {
     List<RecordedEvent> evs;
     try (Recording r = new Recording();
         ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160)) {
+      // The production adoption seam (FullNodeMain#openChainDb) emits Adopted.
+      chainDb.adoptionObserver(BlockAdoptionEvents.observer(0L));
       r.enable(BeanEventNames.BLOCK_FETCHED);
       r.enable(BeanEventNames.BLOCK_ADOPTED);
       r.start();
