@@ -224,10 +224,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   private void recordEnacted(byte[] prior, byte[] enacted) {
     java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
-    if (toEpoch == null) {
+    ChainReader chain = reader;
+    if (toEpoch == null || chain == null) {
+      // No schedule or no chain to name the epoch (a query state built without a reader): keep
+      // no history; a past-point acquire then serves the current parameters, as before HC21.
       return;
     }
-    Tip tip = reader.tip();
+    Tip tip = chain.tip();
     if (tip.point().isOrigin()) {
       return;
     }
