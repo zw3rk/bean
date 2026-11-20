@@ -435,7 +435,16 @@ final class MultiForkUtxoSinkPinTest {
                             wrong.add(bad);
                           }
                         } catch (RuntimeException e) {
-                          wrong.add(e.toString());
+                          StringBuilder chain = new StringBuilder(e.toString());
+                          for (Throwable c = e.getCause(); c != null; c = c.getCause()) {
+                            chain.append(" <- ").append(c);
+                          }
+                          for (StackTraceElement f : e.getStackTrace()) {
+                            if (f.getClassName().startsWith("com.zw3rk")) {
+                              chain.append("\n    at ").append(f);
+                            }
+                          }
+                          wrong.add(chain.toString());
                         }
                         reads.incrementAndGet();
                       }
