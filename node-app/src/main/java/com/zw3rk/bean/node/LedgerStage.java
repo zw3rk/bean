@@ -697,6 +697,19 @@ final class LedgerStage {
           com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(
               bootStorage.collateralFees()));
     }
+    // Mithril boot stall (2026-11-18): a snapshot-seeded tracker IS the ledger state at the
+    // snapshot point until it folds a block. Say so, so the branch ledger gate can judge the first
+    // branch of a fresh snapshot boot at its exact ancestor (the snapshot point) instead of
+    // holding it as unjudgeable for ever. A TRUST resume (sigmaResume) is seeded at its checkpoint
+    // and replays from there; it is left as it was.
+    if (snapshotStateBytes != null && !sigmaResume && basePoint != null) {
+      if (ledgerStateTracker != null) {
+        ledgerStateTracker.seedAnchor(basePoint);
+      }
+      if (governanceTracker != null) {
+        governanceTracker.seedAnchor(basePoint);
+      }
+    }
     // NDC-4 committee: the hot-key fold of the governance tracker over the monitor's enacted
     // committee; unwired (UNKNOWN) when this boot keeps no committee.
     final CommitteeStateSource committeeSource =

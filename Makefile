@@ -25,7 +25,7 @@ INTEGRATION_RESULT_DIRS := \
   ndc-fetch ndc-reports ndc-cbor ndc-uplc ndc-ledger ndc-ledger-baseline ndc-turbo ndc-validate ndc-preview \
   file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert monitored-soak sigma-oracle-soak catch-up-parity catch-up-parity-variants catch-up-parity-settled \
-  forge-bench soak-regression forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
+  forge-bench soak-regression mithril-boot-regression forge-slo forge-slo-test ratify-shadow-check ratify-shadow-check-test \
   producer-profile-check install-hooks man man-check publish release deploy materialize
 
 help:
@@ -42,6 +42,7 @@ help:
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
 	  'forge-bench  Budgeted forge-body benchmark (10k-tx mempool, fresh and pre-build hit); fails on work-count bounds, ms budget advisory unless BEAN_FORGE_BENCH_STRICT_MS=1; report in build/forge-bench/report.txt; never in check' \
 	  'soak-regression  Real-data monitored-soak regression over preview e646..e736 (~40 min): V3CM_SNAPSHOT=<snap646 dir> V3CM_CHUNKS=<chunk dir>; never in check' \
+	  'mithril-boot-regression  LIVE fresh Mithril boot with the relay flags must adopt and reach the tip (~2-20 min): SNAPSHOT=<ledger/slot dir> GENESIS=<shelley-genesis.json>; never in check' \
 	  'forge-slo  Check a live forge-stage-detail CSV against the forge SLOs: CSV=... [LOG=...] [SINCE=...]; forge-slo-test runs its tests' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
@@ -294,6 +295,21 @@ soak-regression:
 	timeout -k 30 $(SOAK_REGRESSION_TIMEOUT) $(GRADLE) --no-daemon --max-workers=2 :node-app:soakRegression \
 	  -Dbean.v3cm.snapshot='$(V3CM_SNAPSHOT)' -Dbean.v3cm.chunks='$(V3CM_CHUNKS)' \
 	  2>&1 | tee build/soak-regression/gradle.log; test $${PIPESTATUS[0]} -eq 0
+
+# mithril-boot-stall: boots a fresh node from a Mithril snapshot with the documented relay flags
+# (--peers + --ledger-peers 20) against the live network and requires it to adopt and reach the tip.
+# NOT part of `check`/`test`. Bounded by MITHRIL_BOOT_TIMEOUT seconds. Get a snapshot with
+# `java -cp 'lib/*' com.zw3rk.bean.node.SnapshotMain --network preview --db <dir>`.
+MITHRIL_BOOT_TIMEOUT ?= 1800
+mithril-boot-regression: SHELL := bash
+mithril-boot-regression:
+	@test -n "$(SNAPSHOT)" -a -n "$(GENESIS)" || { echo "set SNAPSHOT and GENESIS" >&2; exit 2; }
+	@mkdir -p build/mithril-boot-regression
+	timeout -k 30 $(MITHRIL_BOOT_TIMEOUT) $(GRADLE) --no-daemon --max-workers=2 :node-app:mithrilBootRegression \
+	  -Dbean.mithrilboot.snapshot='$(SNAPSHOT)' -Dbean.mithrilboot.genesis='$(GENESIS)' \
+	  -Dbean.mithrilboot.out='$(CURDIR)/build/mithril-boot-regression' \
+	  -Dcardano.bean.libsodium.path="$${CARDANO_BEAN_LIBSODIUM:+$$CARDANO_BEAN_LIBSODIUM/libsodium.$$( [ "$$(uname)" = Darwin ] && echo dylib || echo so )}" \
+	  2>&1 | tee build/mithril-boot-regression/gradle.log; test $${PIPESTATUS[0]} -eq 0
 
 # Live forge SLO check over a forge-stage-detail-<net>.csv (and optionally the node log):
 #   make forge-slo CSV=forge-stage-detail-preview.csv [LOG=node.log] [SINCE=2026-10-28T00:00:00Z]

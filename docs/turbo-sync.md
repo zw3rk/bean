@@ -64,6 +64,11 @@ What it guarantees:
 - Any early end (a refusal, a peer fault, the budget) is a warning, a count in
   `bean_sync_fast_catchup_fallback_total{reason}`, and the follower continues from the last stored
   block.
+- It does nothing when the settled residue is below one fetch unit (1000 blocks), which is the case
+  for a snapshot younger than about k + 1000 blocks (about 17.6 h on mainnet, 10.8 h on preview).
+  The follower then starts from the snapshot point itself. On `v0.1.0-alpha.1` that start stalls in
+  multi-peer mode; see [mithril.md, "If the first sync does not start"](mithril.md#if-the-first-sync-does-not-start-v010-alpha1).
+  An older snapshot hid the stall, because the stage stored blocks first.
 
 Before you rely on it, `make catch-up-parity` compares the stage with the normal follower on a real
 span, offline, and fails on any difference in chain, UTxO, stake, governance or nonce state. See

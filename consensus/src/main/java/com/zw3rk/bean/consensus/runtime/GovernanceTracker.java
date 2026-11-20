@@ -438,6 +438,26 @@ public final class GovernanceTracker implements BlockSink {
   private volatile LedgerPoint currentPoint;
 
   /**
+   * Mithril boot stall (2026-11-18): the point the SEEDED governance state is exactly at — the
+   * verified snapshot's AnnTip — while nothing has been folded ({@link #currentPoint} {@code
+   * null}). {@link #govStateAt} and {@link #committeeHotAuthorizationsAt} answer it from the live
+   * state, as upstream answers a lookup at the LedgerDB anchor from the snapshot state
+   * (ouroboros-consensus 0ce94ef21: Storage/LedgerDB/V2.hs:90-99, V2/LedgerSeq.hs:508-510). Never
+   * consulted once a block has been folded.
+   */
+  private volatile LedgerPoint seedAnchor;
+
+  /** Record the point the seeded state is at (the snapshot AnnTip); call before the first fold. */
+  public synchronized void seedAnchor(LedgerPoint point) {
+    this.seedAnchor = point;
+  }
+
+  /** The point the live state is exactly at: the last fold, else the seed anchor, else null. */
+  private LedgerPoint liveStatePoint() {
+    return currentPoint != null ? currentPoint : seedAnchor;
+  }
+
+  /**
    * The TRUST-resume seed point (the checkpoint's settled point) this tracker was seeded from, or
    * null. Before the first fold ({@code currentPoint == null}) the pre-tick EB closure's epoch is
    * attributed to this seeded parent epoch instead of the incoming child block's epoch (a slot
@@ -593,7 +613,8 @@ public final class GovernanceTracker implements BlockSink {
     if (point == null) {
       return java.util.Optional.empty();
     }
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return java.util.Optional.of(new java.util.LinkedHashMap<>(committeeHotKeys));
     }
     java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> overrides =
@@ -2082,7 +2103,8 @@ public final class GovernanceTracker implements BlockSink {
    * or consuming rollback history. Candidate-branch validation uses this read-only projection.
    */
   public synchronized java.util.Optional<GovState> govStateAt(LedgerPoint point) {
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return java.util.Optional.of(govState);
     }
     java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>

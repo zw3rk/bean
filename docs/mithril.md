@@ -72,6 +72,41 @@ At every start Bean checks, before it loads the snapshot:
 The boot banner's `snapshot :` row names the policy, whether the snapshot was verified, and whether
 the trust roots were pinned.
 
+### Watch the first sync
+
+Every 30 s the node logs one `📶 sync:` line: its tip, how far that is behind wall-clock, the best
+peer's tip, the peer counts, and, when nothing was adopted, why. If no block is adopted in the first
+five minutes, it logs one `⛔ sync: NO BLOCK ADOPTED …` line that names the dominant reason.
+
+```sh
+journalctl -u <unit> | grep -E "📶 sync:|⛔ sync:" | tail
+```
+
+### If the first sync does not start (v0.1.0-alpha.1)
+
+`v0.1.0-alpha.1` cannot start from a fresh snapshot in multi-peer mode (`--peers` and/or
+`--ledger-peers`, the documented relay command). The node adopts nothing and logs, for every peer:
+
+```
+[multipeer] peer … stopped — anchor Point(slot=…) has no authoritative block number/slot (hash-only anchor refused, M3); peer is not blamed
+```
+
+Restarting with the same flags does not help while the store under `--db-dir` is empty. It is fixed
+after alpha.1 (branch `fix/mithril-boot-stall`): the store positions the snapshot point from the
+verified snapshot tip, and the ledger gate judges the first blocks against the snapshot's state.
+
+Workaround on alpha.1:
+
+1. Start once **without** `--peers` and `--ledger-peers`. The node follows the network's default
+   peer on the single-peer path. Wait for `⛓  followed block …` lines.
+2. Stop it, and start again with your relay flags and the same `--snapshot` and `--db-dir`. With a
+   block in the store, the multi-peer follower anchors on it and follows the tip.
+
+Do not set `BEAN_ENFORCE_VALIDATION=0` for this; it turns off validation. Setting
+`-Dcardano.bean.chain-extension.enforce=true` alone is not enough on alpha.1: it clears the first
+refusal, and the ledger gate then holds every first branch (`multi-peer branch NOT ledger-validated
+… the ledger state at ancestor slot … is not retained`).
+
 ### Trust roots
 
 On mainnet, preprod and preview, `genesis.vkey` and `ancillary.vkey` are **pinned**: they must equal
