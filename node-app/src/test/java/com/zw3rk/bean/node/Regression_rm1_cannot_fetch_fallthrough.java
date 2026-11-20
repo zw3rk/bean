@@ -90,8 +90,12 @@ final class Regression_rm1_cannot_fetch_fallthrough {
     byte[] h5 = hdr(5, 500, BlockHeader.decode(h4).headerHash(), 0x40);
     byte[] h6 = hdr(6, 600, BlockHeader.decode(h5).headerHash(), 0x40);
 
-    CountDownLatch peer1Streamed = new CountDownLatch(1);
-    CountDownLatch peer2Streamed = new CountDownLatch(1);
+    // peerNExtended: the follower has put h6 on peer N's candidate fragment (see ScriptedPeer). The
+    // first selection tick must see BOTH fragments at block 6: had peer2's fragment still been at
+    // block 5, the fall-through would adopt only to 5 and a later tick would retry peer1 (a second
+    // CANNOT_FETCH) — correct follower behaviour, but not the single-tick schedule pinned here.
+    CountDownLatch peer1Extended = new CountDownLatch(1);
+    CountDownLatch peer2Extended = new CountDownLatch(1);
     CountDownLatch peer1Flushed = new CountDownLatch(1);
 
     // Peer 1 (winner in candidateTips TreeMap): advertises 4, 5, 6; refuses bodies (CANNOT_FETCH)
@@ -105,10 +109,10 @@ final class Regression_rm1_cannot_fetch_fallthrough {
                 new ChainSyncMessage.RollForward(h6, PEER_TIP_AHEAD),
                 new ChainSyncMessage.AwaitReply()),
             /* serveBodies= */ false,
-            /* onStreamed= */ peer1Streamed::countDown,
+            /* onExtended= */ peer1Extended::countDown,
             /* beforeAwaitReply= */ () -> {
               try {
-                assertTrue(peer2Streamed.await(10, TimeUnit.SECONDS));
+                assertTrue(peer2Extended.await(10, TimeUnit.SECONDS));
               } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
               }
@@ -126,7 +130,7 @@ final class Regression_rm1_cannot_fetch_fallthrough {
                 new ChainSyncMessage.RollForward(h6, PEER_TIP_AHEAD),
                 new ChainSyncMessage.AwaitReply()),
             /* serveBodies= */ true,
-            /* onStreamed= */ peer2Streamed::countDown,
+            /* onExtended= */ peer2Extended::countDown,
             /* beforeAwaitReply= */ () -> {
               try {
                 assertTrue(peer1Flushed.await(10, TimeUnit.SECONDS));
@@ -149,7 +153,8 @@ final class Regression_rm1_cannot_fetch_fallthrough {
             sessions::get,
             Point.ORIGIN,
             0L,
-            MultiPeerConfig.builder().activeSlotsPerSecond(0.05).build());
+            // Depth 1 (the default) is what ScriptedPeer's extended signal relies on.
+            MultiPeerConfig.builder().activeSlotsPerSecond(0.05).pipelineDepth(1).build());
 
     AtomicBoolean run1 = new AtomicBoolean(true);
     AtomicBoolean run2 = new AtomicBoolean(true);
@@ -167,11 +172,13 @@ final class Regression_rm1_cannot_fetch_fallthrough {
                   follower.runPeer("peer2-good", () -> run2.get() && !peer2.drained());
                 });
 
-    t1.join(10_000);
-    t2.join(10_000);
+    // Assert on a quiescent follower: both peer threads have finished (bounded by @Timeout).
+    t1.join();
+    t2.join();
 
     // Assertions:
-    // (1) In the single tick triggered by peer1, candidate fall-through adopted block 6 via peer2
+    // (1) In the first selection tick (whichever peer's flush runs it), peer1 wins the equal-tip
+    // tie by name, refuses bodies, and the fall-through adopted block 6 via peer2 in that tick
     assertEquals(6, db.tip().orElseThrow().blockNo(), "adopted peer2's chain to block 6");
 
     // (2) peer1 was penalized with CANNOT_FETCH
@@ -199,7 +206,8 @@ final class Regression_rm1_cannot_fetch_fallthrough {
     private final ArrayDeque<ChainSyncMessage> queue;
     private final List<byte[]> streamed = new ArrayList<>();
     private final boolean serveBodies;
-    private final Runnable onStreamed;
+    private final Runnable onExtended;
+    private boolean extendedSignalled;
     private final Runnable beforeAwaitReply;
     private final Runnable afterFlush;
 
@@ -207,13 +215,13 @@ final class Regression_rm1_cannot_fetch_fallthrough {
         Point intersect,
         List<ChainSyncMessage> script,
         boolean serveBodies,
-        Runnable onStreamed,
+        Runnable onExtended,
         Runnable beforeAwaitReply,
         Runnable afterFlush) {
       this.intersect = intersect;
       this.queue = new ArrayDeque<>(script);
       this.serveBodies = serveBodies;
-      this.onStreamed = onStreamed;
+      this.onExtended = onExtended;
       this.beforeAwaitReply = beforeAwaitReply;
       this.afterFlush = afterFlush;
     }
@@ -229,6 +237,14 @@ final class Regression_rm1_cannot_fetch_fallthrough {
 
     @Override
     protected ChainSyncMessage receiveSentRequest() {
+      // With pipeline depth 1 the follower requests the next message only after handle() returned
+      // for the previous one, so the request after the third RollForward proves h6 is on this
+      // peer's fragment. Signalling when h6 is merely handed out (before it is extended) let the
+      // other peer's selection tick see this fragment one block short.
+      if (streamed.size() == 3 && !extendedSignalled) {
+        extendedSignalled = true;
+        onExtended.run();
+      }
       if (queue.isEmpty()) {
         afterFlush.run();
         return new ChainSyncMessage.Done();
@@ -240,9 +256,6 @@ final class Regression_rm1_cannot_fetch_fallthrough {
       ChainSyncMessage msg = queue.removeFirst();
       if (msg instanceof ChainSyncMessage.RollForward rf) {
         streamed.add(rf.header());
-        if (streamed.size() == 3) {
-          onStreamed.run();
-        }
       }
       return msg;
     }
