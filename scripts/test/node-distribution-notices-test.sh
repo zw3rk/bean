@@ -40,12 +40,12 @@ write_jar() {
 
 fresh_bundle() {
   local bundle="$TMP/$1"
-  mkdir -p "$bundle/lib" "$bundle/lib-native" "$bundle/jdk/legal"
+  mkdir -p "$bundle/lib" "$bundle/lib-native"
   write_jar "$bundle/lib/node-app-$VERSION.jar" yes
   write_jar "$bundle/lib/commons-io-2.16.1.jar" no
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"
   printf 'sodium\n' >"$bundle/lib-native/libsodium.23.dylib"
-  printf 'notice\n' >"$bundle/jdk/NOTICE"
+  "$ROOT/scripts/test/write-natives-properties-fixture.sh" darwin-aarch64 "$bundle/lib-native/natives.properties"
   cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$bundle/"
   cp "$ROOT/legal/THIRD-PARTY-NOTICES.md" "$bundle/"
   printf '%s\n' "$bundle"
@@ -110,9 +110,18 @@ printf 'x\n' >"$b/lib-native/libmystery.dylib"
 expect_failure "native without entry" "no entry for shipped native library: libmystery" \
   "$CHECKER" --bundle "$b"
 
-b=$(fresh_bundle jdk-legal)
-rm -rf "$b/jdk/legal"
-expect_failure "JDK without legal" "lost its own jdk/legal" "$CHECKER" --bundle "$b"
+# No JDK ships: the launcher runs on the host's Java 25+.
+b=$(fresh_bundle bundled-jdk)
+mkdir -p "$b/jdk/bin"
+expect_failure "bundled JDK" "bundles a JDK" "$CHECKER" --bundle "$b"
+
+# The notices must name the exact source archive each native library was built from.
+b=$(fresh_bundle unnamed-native-source)
+sed -i.bak 's/^\(native\.libsodium\.source_sha256=\).*/\1'"$(printf '0%.0s' {1..64})"'/' \
+  "$b/lib-native/natives.properties"
+rm -f "$b/lib-native/natives.properties.bak"
+expect_failure "native source archive not named" "does not name the libsodium source archive" \
+  "$CHECKER" --bundle "$b"
 
 write_sbom "$TMP/bad.json" ''
 expect_failure "SBOM component without license" "SBOM license coverage is incomplete" \

@@ -5,9 +5,10 @@
 #   1. LICENSE, NOTICE and THIRD-PARTY-NOTICES.md exist (non-empty regular files) at the root;
 #   2. every jar of ours in lib/ carries META-INF/LICENSE and META-INF/NOTICE identical to the root
 #      LICENSE and NOTICE;
-#   3. every other jar in lib/, every lib-native/ library and the bundled JDK has a
-#      "## Component: <name>" entry in THIRD-PARTY-NOTICES.md (jar file stem; native library base
-#      name such as libsodium; "jdk"), and the JDK keeps its own jdk/legal and jdk/NOTICE;
+#   3. every other jar in lib/ and every lib-native/ library has a "## Component: <name>" entry in
+#      THIRD-PARTY-NOTICES.md (jar file stem; native library base name such as libsodium), and the
+#      notices name the exact source archive (its sha256, from lib-native/natives.properties) each
+#      native library was built from. No JDK ships (the launcher uses the host's Java 25+);
 #   4. with --sbom, every CycloneDX component (and the application) declares a license.
 set -euo pipefail
 
@@ -99,16 +100,20 @@ done < <(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | sort)
 if [[ -d "$BUNDLE/lib-native" ]]; then
   while IFS= read -r native; do
     base=${native##*/}
+    [[ "$base" != natives.properties ]] || continue
     base=${base%%.*}
     has_entry "$base" || fail "THIRD-PARTY-NOTICES.md has no entry for shipped native library: $base"
   done < <(find "$BUNDLE/lib-native" -mindepth 1 -maxdepth 1 | sort)
+  if [[ -f "$BUNDLE/lib-native/natives.properties" ]]; then
+    while IFS='=' read -r key value; do
+      [[ "$key" =~ ^native\.([a-z0-9]+)\.source_sha256$ ]] || continue
+      grep -Fq "$value" "$NOTICES" \
+        || fail "THIRD-PARTY-NOTICES.md does not name the ${BASH_REMATCH[1]} source archive sha256 $value"
+    done <"$BUNDLE/lib-native/natives.properties"
+  fi
 fi
 
-if [[ -d "$BUNDLE/jdk" ]]; then
-  has_entry jdk || fail "THIRD-PARTY-NOTICES.md has no entry for the bundled JDK"
-  [[ -d "$BUNDLE/jdk/legal" && -s "$BUNDLE/jdk/NOTICE" ]] \
-    || fail "bundled JDK lost its own jdk/legal or jdk/NOTICE"
-fi
+[[ ! -e "$BUNDLE/jdk" ]] || fail "the distribution bundles a JDK; it must run on the host's Java 25+"
 
 if [[ -n "$SBOM" ]]; then
   [[ -f "$SBOM" ]] || fail "SBOM does not exist: $SBOM"

@@ -26,7 +26,7 @@ REPOSITORY=
 usage() {
   printf '%s\n' \
     'usage: scripts/generate-local-node-distribution-evidence.sh <--write|--check>' \
-    '       --source-sha COMMIT --os <darwin|linux> --arch <aarch64|x86_64>' \
+    '       --source-sha COMMIT --os <darwin|linux|windows> --arch <aarch64|x86_64>' \
     '       --bundle DISTRIBUTION_ROOT --repository OUTPUT_DIRECTORY [--version X.Y.Z[-suffix]]'
 }
 
@@ -100,7 +100,9 @@ GZIP_VERSION=$(gzip --version 2>/dev/null | sed -n '1s/^gzip //p')
 [[ "$MODE" == "write" || "$MODE" == "check" ]] || fail "--write or --check is required"
 [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] \
   || fail "--source-sha must be one exact lowercase 40-hex commit"
-[[ "$OS" == "darwin" || "$OS" == "linux" ]] || fail "--os must be darwin or linux"
+[[ "$OS" == "darwin" || "$OS" == "linux" || "$OS" == "windows" ]] \
+  || fail "--os must be darwin, linux or windows"
+[[ "$OS" != "windows" || "$ARCH" == "x86_64" ]] || fail "windows is x86_64 only"
 [[ "$ARCH" == "aarch64" || "$ARCH" == "x86_64" ]] \
   || fail "--arch must be aarch64 or x86_64"
 [[ -n "$BUNDLE" && -d "$BUNDLE" ]] || fail "--bundle must name an existing directory"
@@ -113,8 +115,13 @@ VERSION=${VERSION_OVERRIDE:-"0.1.0-cut.${SOURCE_SHA:0:12}"}
 [[ -z "$VERSION_OVERRIDE" || "$VERSION_OVERRIDE" =~ $VERSION_PATTERN ]] \
   || fail "--version must match $VERSION_PATTERN"
 NAME="cardano-bean-node-$VERSION-$OS-$ARCH"
-ARCHIVE="$NAME.tar.gz"
-EXT=$([[ "$OS" == "darwin" ]] && printf dylib || printf so)
+case "$OS" in
+  darwin) EXT=dylib ARCHIVE="$NAME.tar.gz" ;;
+  linux) EXT=so ARCHIVE="$NAME.tar.gz" ;;
+  windows) EXT=dll ARCHIVE="$NAME.zip" ;;
+esac
+ZIP_TOOL="$ROOT/scripts/distribution-zip.py"
+NATIVES_PROPERTIES="lib-native/natives.properties"
 
 if [[ "$MODE" == "check" ]]; then
   TMP_CHECK=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-check.XXXXXX")
@@ -133,9 +140,19 @@ if find "$REPOSITORY" -mindepth 1 -print -quit | grep -q .; then
   fail "--repository must be empty in --write mode"
 fi
 
-[[ -x "$BUNDLE/bin/cardano-bean" ]] || fail "missing executable node launcher"
-[[ -x "$BUNDLE/jdk/bin/java" ]] || fail "missing bundled JDK launcher"
-[[ -f "$BUNDLE/jdk/release" ]] || fail "missing bundled JDK release metadata"
+if [[ "$OS" == "windows" ]]; then
+  LAUNCHER=bin/cardano-bean.ps1
+  [[ -f "$BUNDLE/bin/cardano-bean.cmd" && -f "$BUNDLE/$LAUNCHER" ]] \
+    || fail "missing Windows node launcher (bin/cardano-bean.cmd + bin/cardano-bean.ps1)"
+else
+  LAUNCHER=bin/cardano-bean
+  [[ -x "$BUNDLE/$LAUNCHER" ]] || fail "missing executable node launcher"
+fi
+# The distribution runs on the host's Java 25+; a bundled runtime image is exactly what made the
+# v0.1.0-alpha.1 packages unportable (a Nix wrapper script as jdk/bin/java).
+[[ ! -e "$BUNDLE/jdk" ]] || fail "the distribution must not bundle a JDK (jdk/ is present)"
+[[ -f "$BUNDLE/$NATIVES_PROPERTIES" && ! -L "$BUNDLE/$NATIVES_PROPERTIES" ]] \
+  || fail "missing $NATIVES_PROPERTIES (the portable natives' source pins)"
 if ! find "$BUNDLE/lib" -maxdepth 1 -type f -name 'node-app*.jar' -print -quit \
   | grep -q .; then
   fail "missing node-app runtime jar"
@@ -154,6 +171,7 @@ done
 # aliases; anything else in lib-native is unaccounted-for payload.
 while IFS= read -r entry; do
   name=${entry##*/}
+  [[ "$name" != natives.properties ]] || continue
   [[ -f "$entry" && ! -L "$entry" ]] || fail "native library is not a regular file: $name"
   [[ -s "$entry" ]] || fail "native library is empty: $name"
   mode=$(perl -e 'printf "%04o\n", (stat($ARGV[0]))[2] & 07777' "$entry")
@@ -218,11 +236,19 @@ for my $path (sort @paths) {
 }
 PERL
 
-JDK_RELEASE_SHA=$(sha256_file "$BUNDLE/jdk/release")
-JDK_JAVA_VERSION=$(sed -n 's/^JAVA_VERSION="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
-JDK_IMPLEMENTOR=$(sed -n 's/^IMPLEMENTOR="\(.*\)"$/\1/p' "$BUNDLE/jdk/release")
-[[ -n "$JDK_JAVA_VERSION" ]] || fail "bundled JDK release omits JAVA_VERSION"
-[[ -n "$JDK_IMPLEMENTOR" ]] || fail "bundled JDK release omits IMPLEMENTOR"
+# The portable natives' build record (scripts/build-portable-natives.sh): it must describe this
+# platform and pin a source archive + sha256 for each of the three libraries.
+native_property() {
+  sed -n "s/^$1=//p" "$BUNDLE/$NATIVES_PROPERTIES" | head -n 1
+}
+[[ "$(native_property platform)" == "$OS-$ARCH" ]] \
+  || fail "$NATIVES_PROPERTIES is for $(native_property platform), not $OS-$ARCH"
+for component in blst libsecp256k1 libsodium; do
+  [[ -n "$(native_property "native.$component.version")" \
+    && "$(native_property "native.$component.source")" == https://* \
+    && "$(native_property "native.$component.source_sha256")" =~ ^[0-9a-f]{64}$ ]] \
+    || fail "$NATIVES_PROPERTIES does not pin the $component source archive"
+done
 # The runtime-closure screen is positive: an allowlist of this project's shippable modules plus the
 # pinned third-party dependency ledger. Both digests go into the evidence, because either one alone
 # would leave half the screen unaccounted for.
@@ -230,9 +256,8 @@ CLOSURE_ALLOWLIST_SHA=$(
   sha256_file "$ROOT/config/architecture/zw3rk-node-runtime-allowed-modules.tsv"
 )
 CLOSURE_PINNED_LEDGER_SHA=$(sha256_file "$ROOT/gradle/verification-metadata.xml")
-LAUNCHER_SHA=$(sha256_file "$BUNDLE/bin/cardano-bean")
+LAUNCHER_SHA=$(sha256_file "$BUNDLE/$LAUNCHER")
 JAR_COUNT=$(find "$BUNDLE/lib" -maxdepth 1 -type f -name '*.jar' | wc -l | tr -d ' ')
-JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
 {
   printf 'authority=LOCAL_TEST_ONLY_NOT_D01B_NOT_D02B_NOT_D06_NOT_D08\n'
   printf 'source_sha=%s\n' "$SOURCE_SHA"
@@ -240,17 +265,29 @@ JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
   printf 'os=%s\n' "$OS"
   printf 'arch=%s\n' "$ARCH"
   printf 'archive=%s\n' "$ARCHIVE"
-  printf 'archive_format=tar.gz:gnu-tar-ustar:gzip-n:mtime-0:uid-0:gid-0:sorted\n'
+  if [[ "$OS" == "windows" ]]; then
+    printf 'archive_format=zip:deflate-9:mtime-1980-01-01:sorted\n'
+  else
+    printf 'archive_format=tar.gz:gnu-tar-ustar:gzip-n:mtime-0:uid-0:gid-0:sorted\n'
+  fi
   printf 'tar_tool=%s\n' "$TAR_VERSION"
   printf 'gzip_tool=gzip %s\n' "$GZIP_VERSION"
-  printf 'jdk_release_sha256=%s\n' "$JDK_RELEASE_SHA"
-  printf 'jdk_java_version=%s\n' "$JDK_JAVA_VERSION"
-  printf 'jdk_implementor=%s\n' "$JDK_IMPLEMENTOR"
-  printf 'jdk_file_count=%s\n' "$JDK_FILE_COUNT"
+  printf 'java_runtime=SYSTEM_JAVA_25_OR_NEWER_NOT_BUNDLED\n'
   printf 'jar_count=%s\n' "$JAR_COUNT"
+  printf 'launcher=%s\n' "$LAUNCHER"
   printf 'launcher_sha256=%s\n' "$LAUNCHER_SHA"
   printf 'required_natives=libsodium.%s,libblst.%s,libsecp256k1.%s\n' "$EXT" "$EXT" "$EXT"
-  printf 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64\n'
+  printf 'natives_build=PORTABLE_NO_NIX_FROM_PINNED_SOURCE_ARCHIVES\n'
+  printf 'natives_cc=%s\n' "$(native_property cc)"
+  printf 'natives_build_host=%s\n' "$(native_property build_host)"
+  [[ -z "$(native_property macosx_deployment_target)" ]] \
+    || printf 'natives_macosx_deployment_target=%s\n' "$(native_property macosx_deployment_target)"
+  for component in blst libsecp256k1 libsodium; do
+    for key in version source source_sha256 build; do
+      printf 'native_%s_%s=%s\n' "$component" "$key" "$(native_property "native.$component.$key")"
+    done
+  done
+  printf 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64_WINDOWS_X86_64\n'
   printf 'network_startup_smoke=LOCAL_N2C_ONLY_NO_EXTERNAL_NETWORK\n'
   printf 'runtime_closure=ZW3RK_NODE_ARTIFACT_FAMILY_ONLY_SCREENED_AGAINST_POSITIVE_ALLOWLIST\n'
   printf 'runtime_closure_allowlist_sha256=%s\n' "$CLOSURE_ALLOWLIST_SHA"
@@ -258,12 +295,19 @@ JDK_FILE_COUNT=$(find "$BUNDLE/jdk" -type f | wc -l | tr -d ' ')
 } >"$REPOSITORY/provenance.properties"
 
 perl - "$REPOSITORY/contents.sha256.tsv" "$SOURCE_SHA" "$VERSION" "$OS" "$ARCH" \
-  "$JDK_JAVA_VERSION" \
+  "$BUNDLE/$NATIVES_PROPERTIES" \
   >"$REPOSITORY/sbom.cdx.json" <<'PERL'
 use strict;
 use warnings;
 
-my ($ledger_path, $source_sha, $version, $os, $arch, $jdk_version) = @ARGV;
+my ($ledger_path, $source_sha, $version, $os, $arch, $natives_path) = @ARGV;
+my %native;
+open my $np, "<:raw", $natives_path or die "cannot read $natives_path: $!\n";
+while (my $line = <$np>) {
+  chomp $line;
+  $native{$1}{$2} = $3 if $line =~ /\Anative[.]([a-z0-9]+)[.]([a-z_0-9]+)=(.*)\z/;
+}
+close $np;
 open my $ledger, "<:raw", $ledger_path or die "cannot read $ledger_path: $!\n";
 <$ledger>;
 my @component;
@@ -273,7 +317,7 @@ while (my $line = <$ledger>) {
   my ($type, $name);
   if ($path =~ m{\Alib/([^/]+[.]jar)\z}) {
     ($type, $name) = ("library", $1);
-  } elsif ($path =~ m{\Alib-native/([^/]+)\z}) {
+  } elsif ($path =~ m{\Alib-native/([^/]+)\z} && $1 ne "natives.properties") {
     ($type, $name) = ("library", $1);
   } else {
     next;
@@ -282,17 +326,6 @@ while (my $line = <$ledger>) {
 }
 close $ledger or die "cannot close $ledger_path: $!\n";
 
-open my $again, "<:raw", $ledger_path or die "cannot read $ledger_path: $!\n";
-<$again>;
-my ($jdk_sha);
-while (my $line = <$again>) {
-  chomp $line;
-  my ($path, $sha) = split /\t/, $line, 3;
-  $jdk_sha = $sha if $path eq "jdk/release";
-}
-close $again or die "cannot close $ledger_path: $!\n";
-die "JDK release is absent from contents ledger\n" unless defined $jdk_sha;
-push @component, ["framework", "jdk", $jdk_sha, $jdk_version];
 
 # CycloneDX license choice per component, keyed on the shipped file name. An unmapped component is
 # a hard error: a new dependency must be given a license (and a THIRD-PARTY-NOTICES.md entry)
@@ -307,7 +340,6 @@ sub license_of {
   return '{"license":{"id":"BSD-2-Clause"}}' if $name =~ /\Azstd-jni-[0-9.-]+[.]jar\z/;
   return '{"license":{"id":"MIT"}}' if $name =~ /\Alibsecp256k1[.]/;
   return '{"license":{"id":"ISC"}}' if $name =~ /\Alibsodium[.]/;
-  return '{"expression":"GPL-2.0-only WITH Classpath-exception-2.0"}' if $name eq "jdk";
   die "no SBOM license is declared for shipped component: $name\n";
 }
 
@@ -327,12 +359,23 @@ print '{"name":"cardano-bean:platform","value":' . json("$os/$arch") . '}]}},';
 print '"components":[';
 my $comma = "";
 for my $entry (sort { $a->[1] cmp $b->[1] } @component) {
-  my ($type, $name, $sha, $component_version) = @$entry;
+  my ($type, $name, $sha) = @$entry;
+  # A native library names the pinned source archive it was built from (url + sha256).
+  my ($base) = $name =~ /\A(lib[a-z0-9]+)[.]/;
+  $base = "blst" if defined $base && $base eq "libblst";
+  my $src = defined $base ? $native{$base} : undef;
+  die "no natives.properties source pin for shipped native: $name\n"
+    if $name !~ /[.]jar\z/ && !(defined $src && $src->{source} && $src->{source_sha256});
   print $comma;
   print '{"type":' . json($type) . ',"name":' . json($name);
-  print ',"version":' . json($component_version) if defined $component_version;
+  print ',"version":' . json($src->{version}) if defined $src;
   print ',"licenses":[' . license_of($name) . ']';
-  print ',"hashes":[{"alg":"SHA-256","content":' . json($sha) . '}]}';
+  print ',"hashes":[{"alg":"SHA-256","content":' . json($sha) . '}]';
+  if (defined $src) {
+    print ',"externalReferences":[{"type":"source-distribution","url":' . json($src->{source});
+    print ',"hashes":[{"alg":"SHA-256","content":' . json($src->{source_sha256}) . '}]}]';
+  }
+  print '}';
   $comma = ",";
 }
 print "]}\n";
@@ -344,12 +387,16 @@ TMP_ARCHIVE=$(mktemp -d "${TMPDIR:-/tmp}/bean-node-distribution-archive.XXXXXX")
 trap 'remove_tree "$TMP_ARCHIVE"' EXIT
 mkdir "$TMP_ARCHIVE/$NAME"
 cp -R "$BUNDLE/." "$TMP_ARCHIVE/$NAME/"
-(
-  cd "$TMP_ARCHIVE"
-  LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
-    --numeric-owner --hard-dereference -cf - "$NAME" \
-    | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
-)
+if [[ "$OS" == "windows" ]]; then
+  python3 -I "$ZIP_TOOL" create "$TMP_ARCHIVE" "$NAME" "$REPOSITORY/$ARCHIVE"
+else
+  (
+    cd "$TMP_ARCHIVE"
+    LC_ALL=C tar --sort=name --format=ustar --mtime='@0' --owner=0 --group=0 \
+      --numeric-owner --hard-dereference -cf - "$NAME" \
+      | gzip -n -9 >"$REPOSITORY/$ARCHIVE"
+  )
+fi
 
 perl - "$REPOSITORY" "$ARCHIVE" >"$REPOSITORY/sha256sums.tsv" <<'PERL'
 use strict;

@@ -1,0 +1,3 @@
+# Strip notebook outputs on `git add` (clean filter `nbstrip`, configured by `make install-hooks`).
+# Not `required`: a clone without the filter still checks out the committed, output-free notebooks.
+notebooks/*.nb/*.ipynb filter=nbstrip

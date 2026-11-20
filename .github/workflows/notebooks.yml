@@ -1,0 +1,235 @@
+name: notebooks
+
+# Execute the walkthrough notebooks against a built release package and verify them: every code
+# cell ran, none failed, and every marker line of notebooks/<name>.nb/markers.txt appears in the
+# cells' outputs. The executed notebook and its rendered Markdown are uploaded, and the walkthrough
+# goes to the job summary.
+#
+# Nix provides ONLY the harness (JupyterLab + Bash kernel, notebooks/harness.nix). Java comes from
+# the OS package manager inside the notebook, and the package is the release archive.
+#
+#   install        install.nb on ubuntu-24.04, ubuntu-24.04-arm and macos-15
+#   mithril-sync   mithril-sync.nb on Linux x86_64: the required network (preprod by default, which
+#                  fits a standard runner) and, opt-in, mainnet on a runner you name (it needs
+#                  >= 32 GB RAM for its 24 GB heap)
+#
+# The package comes from this run's dist-<platform> artifacts (when release-smoke.yml calls this),
+# from another run's (run-id), or from a release (release-tag).
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch or tag whose notebooks to run (empty = the dispatched ref)
+        default: ''
+      run-id:
+        description: A release-smoke run whose dist-* artifacts to test (empty with no tag = this run)
+        default: ''
+      release-tag:
+        description: A release tag whose assets to test instead
+        default: ''
+      mithril-network:
+        description: Network of the required Mithril sync walkthrough (none = skip it)
+        type: choice
+        options: [preprod, preview, none]
+        default: preprod
+      mithril-runner:
+        description: Runner label for the required Mithril sync job
+        default: ubuntu-24.04
+      mainnet:
+        description: Also run the mainnet Mithril sync
+        type: boolean
+        default: false
+      mainnet-runner:
+        description: Runner label for the mainnet Mithril sync job (>= 32 GB RAM)
+        default: ubuntu-24.04
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: ''
+      version:
+        type: string
+        default: ''
+      run-id:
+        type: string
+        default: ''
+      release-tag:
+        type: string
+        default: ''
+      mithril-network:
+        type: string
+        default: preprod
+      mithril-runner:
+        type: string
+        default: ubuntu-24.04
+      mainnet:
+        type: boolean
+        default: false
+      mainnet-runner:
+        type: string
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  install:
+    name: install.nb (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-aarch64 }
+          - { runner: macos-15, platform: darwin-aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-notebooks-${{ hashFiles('notebooks/**/flake.lock', 'notebooks/harness.nix') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-notebooks-
+          gc-max-store-size-linux: 4G
+          gc-max-store-size-macos: 4G
+      - name: Get the package (this run's or another run's artifact)
+        if: inputs.release-tag == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist-${{ matrix.platform }}
+          path: ${{ runner.temp }}/package
+          run-id: ${{ inputs.run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Get the package (release assets)
+        if: inputs.release-tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/package" \
+            -p "$PLATFORM-*" -p "cardano-bean-node-*-$PLATFORM.tar.gz"
+      - name: Execute and verify install.nb
+        env:
+          BEAN_PACKAGE: ${{ runner.temp }}/package
+          BEAN_WORK: ${{ runner.temp }}/bean-walkthrough
+          # The images carry their own JDKs; install Java 25 with apt / Homebrew regardless.
+          BEAN_FORCE_JAVA_INSTALL: '1'
+        run: make notebook-run NB=install
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notebook-install-${{ matrix.platform }}
+          path: |
+            notebooks/install.nb/executed.ipynb
+            notebooks/install.nb/executed.md
+          if-no-files-found: warn
+
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          NETWORK: ${{ inputs.mithril-network }}
+          RUNNER: ${{ inputs.mithril-runner }}
+          MAINNET: ${{ inputs.mainnet }}
+          MAINNET_RUNNER: ${{ inputs.mainnet-runner }}
+        run: |
+          set -euo pipefail
+          rows=()
+          case "$NETWORK" in
+            preprod|preview) rows+=("{\"network\":\"$NETWORK\",\"runner\":\"$RUNNER\"}") ;;
+            none|'') ;;
+            *) echo "unknown mithril-network: $NETWORK" >&2; exit 1 ;;
+          esac
+          if [ "$MAINNET" = true ]; then rows+=("{\"network\":\"mainnet\",\"runner\":\"$MAINNET_RUNNER\"}"); fi
+          matrix="[$(IFS=,; echo "${rows[*]-}")]"
+          echo "matrix=$matrix" | tee -a "$GITHUB_OUTPUT"
+
+  mithril-sync:
+    name: mithril-sync.nb (${{ matrix.network }}, ${{ matrix.runner }})
+    needs: plan
+    if: needs.plan.outputs.matrix != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    # Bounded below GitHub's 6 h job limit; the notebook's own budgets are 30 min boot, 180 min
+    # catch-up and 45 min follow.
+    timeout-minutes: 330
+    env:
+      PLATFORM: linux-x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - name: The runner (CPU, RAM, disk)
+        run: |
+          nproc; free -g; df -h /
+      - name: Free preinstalled tooling (mainnet's snapshot and ledger state need the disk)
+        if: matrix.network == 'mainnet'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h /
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569
+        with:
+          primary-key: nix-${{ runner.os }}-${{ runner.arch }}-notebooks-${{ hashFiles('notebooks/**/flake.lock', 'notebooks/harness.nix') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-${{ runner.arch }}-notebooks-
+          gc-max-store-size-linux: 4G
+      - name: Get the package (this run's or another run's artifact)
+        if: inputs.release-tag == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: dist-linux-x86_64
+          path: ${{ runner.temp }}/package
+          run-id: ${{ inputs.run-id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Get the package (release assets)
+        if: inputs.release-tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/package" \
+            -p "$PLATFORM-*" -p "cardano-bean-node-*-$PLATFORM.tar.gz"
+      - name: Execute and verify mithril-sync.nb
+        env:
+          BEAN_PACKAGE: ${{ runner.temp }}/package
+          BEAN_WORK: ${{ runner.temp }}/bean-walkthrough
+          # The images carry their own JDKs; install Java 25 with apt / Homebrew regardless.
+          BEAN_FORCE_JAVA_INSTALL: '1'
+          BEAN_NETWORK: ${{ matrix.network }}
+        run: make notebook-run NB=mithril-sync
+      - if: always()
+        run: df -h /; free -g
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: notebook-mithril-sync-${{ matrix.network }}
+          path: |
+            notebooks/mithril-sync.nb/executed.ipynb
+            notebooks/mithril-sync.nb/executed.md
+            ${{ runner.temp }}/bean-walkthrough/summary-*.txt
+            ${{ runner.temp }}/bean-walkthrough/node-*-tail.log
+            ${{ runner.temp }}/bean-walkthrough/mithril-*.log
+            ${{ runner.temp }}/bean-walkthrough/metrics-*
+            ${{ runner.temp }}/bean-walkthrough/stall-*/
+          if-no-files-found: warn

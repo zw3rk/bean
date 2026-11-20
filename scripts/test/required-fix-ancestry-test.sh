@@ -178,24 +178,24 @@ if out=$(cd "$STAGE_FIXTURE" && bash scripts/stage-local-node-distribution.sh \
   fail "staging without the required fix unexpectedly passed the guard: $out"
 fi
 assert_contains "staging without the fix fails the build" "$out" "$stage_fix"
-[[ "$out" != *"Gradle is unavailable"* ]] \
-  || fail "the guard must fail BEFORE the Gradle probe: $out"
+[[ "$out" != *"Gradle is unavailable"* && "$out" != *"--natives must name"* ]] \
+  || fail "the guard must fail BEFORE the build checks: $out"
 
 # End-to-end pass-through: with the required fix an ancestor, staging proceeds PAST the guard
-# (and then fails at the deliberately-broken Gradle probe — proving the guard let it through).
+# (and then fails at the first build check, the missing --natives — proving the guard let it through).
 git -C "$STAGE_FIXTURE" merge -q --no-ff -m "ship the fix" fixline
 stage_head2=$(git -C "$STAGE_FIXTURE" rev-parse HEAD)
 out=$(cd "$STAGE_FIXTURE" && bash scripts/stage-local-node-distribution.sh \
   --source-sha "$stage_head2" --output "$TMP/outparent/dist2" --gradle /nonexistent/gradle 2>&1) || true
-assert_contains "guard passes a tip containing the fix" "$out" "Gradle is unavailable"
+assert_contains "guard passes a tip containing the fix" "$out" "--natives must name"
 
 # The stager's bypass flag reaches the checker: same missing-fix tip, explicit flag, and the run
-# proceeds to the Gradle probe with the loud bypass warning emitted.
+# proceeds to the build checks with the loud bypass warning emitted.
 git -C "$STAGE_FIXTURE" checkout -q "$stage_head"
 out=$(cd "$STAGE_FIXTURE" && bash scripts/stage-local-node-distribution.sh \
   --source-sha "$stage_head" --output "$TMP/outparent/dist3" --gradle /nonexistent/gradle \
   --allow-missing-live-fixes 2>&1) || true
 assert_contains "stager bypass is loud" "$out" "BYPASSED"
-assert_contains "stager bypass proceeds to the build checks" "$out" "Gradle is unavailable"
+assert_contains "stager bypass proceeds to the build checks" "$out" "--natives must name"
 
 printf 'PASS: required-fix ancestry guard fixture coverage\n'

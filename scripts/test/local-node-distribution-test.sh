@@ -59,8 +59,7 @@ write_fixture_jar() {
 fresh_bundle() {
   local label=$1
   local bundle="$TMP/$label-bundle"
-  mkdir -p "$bundle/bin" "$bundle/jdk/bin" "$bundle/jdk/lib" \
-    "$bundle/lib" "$bundle/lib-native"
+  mkdir -p "$bundle/bin" "$bundle/lib" "$bundle/lib-native"
   {
     printf '#!/usr/bin/env bash\n'
     printf 'set -euo pipefail\n'
@@ -74,13 +73,7 @@ fresh_bundle() {
     printf 'printf "fixture launcher\\\\n"\n'
   } >"$bundle/bin/cardano-bean"
   chmod 0555 "$bundle/bin/cardano-bean"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$bundle/jdk/bin/java"
-  chmod 0555 "$bundle/jdk/bin/java"
-  printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
-    >"$bundle/jdk/release"
-  printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
-  mkdir -p "$bundle/jdk/legal"
-  printf 'jdk notice\n' >"$bundle/jdk/NOTICE"
+  "$ROOT/scripts/test/write-natives-properties-fixture.sh" "$OS-$ARCH" "$bundle/lib-native/natives.properties"
   write_fixture_jar "$bundle/lib/node-app-$VERSION.jar" \
     com/zw3rk/bean/node/FullNodeMain.class
   # A third-party runtime dependency must be an exactly pinned artifact of
@@ -185,6 +178,50 @@ expect_failure "malformed --version" "--version must match" \
   --repository "$release_repository" --output "$TMP/release-version-extracted" >/dev/null \
   || fail "release-version extraction failed"
 
+# The Windows package is a deterministic .zip with a .cmd + .ps1 launcher and .dll natives; the
+# verifier and extractor apply the same path and member-type rules as for the tarballs.
+windows_bundle=$(fresh_bundle windows)
+rm -f "$windows_bundle/bin/cardano-bean" "$windows_bundle/lib-native/"*.dylib
+printf '@echo off\r\n' >"$windows_bundle/bin/cardano-bean.cmd"
+printf 'Write-Output "cardano-bean node distribution %s"\n' "$VERSION" >"$windows_bundle/bin/cardano-bean.ps1"
+for native in libsodium libblst libsecp256k1; do
+  printf '%s\n' "$native" >"$windows_bundle/lib-native/$native.dll"
+done
+chmod 0555 "$windows_bundle/lib-native/"*.dll
+"$ROOT/scripts/test/write-natives-properties-fixture.sh" windows-x86_64 \
+  "$windows_bundle/lib-native/natives.properties"
+windows_repository="$TMP/windows-repository"
+mkdir "$windows_repository"
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os windows --arch x86_64 \
+  --bundle "$windows_bundle" --repository "$windows_repository" >/dev/null
+WINDOWS_NAME="cardano-bean-node-$VERSION-windows-x86_64"
+[[ -f "$windows_repository/$WINDOWS_NAME.zip" ]] || fail "the Windows package is not $WINDOWS_NAME.zip"
+grep -Fxq 'launcher=bin/cardano-bean.ps1' "$windows_repository/provenance.properties" \
+  || fail "Windows provenance does not name the PowerShell launcher"
+windows_output=$("$VERIFIER" --source-sha "$SOURCE_SHA" "$windows_repository" 2>&1) \
+  || fail "Windows distribution failed verification: $windows_output"
+assert_contains "Windows distribution" "$windows_output" "windows/x86_64"
+second_windows_bundle=$(fresh_bundle windows-second)
+rm -rf "$second_windows_bundle"
+cp -R "$windows_bundle" "$second_windows_bundle"
+second_windows_repository="$TMP/windows-second-repository"
+mkdir "$second_windows_repository"
+"$GENERATOR" --write --source-sha "$SOURCE_SHA" --os windows --arch x86_64 \
+  --bundle "$second_windows_bundle" --repository "$second_windows_repository" >/dev/null
+cmp -s "$windows_repository/$WINDOWS_NAME.zip" "$second_windows_repository/$WINDOWS_NAME.zip" \
+  || fail "repeated Windows zips are not byte-identical"
+"$EXTRACTOR" --source-sha "$SOURCE_SHA" --repository "$windows_repository" \
+  --output "$TMP/windows-extracted" >/dev/null || fail "Windows extraction failed"
+[[ -f "$TMP/windows-extracted/lib-native/libsodium.dll" ]] || fail "Windows extraction lost a DLL"
+python3 - "$windows_repository/$WINDOWS_NAME.zip" "$WINDOWS_NAME" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as z:
+    z.writestr(sys.argv[2] + "/../escape", b"x")
+PY
+refresh_repository_checksums "$windows_repository" "$WINDOWS_NAME.zip"
+expect_failure "Windows zip traversal member" "unsafe path" \
+  "$VERIFIER" --source-sha "$SOURCE_SHA" "$windows_repository"
+
 [[ -f "$positive/$NAME.tar.gz" ]] || fail "missing exact immutable archive name"
 [[ -f "$positive/provenance.properties" ]] || fail "missing provenance"
 [[ -f "$positive/sbom.cdx.json" ]] || fail "missing CycloneDX SBOM"
@@ -198,11 +235,12 @@ grep -Fxq 'tar_tool=GNU tar 1.35' "$positive/provenance.properties" \
   || fail "provenance does not pin GNU tar"
 grep -Fxq 'gzip_tool=gzip 1.14' "$positive/provenance.properties" \
   || fail "provenance does not pin gzip"
-grep -Fxq 'jdk_java_version=25.0.3' "$positive/provenance.properties" \
-  || fail "provenance does not pin the JDK version"
-grep -Fxq 'jdk_implementor=Eclipse Adoptium' "$positive/provenance.properties" \
-  || fail "provenance does not pin the JDK implementor"
-grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64' \
+grep -Fxq 'java_runtime=SYSTEM_JAVA_25_OR_NEWER_NOT_BUNDLED' "$positive/provenance.properties" \
+  || fail "provenance does not state the system-Java requirement"
+grep -Fxq "native_libsodium_source_sha256=$(awk -F'\t' '$1 == "libsodium" { print $4 }' \
+  "$ROOT/config/natives/native-sources.tsv")" "$positive/provenance.properties" \
+  || fail "provenance does not pin the libsodium source archive"
+grep -Fxq 'platform_matrix=OPEN_D08_MACOS_AARCH64_LINUX_X86_64_LINUX_AARCH64_WINDOWS_X86_64' \
   "$positive/provenance.properties" || fail "D08-open platform marker missing"
 grep -Fxq \
   'runtime_closure=ZW3RK_NODE_ARTIFACT_FAMILY_ONLY_SCREENED_AGAINST_POSITIVE_ALLOWLIST' \
@@ -218,8 +256,9 @@ jq -e '
   and ([.components[].name] | index("libsodium.dylib") != null)
   and ([.components[].name] | index("libblst.dylib") != null)
   and ([.components[].name] | index("libsecp256k1.dylib") != null)
-  and ([.components[].name] | index("jdk") != null)
-  and ([.components[] | select(.name == "jdk")][0].version == "25.0.3")
+  and ([.components[].name] | index("jdk") == null)
+  and ([.components[] | select(.name == "libsodium.dylib")][0].externalReferences[0].url
+       | startswith("https://github.com/input-output-hk/libsodium/archive/"))
 ' "$positive/sbom.cdx.json" >/dev/null || fail "SBOM omits an exact runtime component"
 
 second_bundle=$(fresh_bundle second)
@@ -359,13 +398,25 @@ expect_failure "unallowlisted native library" "unallowlisted native library: lib
   "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
   --bundle "$stray_native_bundle" --repository "$stray_native_repository"
 
-missing_jdk_bundle=$(fresh_bundle missing-jdk)
-rm "$missing_jdk_bundle/jdk/bin/java"
-missing_jdk_repository="$TMP/missing-jdk-repository"
-mkdir "$missing_jdk_repository"
-expect_failure "missing JDK" "missing bundled JDK launcher" \
+# The distribution runs on the host's Java 25+: a bundled runtime image is refused.
+bundled_jdk_bundle=$(fresh_bundle bundled-jdk)
+mkdir -p "$bundled_jdk_bundle/jdk/bin"
+printf '#!/nix/store/fake-bash/bin/bash\n' >"$bundled_jdk_bundle/jdk/bin/java"
+bundled_jdk_repository="$TMP/bundled-jdk-repository"
+mkdir "$bundled_jdk_repository"
+expect_failure "bundled JDK" "must not bundle a JDK" \
   "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
-  --bundle "$missing_jdk_bundle" --repository "$missing_jdk_repository"
+  --bundle "$bundled_jdk_bundle" --repository "$bundled_jdk_repository"
+
+# The natives' build record must belong to this platform.
+wrong_platform_bundle=$(fresh_bundle wrong-native-platform)
+"$ROOT/scripts/test/write-natives-properties-fixture.sh" linux-x86_64 \
+  "$wrong_platform_bundle/lib-native/natives.properties"
+wrong_platform_repository="$TMP/wrong-native-platform-repository"
+mkdir "$wrong_platform_repository"
+expect_failure "natives for another platform" "is for linux-x86_64, not darwin-aarch64" \
+  "$GENERATOR" --write --source-sha "$SOURCE_SHA" --os "$OS" --arch "$ARCH" \
+  --bundle "$wrong_platform_bundle" --repository "$wrong_platform_repository"
 
 missing_jar_bundle=$(fresh_bundle missing-jar)
 rm "$missing_jar_bundle/lib/node-app-$VERSION.jar"
