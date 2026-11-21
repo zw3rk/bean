@@ -80,7 +80,7 @@ public final class LsmReadBench {
         report(jvm, round, "lookup x1", readers(store, keys, 1, null));
         report(jvm, round, "lookup x6", readers(store, keys, 6, null));
         long[] compactions = {0};
-        double racing =
+        double[] racing =
             readers(
                 store,
                 keys,
@@ -113,17 +113,24 @@ public final class LsmReadBench {
     }
   }
 
-  private static void report(String jvm, int round, String phase, double opsPerSec) {
-    System.out.printf("%s round %d %s %.0f lookups/s%n", jvm, round, phase, opsPerSec);
+  private static void report(String jvm, int round, String phase, double[] r) {
+    System.out.printf(
+        "%s round %d %s %.0f lookups/s cpu %.1f ns/lookup%n", jvm, round, phase, r[0], r[1]);
   }
 
-  /** {@code threads} readers for 2 s warm-up + 3 s measured; lookups per second, all readers. */
-  private static double readers(
+  /**
+   * {@code threads} readers for 2 s warm-up + 3 s measured: {lookups per second (all readers),
+   * reader CPU nanoseconds per lookup}. The CPU figure (per-thread CPU time over the measured
+   * window) is the one to compare on a loaded host; the wall-clock rate moves with the load.
+   */
+  private static double[] readers(
       LsmUtxoStore store, long keys, int threads, java.util.function.Consumer<AtomicBoolean> writer)
       throws InterruptedException {
     AtomicBoolean stop = new AtomicBoolean();
     AtomicBoolean measuring = new AtomicBoolean();
     AtomicLong ops = new AtomicLong();
+    AtomicLong cpuNanos = new AtomicLong();
+    java.lang.management.ThreadMXBean mx = java.lang.management.ManagementFactory.getThreadMXBean();
     List<Thread> ts = new ArrayList<>();
     for (int t = 0; t < threads; t++) {
       long seed = 17 + t;
@@ -134,15 +141,26 @@ public final class LsmReadBench {
                     SplittableRandom r = new SplittableRandom(seed);
                     long local = 0;
                     long sink = 0;
+                    long cpuStart = -1;
+                    long cpuEnd = -1;
                     while (!stop.get()) {
                       long i = r.nextLong(keys);
                       byte[] id = r.nextInt(4) == 0 ? missId(i) : txId(i);
                       sink += store.lookup(id, 0) instanceof UtxoLookup.Present ? 1 : 0;
                       if (measuring.get()) {
+                        if (cpuStart < 0) {
+                          cpuStart = mx.getCurrentThreadCpuTime();
+                        }
                         local++;
+                      } else if (cpuStart >= 0 && cpuEnd < 0) {
+                        cpuEnd = mx.getCurrentThreadCpuTime();
                       }
                     }
+                    if (cpuStart >= 0 && cpuEnd < 0) {
+                      cpuEnd = mx.getCurrentThreadCpuTime();
+                    }
                     ops.addAndGet(local);
+                    cpuNanos.addAndGet(cpuStart < 0 ? 0 : cpuEnd - cpuStart);
                     if (sink == 42) {
                       System.out.print("");
                     }
@@ -162,7 +180,9 @@ public final class LsmReadBench {
     if (w != null) {
       w.join();
     }
-    return ops.get() / secs;
+    return new double[] {
+      ops.get() / secs, ops.get() == 0 ? 0 : (double) cpuNanos.get() / ops.get()
+    };
   }
 
   private static byte[] missId(long i) {
