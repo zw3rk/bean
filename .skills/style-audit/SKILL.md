@@ -101,10 +101,10 @@ Roles (verify these agent definitions still map before launching; if a
 model or agent type is unavailable, probe it before switching providers —
 never switch silently):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
 Inputs (ask only if not inferable):
 
@@ -217,7 +217,7 @@ state the package's established idiom (from Step 0 calibration) so scouts
 check *against* it, not against their textbook. Launch **all scouts in one
 message**.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 Each scout gets this template (fill SCOUT-ID, SCOPE, HINTS):
 
@@ -281,6 +281,12 @@ If nothing clears the bar output exactly: NO CANDIDATES. Formatting, naming tast
 without consequence, and modernizations into a style this repo does not use are not
 findings.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -454,8 +460,9 @@ DEFECTS.md.
   parse-once boundaries all have price tags; bean's PERF.md and the PF
   section arbitrate the hot ones — several of bean's documented borrow
   deviations exist precisely because a clone was the dominant GC feeder.
-- **One message, all agents.** Concurrency comes from launching the whole
-  wave in a single tool-use block.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 
 Provenance: ported from redeye's `style-audit` (proven: 2026-11-20 run —
 34 scouts → 226 candidates → 172 STYLE.md entries, 12 refuted, 41

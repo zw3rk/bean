@@ -111,10 +111,10 @@ Invocation forms:
 Roles (verify these agent definitions still map before launching; probe
 with one cheap scout before any provider switch):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
 Inputs (ask only if not inferable):
 
@@ -182,7 +182,7 @@ fence is*.
   `config/preview/`, `config/e2e/`; pins: `conformance/cbor-dataset/pin`,
   `conformance/ndc/pins.env`, and the vendored-at commits named in
   `cddl/specs/*.cddl` headers.
-- Check the agent definitions still map to glm-flash / glm-max.
+- Engine gate: `command -v muse` (scout wave runs headless); validator agent `senior-reviewer` still maps to GLM-5.3 @ max.
 - Read the baselines: **OVERFIT.md** (does not exist yet — the first run
   creates it; dedupe against it from then on), **DEFECTS.md** via a
   scoped grep digest (956KB — never read whole: the Index table plus
@@ -202,7 +202,7 @@ vectors/fixtures train it and what ground-truth class those vectors
 carry — so provenance is checkable, not vibed. Launch **all scouts in
 one message**.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 ```
 READ-ONLY overfit audit scout. Repo: cardano-bean (<repo>). You must NOT
@@ -272,6 +272,12 @@ If nothing survives the gate output exactly: NO CANDIDATES. Spec-cited
 specificity, protocol-owned special cases, catalogue-mandated parity, and
 YAGNI territory are not findings.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -451,7 +457,9 @@ Two tracks, both gated on user confirmation:
   (HC2's `Regression_cbor6_2`); that circularity is the finding, and the
   fix is an authorized one — vectors come out of the reference, never
   out of the fitted value.
-- **One message, all agents.** The wave launches whole, as ever.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 
 Provenance: ported from redeye's `overfit-audit` skill (Redeye audit
 family, nova → suite runs 2026-11-17 → 2026-11-20) for cardano-bean —

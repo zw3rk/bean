@@ -99,11 +99,11 @@ Invocation forms:
 Roles (verify these agent definitions still map before launching; probe
 with one cheap call before any provider switch):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Survey scout | `worker` | GLM-5.3-Flash |
-| Warrant validator | `senior-reviewer` | GLM-5.3 @ max |
-| Model builder | `worker` | GLM-5.3-Flash (coordinator reviews) |
+| Role | Engine |
+|---|---|
+| Survey scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Warrant validator | `senior-reviewer` agent (GLM-5.3 @ max) |
+| Model builder | muse-spark-1.3 in a worktree (`muse exec --worktree create`, tracker-remediation pattern; coordinator reviews) |
 
 Inputs (ask only if not inferable):
 
@@ -409,7 +409,9 @@ moves the sync commit and says so.
 - **Drift vs bug, decided in writing.** A failing re-check is one or the
   other, never a shrug; the sync commit is what makes the difference
   visible next time.
-- **One message, all agents** — the survey wave launches whole.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 - Nothing in this skill ever touches the Leios testnet producer, its
   wallets, or its pools; if a divergence fix ever would, read
   `lode/runbooks/leios-darwin2-operations.md` first.

@@ -1,6 +1,6 @@
 ---
 name: adversarial-audit
-description: Coordinator-driven massively parallel adversarial code audit for cardano-bean — the ZCode-native successor to .grok/workflows/ultra-hardening.rhai. GLM-5.3-Flash scout agents sweep the main Java sources in balanced batches, GLM-5.3-max validator agents independently confirm or refute each candidate against the code and the upstream Haskell node, and the coordinator double-verifies every anchor before rows land in DEFECTS.md. Use whenever the user asks for an adversarial audit or deep review of the codebase or a module, wants defects found and recorded in DEFECTS.md, mentions tech-debt sweeps or ultra-hardening, or says things like "audit the code", "hunt defects", or "chisel the codebase".
+description: Coordinator-driven massively parallel adversarial code audit for cardano-bean — the ZCode-native successor to .grok/workflows/ultra-hardening.rhai. Headless muse-spark scouts (muse-scouts engine — GLM tokens reserved for the senior layers) sweep the main Java sources in balanced batches, GLM-5.3-max validator agents independently confirm or refute each candidate against the code and the upstream Haskell node, and the coordinator double-verifies every anchor before rows land in DEFECTS.md. Use whenever the user asks for an adversarial audit or deep review of the codebase or a module, wants defects found and recorded in DEFECTS.md, mentions tech-debt sweeps or ultra-hardening, or says things like "audit the code", "hunt defects", or "chisel the codebase".
 ---
 
 # Adversarial Audit (cardano-bean)
@@ -19,10 +19,10 @@ Provenance: ported from redeye `.skills/adversarial-audit` (proven: nova run 202
 
 Roles (verify these agent definitions still map before launching; adjust if the models change — there are no project-level agents, they live in `~/.zcode/agents/`):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
 If an agent stops on a quota error, probe with a single-file re-run before believing it or switching providers — quota stops have been spurious. When a run really exhausts the plan, fall back for that round only (the ZD deep pass ran its round 8 on a different provider), never silently for good.
 
@@ -39,12 +39,12 @@ Inputs (ask only if not inferable):
     | xargs wc -l | awk '$2!="total" {n=split($2,a,"/"); pkg=a[1]"/"a[8]; s[pkg]+=$1; c[pkg]++} END {for (k in s) printf "%6d %3d %s\n", s[k], c[k], k}' | sort -rn
   ```
   `a[1]` is the module, `a[8]` the first package segment under `com/zw3rk/bean`. There are ~1,200 main-source files today; `node-app` (460+ files) and `ledger-conway` (170+) are too big as single batches — split them by area (`a[8]`, or `a[9]` one level deeper, or explicit file lists).
-- Check `~/.zcode/agents/worker.md` and `~/.zcode/agents/senior-reviewer.md` still map to GLM-5.3-Flash / GLM-5.3-max.
+- Engine gate: `command -v muse` (scout wave runs headless); validator agent `senior-reviewer` still maps to GLM-5.3 @ max.
 - **Never read DEFECTS.md fully — it is 956KB.** Build the dedupe baseline per scope instead; every scout prompt embeds its digest (Step 1).
 
 ## Step 1 — Batching and digests
 
-- Target ~800–2,700 lines per scout batch, keeping each batch inside one module/area (so the per-batch digest stays trivial and domain hints stay coherent). A whole-repo audit lands around 40–60 batches. Launch **all scouts in one message** so they run concurrently.
+- Target ~800–2,700 lines per scout batch, keeping each batch inside one module/area (so the per-batch digest stays trivial and domain hints stay coherent). A whole-repo audit lands around 40–60 batches.
 - Per-batch known-defects digest (module-level here; append the area segment for finer batches). Rows older than 2026-11-12 cite the pre-rename `io/iog/cardano/bean` package paths for today's `com/zw3rk/bean` files — matching on the module prefix catches both:
   ```
   sed -n '1,/^## Index/p' DEFECTS.md    # preamble + counts
@@ -52,7 +52,7 @@ Inputs (ask only if not inferable):
   ```
   DEFECTS.md and DEFECTS.done.md share the format `| Id | Status | Severity | Finding | Location |` (statuses: confirmed | disputed | refuted | not verified); GLM-DEFECTS.md is `| Id | Severity | Already tracked | Finding | Location |`. Location is the 6th `|`-separated field in all three.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 Each scout gets this template (fill SCOUT-ID, DIGEST, SCOPE, HINTS). Every clause earned its place — keep them:
 
@@ -95,6 +95,12 @@ EVIDENCE: <2-4 sentences with short exact code quotes + concrete trigger/failure
 If everything in scope is clean output exactly: NO CANDIDATES. No style nits, no doc requests,
 no enhancements, no findings that live only in tests or fixtures.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -190,4 +196,6 @@ Commit from a branch in a dedicated worktree (the pre-commit hook refuses commit
 - **"Resolved" ≠ fixed.** The 2026-08-30 incident above is the bean proof: correct code merged but unreachable while the divergent path stayed live. Always grep for production callers of corrective code; a DEFECTS.done.md row is re-openable as fix-incomplete(DEFECTS.done.md:<line>).
 - **Reachability gates severity, not existence.** A real defect with no production callers is still recorded, at LOW/MEDIUM with "(latent)" noted (precedent: rows the RV pass left recorded as designed/dormant rather than disputed).
 - **Cap scout output at ~12 candidates** — beyond that, flash-model scouts pad with style nits and speculation. (The Grok predecessor capped hunters at 4 per shard, the ZD pass at 5, and both still found real bugs at those caps.)
-- **One message, all agents.** Concurrency comes from launching the whole wave in a single tool-use block; a staggered launch wastes most of the parallelism.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.

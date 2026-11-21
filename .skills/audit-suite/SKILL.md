@@ -163,9 +163,15 @@ targets from suite work — the dev-shell entry currently hangs.
    will write rows (two DEFECTS writers ⇒ two distinct prefixes). Check the
    chosen prefixes against **both** `DEFECTS.md` and `DEFECTS.done.md`
    before launch — a collision corrupts the series attribution.
-5. Ops pre-flight: free disk (agent outputs truncate silently when full);
+5. **Same-day overlap skip**: if a tracker already carries rows/entries
+   from today's date by a dedicated session that covered (a superset of)
+   this delta, skip that audit's leg and record it as
+   `SKIPPED-ALREADY-AUDITED (covered by <commit>)` in the report; never
+   re-sweep an identical delta the same day.
+6. Ops pre-flight: free disk (agent outputs truncate silently when full);
    note that ~9 concurrent sessions will land commits into one working tree
-   — see Lessons for the index-lock rule.
+   — see Lessons for the index-lock rule; `command -v muse` (scout waves
+   run headless per `.skills/muse-scouts`).
 
 ## Step 1 — Launch wave
 
@@ -320,7 +326,9 @@ STATUS.md, the redeye wave's requirement sources, do not exist here.
   losing session retries on nudge. Verify by landing commit, never by
   "session said done".
 - **Delta is the daily economics.** Anchor on the previous report commit,
-  not on dates — anchors survive rebase, dates don't.
+  not on dates — anchors survive rebase, dates don't. Same-day double
+  coverage is the other leak: a dedicated session that already swept this
+  delta makes the suite leg a re-sweep — skip it (Step 0.5).
 - **Git beats a counter.** Trends reconstructed from `git log -p` can't
   drift the way a sidecar JSON can, and the id-based join means a row's
   move from DEFECTS.md to DEFECTS.done.md is a first-class event, not a

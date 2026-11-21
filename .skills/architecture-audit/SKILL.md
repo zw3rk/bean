@@ -98,16 +98,17 @@ Invocation forms:
 - `/architecture-audit <scope>` — one module/subtree.
 - `/architecture-audit <scope> category=<ID>[,<ID>]` — restrict to categories.
 
-Roles (verify these agent definitions still map before launching):
+Roles (engine split, user ruling 2026-11-21: bulk recall → muse, senior
+judgment → GLM):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
-Check `~/.zcode/agents/worker.md` and `~/.zcode/agents/senior-reviewer.md` map
-to glm-flash / glm-max, and probe one agent before any provider switch — never
-launch a wave blind.
+Engine gate: `command -v muse` (scout wave runs headless); validator agent
+`senior-reviewer` still maps to GLM-5.3 @ max — probe one cheap scout before
+any provider switch, never launch a wave blind.
 
 Inputs (ask only if not inferable):
 
@@ -204,7 +205,7 @@ This map seeds every scout's HINTS so "deviation from the declared design" is
 checkable, not vibes. Keep it in the audit scratch; persist it only if the user
 wants it in `lode/`.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 Batch **by module, not package** — a scout needs the whole module to judge
 coupling; up to ~4,000 lines per batch, split by package with the map in HINTS
@@ -269,6 +270,12 @@ AFTER: <ownership/interface sketch>
 If nothing clears the bar output exactly: NO CANDIDATES. Layer-counting
 aesthetics, naming tastes, and rewrites-without-a-harm are not findings.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -442,8 +449,9 @@ defect in disguise — re-file to DEFECTS.md.
   before filing "constructed but never driven". And expect scouts to rediscover
   open DEFECTS.md entries; the scoped-grep dedupe digest is load-bearing and
   the defect wins.
-- **One message, all agents.** Concurrency comes from launching the whole wave
-  in a single tool-use block.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 
 Provenance: ported from redeye's `architecture-audit` skill (wave structure,
 harm-or-drop bar, six-category taxonomy, refutation classes, ADR-track/design

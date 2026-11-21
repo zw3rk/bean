@@ -7,8 +7,8 @@ description: >
   honest-workload cost amplification: algorithmic complexity on hot paths
   (O(n²) block/tx processing), hot-path allocation and copying, redundant
   recomputation, lock contention, blocking calls on event-loop/consensus
-  threads, sleep-poll and spin loops, and unbounded memory growth. worker
-  scouts (glm-flash) sweep balanced batches against a closed category
+  threads, sleep-poll and spin loops, and unbounded memory growth. Headless muse-spark scouts (the
+  muse-scouts engine — GLM tokens reserved for the senior layers) sweep balanced batches against a closed category
   taxonomy with a hotness-or-drop evidence bar (named frequency anchor,
   amplification shape, fix sketch — never invented numbers),
   senior-reviewer validators (glm-max) refute via not-hot/small-n/
@@ -71,10 +71,10 @@ Invocation forms:
 Roles (verify these agent definitions still map to the right models before
 launching; probe one scout before any provider switch):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
 Inputs (ask only if not inferable):
 
@@ -132,9 +132,7 @@ wins on the same lines. PERF.md records what honest traffic pays.
   (Current shape: node-app ~185k lines, ledger-conway ~101k,
   network-protocols ~49k, plutus-uplc ~29k, consensus ~28k, then storage,
   ledger-dijkstra, node-diagnostics, and the tail.)
-- Check the agent definitions (`~/.zcode/agents/worker.md`,
-  `~/.zcode/agents/senior-reviewer.md`) still map to GLM-5.3-Flash /
-  GLM-5.3 @ max; probe one cheap scout before any provider switch.
+- Engine gate: `command -v muse` (scout wave runs headless); validator agent `senior-reviewer` still maps to GLM-5.3 @ max; probe one cheap scout before any provider switch.
 - Read **PERF.md fully** — Part I is the measured baseline (its numbers
   are the only perf numbers you may cite, and only as measured facts);
   Part II is the dedupe baseline *and* the style precedent for landing.
@@ -159,7 +157,7 @@ ledger apply, network-protocols message loops) deserve finer batches than
 cold ones (config, CLI, diagnostics formatting). Launch **all scouts in
 one message**.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 Each scout gets this template (fill SCOUT-ID, SCOPE, HINTS):
 
@@ -217,6 +215,12 @@ AFTER: <fix sketch>
 If nothing clears the bar output exactly: NO CANDIDATES. Cold-path tidy-ups, asymptotics
 without a scaling n, and style preferences are not findings.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -432,8 +436,9 @@ does not land — re-file it as what it is.
   and `config/perf/` baselines are the only perf numbers; everything
   else stays a shape until Step 6 measures it. Never fabricate bean
   stats or baseline figures.
-- **One message, all agents.** Concurrency comes from launching the
-  whole wave in a single tool-use block.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 
 ## Provenance
 

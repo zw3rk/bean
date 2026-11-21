@@ -115,11 +115,11 @@ Invocation forms:
 Roles (verify these agent definitions still map before launching; probe
 with one cheap batch before any provider switch):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Survey scout | `worker` | GLM-5.3-Flash |
-| Oracle validator | `senior-reviewer` | GLM-5.3 @ max |
-| Harness builder | `worker` | GLM-5.3-Flash (coordinator reviews) |
+| Role | Engine |
+|---|---|
+| Survey scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Oracle validator | `senior-reviewer` agent (GLM-5.3 @ max) |
+| Harness builder | muse-spark-1.3 in a worktree (`muse exec --worktree create`, tracker-remediation pattern; coordinator reviews) |
 
 Inputs (ask only if not inferable):
 
@@ -405,7 +405,9 @@ after a clean re-campaign.
 - **Traces over summaries.** Recorded, replayable, minimized traces are
   the artifact; "it crashed about once an hour" is not reproducible
   engineering.
-- **One message, all agents** — the survey wave launches whole.
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
 
 Provenance: ported from redeye's fuzz-audit skill (which carries the
 oracle-first framing, the oracle-or-drop gate, the mutation self-test, and

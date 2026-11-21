@@ -9,7 +9,8 @@ description: >
   idiom says a stream states it clearer, immutable-over-mutable where
   possible, invalid states made unrepresentable (sealed types over
   sentinels), CLEAN shape (naming, single job, guard clauses), and comments
-  that lie or commented-out code. worker scouts (glm-flash) sweep balanced
+  that lie or commented-out code. Headless muse-spark scouts (the muse-scouts
+  engine — GLM tokens reserved for the senior layers) sweep balanced
   batches against a closed seven-category taxonomy with a sketch-or-drop
   evidence bar, senior-reviewer validators (glm-max) refute taste noise
   (false DRY, hot paths, idiom fights, FFM contracts, harness-required and
@@ -60,10 +61,10 @@ Invocation forms:
 Roles (verify these agent definitions still map to the right models before
 launching; probe one scout before any provider switch):
 
-| Role | Agent type | Model |
-|---|---|---|
-| Scout | `worker` | GLM-5.3-Flash |
-| Validator | `senior-reviewer` | GLM-5.3 @ max |
+| Role | Engine |
+|---|---|
+| Scout | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) |
+| Validator | `senior-reviewer` agent (GLM-5.3 @ max) |
 
 Inputs (ask only if not inferable):
 
@@ -114,9 +115,7 @@ finding that could corrupt anything on its own is in the wrong tracker
   ```
   git ls-files '*/src/main/java/*.java' | xargs wc -l | awk '$2!="total" {n=split($2,a,"/"); pkg=a[1]"/"a[n-1]; s[pkg]+=$1; c[pkg]++} END {for (k in s) printf "%6d %3d %s\n", s[k], c[k], k}' | sort -rn
   ```
-- Check the agent definitions (`~/.zcode/agents/worker.md`,
-  `~/.zcode/agents/senior-reviewer.md`) still map to GLM-5.3-Flash /
-  GLM-5.3; probe one scout before any provider switch.
+- Engine gate: `command -v muse` (scout wave runs headless); validator agent `senior-reviewer` still maps to GLM-5.3 @ max; probe one scout before any provider switch.
 - **Calibrate the idiom**: skim 2–3 files per large module (a cbor codec, a
   consensus validator, a ledger-conway rule) and note each package's
   established shape — sealed types, records, streams vs deliberate loops,
@@ -135,7 +134,7 @@ package. Split oversized modules (node-app, ledger-conway,
 network-protocols) by explicit file lists. Launch **all scouts in one
 message** so they run concurrently.
 
-## Step 2 — Scout wave (worker agents)
+## Step 2 — Scout wave (muse headless scouts)
 
 Each scout gets this template (fill SCOUT-ID, SCOPE, HINTS):
 
@@ -189,6 +188,12 @@ BLAST: <production caller count incl. harness grep; test files pinning this code
 If nothing clears the bar output exactly: NO CANDIDATES. Formatting preferences,
 category-stretching, and missing-tests/missing-docs wishes are not findings.
 ```
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
 
 ## Step 3 — Merge scout output
 
@@ -379,8 +384,9 @@ handle it there.
   tests-pinned and waits for authorization, not a workaround.
 - **Trackers are tables.** Every anchor lives in a Location cell; every
   machine check parses cells (path:line, id uniqueness), never prose.
-- **One message, all agents.** Concurrency comes from launching the whole
-  wave in a single tool-use block; a staggered launch wastes most of the
+- **Scouts: one `wave.sh` call. Validators: one message, all agents.**
+  Scout concurrency comes from the muse wave; validator concurrency from
+  launching the whole wave in a single tool-use block.
   parallelism.
 
 ## Provenance

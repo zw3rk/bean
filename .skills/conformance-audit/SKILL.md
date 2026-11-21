@@ -49,8 +49,8 @@ probe one batch before any provider switching:
 
 | Role | Agent type | Model | Wave |
 |---|---|---|---|
-| Contract scout (junior) | `worker` | GLM-5.3-Flash | Step 2, all batches in one message |
-| Adjudicator (senior) | `senior-reviewer` | GLM-5.3 @ max | Step 3, all batches in one message |
+| Contract scout (junior) | muse-spark-1.3, headless — [`.skills/muse-scouts`](.skills/muse-scouts/SKILL.md) | Step 2, whole wave via `wave.sh` |
+| Adjudicator (senior) | `senior-reviewer` agent (GLM-5.3 @ max) | Step 3, all batches in one message |
 
 The coordinator (you) owns pinning, batching, probes, and final verification —
 and personally source-verifies every confirmed divergence on both sides before
@@ -147,7 +147,14 @@ cheaply first: `git -C <repo> log --oneline <last-pass>..HEAD` on both sides
 — if bean's delta is docs-only, say so and re-target the fleet at the
 reference's delta and prior findings instead of re-reading everything.
 
-## Step 2 — Contract extraction wave (worker scouts, all in one message)
+## Step 2 — Contract extraction wave (muse headless scouts)
+
+Fill one prompt file per scout (`/tmp/<tag>/scouts/<SCOUT-ID>.md`), run the
+wave detached, extract each report, verify the clean-tree guard — exactly
+per [`.skills/muse-scouts/SKILL.md`](.skills/muse-scouts/SKILL.md) ("Usage").
+`SCOUT_ENGINE=glm-flash` reverts the wave to in-session `worker` agents
+(all in one message).
+
 
 Each scout produces an evidence table, **not** defect claims. Template:
 
