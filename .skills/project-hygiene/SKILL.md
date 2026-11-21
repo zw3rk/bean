@@ -23,8 +23,10 @@ and never weaken a semantic check to accept a candidate (AGENTS.md boundary).
 Hygiene runs are BUILD-mode work.
 
 All checks are read-only first (`find`, `readlink`, `grep`, `awk`, `git log`);
-only step 4 writes. Stay out of the Nix dev shell and its make targets — they
-hang. `scripts/tech-debt-check.sh` runs directly; step 3 needs nothing else.
+only step 4 writes. The Nix dev shell works but its cold eval takes minutes —
+`nix develop -c <cmd>` is fine for non-interactive commands (the 2026-11-21
+"hang" was slow eval mistaken for a break); prefer the direct scripts anyway.
+`scripts/tech-debt-check.sh` runs directly; step 3 needs nothing else.
 
 ## 1. Skills
 
