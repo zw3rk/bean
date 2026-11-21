@@ -136,6 +136,8 @@ final class PastPointShadow {
     if (SWEEPER_STARTED.compareAndSet(false, true)) {
       Thread.ofVirtual()
           .name("lsq-shadow-sweep")
+          // WS78: node-wide; it catches runtime failures itself, so only an Error reaches this.
+          .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
           .start(
               () -> {
                 while (true) {
