@@ -66,6 +66,7 @@ final class PastPointShadow {
   static final AtomicLong captured = new AtomicLong();
   static final AtomicLong liveRefused = new AtomicLong();
   static final AtomicLong outcomeDiffers = new AtomicLong();
+  static final AtomicLong lostWindow = new AtomicLong();
   static final AtomicLong captureFailed = new AtomicLong();
   static final AtomicLong releasedEarly = new AtomicLong();
   static final AtomicLong releasedBySweep = new AtomicLong();
@@ -178,6 +179,8 @@ final class PastPointShadow {
         + liveRefused.get()
         + ", acquire outcome differs "
         + outcomeDiffers.get()
+        + ", lost window "
+        + lostWindow.get()
         + ", capture failed "
         + captureFailed.get()
         + ", released early "
@@ -207,6 +210,10 @@ final class PastPointShadow {
       if (captureFailed.getAndIncrement() < LOGGED_DISAGREEMENTS) {
         LOG.log(System.Logger.Level.WARNING, "lsq past-point shadow: capture failed: " + e);
       }
+      return live;
+    }
+    if (shadow.fallback() != null) {
+      lostWindow.incrementAndGet(); // F4: the resolver would answer through the tip-only path too
       return live;
     }
     if (shadow.outcome() != AcquireOutcome.ACQUIRED) {

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -324,5 +325,27 @@ final class Regression_hc21_f4_tip_fallback_after_a_lost_window {
     past.release().run();
     assertEquals(0, n.ledgerPins());
     assertEquals(0, n.utxoPinsHeld());
+  }
+
+  @Test
+  void fallbacksAndLostRefusalsAreCountedOnMetrics() {
+    Node n = chainOf(6);
+    n.frontier = 18;
+    long tip = PastPointFallbacks.count("volatile_tip", false);
+    long immutable = PastPointFallbacks.count("immutable_tip", false);
+    long lost = PastPointFallbacks.lostRefused.get();
+    n.dispatcher.acquireSession(null, false).release().run();
+    assertEquals(tip + 1, PastPointFallbacks.count("volatile_tip", false));
+    n.dispatcher.acquireSession(null, true); // the anchor is lost below the tip: refused
+    assertEquals(lost + 1, PastPointFallbacks.lostRefused.get());
+    assertEquals(immutable, PastPointFallbacks.count("immutable_tip", false), "not a fallback");
+    n.dispatcher.acquireSession(pointCbor(point(13)), false);
+    assertEquals(lost + 2, PastPointFallbacks.lostRefused.get());
+    String text = PastPointMetrics.render("serving", 0, true, 0, 0, 0);
+    assertTrue(
+        text.contains(
+            "bean_lsq_past_point_fallback_acquires_total{target=\"volatile_tip\"} " + (tip + 1)),
+        text);
+    assertTrue(text.contains("bean_lsq_past_point_lost_refusals_total " + (lost + 2)), text);
   }
 }

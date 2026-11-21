@@ -1696,7 +1696,17 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           : PastPointShadow.observe(this, resolver, pointCbor, immutableTip, live);
     }
     PastPointResolver.Result r = resolver.acquire(pointCbor, immutableTip);
+    if (r.fallback() != null) {
+      // F4: the window point is lost (REALIGN restart, inexact rollback) or nothing is retained
+      // yet: the tip-only path answers, as with past points off.
+      PastPointFallbacks.count(r.fallback().target());
+      return LocalStateQueryHandler.super.acquireSession(
+          r.fallback().pointCbor(), r.fallback().immutableTip());
+    }
     if (r.outcome() != AcquireOutcome.ACQUIRED) {
+      if (r.lost()) {
+        PastPointFallbacks.lostRefused.incrementAndGet();
+      }
       return Acquisition.failed(r.outcome());
     }
     return new Acquisition(AcquireOutcome.ACQUIRED, sessionAt(r.capture()), r.capture().release());
