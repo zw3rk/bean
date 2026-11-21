@@ -42,6 +42,15 @@ final class Regression_net23_3_local_state_query_unsigned_tag_and_failure_bounds
     return new CborWriter().writeUInt(7).toByteArray();
   }
 
+  /**
+   * HC21: an acquire's point must be a well-formed point ({@code [slot, 32-byte hash]}); the codec
+   * rejects anything else as upstream's {@code decodePoint} does, so the opaque fixture above no
+   * longer serves for tags 0 and 6.
+   */
+  private static byte[] acquirePointFixture() {
+    return new CborWriter().writeArrayHeader(2).writeUInt(7).writeBytes(new byte[32]).toByteArray();
+  }
+
   @Test
   void upper32BitTagDoesNotTruncateToZero() {
     // 1L << 32 truncated to int 0 (Acquire) before the fix.
@@ -64,13 +73,13 @@ final class Regression_net23_3_local_state_query_unsigned_tag_and_failure_bounds
   void everyValidTagDecodes(long tag) {
     byte[] bytes =
         switch ((int) tag) {
-          case 0 -> LocalStateQuery.acquire(pointFixture());
+          case 0 -> LocalStateQuery.acquire(acquirePointFixture());
           case 1 -> LocalStateQuery.acquired();
           case 2 -> LocalStateQuery.failure(0);
           case 3 -> LocalStateQuery.query(pointFixture());
           case 4 -> LocalStateQuery.result(pointFixture());
           case 5 -> LocalStateQuery.release();
-          case 6 -> LocalStateQuery.reAcquire(pointFixture());
+          case 6 -> LocalStateQuery.reAcquire(acquirePointFixture());
           case 7 -> LocalStateQuery.done();
           case 8 -> LocalStateQuery.acquireVolatileTip();
           case 9 -> LocalStateQuery.reAcquireVolatileTip();

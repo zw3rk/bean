@@ -263,6 +263,9 @@ final class LedgerStage {
       LedgerPoint seedPoint,
       java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
           certifiedClosureFold) {
+    // HC21 (re-check R1): nothing ever pins the settled tracker, so its journal records no typed
+    // priors; without this it paid the full prior cost (a mainnet boundary frame included).
+    settledSigma.disableTypedPriors();
     // WS37 H1: the live pair gets this major from StatefulValidationWiring, and σ follows through
     // the listener ValidationStage attaches. Give the settled pair the same two calls, before its
     // first fold. Unseeded it folded vote delegations at major 9 on PV10 chains.

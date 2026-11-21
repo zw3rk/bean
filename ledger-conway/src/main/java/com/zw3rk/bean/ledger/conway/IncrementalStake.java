@@ -56,23 +56,42 @@ public final class IncrementalStake {
    */
   public record PointerStakeRef(Addresses.StakePointer pointer, long coin) {}
 
+  /** An empty stake index. */
+  public IncrementalStake() {
+    this.byCredential = new HashMap<>();
+    this.index = new HashMap<>();
+    this.byPointer = new HashMap<>();
+    this.pointerIndex = new HashMap<>();
+  }
+
+  /**
+   * HC21: a read-only past-point view (see {@code LedgerState.viewOf}): the per-credential and
+   * per-pointer stake at that point; the per-output index is not kept per point and refuses reads.
+   */
+  IncrementalStake(Map<Credential, Long> byCredential, Map<Addresses.StakePointer, Long> byPointer) {
+    this.byCredential = byCredential;
+    this.byPointer = byPointer;
+    this.index = JournalOverlay.unavailable("the per-output stake index");
+    this.pointerIndex = JournalOverlay.unavailable("the per-output pointer-stake index");
+  }
+
   /**
    * staking credential → total controlled lovelace (the aggregate the distribution is built on).
    */
-  private final Map<Credential, Long> byCredential = new HashMap<>();
+  private final Map<Credential, Long> byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
-  private final Map<Transaction.Input, StakeRef> index = new HashMap<>();
+  private final Map<Transaction.Input, StakeRef> index;
 
   /**
    * LED13-2: certificate pointer → total controlled lovelace of unspent pointer-address outputs.
    * Populated only for pointer outputs (which carry no inline staking credential); kept separate
    * from {@link #byCredential}/{@link #index} so those stay strictly inline-credential aggregates.
    */
-  private final Map<Addresses.StakePointer, Long> byPointer = new HashMap<>();
+  private final Map<Addresses.StakePointer, Long> byPointer;
 
   /** LED13-2: pointer-address unspent outputs: output ref → (certificate pointer, coin). */
-  private final Map<Transaction.Input, PointerStakeRef> pointerIndex = new HashMap<>();
+  private final Map<Transaction.Input, PointerStakeRef> pointerIndex;
 
   /**
    * Record an output entering the UTxO: if its address carries a staking credential, add its coin
