@@ -607,3 +607,7 @@ Checklist `lode/plan/2026-11-04-locli-trace-events-todo.md`. Spec
 
 - [x] Emit the checklist seams. The last `gpt-6-astra` review (`codex exec -m gpt-6-astra`, xhigh, read-only) returned RIGHT after the emitter moved ahead of relay clients. `LedgerMetrics` stays silent until both utxo size and `fragmentChainDensity` exist. The workbench shim, peerless boot, and bench tools stay off this commit.
 - [ ] Run the Q11 locli BlockProp smoke. `locli` was not available, so that box stays open.
+
+## Query surfaces
+
+- [queue] Serve an opt-in MCP server over the node query surfaces (node-to-client local state and the existing diagnostic interfaces).
