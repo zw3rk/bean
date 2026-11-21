@@ -164,6 +164,31 @@ public final class HistoryRetention {
   }
 
   /**
+   * The warning for a retention window that cannot take effect, or empty when it can. A node with
+   * no snapshot replays its CertState and GovernanceState from block 0 at every boot (STO25-1), so
+   * its prune floor is pinned at slot 0 and the pruner never removes a block. Without this warning
+   * the node logged "pruning settled blocks below the horizon" and the store grew without bound.
+   * Package-visible for tests.
+   */
+  static java.util.Optional<String> inertRetentionWarning(
+      RetentionPolicy policy, boolean replaysFromGenesis) {
+    if (policy.archival() || !replaysFromGenesis) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        "⚠ history retention: --history-retention has no effect on a node started without"
+            + " --snapshot. Every boot replays the chain from block 0, so no settled block is"
+            + " pruned and the block store keeps the whole chain. Start from a Mithril snapshot to"
+            + " bound the store.");
+  }
+
+  /** Logs {@link #inertRetentionWarning} at WARNING when it applies. */
+  static void warnIfInert(RetentionPolicy policy, boolean replaysFromGenesis) {
+    inertRetentionWarning(policy, replaysFromGenesis)
+        .ifPresent(w -> LOG.log(System.Logger.Level.WARNING, w));
+  }
+
+  /**
    * The pruner's frontier: our settled tip slot (ZD57), as documented on {@link #startPruner}. The
    * volatile tip runs up to {@code k} slots ahead of it, so keying the horizon on it retained
    * less settled history than the configured window.

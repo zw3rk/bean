@@ -221,13 +221,16 @@ final class LocalServicesStage {
           }
           return pruneCheckpointFloor(overlayForPrune);
         };
-    HistoryRetention.startPruner(
+    final com.zw3rk.bean.storage.RetentionPolicy retention =
         HistoryRetention.policy(
             cfg.historyRetention(),
             target,
             shelleyGenesis
                 .map(g -> java.util.OptionalLong.of(g.epochLength()))
-                .orElse(java.util.OptionalLong.empty())),
+                .orElse(java.util.OptionalLong.empty()));
+    HistoryRetention.warnIfInert(retention, replaysFromGenesis);
+    HistoryRetention.startPruner(
+        retention,
         chainDb,
         // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net), so
         // a non-archival node drops certified and uncertified EB history with the blocks.
