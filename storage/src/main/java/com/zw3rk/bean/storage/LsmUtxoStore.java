@@ -98,6 +98,9 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   private final AtomicReference<List<RunRef>> runs;
 
+  /** Set by {@link #close}: a read then fails fast instead of retrying against retired runs. */
+  private volatile boolean closed;
+
   private long nextRunSeq; // mutated only under the flush/compaction monitor
 
   /**
@@ -465,11 +468,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         }
         return UtxoLookup.ABSENT;
       } catch (IllegalStateException reclaimed) {
-        // A run was closed by a concurrent compaction; retry against the fresh list (which no
-        // longer
-        // holds it). Bounded so a real bug cannot spin forever.
-        if (attempt >= 16) {
-          throw reclaimed;
+        // A run was retired by a concurrent compaction; retry against the fresh list (which no
+        // longer holds it). Bounded so a real bug cannot spin forever.
+        if (attempt >= 16 || closed) {
+          throw readFailure(reclaimed, attempt + 1);
         }
         rs = runs.get();
       }
@@ -505,10 +507,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
         }
         return false;
       } catch (IllegalStateException reclaimed) {
-        // A run was closed by a concurrent compaction; retry against the fresh list (which no
+        // A run was retired by a concurrent compaction; retry against the fresh list (which no
         // longer holds it). Bounded so a real bug cannot spin forever.
-        if (attempt >= 16) {
-          throw reclaimed;
+        if (attempt >= 16 || closed) {
+          throw readFailure(reclaimed, attempt + 1);
         }
         crs = runs.get();
       }
@@ -573,10 +575,13 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
       } catch (IllegalStateException runReclaimed) {
         // A run was reclaimed between the list capture and its lease; retry with the fresh list.
         releaseAll(leased);
-        if (attempt >= 16) {
-          throw runReclaimed;
+        if (attempt >= 16 || closed) {
+          throw readFailure(runReclaimed, attempt + 1);
         }
         continue;
+      } catch (RuntimeException | Error setupFailed) {
+        releaseAll(leased); // e.g. an OutOfMemoryError building the cursors: no lease may leak
+        throw setupFailed;
       }
       boolean reclaimed = false;
       try {
@@ -604,8 +609,8 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
             emit = (winner instanceof UtxoLookup.Present p) ? p.value() : null;
           } catch (IllegalStateException runReclaimed) {
             // A concurrent compaction closed a run under this scan; retry with the fresh list.
-            if (attempt >= 16) {
-              throw runReclaimed;
+            if (attempt >= 16 || closed) {
+              throw readFailure(runReclaimed, attempt + 1);
             }
             reclaimed = true;
             break;
@@ -629,7 +634,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
   }
 
-  /** Thrown inside a read to retry it with the fresh run list: a run it reached was retired. */
+  /**
+   * The internal signal that a run a read reached was retired: the read retries with the fresh run
+   * list. Stackless and shared, so it never leaves this class — {@link #readFailure} replaces it.
+   */
   private static final IllegalStateException RECLAIMED =
       new IllegalStateException("run reclaimed by a concurrent compaction") {
         @Override
@@ -637,6 +645,30 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
           return this;
         }
       };
+
+  /**
+   * The exception a read that gives up throws: a genuine failure as it was; the internal {@link
+   * #RECLAIMED} signal replaced by a fresh exception (with a stack) naming the cause — the store is
+   * closed, or compactions kept retiring runs under every attempt.
+   */
+  private IllegalStateException readFailure(IllegalStateException last, int attempts) {
+    if (last != RECLAIMED) {
+      return last;
+    }
+    return closed
+        ? new IllegalStateException("LSM UTxO store is closed")
+        : new IllegalStateException(
+            "LSM UTxO store: runs were retired under " + attempts + " consecutive read attempts");
+  }
+
+  /** The store's current runs, newest first (tests: leases and mappings). */
+  List<UtxoRun> runsForTest() {
+    List<UtxoRun> out = new ArrayList<>();
+    for (RunRef rr : runs.get()) {
+      out.add(rr.run());
+    }
+    return out;
+  }
 
   private static void releaseAll(List<UtxoRun> leased) {
     for (UtxoRun run : leased) {
@@ -1056,6 +1088,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   @Override
   public synchronized void close() {
+    closed = true;
     try {
       for (RunRef rr : runs.get()) {
         closeQuietly(rr.run());
