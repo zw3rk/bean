@@ -2048,6 +2048,27 @@ public final class LedgerStateTracker
     return ledgerState.retainedPoints();
   }
 
+  /**
+   * HC21: switch the journal's typed priors off for good (no past-point view is ever taken), so the
+   * journal costs what it did before HC21; see {@link LedgerState#recordTypedPriors}.
+   */
+  public synchronized void disableTypedPriors() {
+    ledgerState.recordTypedPriors(false);
+  }
+
+  /** HC21: whether the journal records typed priors (a volatile read; no monitor). */
+  public boolean recordsTypedPriors() {
+    return ledgerState.recordsTypedPriors();
+  }
+
+  /**
+   * HC21: the ledger pins held now, read without the monitor (a racy read of a list size, for a
+   * metrics gauge that must not wait for a fold).
+   */
+  public int pinCountLockFree() {
+    return ledgerState.pinCount();
+  }
+
   /** HC21: pin the ledger state at a retained point; see {@link LedgerState#pinAt}. */
   public synchronized Optional<com.zw3rk.bean.ledger.conway.LedgerState.Pin> pinAt(
       LedgerPoint point) {

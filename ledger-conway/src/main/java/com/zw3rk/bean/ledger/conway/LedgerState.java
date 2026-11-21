@@ -598,14 +598,21 @@ public final class LedgerState implements RewardAccountView {
     final Map<Credential, OptionalLong> priorDRepDeposits = new HashMap<>();
 
     /**
+     * HC21: whether this frame records typed priors ({@link #recordTypedPriors}); a past-point view
+     * can be taken only above frames that do.
+     */
+    boolean typed;
+
+    /**
      * HC21: the typed first-touch prior of every journaled field this block changed, keyed by the
      * field and then by the map key ({@link JournalOverlay#ABSENT} = the key did not exist). A
-     * past-point view reads these; rollback still runs {@link #undos}.
+     * past-point view reads these; rollback still runs {@link #undos}. {@link #NO_PRIORS} (never
+     * written: an untyped frame takes no notes) when the frame is untyped.
      */
-    final java.util.EnumMap<JField, Map<Object, Object>> priors = new java.util.EnumMap<>(JField.class);
+    java.util.EnumMap<JField, Map<Object, Object>> priors;
 
     /** HC21: whole-field priors, for the mutators that replace a whole field. */
-    final java.util.EnumMap<JField, Map<Object, Object>> wholes = new java.util.EnumMap<>(JField.class);
+    java.util.EnumMap<JField, Map<Object, Object>> wholes;
 
     /** HC21: how many typed priors this frame holds; a view cache revalidates on change. */
     int notes;
@@ -616,10 +623,35 @@ public final class LedgerState implements RewardAccountView {
     /** HC21 self-check only: the undo sites recorded on this frame, until a pin verified them. */
     List<String> sites;
 
-    BlockUndo(LedgerPoint point) {
+    BlockUndo(LedgerPoint point, boolean typed) {
       this.point = point;
+      this.typed = typed;
+      this.priors = typed ? new java.util.EnumMap<>(JField.class) : NO_PRIORS;
+      this.wholes = typed ? new java.util.EnumMap<>(JField.class) : NO_PRIORS;
+    }
+
+    /** HC21: forget this frame's typed priors (recording was switched off). */
+    void dropPriors() {
+      typed = false;
+      priors = NO_PRIORS;
+      wholes = NO_PRIORS;
+      notes = 0;
     }
   }
+
+  /**
+   * HC21: the priors of an untyped frame. Shared and never written: {@link #noteInto} and {@link
+   * #noteWholeInto} return before writing to an untyped frame.
+   */
+  private static final java.util.EnumMap<JField, Map<Object, Object>> NO_PRIORS =
+      new java.util.EnumMap<>(JField.class);
+
+  /**
+   * HC21: whether frames record typed priors. On by default (every journaled test and tool); the
+   * node switches it off, before following, when LocalStateQuery past points are neither served
+   * nor shadowed, so a default node pays nothing for them ({@link #recordTypedPriors}).
+   */
+  private volatile boolean typedPriors = true;
 
   private record AccountPrior(boolean registered, long balance) {}
 
@@ -5723,7 +5755,7 @@ public final class LedgerState implements RewardAccountView {
   }
 
   private void noteInto(BlockUndo b, JField f, Object key) {
-    if (b == null || b.wholes.containsKey(f)) {
+    if (b == null || !b.typed || b.wholes.containsKey(f)) {
       return;
     }
     Map<Object, Object> m = b.priors.get(f);
@@ -5738,7 +5770,7 @@ public final class LedgerState implements RewardAccountView {
   }
 
   private void noteWholeInto(BlockUndo b, JField f) {
-    if (b == null || b.wholes.containsKey(f)) {
+    if (b == null || !b.typed || b.wholes.containsKey(f)) {
       return;
     }
     b.wholes.put(f, wholeOf(f));
@@ -5851,10 +5883,59 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * HC21: switch typed-prior recording off, for good. New frames then record none, the priors
+   * already recorded are dropped, and no point can be pinned ({@link #retainedPoints} is empty):
+   * the journal costs what it did before HC21. One-way, because a pin's rollback capture reads the
+   * priors of frames below it, so typed and untyped frames must never mix while pins exist;
+   * switching off while a pin is held is refused for the same reason. {@code on} is accepted only
+   * while recording is still on (a no-op). The caller holds the writer monitor.
+   *
+   * @throws IllegalStateException when switching off while a pin is held, or on again after off
+   */
+  public void recordTypedPriors(boolean on) {
+    if (on) {
+      if (!typedPriors) {
+        throw new IllegalStateException("typed priors cannot be switched back on");
+      }
+      return;
+    }
+    int diagnostic = selfCheckPins == null ? 0 : selfCheckPins.size();
+    if (pins.size() > diagnostic) {
+      throw new IllegalStateException(
+          "typed priors cannot be switched off while "
+              + (pins.size() - diagnostic)
+              + " pin(s) are held");
+    }
+    if (selfCheckPins != null) {
+      // The pin self-check's own diagnostic pins: nothing is verifiable once priors are off.
+      while (!selfCheckPins.isEmpty()) {
+        releasePin(selfCheckPins.removeFirst());
+      }
+      selfCheckRecorded.clear();
+    }
+    for (BlockUndo b : history) {
+      b.dropPriors();
+    }
+    if (current != null) {
+      current.dropPriors();
+    }
+    typedPriors = false;
+  }
+
+  /** HC21: whether frames record typed priors. */
+  public boolean recordsTypedPriors() {
+    return typedPriors;
+  }
+
+  /**
    * HC21: the points a past-point view can be taken at, oldest first: the journal's anchor (when
-   * known) and then every retained frame's point. The caller holds the writer monitor.
+   * known) and then every retained frame's point. Empty once typed priors are off ({@link
+   * #recordTypedPriors}). The caller holds the writer monitor.
    */
   public List<LedgerPoint> retainedPoints() {
+    if (!typedPriors) {
+      return List.of();
+    }
     List<LedgerPoint> out = new ArrayList<>(history.size() + 1);
     if (journalAnchorKnown) {
       out.add(journalAnchor);
@@ -5872,7 +5953,7 @@ public final class LedgerState implements RewardAccountView {
    * The caller holds the writer monitor.
    */
   public Optional<Pin> pinAt(LedgerPoint point) {
-    if (point == null || journalK <= 0) {
+    if (point == null || journalK <= 0 || !typedPriors) {
       return Optional.empty();
     }
     boolean retained = journalAnchorKnown && point.equals(journalAnchor);
@@ -6414,7 +6495,7 @@ public final class LedgerState implements RewardAccountView {
                 + current.point
                 + " is still open (missing commitBlock/rollbackTo) — refusing to overwrite it");
       }
-      current = new BlockUndo(point);
+      current = new BlockUndo(point, typedPriors);
     }
   }
 
@@ -6512,7 +6593,7 @@ public final class LedgerState implements RewardAccountView {
     Map<String, List<Relay>> priorRelays = new HashMap<>(poolRelays);
     // Q8: the diagnostic counter is not journalled; a closure folded by a view must not count.
     long priorOverdrawals = withdrawalOverdrawals;
-    current = new BlockUndo(DRY_RUN_POINT);
+    current = new BlockUndo(DRY_RUN_POINT, typedPriors);
     try {
       transition.run();
       return Optional.ofNullable(read.get());
