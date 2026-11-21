@@ -7,7 +7,7 @@ description: Coordinator-driven massively parallel adversarial code audit for ca
 
 Run a three-wave parallel audit: **scouts** (cheap, wide) → **validators** (expensive, deep) → **coordinator double-verification** → DEFECTS.md. Never let a scout finding reach the tracker directly: in the redeye nova run of 2026-11-17, 13 of 165 scout candidates (8%) were refuted by validators — including scary-sounding CRITICALs that were misreadings of correct code. That refutation layer is the point of this skill. It is the ZCode-native successor of bean's Grok workflow `.grok/workflows/ultra-hardening.rhai` (hunt → verify → recheck → report, fail-closed, max 4 findings per shard) — same discipline, agent waves instead of a rhai script.
 
-Provenance: ported from redeye `.skills/adversarial-audit` (proven: nova run 2026-11-17 — 13/165 scout candidates refuted, 8%); bean calibration pending first run.
+Provenance: ported from redeye `.skills/adversarial-audit` (proven: nova run 2026-11-17 — 13/165 scout candidates refuted, 8%). First bean run (CB-audit-2026-11-21, cbor module, 13 files / 5,856 lines, 3 scouts → 1 validator): 3 candidates → 2 confirmed (both LOW, latent — CborReader >2GiB UTF-8 slice escaping the CborException contract; CborDiagnostic uint64 rendering) + 1 refuted on pinned-upstream evidence (aux_data_set key narrowing is not reject-valid: cardano-ledger a8202cd7f3 range-checks keys against bodiesLength before acceptance). Run lessons: the validator suggested ZD-series ids that collided with exhausted ids — coordinator id assignment in Step 5 is load-bearing, not ceremony; and the scout's upstream citation stopped one decoder call short of the truth, exactly the "scouts invert spec claims" lesson.
 
 ## Ground rules (bean-specific)
 
