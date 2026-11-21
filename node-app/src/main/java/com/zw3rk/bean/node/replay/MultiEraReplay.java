@@ -240,6 +240,23 @@ public final class MultiEraReplay {
     }
   }
 
+  /**
+   * The live UTxO's entry count and lovelace sum, {@code {count, lovelace}}: one pass over every
+   * shard. For measurement (the epoch probe of the import tools), not for the fold's rules.
+   */
+  public long[] utxoCountAndLovelace() {
+    long[] acc = new long[2];
+    for (int s = 0; s < ShardedCoinUtxoMap.SHARDS; s++) {
+      utxo.shard(s)
+          .forEach(
+              (txId, index, coin) -> {
+                acc[0]++;
+                acc[1] = Math.addExact(acc[1], coin);
+              });
+    }
+    return acc;
+  }
+
   /** The off-heap bytes of the fold's UTxO table (all shards). */
   public long utxoOffHeapBytes() {
     long bytes = 0;

@@ -109,6 +109,9 @@ public final class ChainStore implements SyncStore {
   private boolean lastIsBoundary; // the last stored block is a Byron epoch boundary block
   private long storedBlocks;
   private long chainLinkViolations;
+  // Default off: -Dcardano.bean.sync.epochProbe=<file> writes the fold's UTxO at every epoch
+  // boundary (release item 2, the comparison with chain truth). Off, it is one applyBlocks call.
+  private final EpochLedgerProbe epochProbe = EpochLedgerProbe.fromProperty();
 
   /** Mainnet-default Byron epoch length (21600). */
   public ChainStore(MultiEraReplay replay, ImmutableDb db) {
@@ -358,7 +361,7 @@ public final class ChainStore implements SyncStore {
     long valueBefore = replay.conservationViolations();
     long missingBefore = replay.missingWitnesses();
     long byronRuleBefore = replay.byronRuleViolations();
-    replay.applyBlocks(eraTaggedBlocks);
+    epochProbe.apply(replay, eraTaggedBlocks, metas);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
       throw new ProtocolException(
