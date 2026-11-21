@@ -185,7 +185,8 @@ public final class ConwayTx {
             word64RatioTerms(rulesVersion),
             // The era-neutral entries pass 9: the era is unknown there (a Conway transaction may
             // carry tag 0/1), so only a caller that knows it is Dijkstra gets the refusal.
-            protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION),
+            protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
+            ConwayOutputCodec.POST_CONWAY_ADDRESS_VERSION),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -613,7 +614,15 @@ public final class ConwayTx {
    * bodies) pass the decoder version to the overload below.
    */
   public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
-    return decodeBody(body, preConway, level, Governance.Rules.LENIENT, false, false);
+    return decodeBody(
+        body,
+        preConway,
+        level,
+        Governance.Rules.LENIENT,
+        false,
+        false,
+        ConwayOutputCodec.outputAddressVersion(
+            preConway, TxEnvelope.CONWAY_DECODER_VERSION, false));
   }
 
   /**
@@ -624,6 +633,12 @@ public final class ConwayTx {
    * {@code Natural} below decoder version 12, a {@code Word32} from it; the major is at most 13 in
    * both). {@code preConway} decides the {@code Url} and {@code DnsName} bound (64 bytes before
    * decoder version 9, else 128).
+   *
+   * <p>For a pre-Conway body {@code decoderVersion} may be its era's own version (the block arm's,
+   * {@code TxPartGrammar.decoderVersionOfBlockArm}: 2 Shelley .. 5 Alonzo, 7 Babbage), or 9 when
+   * the era is not known; every rule above reads those alike (they change at 12 only). The outputs'
+   * addresses read it: a Babbage body (7) is judged at version 7 when {@code
+   * cardano.bean.ledger.babbageOutputsAtV7} is on ({@code ConwayOutputCodec#outputAddressVersion}).
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
@@ -635,7 +650,9 @@ public final class ConwayTx {
         word64RatioTerms(decoderVersion),
         // This entry is called with the version of a known era (the block arm, the tip's major):
         // 12 is Dijkstra, whose certificate decoder refuses tags 0 and 1.
-        decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION);
+        decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
+        // A pre-Conway body's outputs are read at its era's version when the caller knows it.
+        ConwayOutputCodec.outputAddressVersion(preConway, decoderVersion));
   }
 
   /**
@@ -656,10 +673,12 @@ public final class ConwayTx {
       BodyLevel level,
       Governance.Rules rules,
       boolean word64RatioTerms,
-      boolean dijkstraEra) {
+      boolean dijkstraEra,
+      int outputAddressVersion) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
+        return decodeBody0(
+            body, preConway, level, rules, word64RatioTerms, dijkstraEra, outputAddressVersion);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -682,7 +701,8 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway, level, rules, word64RatioTerms, dijkstraEra);
+    return decodeBody0(
+        body, preConway, level, rules, word64RatioTerms, dijkstraEra, outputAddressVersion);
   }
 
   /**
@@ -788,7 +808,8 @@ public final class ConwayTx {
       BodyLevel level,
       Governance.Rules rules,
       boolean word64RatioTerms,
-      boolean dijkstraEra) {
+      boolean dijkstraEra,
+      int outputAddressVersion) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -841,7 +862,9 @@ public final class ConwayTx {
           }
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
-            case 1 -> outputs.addAll(decodeOutputs(r, preConway, !word64RatioTerms));
+            case 1 ->
+                outputs.addAll(
+                    decodeOutputs(r, preConway, outputAddressVersion, !word64RatioTerms));
             case 2 -> {
               // Coin is decoded as Word64 (Coin.hs:108-112, Conway/TxBody.hs:226); a value >= 2^63
               // is kept as raw 64 bits and treated as unsigned by LedgerValidator and
@@ -936,7 +959,7 @@ public final class ConwayTx {
             case 16 ->
                 state.collateralReturn =
                     ConwayOutputCodec.decodeSizedOutput(
-                        r, preConway, !word64RatioTerms); // collateral return
+                        r, preConway, outputAddressVersion, !word64RatioTerms); // collateral return
             // total_collateral: a Coin, decoded through Word64 with no version gate (cardano-ledger
             // a8202cd7f3, Conway/TxBody.hs:235; Coin.hs:108-112; Dijkstra at d93c6546,
             // Dijkstra/TxBody.hs:406-408). A value of 2^63 or more is kept as its raw 64 bits --
@@ -2473,13 +2496,14 @@ public final class ConwayTx {
   }
 
   private static List<Transaction.Output> decodeOutputs(
-      CborReader r, boolean preConway, boolean allowEmptyMultiAssetTop) {
+      CborReader r, boolean preConway, int addressVersion, boolean allowEmptyMultiAssetTop) {
     List<Transaction.Output> outputs = new ArrayList<>();
     forEachItem(
         r,
         () ->
             outputs.add(
-                ConwayOutputCodec.decodeSizedOutput(r, preConway, allowEmptyMultiAssetTop)));
+                ConwayOutputCodec.decodeSizedOutput(
+                    r, preConway, addressVersion, allowEmptyMultiAssetTop)));
     return outputs;
   }
 
