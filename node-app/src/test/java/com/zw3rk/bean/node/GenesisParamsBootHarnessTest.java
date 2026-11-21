@@ -289,6 +289,12 @@ final class GenesisParamsBootHarnessTest {
         .filter(l -> !l.contains("mem: rss="))
         // the 30 s status loop prints these when a boot happens to live long enough
         .filter(l -> !l.contains("committee pending="))
+        // The σ-drift monitor's heartbeat: first printed one 10 s sleep after the boot started it,
+        // and the harness unwind never clears `running`, so an earlier boot's monitor in this JVM
+        // prints into whichever capture is open then. Time-driven, not the shadow.
+        .filter(l -> !l.contains("[σ-watch] "))
+        // The same monitor's clean σ-fold census line (the DIVERGENCE alarm is kept): time-driven.
+        .filter(l -> !l.contains("[σ-fold] clean"))
         .map(l -> l.replace(boot.toString(), "<D>"))
         // the PPARAMS-SOURCE line carries the rebuild's wall-clock time
         .map(l -> l.replaceAll("took=[0-9.]+ ms", "took=<t> ms"))
@@ -303,6 +309,13 @@ final class GenesisParamsBootHarnessTest {
         .filter(l -> !l.contains("bean_phase2_differential"))
         // the follower's rebuild timers are wall-clock durations: they differ between two boots
         .filter(l -> !l.startsWith("bean_fromgenesis_pparams_") || !l.contains("rebuild_nanos"))
+        // The forge gate counts one verdict per slot tick into a process-wide counter, from every
+        // boot's forge loop still running in this JVM: compare the samples, not their counts.
+        .map(
+            l ->
+                l.startsWith("bean_forge_gate_verdicts_total{")
+                    ? l.replaceAll(" \\d+$", " <n>")
+                    : l)
         .collect(Collectors.joining("\n"));
   }
 
