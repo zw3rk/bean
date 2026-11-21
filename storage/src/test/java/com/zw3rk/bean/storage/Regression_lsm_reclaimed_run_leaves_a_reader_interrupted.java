@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Path;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
@@ -37,44 +40,70 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>A store read must never leave its caller interrupted, and must never clear a genuine
  * interrupt.
+ *
+ * <p>The readers read the seed keys; every slot rewrites them (same 4 MiB value), flushes and
+ * compacts a fanout-2 store, so the newest run holding them is merged and reclaimed every other
+ * slot while the readers copy out of it (the flush has already dropped them from the memtable). The
+ * readers count the reads the memtable did not hold, and the test requires many: a run that only
+ * ever answered from the memtable would prove nothing.
+ *
+ * <p>The racing test runs first, in a JVM that has not yet run this read path. Measured on {@code
+ * a8216123a} (before the fix): run after the control, which exercises the same path, it went green
+ * 3 of 3; run first or alone it went red 5 of 5 (17-52 interrupted reads). The cause of that
+ * difference is not established.
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
 
-  private static final int KEYS = 4;
-  private static final byte[] VALUE = new byte[1024 * 1024]; // long copies: readers are inside one
-  private static final int READERS = 4;
+  static final int KEYS = 2;
 
-  private static byte[] txId(int i) {
+  /**
+   * Values above 1 MiB: HotSpot copies off-heap memory in 1 MiB chunks with safepoint polls between
+   * them, so only a multi-chunk copy lets the close handshake find a reader inside it (the
+   * standalone JDK repro: 0 of 150 readers interrupted with 40 B copies, over half with 4 MiB).
+   */
+  static final byte[] VALUE = new byte[4 * 1024 * 1024];
+
+  private static final int READERS = 8;
+
+  /** A seed key: the keys the readers read. */
+  static byte[] seedId(int i) {
     byte[] t = new byte[32];
     t[0] = (byte) i;
     return t;
   }
 
-  /** Keep rewriting the keys, flushing and compacting, so runs are reclaimed under the readers. */
-  private static void churn(LsmUtxoStore store, long fromSlot, long toSlot) throws Exception {
+  /**
+   * Rewrite the seed keys every slot, flush and compact (fanout 2): the newest run holding them is
+   * merged into a new run and reclaimed every other slot while the readers copy out of it.
+   */
+  static void churn(LsmUtxoStore store, long fromSlot, long toSlot) throws Exception {
     for (long slot = fromSlot; slot < toSlot; slot++) {
       for (int i = 0; i < KEYS; i++) {
-        store.put(txId(i), 0, VALUE, slot);
+        store.put(seedId(i), 0, VALUE, slot);
       }
       store.flush(slot);
       store.compactFully();
     }
   }
 
-  private static LsmUtxoStore seeded(Path dir) throws Exception {
-    LsmUtxoStore store = LsmUtxoStore.create(dir, 10);
+  /** A fanout-2 store whose seed keys live in a run (the memtable no longer holds them). */
+  static LsmUtxoStore seeded(Path dir) throws Exception {
+    LsmUtxoStore store = LsmUtxoStore.create(dir, 10, 2);
     for (int i = 0; i < KEYS; i++) {
-      store.put(txId(i), 0, VALUE, 1);
+      store.put(seedId(i), 0, VALUE, 1);
     }
     store.flush(1);
     return store;
   }
 
   @Test
+  @Order(1)
   void aReadRacingACompactionNeverLeavesTheReaderInterrupted(@TempDir Path dir) throws Exception {
     try (LsmUtxoStore store = seeded(dir)) {
       AtomicBoolean stop = new AtomicBoolean();
       AtomicLong reads = new AtomicLong();
+      AtomicLong runReads = new AtomicLong();
       AtomicLong leftInterrupted = new AtomicLong();
       AtomicLong wrong = new AtomicLong();
       java.util.List<Thread> readers = new java.util.ArrayList<>();
@@ -85,10 +114,16 @@ final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
                     () -> {
                       while (!stop.get()) {
                         for (int i = 0; i < KEYS; i++) {
-                          if (store.get(txId(i), 0).map(v -> v.length).orElse(-1) != VALUE.length) {
+                          boolean fromRun =
+                              store.memtableGet(seedId(i), 0) instanceof UtxoLookup.Absent;
+                          if (store.get(seedId(i), 0).map(v -> v.length).orElse(-1)
+                              != VALUE.length) {
                             wrong.incrementAndGet();
                           }
                           reads.incrementAndGet();
+                          if (fromRun) {
+                            runReads.incrementAndGet();
+                          }
                           if (Thread.interrupted()) {
                             leftInterrupted.incrementAndGet();
                           }
@@ -97,7 +132,7 @@ final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
                     }));
       }
       try {
-        churn(store, 2, 300);
+        churn(store, 2, 200);
       } finally {
         stop.set(true);
         for (Thread reader : readers) {
@@ -105,6 +140,9 @@ final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
         }
       }
       assertTrue(reads.get() > 100, "the reader ran: " + reads.get());
+      assertTrue(
+          runReads.get() > 1_000,
+          "the reads copied out of runs, not the memtable: " + runReads + " of " + reads);
       assertEquals(0, wrong.get(), "reads returned a wrong value");
       assertEquals(
           0, leftInterrupted.get(), "reads left the reader interrupted (of " + reads.get() + ")");
@@ -116,6 +154,7 @@ final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
    * through every later read (no read clears it) and every read still answers.
    */
   @Test
+  @Order(2)
   void aGenuineInterruptOfAReaderIsKeptThroughItsReads(@TempDir Path dir) throws Exception {
     try (LsmUtxoStore store = seeded(dir)) {
       AtomicBoolean stop = new AtomicBoolean();
@@ -130,7 +169,7 @@ final class Regression_lsm_reclaimed_run_leaves_a_reader_interrupted {
                     while (!stop.get()) {
                       boolean sentBefore = interruptSent.get();
                       for (int i = 0; i < KEYS; i++) {
-                        if (store.get(txId(i), 0).map(v -> v.length).orElse(-1) != VALUE.length) {
+                        if (store.get(seedId(i), 0).map(v -> v.length).orElse(-1) != VALUE.length) {
                           wrong.incrementAndGet();
                         }
                         if (sentBefore) {
