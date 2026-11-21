@@ -43,8 +43,11 @@ public aggregator:
 
 It downloads only the **ancillary** archive (the ledger `state` and `tables`, its manifest, and
 the newest immutable files), the digest list, and the certificate chain. It does not download the
-whole immutable chain. It verifies everything before it exits, and exits non-zero on any failure.
-A rerun overwrites a partial download.
+whole immutable chain. Before it exits it checks the ancillary manifest's signature (by the bundled
+`ancillary.vkey`) and that the digests reproduce the snapshot's Merkle root, and it exits non-zero
+on any failure. It does not verify the certificate chain: the node does that at start (next
+section), so a snapshot is only trusted once a node has booted from it. A rerun overwrites a partial
+download.
 
 The result:
 
