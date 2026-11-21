@@ -94,6 +94,7 @@ column records this audit's call, not an unappealable ruling.
 
 | Property | Site | Freeze | Cat | Note |
 |---|---|---|---|---|
+| `cardano.bean.ledger.pinSelfCheck` | `LedgerState.java` (`pinSelfCheck`, static volatile) | FROZEN | (iii) | HC21, default false (tests turn it on): after each journaled block, check that a fresh pin at the block's start point reads exactly that state, and re-check a bounded set of pins after every commit and rollback; a mismatch throws `AssertionError`. Test/verification harness only: it records the start state of every journaled block. |
 | `cardano.bean.phase2.capture` | `Phase2Validator.java:461` | LIVE | (iii) | dev capture-directory dump |
 | `cardano.bean.mempool.trace` | `Mempool.java:95`, `MempoolTxMonitor.java:45`, `MempoolTxProvider.java:66` (3 independent FROZEN copies) | FROZEN ×3 | (iii) | on by default (`"true"`); worth noting 3 copies of one flag exist rather than a shared constant |
 | `cardano.bean.mempool.localShedReserve` | `Mempool.java:523` (`localShedReserve`) | INSTANCE | (ii) | mempool sizing, scales with a network's real tx volume/pressure |
@@ -163,6 +164,8 @@ column records this audit's call, not an unappealable ruling.
 
 | Property | Site | Freeze | Cat | Note |
 |---|---|---|---|---|
+| `cardano.bean.n2c.lsq.pastPoints` | `LocalStateQueryDispatcher.java` (`PAST_POINTS_PROPERTY`); read by `PastPointWiring.wire` (fixes the mode) and by `pastPointsEnabled()` per acquire | LIVE (boot) | (i) | HC21, default false: LocalStateQuery acquires of any point in the volatile window, answered at that point. Off keeps upstream-compatible tip-only acquires and records no typed priors. Set at launch only: the journal's typed priors and the resolver are fixed at boot. Flip only after a zero-disagreement oracle (count first, then flip). |
+| `cardano.bean.n2c.lsq.pastPointShadow` | `LocalStateQueryDispatcher.java` (`SHADOW_PROPERTY`); read once by `PastPointWiring.wire` | LIVE (boot) | (iii) | HC21, default false; ignored when `pastPoints` is on. Binds the resolver without serving: each granted tip acquire is pinned and compared with the live answer while the tip holds, exported as `bean_lsq_pin_shadow_queries_total{result=…}`. Captures are released when the tip moves or by a 5 s idle sweep. Evidence for the `pastPoints` flip. |
 | `cardano.bean.follow.catchupFastPath` | `CatchupCadence.java:60` (`FAST_PATH_ENABLED`) | **FROZEN (de-frozen in this step)** | (i) | see "Fix 2" below — its own javadoc names the class-load hazard by name |
 | `cardano.bean.header.diag` | `PeerHeaderValidator.java:107` (`DIAG`) | FROZEN | (iii) | independent copy of the consensus-module flag above |
 | `cardano.bean.peer.leadership` | `PeerHeaderValidator.java:167` (`LEADERSHIP_MODE`) | FROZEN | (ii) | leader-stake threshold rollout mode (off/monitor/enforce) |
