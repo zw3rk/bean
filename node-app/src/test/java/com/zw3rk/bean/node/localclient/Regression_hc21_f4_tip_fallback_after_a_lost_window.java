@@ -344,8 +344,10 @@ final class Regression_hc21_f4_tip_fallback_after_a_lost_window {
     String text = PastPointMetrics.render("serving", 0, true, 0, 0, 0);
     assertTrue(
         text.contains(
-            "bean_lsq_past_point_fallback_acquires_total{target=\"volatile_tip\"} " + (tip + 1)),
+            "bean_lsq_past_point_fallback_acquires_total{target=\"volatile_tip\"} "
+                + (tip + 1)
+                + "\n"),
         text);
-    assertTrue(text.contains("bean_lsq_past_point_lost_refusals_total " + (lost + 2)), text);
+    assertTrue(text.contains("bean_lsq_past_point_lost_refusals_total " + (lost + 2) + "\n"), text);
   }
 }
