@@ -332,12 +332,16 @@ final class Regression_hc21_lsq_acquires_past_points {
   void offTheDispatcherKeepsTheTipOnlyAcquireAndCountsTheShadow() {
     Node n = chainOf(6);
     n.serving.set(false);
-    long differs = PastPointShadow.outcomeDiffers.get();
+    long refused = PastPointShadow.liveRefused.get();
+    int pinnedBefore = n.utxoPinned.get();
     assertEquals(
         AcquireOutcome.POINT_TOO_OLD,
         n.dispatcher.acquireSession(pointCbor(n.chain.get(4)), false).outcome(),
         "off: only the exact tip acquires");
-    assertTrue(PastPointShadow.outcomeDiffers.get() > differs, "the shadow would have acquired");
+    // HC21 review F1: a refused acquire is counted, never captured (no lock, no pin).
+    assertTrue(PastPointShadow.liveRefused.get() > refused, "the shadow counted the refusal");
+    assertEquals(pinnedBefore, n.utxoPinned.get(), "a refused acquire pins no UTxO");
+    assertEquals(0, n.ledgerPins(), "a refused acquire pins no ledger state");
     Acquisition tip = n.dispatcher.acquireSession(null, false);
     assertEquals(AcquireOutcome.ACQUIRED, tip.outcome());
     long agreed = PastPointShadow.agreed.get();
@@ -346,6 +350,44 @@ final class Regression_hc21_lsq_acquires_past_points {
     assertTrue(PastPointShadow.agreed.get() > agreed, "the pinned session agreed at the tip");
     tip.release().run();
     assertEquals(0, n.ledgerPins());
+  }
+
+  /**
+   * HC21 review F1: a shadowed session held across tip movement holds no pin once it can no
+   * longer compare — the capture goes at the first query after the tip moved, the session keeps
+   * answering live, and blocks folded past the journal and k afterwards leave nothing held.
+   */
+  @Test
+  void aShadowedSessionHeldAcrossTipMovementHoldsNoPin() {
+    Node n = chainOf(6);
+    n.serving.set(false);
+    long held = PastPointShadow.capturesHeld.get();
+    Acquisition tip = n.dispatcher.acquireSession(null, false);
+    assertEquals(AcquireOutcome.ACQUIRED, tip.outcome());
+    assertEquals(1, n.ledgerPins(), "while comparing the shadow holds a ledger pin");
+    assertEquals(1, n.utxoPinned.get() - n.utxoReleased.get(), "and a UTxO pin");
+    assertEquals(held + 1, PastPointShadow.capturesHeld.get());
+    assertArrayEquals(chainPointAnswer(n.chain.get(5)), tip.session().answer(GET_CHAIN_POINT));
+    n.extend(17, 0);
+    long released = PastPointShadow.releasedEarly.get();
+    // The live tip-only session answers the tip it acquired (PinnedTipState), as on master.
+    assertArrayEquals(
+        chainPointAnswer(n.chain.get(5)),
+        tip.session().answer(GET_CHAIN_POINT),
+        "the session passes the live answer through");
+    assertTrue(PastPointShadow.releasedEarly.get() > released, "released at the first move");
+    assertEquals(0, n.ledgerPins(), "no ledger pin once the tip moved");
+    assertEquals(n.utxoPinned.get(), n.utxoReleased.get(), "no UTxO pin once the tip moved");
+    assertEquals(held, PastPointShadow.capturesHeld.get());
+    for (int slot = 18; slot < 18 + 40; slot++) { // past the journal (16) and k (4)
+      n.extend(slot, 0);
+      assertArrayEquals(chainPointAnswer(n.chain.get(5)), tip.session().answer(GET_CHAIN_POINT));
+    }
+    assertEquals(0, n.ledgerPins(), "still nothing held");
+    assertEquals(n.utxoPinned.get(), n.utxoReleased.get());
+    tip.release().run();
+    assertEquals(n.utxoPinned.get(), n.utxoReleased.get(), "the release does not release twice");
+    assertEquals(held, PastPointShadow.capturesHeld.get());
   }
 
   @Test

@@ -24,17 +24,28 @@ import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler.A
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
- * HC21 shadow, while {@link LocalStateQueryDispatcher#PAST_POINTS_PROPERTY} is off and a resolver
- * is bound: every acquire is also resolved by the {@link PastPointResolver}, and every query of a
- * session acquired at the tip is also answered by the pinned session at that point. The client
- * always gets the live answer. A query is compared only when the ledger tip is the pinned point
- * before and after the live answer (else the live state moved and the answers may differ by
- * right). The counters are the evidence the flag flips on: {@link #disagreed} must stay zero on
- * real traffic ("count first, then flip").
+ * HC21 shadow, opt-in ({@link LocalStateQueryDispatcher#SHADOW_PROPERTY}; the node binds a
+ * resolver only when past points are served or shadowed), while {@link
+ * LocalStateQueryDispatcher#PAST_POINTS_PROPERTY} is off. A tip acquire the live path grants is
+ * also resolved by the {@link PastPointResolver}, and each query of that session is also answered
+ * by the pinned session. The client always gets the live answer. A query is compared only while
+ * the ledger tip is the pinned point before and after the live answer (else the live state moved
+ * and the answers may differ by right). The counters are the evidence the flag flips on: {@link
+ * #disagreed} must stay zero on real traffic ("count first, then flip"); they are exported with
+ * {@link PastPointMetrics}.
+ *
+ * <p><b>Bounded.</b> An acquire the live path refuses (a past point, {@code ImmutableTip} once a
+ * block is adopted) is counted and never captured. A capture is released as soon as it can no
+ * longer compare: at acquire when the tip already moved, else at the first query after the tip
+ * moved; the session then passes the live answers through. So a long-held session holds no pin,
+ * and {@link #capturesHeld} counts the sessions still comparing. The per-query tip check is
+ * lock-free. While the tip has not moved each compared answer is computed twice (the shadow's cost,
+ * bounded by the tip's lifetime).
  */
 final class PastPointShadow {
 
@@ -48,14 +59,19 @@ final class PastPointShadow {
   static final AtomicLong disagreed = new AtomicLong();
   static final AtomicLong skippedMoved = new AtomicLong();
   static final AtomicLong skippedLarge = new AtomicLong();
+  static final AtomicLong skippedReleased = new AtomicLong();
+  static final AtomicLong captured = new AtomicLong();
+  static final AtomicLong liveRefused = new AtomicLong();
   static final AtomicLong outcomeDiffers = new AtomicLong();
   static final AtomicLong captureFailed = new AtomicLong();
+  static final AtomicLong releasedEarly = new AtomicLong();
+  static final AtomicLong capturesHeld = new AtomicLong();
 
   private static final int LOGGED_DISAGREEMENTS = 20;
 
   private PastPointShadow() {}
 
-  /** The counters, for a status line or metrics. */
+  /** The counters, for a status line. */
   static String summary() {
     return "lsq past-point shadow: compared "
         + compared.get()
@@ -67,10 +83,20 @@ final class PastPointShadow {
         + skippedMoved.get()
         + ", skipped (large) "
         + skippedLarge.get()
+        + ", skipped (released) "
+        + skippedReleased.get()
+        + ", captured "
+        + captured.get()
+        + ", live refused "
+        + liveRefused.get()
         + ", acquire outcome differs "
         + outcomeDiffers.get()
         + ", capture failed "
-        + captureFailed.get();
+        + captureFailed.get()
+        + ", released early "
+        + releasedEarly.get()
+        + ", captures held "
+        + capturesHeld.get();
   }
 
   static Acquisition observe(
@@ -79,6 +105,12 @@ final class PastPointShadow {
       byte[] pointCbor,
       boolean immutableTip,
       Acquisition live) {
+    if (live.outcome() != AcquireOutcome.ACQUIRED) {
+      // The live path refused (a past point, ImmutableTip after the first block): nothing to
+      // compare against, so nothing is resolved, locked or pinned.
+      liveRefused.incrementAndGet();
+      return live;
+    }
     PastPointResolver.Result shadow;
     try {
       shadow = resolver.acquire(pointCbor, immutableTip);
@@ -88,22 +120,29 @@ final class PastPointShadow {
       }
       return live;
     }
-    if (shadow.outcome() != live.outcome()) {
-      // Expected while off for past points and ImmutableTip (the live path refuses them).
-      outcomeDiffers.incrementAndGet();
-      if (shadow.capture() != null) {
-        shadow.capture().release().run();
-      }
-      return live;
-    }
-    if (live.outcome() != AcquireOutcome.ACQUIRED) {
+    if (shadow.outcome() != AcquireOutcome.ACQUIRED) {
+      outcomeDiffers.incrementAndGet(); // the live path granted a tip the resolver refused
       return live;
     }
     PastPointResolver.Capture capture = shadow.capture();
+    captured.incrementAndGet();
+    capturesHeld.incrementAndGet();
+    AtomicBoolean held = new AtomicBoolean(true);
+    Runnable releaseCapture =
+        () -> {
+          if (held.compareAndSet(true, false)) {
+            capturesHeld.decrementAndGet();
+            capture.release().run();
+          }
+        };
     Tip pinnedTip = capture.tip();
     LedgerPoint pinnedPoint =
         new LedgerPoint(pinnedTip.point().slotNo(), pinnedTip.point().hash());
-    boolean sameTip = dispatcher.liveTip().map(pinnedTip::equals).orElse(false);
+    if (!dispatcher.liveTip().map(pinnedTip::equals).orElse(false)) {
+      releasedEarly.incrementAndGet(); // the tip moved between the live acquire and the capture
+      releaseCapture.run();
+      return live;
+    }
     LocalStateQueryHandler pinned = dispatcher.sessionAt(capture);
     LocalStateQueryHandler liveSession = live.session();
     LocalStateQueryHandler compare =
@@ -115,13 +154,19 @@ final class PastPointShadow {
 
           @Override
           public byte[] answer(byte[] queryCbor, BooleanSupplier open) {
-            Optional<LedgerPoint> before = resolver.tipPoint();
+            if (!held.get()) {
+              skippedReleased.incrementAndGet();
+              return liveSession.answer(queryCbor, open);
+            }
+            Optional<LedgerPoint> before = resolver.tipPointLockFree();
             byte[] answer = liveSession.answer(queryCbor, open);
-            Optional<LedgerPoint> after = resolver.tipPoint();
-            if (!sameTip
-                || !before.equals(Optional.of(pinnedPoint))
+            Optional<LedgerPoint> after = resolver.tipPointLockFree();
+            if (!before.equals(Optional.of(pinnedPoint))
                 || !after.equals(Optional.of(pinnedPoint))) {
+              // The tip moved: this session can never compare again, so its pins go now.
               skippedMoved.incrementAndGet();
+              releasedEarly.incrementAndGet();
+              releaseCapture.run();
               return answer;
             }
             if (answer != null && answer.length > MAX_COMPARED_BYTES) {
@@ -154,7 +199,7 @@ final class PastPointShadow {
           try {
             live.release().run();
           } finally {
-            capture.release().run();
+            releaseCapture.run();
           }
         };
     return new Acquisition(AcquireOutcome.ACQUIRED, compare, release);

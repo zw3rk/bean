@@ -1671,6 +1671,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   public static final String PAST_POINTS_PROPERTY = "cardano.bean.n2c.lsq.pastPoints";
 
+  /**
+   * HC21: opt in to the shadow ({@link PastPointShadow}) while {@link #PAST_POINTS_PROPERTY} is
+   * off. Default off: with neither property set the node binds no resolver and records no typed
+   * priors, so LocalStateQuery costs what it did before HC21.
+   */
+  public static final String SHADOW_PROPERTY = "cardano.bean.n2c.lsq.pastPointShadow";
+
   /** HC21: the past-point resolver, shared by this dispatcher and its per-connection copies. */
   private java.util.concurrent.atomic.AtomicReference<PastPointResolver> pastPoints =
       new java.util.concurrent.atomic.AtomicReference<>();

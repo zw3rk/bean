@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
+import com.zw3rk.bean.node.localclient.PastPointMetrics;
 import com.zw3rk.bean.node.localclient.PastPointResolver;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
@@ -31,8 +32,9 @@ import java.util.function.Supplier;
 /**
  * HC21: bind the LocalStateQuery past-point resolver once the ledger and governance trackers, the
  * UTxO pin source and the adoption ordering lock exist (after the follow sinks are composed).
- * With {@code -Dcardano.bean.n2c.lsq.pastPoints} off the dispatcher keeps its tip-only acquire and
- * runs the resolver only in the shadow.
+ * With {@code -Dcardano.bean.n2c.lsq.pastPoints} off the dispatcher keeps its tip-only acquire; the
+ * resolver is bound only for the opt-in shadow ({@code -Dcardano.bean.n2c.lsq.pastPointShadow}).
+ * With neither, nothing is bound and the ledger journal records no typed priors.
  */
 final class PastPointWiring {
 
@@ -50,7 +52,36 @@ final class PastPointWiring {
       ChainDb chainDb,
       BlockSink adoption,
       int securityParamK) {
+    // Fixed at boot: the journal's typed priors must agree with whether a resolver can ever pin.
+    boolean serving = Boolean.getBoolean(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY);
+    boolean shadow = !serving && Boolean.getBoolean(LocalStateQueryDispatcher.SHADOW_PROPERTY);
+    PastPointMetrics.register(
+        serving ? "serving" : shadow ? "shadow" : "off",
+        ledger == null ? () -> 0 : ledger::pinCountLockFree,
+        ledger == null ? () -> false : ledger::recordsTypedPriors,
+        utxo == null ? () -> 0L : () -> utxo.pinCount(),
+        utxo == null ? () -> 0L : utxo::pinLogEntries,
+        utxo == null ? () -> 0L : utxo::pinLogBytes);
+    if (!serving && !shadow) {
+      // The default: no resolver, no shadow, no typed priors — LocalStateQuery and the ledger
+      // journal cost what they did before HC21.
+      if (ledger != null) {
+        ledger.disableTypedPriors();
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "lsq: past-point acquires off, shadow off: no resolver bound, typed priors off; acquires"
+              + " stay tip-only (-D"
+              + LocalStateQueryDispatcher.SHADOW_PROPERTY
+              + "=true to count, -D"
+              + LocalStateQueryDispatcher.PAST_POINTS_PROPERTY
+              + "=true to serve)");
+      return;
+    }
     if (queries == null || liveQueryState == null || ledger == null || utxo == null) {
+      if (ledger != null) {
+        ledger.disableTypedPriors(); // nothing can pin: the priors would only cost
+      }
       LOG.log(
           System.Logger.Level.INFO,
           "lsq: past-point acquires unavailable (no "
@@ -89,16 +120,17 @@ final class PastPointWiring {
                 chainDb.getHeader(point.hash()).flatMap(h -> BlockHeader.decode(h.header()).era()),
             ordering,
             securityParamK,
-            () -> Boolean.getBoolean(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY));
+            () -> serving);
     queries.bindPastPoints(resolver);
     LOG.log(
         System.Logger.Level.INFO,
         "lsq: past-point resolver bound (k "
             + securityParamK
             + ", "
-            + (Boolean.getBoolean(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY)
+            + (serving
                 ? "past-point acquires ON"
-                : "past-point acquires off, shadow counting")
+                : "past-point acquires off, shadow counting (bounded: a capture is released"
+                    + " once the tip moves)")
             + ")");
   }
 }

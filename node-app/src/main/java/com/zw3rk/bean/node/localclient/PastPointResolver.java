@@ -161,6 +161,14 @@ public final class PastPointResolver {
   }
 
   /**
+   * The ledger-applied tip without taking the tracker's monitor (a volatile read; the shadow's
+   * per-query check must not wait for a fold).
+   */
+  public Optional<LedgerPoint> tipPointLockFree() {
+    return ledger.appliedPointLockFree();
+  }
+
+  /**
    * Resolve and capture. {@code pointCbor} is the decoded point of a {@code SpecificPoint} target
    * ({@code []} or {@code [slot, hash]}, already validated by the codec), {@code null} for {@code
    * VolatileTip}; {@code immutableTip} names {@code ImmutableTip}.
