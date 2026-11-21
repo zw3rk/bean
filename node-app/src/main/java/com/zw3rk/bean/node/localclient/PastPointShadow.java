@@ -24,8 +24,10 @@ import com.zw3rk.bean.network.protocols.localstatequery.LocalStateQueryHandler.A
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -42,10 +44,11 @@ import java.util.function.BooleanSupplier;
  * <p><b>Bounded.</b> An acquire the live path refuses (a past point, {@code ImmutableTip} once a
  * block is adopted) is counted and never captured. A capture is released as soon as it can no
  * longer compare: at acquire when the tip already moved, else at the first query after the tip
- * moved; the session then passes the live answers through. So a long-held session holds no pin,
- * and {@link #capturesHeld} counts the sessions still comparing. The per-query tip check is
- * lock-free. While the tip has not moved each compared answer is computed twice (the shadow's cost,
- * bounded by the tip's lifetime).
+ * moved, and — for a session that stops querying — by a sweep every {@link #SWEEP_SECONDS} s; the
+ * session then passes the live answers through. So a long-held session holds no pin for more than
+ * a few seconds after the tip moves, and {@link #capturesHeld} counts the sessions still
+ * comparing. The per-query tip check is lock-free. While the tip has not moved each compared
+ * answer is computed twice (the shadow's cost, bounded by the tip's lifetime).
  */
 final class PastPointShadow {
 
@@ -65,7 +68,89 @@ final class PastPointShadow {
   static final AtomicLong outcomeDiffers = new AtomicLong();
   static final AtomicLong captureFailed = new AtomicLong();
   static final AtomicLong releasedEarly = new AtomicLong();
+  static final AtomicLong releasedBySweep = new AtomicLong();
   static final AtomicLong capturesHeld = new AtomicLong();
+
+  /** How often the sweep releases the captures of sessions whose tip moved. */
+  static final int SWEEP_SECONDS = 5;
+
+  /** The captures still comparing, for the sweep. */
+  private static final java.util.Set<Shadowed> HELD = ConcurrentHashMap.newKeySet();
+
+  private static final AtomicBoolean SWEEPER_STARTED = new AtomicBoolean();
+
+  /**
+   * One captured session: its pins, the point they hold, and the lock that keeps a sweep from
+   * releasing them under an in-flight comparison.
+   */
+  private static final class Shadowed {
+    final PastPointResolver.Capture capture;
+    final PastPointResolver resolver;
+    final LedgerPoint pinnedPoint;
+    final ReentrantLock lock = new ReentrantLock();
+    final AtomicBoolean held = new AtomicBoolean(true);
+
+    Shadowed(PastPointResolver.Capture capture, PastPointResolver resolver, LedgerPoint point) {
+      this.capture = capture;
+      this.resolver = resolver;
+      this.pinnedPoint = point;
+    }
+
+    /** Release the pins once (idempotent). */
+    void release() {
+      if (held.compareAndSet(true, false)) {
+        HELD.remove(this);
+        capturesHeld.decrementAndGet();
+        capture.release().run();
+      }
+    }
+
+    boolean tipMoved() {
+      return !resolver.tipPointLockFree().equals(Optional.of(pinnedPoint));
+    }
+  }
+
+  /**
+   * Release every capture whose tip moved and that is not comparing right now; returns how many.
+   * Run by the sweeper; package-visible so tests need not wait for it.
+   */
+  static int sweepNow() {
+    int released = 0;
+    for (Shadowed s : HELD) {
+      if (s.lock.tryLock()) {
+        try {
+          if (s.held.get() && s.tipMoved()) {
+            s.release();
+            releasedBySweep.incrementAndGet();
+            released++;
+          }
+        } finally {
+          s.lock.unlock();
+        }
+      }
+    }
+    return released;
+  }
+
+  private static void startSweeper() {
+    if (SWEEPER_STARTED.compareAndSet(false, true)) {
+      Thread.ofVirtual()
+          .name("lsq-shadow-sweep")
+          .start(
+              () -> {
+                while (true) {
+                  try {
+                    Thread.sleep(SWEEP_SECONDS * 1000L);
+                    sweepNow();
+                  } catch (InterruptedException e) {
+                    return;
+                  } catch (RuntimeException e) {
+                    LOG.log(System.Logger.Level.WARNING, "lsq past-point shadow: sweep: " + e);
+                  }
+                }
+              });
+    }
+  }
 
   private static final int LOGGED_DISAGREEMENTS = 20;
 
@@ -95,6 +180,8 @@ final class PastPointShadow {
         + captureFailed.get()
         + ", released early "
         + releasedEarly.get()
+        + ", released by sweep "
+        + releasedBySweep.get()
         + ", captures held "
         + capturesHeld.get();
   }
@@ -127,17 +214,13 @@ final class PastPointShadow {
     PastPointResolver.Capture capture = shadow.capture();
     captured.incrementAndGet();
     capturesHeld.incrementAndGet();
-    AtomicBoolean held = new AtomicBoolean(true);
-    Runnable releaseCapture =
-        () -> {
-          if (held.compareAndSet(true, false)) {
-            capturesHeld.decrementAndGet();
-            capture.release().run();
-          }
-        };
     Tip pinnedTip = capture.tip();
     LedgerPoint pinnedPoint =
         new LedgerPoint(pinnedTip.point().slotNo(), pinnedTip.point().hash());
+    Shadowed shadowed = new Shadowed(capture, resolver, pinnedPoint);
+    HELD.add(shadowed);
+    startSweeper();
+    Runnable releaseCapture = shadowed::release;
     if (!dispatcher.liveTip().map(pinnedTip::equals).orElse(false)) {
       releasedEarly.incrementAndGet(); // the tip moved between the live acquire and the capture
       releaseCapture.run();
@@ -154,7 +237,16 @@ final class PastPointShadow {
 
           @Override
           public byte[] answer(byte[] queryCbor, BooleanSupplier open) {
-            if (!held.get()) {
+            shadowed.lock.lock(); // a sweep never releases the pins under this comparison
+            try {
+              return compareLocked(queryCbor, open);
+            } finally {
+              shadowed.lock.unlock();
+            }
+          }
+
+          private byte[] compareLocked(byte[] queryCbor, BooleanSupplier open) {
+            if (!shadowed.held.get()) {
               skippedReleased.incrementAndGet();
               return liveSession.answer(queryCbor, open);
             }

@@ -104,6 +104,7 @@ public final class PastPointMetrics {
     acquire(out, "outcome_differs", PastPointShadow.outcomeDiffers.get());
     acquire(out, "capture_failed", PastPointShadow.captureFailed.get());
     acquire(out, "released_early", PastPointShadow.releasedEarly.get());
+    acquire(out, "released_by_sweep", PastPointShadow.releasedBySweep.get());
     gauge(
         out,
         "bean_lsq_pin_shadow_captures_held",

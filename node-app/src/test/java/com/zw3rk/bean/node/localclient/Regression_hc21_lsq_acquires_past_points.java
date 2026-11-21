@@ -390,6 +390,30 @@ final class Regression_hc21_lsq_acquires_past_points {
     assertEquals(held, PastPointShadow.capturesHeld.get());
   }
 
+  /**
+   * HC21 review F1: a shadowed session that never queries again is released by the sweep once the
+   * tip moved (the sweeper runs it every {@link PastPointShadow#SWEEP_SECONDS} s; run directly
+   * here), and a later query passes the live answer through.
+   */
+  @Test
+  void anIdleShadowedSessionIsReleasedByTheSweepOnceTheTipMoved() {
+    Node n = chainOf(6);
+    n.serving.set(false);
+    Acquisition tip = n.dispatcher.acquireSession(null, false);
+    assertEquals(AcquireOutcome.ACQUIRED, tip.outcome());
+    PastPointShadow.sweepNow();
+    assertEquals(1, n.ledgerPins(), "the tip has not moved: the sweep keeps the capture");
+    n.extend(17, 0);
+    long swept = PastPointShadow.releasedBySweep.get();
+    PastPointShadow.sweepNow();
+    assertTrue(PastPointShadow.releasedBySweep.get() > swept, "the sweep released it");
+    assertEquals(0, n.ledgerPins(), "no ledger pin after the sweep");
+    assertEquals(n.utxoPinned.get(), n.utxoReleased.get(), "no UTxO pin after the sweep");
+    assertArrayEquals(chainPointAnswer(n.chain.get(5)), tip.session().answer(GET_CHAIN_POINT));
+    tip.release().run();
+    assertEquals(n.utxoPinned.get(), n.utxoReleased.get(), "the release does not release twice");
+  }
+
   @Test
   @Timeout(30)
   void acquireReAcquireReleaseAndDoneOverTheProtocol() throws Exception {
