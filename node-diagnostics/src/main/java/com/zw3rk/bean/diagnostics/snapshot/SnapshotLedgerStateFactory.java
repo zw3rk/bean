@@ -175,6 +175,7 @@ public final class SnapshotLedgerStateFactory {
             "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
                 + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
             resume.get().settledPoint().slot(), ls.currentEpoch());
+        ls.seedJournalAnchor(resume.get().settledPoint()); // HC21: the anchor of past-point reads
         LedgerStateTracker tracker =
             new LedgerStateTracker(
                 ls,
@@ -344,6 +345,14 @@ public final class SnapshotLedgerStateFactory {
             "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
       }
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
+      // HC21: the snapshot point is the state before the first journaled block. Only past-point
+      // reads use it, so a snapshot whose header-state tip cannot be read seeds no anchor (the
+      // anchor's past-point acquire is then refused) instead of disabling the tracker.
+      try {
+        ls.seedJournalAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "past-point journal anchor not seeded: " + e);
+      }
       System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
       LedgerStateTracker tracker =
           new LedgerStateTracker(

@@ -34,6 +34,23 @@ public interface NodeQueryState {
   /** A genesis/empty state — every answer is the unsynced default. */
   NodeQueryState GENESIS = new NodeQueryState() {};
 
+  /**
+   * HC21: this query state answering at an acquired past point from {@code sources} instead of
+   * the live state — the same encoders, pinned inputs. {@code null} when this state cannot answer
+   * at a past point (a past-point acquire then fails closed).
+   */
+  default NodeQueryState atPoint(PointSources sources) {
+    return null;
+  }
+
+  /**
+   * HC21: the served protocol parameters (CBOR) that were in force in {@code epoch}, or the
+   * current ones when no history is kept.
+   */
+  default byte[] protocolParametersInEpoch(long epoch) {
+    return protocolParametersCbor();
+  }
+
   /** The current chain tip ({@code (slot, hash, blockNo)}), or empty at origin (genesis). */
   default Optional<Tip> tip() {
     return Optional.empty();

@@ -206,8 +206,86 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * field makes it visible to query threads.
    */
   public void enact(byte[] newProtocolParams) {
+    byte[] prior = rawPParams;
     this.rawPParams = newProtocolParams.clone();
     this.cachedProtocolMajor = decodeProtocolMajor(newProtocolParams);
+    recordEnacted(prior, rawPParams);
+  }
+
+  /**
+   * HC21: the served parameters per epoch they came into force in, for an acquire at a past point.
+   * An enactment happens while the boundary's first block is folded, so the chain tip names the
+   * epoch it enters. Keyed by that epoch; {@link #HISTORY_EPOCHS} newest kept (the acquire window,
+   * k blocks, spans at most two epochs). Guarded by itself.
+   */
+  private final java.util.TreeMap<Long, byte[]> enactedByEpoch = new java.util.TreeMap<>();
+
+  private static final int HISTORY_EPOCHS = 4;
+
+  private void recordEnacted(byte[] prior, byte[] enacted) {
+    java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
+    ChainReader chain = reader;
+    if (toEpoch == null || chain == null) {
+      // No schedule or no chain to name the epoch (a query state built without a reader): keep
+      // no history; a past-point acquire then serves the current parameters, as before HC21.
+      return;
+    }
+    Tip tip = chain.tip();
+    if (tip.point().isOrigin()) {
+      return;
+    }
+    long epoch = toEpoch.applyAsLong(tip.point().slotNo());
+    synchronized (enactedByEpoch) {
+      if (enactedByEpoch.isEmpty() && prior != null) {
+        enactedByEpoch.put(Long.MIN_VALUE, prior); // in force before the first recorded boundary
+      }
+      enactedByEpoch.put(epoch, enacted);
+      while (enactedByEpoch.size() > HISTORY_EPOCHS) {
+        enactedByEpoch.pollFirstEntry();
+      }
+    }
+  }
+
+  @Override
+  public byte[] protocolParametersInEpoch(long epoch) {
+    synchronized (enactedByEpoch) {
+      Map.Entry<Long, byte[]> e = enactedByEpoch.floorEntry(epoch);
+      return e != null ? e.getValue() : rawPParams;
+    }
+  }
+
+  /** HC21: the epoch of {@code slot} on this network, if the schedule is bound. */
+  public java.util.OptionalLong epochOfSlot(long slot) {
+    java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
+    return toEpoch == null
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(toEpoch.applyAsLong(slot));
+  }
+
+  /**
+   * HC21: a copy of this query state that answers from {@code sources}: the same encoders and
+   * bindings, with the tip, protocol parameters, UTxO, ledger and governance pinned at the point.
+   */
+  @Override
+  public NodeQueryState atPoint(PointSources sources) {
+    SnapshotNodeQueryState at =
+        new SnapshotNodeQueryState(
+            sources.protocolParameters(), sources.utxo(), sources.reader(), true);
+    at.ledgerBind.resolve();
+    at.networkId = networkId;
+    at.maxLovelaceSupply = maxLovelaceSupply;
+    at.ledgerGate = sources.ledgerGate();
+    at.leiosParamsForEpoch = leiosParamsForEpoch;
+    at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
+    at.voteDelegationSource = sources.voteDelegation();
+    at.snapshotProposalsRaw = snapshotProposalsRaw;
+    at.liveGovStateSource = sources.govState();
+    at.snapshotPulserRaw = snapshotPulserRaw;
+    at.snapshotEpoch = snapshotEpoch;
+    at.pulserProposalsSource = pulserProposalsSource;
+    at.slotToEpoch = slotToEpoch;
+    at.ocertCountersSource = ocertCountersSource;
+    return at;
   }
 
   @Override
