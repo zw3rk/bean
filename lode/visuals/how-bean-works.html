@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<!--
+  Copyright 2026 zw3rk pte. ltd.
+  Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+
+  Licensed under the Apache License, Version 2.0; SPDX-License-Identifier: Apache-2.0.
+  A schematic of the zw3rk bean node, drawn from this repository's own sources.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cardano-bean — how the code works</title>
+  <style>
+    :root {
+      --bg: #0d0b08;
+      --panel: #17130d;
+      --panel-alt: #1f1a12;
+      --border: #3a3122;
+      --text: #f0e9dd;
+      --muted: #a99e89;
+      --accent: #fb923c;
+      --accent-soft: rgba(251, 146, 60, 0.13);
+      --emerald: #4ade80;
+      --emerald-soft: rgba(74, 222, 128, 0.12);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.13);
+      --rose: #fb7185;
+      --rose-soft: rgba(251, 113, 133, 0.13);
+      --violet: #c4b5fd;
+      --violet-soft: rgba(196, 181, 253, 0.12);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: radial-gradient(circle at 15% 0%, #241a0e 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.55;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header, nav, section, footer {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 22px;
+      margin-bottom: 16px;
+    }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: flex-end; }
+    .brand h1 { font-size: 1.45rem; letter-spacing: -0.02em; font-weight: 700; }
+    .brand h1 span { color: var(--accent); font-family: var(--mono); font-size: 0.92rem; margin-left: 8px; }
+    .brand p { color: var(--muted); margin-top: 6px; max-width: 72ch; }
+    .stamp {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--amber);
+      background: var(--amber-soft);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 999px;
+      padding: 6px 12px;
+      white-space: nowrap;
+    }
+    nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
+    nav a {
+      color: var(--muted);
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    nav a:hover { color: var(--text); border-color: var(--accent); text-decoration: none; }
+    h2 { font-size: 1.05rem; margin-bottom: 8px; }
+    h3 { font-size: 0.92rem; margin: 14px 0 6px; }
+    p { margin: 8px 0; }
+    .muted { color: var(--muted); }
+    .lead { font-size: 1.02rem; }
+    code, .mono { font-family: var(--mono); font-size: 0.84em; }
+    code {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0 5px;
+    }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-top: 14px; }
+    .kpi { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .kpi b { display: block; font-family: var(--mono); font-size: 1.05rem; }
+    .kpi span { color: var(--muted); font-size: 0.75rem; }
+
+    .plane { border-radius: 12px; padding: 12px; margin-top: 10px; border: 1px solid var(--border); }
+    .plane h3 { margin: 0 0 8px; font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase; }
+    .p3 { background: var(--accent-soft); }
+    .p3 h3 { color: var(--accent); }
+    .p2 { background: var(--violet-soft); }
+    .p2 h3 { color: var(--violet); }
+    .p1 { background: var(--emerald-soft); }
+    .p1 h3 { color: var(--emerald); }
+    .boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+    .box { background: rgba(13, 11, 8, 0.55); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .box strong { display: block; font-family: var(--mono); font-size: 0.82rem; }
+    .box span { display: block; color: var(--muted); font-size: 0.78rem; margin-top: 3px; }
+    .flow-down { text-align: center; color: var(--muted); font-family: var(--mono); font-size: 0.75rem; margin: 4px 0; }
+
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.86rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-size: 0.74rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+
+    .stack { display: flex; flex-direction: column; gap: 0; margin-top: 12px; }
+    .layer {
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: baseline;
+    }
+    .layer b { font-family: var(--mono); font-size: 0.84rem; }
+    .layer span { color: var(--muted); font-size: 0.78rem; }
+    .arrow { text-align: center; color: var(--muted); font-size: 0.72rem; line-height: 1.2; padding: 2px 0; }
+
+    ol.rail { list-style: none; margin-top: 12px; counter-reset: step; }
+    ol.rail li { position: relative; padding: 0 0 14px 42px; }
+    ol.rail li::before {
+      content: counter(step);
+      counter-increment: step;
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+    }
+    ol.rail li::after {
+      content: "";
+      position: absolute;
+      left: 12px;
+      top: 28px;
+      bottom: 0;
+      width: 2px;
+      background: var(--border);
+    }
+    ol.rail li:last-child::after { display: none; }
+    ol.rail strong { font-family: var(--mono); font-size: 0.84rem; }
+    ol.rail p { margin: 2px 0 0; color: var(--muted); font-size: 0.86rem; }
+
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    @media (max-width: 760px) { .split { grid-template-columns: 1fr; } }
+    .callout {
+      background: var(--amber-soft);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 10px;
+      padding: 12px 14px;
+      margin-top: 12px;
+    }
+    .callout strong { color: var(--amber); }
+    .callout p { color: var(--muted); font-size: 0.88rem; }
+    footer { color: var(--muted); font-size: 0.82rem; }
+    footer ul { margin: 8px 0 0 18px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>cardano-bean <span>how the code works</span></h1>
+        <p class="lead">zw3rk's Cardano full node in Java 25: it follows the chain, validates every block, serves peers over N2N and local clients (a real <code>cardano-cli</code>) over N2C, forges blocks as a stake pool, and carries a Plutus V1/V2/V3 evaluator plus a Leios prototype. One Gradle build, eighteen modules, one native leaf. Pre-release: the ZW3RK producer runs on mainnet today, with producers on preprod, preview and the Leios testnet (magic 164) behind <code>--leios</code>.</p>
+      </div>
+      <div class="stamp">snapshot 2026-11-21</div>
+    </header>
+
+    <nav>
+      <a href="#overview">Overview</a>
+      <a href="#modules">Modules</a>
+      <a href="#boot">Boot</a>
+      <a href="#follow">Follow</a>
+      <a href="#import">Import</a>
+      <a href="#eras">Eras</a>
+      <a href="#propose">Propose</a>
+      <a href="#storage">Storage</a>
+      <a href="#crypto">Crypto</a>
+      <a href="#network">Network</a>
+      <a href="#observability">Observability</a>
+      <a href="#auxiliary">Auxiliary</a>
+      <a href="#threads">Threads</a>
+      <a href="#wiring">Wiring</a>
+    </nav>
+
+    <section>
+      <div class="kpis">
+        <div class="kpi"><b>18</b><span>Gradle modules — 15 family, 3 local-only</span></div>
+        <div class="kpi"><b>Java 25</b><span>virtual threads + FFM downcalls</span></div>
+        <div class="kpi"><b>k = 2160</b><span>mainnet security param (<code>ConsensusConstants</code>)</span></div>
+        <div class="kpi"><b>PV 9–11</b><span>Conway served; 12 behind <code>--leios</code></span></div>
+        <div class="kpi"><b>178,176 B</b><span>default mempool = 2 × (maxBlockBodySize − 1024)</span></div>
+        <div class="kpi"><b>43,434/43,434</b><span>Conway CDDL CBOR conformance (2026-11-09)</span></div>
+      </div>
+    </section>
+
+    <section id="overview">
+      <h2>Three planes</h2>
+      <p class="muted">Networking serves and follows; consensus and the ledger decide; storage and native crypto sit underneath. Layer numbers are the machine-checked ones from <code>config/architecture/module-layers.tsv</code>.</p>
+
+      <div class="plane p3">
+        <h3>Plane 3 — edge · node-app (layer 6, local-only)</h3>
+        <div class="boxes">
+          <div class="box"><strong>FullNodeMain</strong><span>The composition root: twelve ordered boot stages, the blocking follow, the ordered shutdown. <code>NodeConfig</code> parses ~40 flags; <code>RelayServer</code> serves inbound N2N; <code>NodeToClientServer</code> serves the N2C socket.</span></div>
+          <div class="box"><strong>network-mux · network-protocols</strong><span>The Ouroboros multiplexer (SDUs, M-bit roles) and the mini-protocol state machines: handshake, chain-sync, block-fetch, tx-submission2, keep-alive, peer-sharing, the four N2C protocols, the Leios set.</span></div>
+          <div class="box"><strong>node-diffusion · node-diagnostics</strong><span>Pipelined follow sessions and peer discovery; snapshot/checkpoint/Mithril verification surfaces behind them.</span></div>
+        </div>
+      </div>
+      <div class="flow-down">▼ headers, bodies, transactions</div>
+      <div class="plane p2">
+        <h3>Plane 2 — consensus and ledgers</h3>
+        <div class="boxes">
+          <div class="box"><strong>consensus (4)</strong><span><code>HeaderValidator</code> (opcert, KES, VRF, leadership), <code>SelectView</code> fork choice, <code>ForgeLoop</code>/<code>BlockForge</code>, the Leios EB/vote machinery, <code>SlotClock</code>.</span></div>
+          <div class="box"><strong>ledger-conway (3) · ledger-dijkstra (4) · ledger-byron (3)</strong><span>Conway rules and the mempool; the Dijkstra shape behind <code>--leios</code>; Byron ledger history for the from-genesis replay. Native-code-free by ADR-0009 (<code>forbidden_targets</code>).</span></div>
+          <div class="box"><strong>plutus-uplc (2) · cbor (0)</strong><span>The CEK machine with exact <code>ExBudget</code> costing; strict canonical CBOR codecs (<code>StrictCborReader</code>, <code>TxEnvelope</code>, per-era grammars).</span></div>
+        </div>
+      </div>
+      <div class="flow-down">▼ settled state, UTxO, hashes</div>
+      <div class="plane p1">
+        <h3>Plane 1 — storage and native crypto</h3>
+        <div class="boxes">
+          <div class="box"><strong>storage (0)</strong><span><code>ImmutableDb</code> segments, <code>ChainDb</code> with the k-guarded volatile suffix, <code>LsmUtxoStore</code> off-heap UTxO (ADR-0022), mmap/FFM (ADR-0006).</span></div>
+          <div class="box"><strong>crypto-ffi-sodium (1)</strong><span>The sole native-downcall leaf: libsodium (Ed25519 accept set, VRF, BIP-32), blst BLS12-381, libsecp256k1 — jextracted FFM bindings.</span></div>
+          <div class="box"><strong>crypto (0) · node-observability-api (0) · bean-platform (0)</strong><span>Pure-JVM hashes and key types; the JFR/trace event vocabulary every module may see; the version platform (constraints only, no edges).</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="modules">
+      <h2>Module stack</h2>
+      <p class="muted">Production edges must descend strictly (<code>scripts/check-dependency-direction.sh</code>, rules R1–R9: every <code>project(":x")</code> edge layer(from) &gt; layer(to), no cycles even with test edges, no family artifact depending on a local-only module, a platform project with zero edges). The three ledgers are additionally forbidden <code>crypto-ffi-sodium</code> in any scope; native access is confined to six sanctioned modules by <code>scripts/check-native-access.sh</code>.</p>
+
+      <div class="stack">
+        <div class="layer"><b>benchmark (7, local-only)</b><span>JMH-style benches and soak drivers</span></div>
+        <div class="arrow">depends on the node</div>
+        <div class="layer"><b>node-app (6, local-only)</b><span>composition root, boot stages, follow, forge wiring, mempool ops — never published</span></div>
+        <div class="arrow">node-diagnostics</div>
+        <div class="layer"><b>node-diagnostics (5)</b><span>ledger checkpoints, snapshot load/resume, Mithril certificate verification, phase-2 cost models</span></div>
+        <div class="arrow">consensus · ledger-dijkstra</div>
+        <div class="layer"><b>consensus (4) · ledger-dijkstra (4)</b><span>Praos verify + forge, Leios; the Dijkstra-era ledger</span></div>
+        <div class="arrow">ledger-byron · ledger-conway · node-diffusion</div>
+        <div class="layer"><b>ledger-byron (3) · ledger-conway (3) · node-diffusion (3)</b><span>era ledgers; follow sessions, peer discovery, diffusion paths</span></div>
+        <div class="arrow">network-protocols · plutus-uplc</div>
+        <div class="layer"><b>network-protocols (2) · plutus-uplc (2)</b><span>mini-protocol codecs and clients; the UPLC CEK evaluator</span></div>
+        <div class="arrow">network-mux · crypto-ffi-sodium · (testkit, local-only)</div>
+        <div class="layer"><b>network-mux (1) · crypto-ffi-sodium (1) · testkit (1, local-only)</b><span>bearer multiplexing and egress scheduling; the FFM native leaf; test fixtures</span></div>
+        <div class="arrow">bean-platform · cbor · crypto · node-observability-api · storage</div>
+        <div class="layer"><b>bean-platform · cbor · crypto · node-observability-api · storage (0)</b><span>the leaves: version constraints, CBOR, JVM crypto, the event vocabulary, chain/UTxO storage</span></div>
+      </div>
+
+      <table>
+        <thead><tr><th>Module</th><th>Owns</th></tr></thead>
+        <tbody>
+          <tr><td><code>bean-platform</code></td><td>A Gradle <code>java-platform</code>: version constraints for the family's own artifacts. Declares no project edges (gate R6).</td></tr>
+          <tr><td><code>cbor</code></td><td>Strict canonical CBOR: <code>CborReader</code>/<code>CborWriter</code>, <code>StrictCborReader</code>, <code>TxEnvelope</code>, <code>TxPartGrammar</code>, <code>PParamUpdateGrammar</code>, <code>PlutusDataGrammar</code>, <code>CborSegments</code>.</td></tr>
+          <tr><td><code>crypto</code></td><td>Pure-JVM primitives and types: <code>Blake2b</code>, <code>Blake2s</code>, <code>Sha3</code>, <code>Ed25519</code>, <code>SchnorrBip340</code>, <code>Secp256k1</code>, <code>Sum6Kes</code>, <code>Vrf</code>, <code>OperationalCert</code>, <code>BlsVote</code>, typed hashes (<code>Hash28</code>/<code>Hash32</code>, <code>TxId</code>, <code>BlockId</code>).</td></tr>
+          <tr><td><code>crypto-ffi-sodium</code></td><td>The only native-downcall leaf: <code>SodiumLibrary</code> (SymbolLookup), <code>SodiumEd25519</code>, <code>SodiumVrf</code>, <code>Bls12381</code> (blst), <code>SodiumBip32Ed25519</code>. Generated by <code>scripts/jextract-libsodium.sh</code>.</td></tr>
+          <tr><td><code>storage</code></td><td><code>ImmutableDb</code>, <code>ChainDb</code>, <code>VolatileDb</code>, <code>LsmUtxoStore</code>/<code>RawUtxoStore</code>, <code>EbTxStore</code>, <code>Pruner</code>, <code>SealPolicy</code> — mmap'd off-heap (ADR-0006/0010/0022).</td></tr>
+          <tr><td><code>plutus-uplc</code></td><td><code>CekMachine</code>, <code>BuiltinCostModel</code>, <code>ExBudget</code>/<code>ExMemory</code>, <code>CostModelFromFlat</code> — Plutus V1/V2/V3 with exact budgets.</td></tr>
+          <tr><td><code>network-mux</code></td><td><code>Mux</code>, <code>MuxBearer</code>, <code>MuxChannel</code>, <code>SduHeader</code>, <code>MiniProtocolId</code>, the <code>Egress*</code> family (priority bearer scheduling).</td></tr>
+          <tr><td><code>network-protocols</code></td><td>Handshake, ChainSync, BlockFetch, TxSubmission2, KeepAlive, PeerSharing, the N2C quartet, the relay server, the Leios protocols, <code>Era</code>, <code>Point</code>/<code>Tip</code>.</td></tr>
+          <tr><td><code>ledger-byron</code> · <code>ledger-conway</code> · <code>ledger-dijkstra</code></td><td>Byron tx rules and UTxO replay; the Conway ledger (<code>LedgerValidator</code>, <code>Mempool</code>, governance, <code>Phase2Validator</code>); the Dijkstra era's validators and W41/W42 parameters.</td></tr>
+          <tr><td><code>consensus</code></td><td><code>HeaderValidator</code>, <code>TPraosHeaderVerify</code>, <code>LeaderElection</code>, <code>ForgeLoop</code>, <code>BlockForge</code>, <code>BlockPacker</code>, <code>SelectView</code>, <code>ChainOrder</code>, the <code>leios</code> package (EBs, votes, certs).</td></tr>
+          <tr><td><code>node-diffusion</code></td><td><code>PipelinedFollow</code>, <code>N2nFollowSession</code>, <code>PeerDiscovery</code>, <code>DiffusionPath</code>, <code>NetworkTarget</code>.</td></tr>
+          <tr><td><code>node-diagnostics</code></td><td><code>LedgerCheckpoint(Resume)</code>, <code>SnapshotBundleLoader</code>, <code>SnapshotLedgerStateFactory</code>, <code>MithrilStmVerifier</code>/<code>MithrilCertificateChain</code>, <code>Phase2Diagnostics</code>.</td></tr>
+          <tr><td><code>node-observability-api</code></td><td><code>BeanEventNames</code> (the JFR vocabulary), <code>TipEventSinkV1</code>, <code>LocliTraceEmitter</code>, <code>BeanLoggerFinder</code> — zero-dependency, layer 0.</td></tr>
+          <tr><td><code>node-app</code> (local-only)</td><td>Everything above in one process: <code>FullNodeMain</code>, boot stages, <code>NodeFollower</code>/<code>MultiPeerFollower</code>, <code>ProducerWiring</code>, sync engines, the Mithril client/signer, ~30 mains.</td></tr>
+          <tr><td><code>testkit</code> · <code>benchmark</code> (local-only)</td><td>CDDL datasets, NDC conformance harness, ledger-rule fixtures; block/mempool/UTxO benches and soak drivers.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="boot">
+      <h2>Boot: <code>FullNodeMain.run</code></h2>
+      <p>The single composition root. Each stage fires a <code>BootHooks.onStage</code> marker (<code>config</code>, <code>storage</code>, …) so boot tests can observe the wired <code>BootProbe</code> without running the network follow.</p>
+      <ol class="rail">
+        <li>
+          <strong>guards · installBootGuards</strong>
+          <p>A default uncaught-exception handler (no thread dies silently), <code>NativeCrypto.requireLibsodiumEd25519</code> — bean refuses the BouncyCastle accept set; libsodium's is cardano-node's (CRY-1) — then <code>installLibsodiumVrf</code> and <code>installLibsodiumBls</code> arm the VRF and BLS facades at startup (ADR-0008). <code>armNodeFatal</code> wires storage failures to a process halt (WS78/WS81): an unhandled failure on a node-wide thread halts so the supervisor restarts the node.</p>
+        </li>
+        <li>
+          <strong>config · BootConfigStage.resolve</strong>
+          <p><code>NodeConfig.parse</code> over ~60 flags (<code>--network</code>, <code>--shelley-genesis</code>, <code>--snapshot</code>, <code>--peers</code>/<code>--ledger-peers</code>, <code>--listen</code>, <code>--socket</code>, <code>--metrics-port</code>, <code>--pool-keys</code>, <code>--leios</code>, …), then <code>NetworkTarget.resolve</code>. <code>Era.enableDijkstra(cfg.leios())</code> sets the process-wide protocol-major ceiling — 12 with the flag, 11 without — before any validator or forge loop exists (LF1).</p>
+        </li>
+        <li>
+          <strong>egress · EgressWiring.start</strong>
+          <p>Opens before any relay client dials, so all outbound sockets are born inside the egress root set (<code>--peers</code>, <code>--relay</code>, <code>--relay-health</code>, the target host).</p>
+        </li>
+        <li>
+          <strong>storage · StorageStage.open</strong>
+          <p>Verifies and loads the ledger snapshot, then <code>openChainDb</code>: an <code>ImmutableDb</code> under <code>&lt;db&gt;/immutable</code> with a <code>SealPolicy</code>, wrapped in <code>ChainDb(k)</code>. The settled-content verifiers (<code>verifySettledBlockContent</code>/<code>verifySettledHeaderContent</code>) bind every read-back block to the identity its index names. Also builds the mempool, the shared <code>ChainDbChainReader</code>, the consumer registry.</p>
+        </li>
+        <li>
+          <strong>local services · LocalServicesStage + serve</strong>
+          <p><code>NodeToClientServer</code> on the <code>--socket</code> Unix socket (LocalTxSubmission, LocalStateQuery, LocalTxMonitor, LocalChainSync) and, with <code>--listen</code>, the inbound <code>RelayServer</code>. ZD82: <code>queries.ledgerBind().expect()</code> parks ledger-backed queries until the ledger stages have bound — a client queued early is never answered from an empty ledger.</p>
+        </li>
+        <li>
+          <strong>ledger state · LedgerStage.build</strong>
+          <p>Governance wiring (ratify seed, <code>GovernanceTracker</code>, <code>GovernanceEnactor</code>), the live <code>LedgerStateTracker</code>, the settled checkpointer, the from-genesis certificate-state rebuild and epoch nonce, the Mithril signer, the stake consistency check.</p>
+        </li>
+        <li>
+          <strong>peers · validation · sinks · production</strong>
+          <p><code>PeerSelectionStage.select</code> (configured peers; with <code>--ledger-peers N</code> the governor set — roots first, then ledger-pool relays via <code>LedgerPeerSource.poolRelays</code>), <code>ValidationStage.arm</code>, <code>FoldSinkStage</code>/<code>FollowSinkStage</code> (what each adopted block feeds), <code>ProductionStage.start</code> (the forge loops). Then <code>ledgerBind().resolve()</code> and <code>FinishStage.finish</code>.</p>
+        </li>
+        <li>
+          <strong>follow · FollowStage.follow</strong>
+          <p>The blocking loop, on <code>main</code>: with peers, the settled catch-up stage (if enabled) and the multi-peer follower; with a single target, the single-peer catch-up and <code>NodeFollower.follow</code>. Returns only at shutdown, where <code>runIsolatedShutdownSteps</code> runs each failure-capable step isolated — a throwing <code>persistUpTo</code> can no longer skip <code>chainDb.close()</code> (A-MED-22).</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="follow">
+      <h2>Follow: bytes to a candidate chain</h2>
+      <p class="muted">Peers deliver headers; bean never trusts one peer. <code>MultiPeerFollower</code> runs each peer's ChainSync on its own virtual thread, maintaining a <code>CandidateFragment</code> in a shared <code>CandidateRegistry</code>.</p>
+      <ol class="rail">
+        <li>
+          <strong>Wire · Mux</strong>
+          <p>One TCP bearer, one ingress virtual thread routing SDUs to per-mini-protocol <code>MuxChannel</code>s. The SDU M-bit splits initiator (0) from responder (1) instances of each protocol on the duplex connection. Egress writes go through <code>EgressScheduler</code>: consensus-critical writers get strict preference over best-effort ones, so a TxSubmission2 flood cannot starve BlockFetch (the observed tip-freeze).</p>
+        </li>
+        <li>
+          <strong>Handshake</strong>
+          <p>N2N proposes up to <code>HandshakeClient.MAX_VERSION</code> = 16 (<code>NodeToNodeV_14/15/16</code>, all mapping to <code>CardanoNodeToNodeVersion2</code>; V_16's experimental <code>perasSupport</code> is encoded false). N2C negotiates <code>NodeToClientV_16..V_23</code> with bit 15 set on the wire. A foreign magic is refused with <code>Refused(version, reason)</code>, never <code>VersionMismatch</code>.</p>
+        </li>
+        <li>
+          <strong>Headers · ChainSyncClient</strong>
+          <p>Each peer streams era-tagged <code>ns8</code> headers; <code>BlockHeader.decode</code> reads the <code>[eraIndex, eraHeader]</code> pair and the typed Praos fields; <code>decodeTolerant</code> (HDR-9) returns empty instead of throwing on undecodable headers. <code>PeerHeaderValidator</code> checks each against the epoch context and the <code>Era</code> ceiling.</p>
+        </li>
+        <li>
+          <strong>Selection · one synchronized pass</strong>
+          <p>After any candidate change, a single monitor folds <code>MultiPeerSelection</code> over every peer's tip and, if a candidate beats our chain, hands its headers to the reorg executor. Confining the decision to one monitor avoids peers racing to switch the shared chain.</p>
+        </li>
+        <li>
+          <strong>Bodies · BlockFetchClient + FetchedBlockVerifier</strong>
+          <p>Bodies are fetched from the peer that offered the branch. A fetched block is not stored, cached, applied or re-served until its decoded header and body are proven to match the ChainSync header that caused the fetch (CONS-3) — tag-24 wrapped and bare forms both accepted, always returned bare.</p>
+        </li>
+        <li>
+          <strong>Peer lifecycle</strong>
+          <p>A peer serving an invalid or non-linking header, or a fork deeper than k, is banned (candidate dropped, no reconnect); a clean disconnect reconnects with backoff. Keep-alive carries the RTT (<code>RttTracker</code>, <code>KeepAliveRtt</code>); <code>FollowStallWatchdog</code> and <code>AdoptStuckWatchdog</code> watch the loops above it.</p>
+        </li>
+      </ol>
+      <h3>Catch-up engines</h3>
+      <div class="boxes">
+        <div class="box"><strong>TurboChunkSync</strong><span>Parallel chunk sync: <code>ChunkSource</code> (HTTP, directory, certified) → N-thread fetch pool → reorder buffer → <code>ChainStore</code> validate+store. Resumable from the stored chunk index; the bottleneck becomes bandwidth plus parallel validation.</span></div>
+        <div class="box"><strong>FromGenesisSync</strong><span>Header stream on one connection → ordered points → fetch workers on N connections → reorder buffer → apply in sequence. Ledger + structural-continuity sync from block 0; consensus (header) enforcement is layered separately (ADR-0013/0018).</span></div>
+        <div class="box"><strong>SettledCatchUpBoot</strong><span>The fast path over a snapshot's settled residue: <code>TurboResidueCatchUp</code> delivers <code>(S, quorum tip − k]</code> in order and in parallel; <code>SettledCatchUpStore</code> runs the follower's own checks and store-then-fold. Behind <code>-Dcardano.bean.sync.fastCatchUp=true</code> — default off until the W7 parity gate.</span></div>
+      </div>
+    </section>
+
+    <section id="import">
+      <h2>Import: a block becomes the chain</h2>
+      <p class="muted">Header checks, fork choice, a ledger gate on the whole branch, then one atomic switch. Every adoption route passes the same gates — there is no second, unchecked way in.</p>
+      <ol class="rail">
+        <li>
+          <strong>Header trust chain · HeaderValidator.verify</strong>
+          <p>(1) the operational certificate: the issuer's cold key authorized the hot KES key, block KES period inside the cert's evolution window; (2) the KES signature over <code>header_body</code>; (3) the VRF certificate for the header's VRF key and slot, output matching; (4) leadership: the leader value below the stake threshold. External bindings — the issuer registered, its σ, its registered VRF key — are a ledger lookup the caller hands in (<code>issuerAbsent</code> is upstream's <code>VRFKeyUnknown</code>; a zero-stake pool is not the same thing). The rc-2026w41 Leios header checks are a separate entry point that reads predecessor state.</p>
+        </li>
+        <li>
+          <strong>Structure</strong>
+          <p>Parent linkage and slot order through <code>ChainExtension.acceptsExtension</code>; block numbers must advance; a non-genesis block with a missing parent waits in <code>PendingParentOffers</code> rather than being judged blind.</p>
+        </li>
+        <li>
+          <strong>Fork choice · SelectView</strong>
+          <p><code>blockNo</code> compared first — longest chain wins. Slot equality gates two tiebreaks: equal issuer identity arms the opcert tiebreak; within a restricted window the VRF-output magnitude tiebreak prefers the lower unsigned value.</p>
+        </li>
+        <li>
+          <strong>Branch ledger gate · BranchLedgerValidator</strong>
+          <p>Immediately before canonical publication the whole ordered branch is threaded through phase-1 rules. Verdicts: <code>VALID</code>, <code>INVALID</code>, or <code>STATE_UNAVAILABLE</code> — a branch forking below our tip whose ancestor state cannot be reconstructed here is refused rather than judged against the wrong state.</p>
+        </li>
+        <li>
+          <strong>Switch · ChainDb.switchToForkGuarded</strong>
+          <p>Rollback plus re-append of the fork inside one publication scope; <code>GuardedFork</code> reports displaced blocks. The deep-rollback guard bounds any switch by k (bean's only structural enforcement of the common-prefix bound); a trusted deep re-anchor past it is explicit. <code>ChainDbReorgExecutor</code> is the only driver, so the legacy select-and-switch, the eager stale-fork re-anchor and the deep re-anchor all commit through the same gate.</p>
+        </li>
+        <li>
+          <strong>Ledger apply · BlockValidator</strong>
+          <p>Phase-1 validation of the adopted block's transactions against the live UTxO (<code>LiveUtxo</code>): witnesses, value conservation, certificates, governance; arm-8 blocks go through <code>DijkstraLedgerValidator</code>. Phase-2 scripts run in <code>Phase2Validator</code> on the CEK machine with exact budgets. On adoption the mempool is pruned and revalidated against the new tip (<code>MempoolPruneBlockSink</code>, <code>Mempool.revalidate</code>).</p>
+        </li>
+        <li>
+          <strong>Adoption · the chain-store seam</strong>
+          <p>A block becomes part of the chain through exactly three doors: a linked public append (<code>ChainDb.addBlock</code>/<code>addBlockTimed</code> — single-peer follow, settled catch-up, the forge) or a new block of a committed fork switch. Each fires the <code>AdoptionObserver</code> under the store's monitor, installed by <code>FullNodeMain</code> as <code>BlockAdoptionEvents.observer(magic)</code>: the <code>bean.block.Adopted</code> JFR event behind the <code>bean_blocks_adopted_total</code> / <code>bean_last_adopted_slot</code> series. Until that seam existed (0e866e03b), a relay's adoptions through the multi-peer commit were invisible to the metrics. <code>AdoptionSinkCoordinator</code> serializes network, reorg and local-forge adoption through one state sink.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section id="eras">
+      <h2>Eras and hard forks</h2>
+      <p>The <code>Era</code> enum is the single authority for wire identity, codec availability and forgeability; <code>EraHeaderPoint</code> tags each stored block with its arm. Conway is the only era with native codecs and forging. A chain that enacts major 12 without <code>--leios</code> halts the follow as <code>ObsoleteNode</code> — exactly the stock node without <code>ExperimentalHardForksEnabled</code>.</p>
+      <table>
+        <thead><tr><th>Era</th><th>Arm / telescope</th><th>Protocol major</th><th>Codecs</th><th>Forge</th><th>State in bean</th></tr></thead>
+        <tbody>
+          <tr><td><code>BYRON</code></td><td>0 / 0</td><td>0–1</td><td>—</td><td>—</td><td>Recognized on the wire; OBFT consensus deferred (M8.8). Ledger history validated by the from-genesis replay (<code>ByronTxRules</code>, <code>ByronUtxoReplay</code>).</td></tr>
+          <tr><td><code>SHELLEY</code> · <code>ALLEGRA</code> · <code>MARY</code> · <code>ALONZO</code></td><td>2–5 / 1–4</td><td>2–6</td><td>—</td><td>—</td><td>Recognized; replayed from genesis with era-aware value domains (<code>MultiEraReplay</code>).</td></tr>
+          <tr><td><code>BABBAGE</code></td><td>6 / 5</td><td>7–8</td><td>—</td><td>—</td><td>The TPraos→Praos consensus switch; its Praos header reuses bean's existing validator.</td></tr>
+          <tr><td><code>CONWAY</code></td><td>7 / 6</td><td>9–11</td><td>yes</td><td>yes</td><td>Fully implemented — decode, validate, forge. The live node boots here from a snapshot (ADR-0004).</td></tr>
+          <tr><td><code>DIJKSTRA</code></td><td>8 / 7</td><td>12</td><td>pending</td><td>arm-8 RB</td><td>Behind <code>--leios</code>. Blocks decode through Conway-shaped routes; native codecs wait on the ledger CDDL freeze (M-06/M-07 gate). The producer can forge the arm-8 Leios ranking block, so it keeps forging across the Conway→Dijkstra hard fork instead of refusing (T1.1/T1.2).</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">Because the consensus clock (<code>SlotClock</code>) is a single linear segment from the chain's <code>systemStart</code> — 1-second slots, Shelley onward — bean never runs Byron-era consensus; the from-genesis tools carry the Byron→Shelley boundary as ledger history instead. Settled-content verification passes pre-Praos (Byron) headers through without recomputing an identity: their headers are not Praos-shaped, and refusing them would make all pre-Shelley history unreadable.</p>
+    </section>
+
+    <section id="propose">
+      <h2>Propose: one Praos slot</h2>
+      <p><code>ForgeLoop</code> is slot-driven: for each slot it decides leadership with the slot VRF under the epoch nonce and the pool's relative stake σ and active-slot coefficient f (<code>LeaderElection</code>), and when the pool leads, <code>BlockForge</code> builds the block and <code>BlockPacker</code> fills it from the mempool. <code>SlotClock</code> maps wall time to slots — <code>slot = ⌊(t − systemStart)/slotLength⌋</code> — through an injected <code>Clock</code> so tests are deterministic. Bean-forged blocks stamp protocol minor 67.</p>
+      <div class="boxes">
+        <div class="box"><strong>Mempool · ledger-conway.Mempool</strong><span>Shared hub for N2N TxSubmission2 and N2C LocalTxSubmission, and the forge's source. Full admission runs Conway phase-1 against the tip-plus-mempool working UTxO; relaxed (witness-only) is the floor when no ledger is loaded — producer wiring must never forge relaxed contents. <code>revalidate</code> rebuilds on a tip change.</span></div>
+        <div class="box"><strong>Capacity · DynamicMempoolCapacity</strong><span>Default follows the stock node: 2 × (maxBlockBodySize − 1024) = 178,176 B on today's public networks, recomputed on parameter change. A <code>--leios</code> wire uses 2 × ((sizeRb − 1024) + sizeEbTx); the live magic-164 producer pins an explicit 128 MiB override. Optional tx-count shed-cap and age backstop via <code>-D</code> properties.</span></div>
+        <div class="box"><strong>The gate · ProducerWiring</strong><span>Each pool's <code>ForgeLoop.ForgeableGate</code> composes mempool readiness with the tip gate; on <code>TIP_MOVED</code> the loop re-forges on the fresher tip; an unreconciled mempool forges an empty body rather than stale contents (<code>ForgeEmptyBodyStatus</code>).</span></div>
+        <div class="box"><strong>Self-adoption</strong><span>The forged block is appended with <code>ChainDb.addBlockTimed</code> and folded on the producer thread while a network follow may fold concurrently — <code>AdoptionSinkCoordinator</code> holds one writer across both. <code>ForgeSyncGate</code> can veto forging through a delivery drought; <code>--forge-veto off|monitor|enforce</code> picks the mode; <code>--leadership-ical</code> exports the schedule.</span></div>
+      </div>
+    </section>
+
+    <section id="storage">
+      <h2>Where bytes land</h2>
+      <p>Heap stays bounded by block count, not chain size: indices hold small entries, bytes are read back from disk on demand, and the UTxO lives off-heap. A commit publishes once for a whole switch; a refused append or switch leaves nothing behind.</p>
+      <table>
+        <thead><tr><th>Store</th><th>Role</th><th>Shape</th></tr></thead>
+        <tbody>
+          <tr><td><code>ImmutableDb</code></td><td>The settled chain (deeper than k, never rolled back)</td><td>Fixed-size <code>Segment</code> files sealed by a <code>SealPolicy</code> (default 512 MB with epoch-break chunking); batched fsync for bulk loads; checked fast open; every materialised read bound to its indexed identity by a <code>SettledContentVerifier</code> (S-IMM-CRC).</td></tr>
+          <tr><td><code>ChainDb</code></td><td>The chain in one transactional view</td><td><code>ImmutableDb</code> + the durable last-k volatile suffix (<code>VolatileFragment</code>) recovered against the snapshot parent at open; <code>rollbackTo</code>, <code>switchToForkGuarded</code>, <code>maxRollbackDepth</code>; the <code>AdoptionObserver</code> seam.</td></tr>
+          <tr><td><code>VolatileDb</code></td><td>The M1 raw-block store</td><td>Append-only, number-keyed (latest record per height wins, HC52) — deliberately simple; the index is rebuilt by scanning on open.</td></tr>
+          <tr><td><code>LsmUtxoStore</code> / <code>RawUtxoStore</code></td><td>The UTxO set</td><td>Log-structured merge (ADR-0022): in-memory <code>MemTable</code> over immutable <code>UtxoRun</code>s with tiered compaction and a durable <code>Manifest</code>; lock-free reads, single-writer applies, tombstones; rides the insert-once/delete-once UTxO invariant.</td></tr>
+          <tr><td><code>EbTxStore</code> · <code>CollateralFeeStore</code> · <code>MultiForkUtxo</code></td><td>Leios EB transaction bodies, collateral fees, multi-fork overlays</td><td>Around the core sinks; <code>OverlayLayer</code>/<code>RollbackUtxoStore</code> back the reorg paths.</td></tr>
+          <tr><td><code>Pruner</code> / <code>HistoryRetention</code></td><td>Truncation (ADR-0020)</td><td>Unlinks whole settled segments older than the retention window; archival by default. Experimental — see the wiring notes.</td></tr>
+          <tr><td><code>LedgerCheckpointStore</code> · <code>FoldCheckpoint</code></td><td>Resume points</td><td>Periodic ledger checkpoints plus pulser-freeze and param-history sidecars; a TRUST resume puts back the committee the checkpoint's freeze was taken with (WS48).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="crypto">
+      <h2>Crypto: one native leaf</h2>
+      <p>Two modules, one boundary. <code>scripts/check-native-access.sh</code> fails any tracked Java outside its allow-list that opens a native downcall (<code>java.lang.foreign.Linker</code>/<code>SymbolLookup</code>) or loads a shared library (<code>System.load</code>): <code>crypto-ffi-sodium</code> (the leaf), <code>plutus-uplc</code> (Plutus <code>bls12_381_*</code> builtins), <code>storage</code> (mmap), <code>node-app</code> (VRF + zstd at runtime), <code>node-diagnostics</code> (Mithril BLS), <code>benchmark</code> — plus <code>node-diffusion</code>'s macOS <code>proc_pid_rusage</code>. The three ledgers are forbidden <code>crypto-ffi-sodium</code> entirely (ADR-0009 native-free ledgers).</p>
+      <div class="split">
+        <div class="box"><strong>crypto — pure JVM</strong><span><code>Blake2b</code>/<code>Blake2s</code>, <code>Sha3</code>, <code>Sum6Kes</code> (KES evolution), <code>OperationalCert</code>, typed hashes (<code>TxId</code>, <code>BlockId</code>, <code>Hash28/32</code>), plus BouncyCastle-backed curves where the accept set permits.</span></div>
+        <div class="box"><strong>crypto-ffi-sodium — FFM</strong><span><code>SodiumLibrary.load</code> resolves libsodium via <code>SymbolLookup.libraryLookup</code> (the <code>cardano.bean.libsodium.path</code> property wins, then the distribution's library set). <code>SodiumEd25519</code> enforces cardano-node's accept set (CRY-1/POOLCRY-1 — boot refuses to run without it), <code>SodiumVrf</code> is the Cardano VRF fork, <code>Bls12381</code> rides blst for Leios votes and Mithril STM, <code>SodiumBip32Ed25519</code> the extended keys.</span></div>
+      </div>
+      <p class="muted">Bindings are generated by <code>scripts/jextract-libsodium.sh</code> against the libsodium-vrf fork's headers from the Nix dev shell. The distribution ships libsodium (with VRF), blst and libsecp256k1; <code>bin/cardano-bean native-smoke</code> (<code>NodeDistributionNativeSmokeMain</code>) proves they load.</p>
+    </section>
+
+    <section id="network">
+      <h2>Network: mux, protocols, diffusion</h2>
+      <table>
+        <thead><tr><th>Mini-protocol</th><th>N2N id</th><th>Bean's implementation</th></tr></thead>
+        <tbody>
+          <tr><td>Handshake</td><td>0</td><td><code>HandshakeClient</code>/<code>HandshakeServer</code>, <code>NodeToClientHandshake</code> for N2C (ids carried with bit 15 set).</td></tr>
+          <tr><td>ChainSync</td><td>2</td><td><code>ChainSyncClient</code>/<code>ChainSyncResponder</code>, <code>PraosHeaderCodec</code>, <code>PendingHeaderBuffer</code>, timeout evictions.</td></tr>
+          <tr><td>BlockFetch</td><td>3</td><td><code>BlockFetchClient</code>/<code>BlockFetchServer</code>, <code>FetchInflightBudget</code>, <code>ByteRateLimiter</code>, <code>FetchedBlockVerifier</code>.</td></tr>
+          <tr><td>TxSubmission2</td><td>4</td><td><code>TxSubmission2Client</code>, inbound-V2 registry and tiers; the mempool is both sink and source (<code>MempoolTxConsumer</code>/<code>MempoolTxProvider</code>).</td></tr>
+          <tr><td>KeepAlive</td><td>8</td><td>Cookie echo + <code>RttTracker</code> feeding peer health.</td></tr>
+          <tr><td>PeerSharing</td><td>10</td><td><code>MuxPeerSharingQuerier</code> blends shared addresses into the governor's set.</td></tr>
+          <tr><td>Leios (provisional)</td><td>16–19</td><td><code>LEIOS_ANNOUNCE</code>, <code>LEIOS_BLOCK_NOTIFY</code>, <code>LEIOS_FETCH</code>, <code>LEIOS_VOTES</code> — ids reserved clear of the current N2N range.</td></tr>
+          <tr><td>Relay push/auth</td><td>0x5241 / 0x5250</td><td><code>RELAY_UPSTREAM_AUTH</code>, <code>RELAY_BLOCK_PUSH</code> — the authenticated upstream feed a producer's relays pull from (<code>RelayBlockPushFeed</code>).</td></tr>
+        </tbody>
+      </table>
+      <p class="muted">N2C numbers its protocols independently: LocalChainSync = 5, LocalTxSubmission = 6, LocalStateQuery = 7, LocalTxMonitor = 9 — all served per connection on virtual threads by <code>NodeToClientServer</code>, so a stock <code>cardano-cli</code> submits through the shared mempool and follows the real chain. Inbound N2N lands in <code>RelayServer</code>: per connection its own mux, handshake responder, ChainSync/BlockFetch from the shared <code>ChainReader</code>, and tx pull; the inbound cap scales with the pool count and the per-IP eclipse cap can be waived behind a forwarder. The peer governor (<code>--peer-governor off|shadow|flag|enforce</code>) ranks roots and ledger relays (<code>ShadowGovernor</code>, <code>TipDeliveryTracker</code>, <code>PeerHealthMonitor</code>, <code>StickyPeers</code>); <code>OutboundPeerSessions</code> and <code>PipelinedFollow</code> in node-diffusion drive the outbound side.</p>
+    </section>
+
+    <section id="observability">
+      <h2>Diagnostics and the observability seam</h2>
+      <div class="boxes">
+        <div class="box"><strong>JFR events · node-observability-api</strong><span><code>BeanEventNames</code> fixes the vocabulary: <code>bean.block.Noticed/Requested/Fetched/Validated/Adopted/Announced</code>, <code>bean.mux.Sdu</code>, <code>bean.mempool.Tx</code>, <code>bean.forge.Leadership</code>, <code>bean.forge.Forged</code>, <code>bean.stage.Stage</code>. Zero-dependency (layer 0), so every module may emit without coupling.</span></div>
+        <div class="box"><strong>Metrics · MetricsServer + LiveMetrics</strong><span>Prometheus text format on <code>/metrics</code> from the JDK's <code>HttpServer</code> alone — no new runtime dependency — plus the one-line operator summary that replaced per-block printfs. <code>bean_blocks_adopted_total</code> and <code>bean_last_adopted_slot</code> aggregate the adoption JFR event. <code>--peers-expose</code> renders peer JSON.</span></div>
+        <div class="box"><strong>Traces · LocliTraceEmitter</strong><span>Env-gated (<code>BEAN_LOCLI_TRACE</code>) locli-format block-fetch/forge traces, installed before authenticated relay clients dial; enabling it can never fail startup.</span></div>
+        <div class="box"><strong>Gates</strong><span>The published diagnostics surface is machine-checked three ways: <code>check-node-diagnostics-supported-api.sh</code> (external consumer fixture), <code>check-node-diagnostics-internal-consumers.sh</code> (node-app's real coupling, imports and fully-qualified uses, diffed both directions), and <code>check-node-diagnostics-type-visibility.sh</code> (every <code>public</code> type must appear in exactly one of three manifests).</span></div>
+      </div>
+    </section>
+
+    <section id="auxiliary">
+      <h2>Auxiliary mains</h2>
+      <p class="muted">Beyond the node itself, <code>node-app</code> carries a toolbox of runnable entries — harnesses, verifiers, and cross-check drivers against stock Cardano software.</p>
+      <table>
+        <thead><tr><th>Main</th><th>What it does</th></tr></thead>
+        <tbody>
+          <tr><td><code>Main</code></td><td>The <code>make run</code> diagnostic follower: connect, follow the tip into a <code>ChainDb</code>, reconnect on drop, prunable retention. Honest edge: it resolves only named networks and pins mainnet's k for every one of them — a diagnostic tool's store, never a producer's.</td></tr>
+          <tr><td><code>SnapshotMain</code></td><td>In-node Mithril snapshot download and fail-closed verification (ADR-0014); the README's fast-start path.</td></tr>
+          <tr><td><code>MithrilSignerLoop</code>/<code>MithrilSignerService</code></td><td>The in-process Mithril signer — registered by a normal node's <code>LedgerStage</code> with pool custody in <code>MithrilSignerKeyStore</code>. Plus <code>MithrilStoreVerifyMain</code> and the history backfill/decode tools.</td></tr>
+          <tr><td><code>LeiosFollowMain</code> · <code>LeiosKeyRegistrationMain</code></td><td>Follow the live Leios testnet's RB chain and EB layer; with <code>--listen</code> serve as a Leios relay, with <code>--vote-key</code> cast committee votes. Routed early from <code>Main --leios-follow</code>.</td></tr>
+          <tr><td><code>GenesisReplayMain</code> · <code>GenesisStakingReplayMain</code> · <code>ImportFoldSpanMain</code></td><td>Drive the from-genesis validating replay (<code>MultiEraReplay</code>) over a local store — Byron AVVM seed, witness and value-conservation checks across the Byron→Shelley boundary and the segwit eras.</td></tr>
+          <tr><td><code>TurboChunkSyncMain</code> · <code>FromGenesisSyncMain</code></td><td>The catch-up engines as standalone tools.</td></tr>
+          <tr><td><code>ForgeServeMain</code></td><td>The M3.5 interop gate: forge a genesis-successor block as a real pool and serve it so a stock <code>cardano-node</code> adopts it — byte-exact KES/VRF/header interop.</td></tr>
+          <tr><td><code>LocalNodeMain</code></td><td>The smallest useful N2C node: a socket, the handshake, LocalTxSubmission into a relaxed mempool — a stock <code>cardano-cli</code> drives it end to end.</td></tr>
+          <tr><td><code>NodeDistributionNativeSmokeMain</code> · <code>DeployGateCheckMain</code> · bench mains</td><td>Distribution native-library smoke, the deploy gate, and the benchmark module's soak drivers (mempool contention, E70 closure, UPLC turbo).</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="threads">
+      <h2>Threads and concurrency</h2>
+      <div class="boxes">
+        <div class="box"><strong>Virtual threads everywhere</strong><span>One mux ingress reader per bearer; one thread per mini-protocol channel, per peer, per N2C connection. Named workers where order matters: <code>sync-header</code>, <code>sync-keepalive</code>, <code>turbo-fetch-*</code>, <code>leios-notify</code>/<code>leios-fetch</code>, <code>relay-client-*</code>, <code>follow-shutdown</code>.</span></div>
+        <div class="box"><strong>One decision point</strong><span>The multi-peer selection pass is a single synchronized fold — peers never race to switch the chain. <code>AdoptionSinkCoordinator</code> is the single writer across self-forge, network and reorg adoption; <code>LsmUtxoStore</code> takes single-writer applies with lock-free reads.</span></div>
+        <div class="box"><strong>main is the follow</strong><span>The blocking follow runs on <code>main</code> and returns only at shutdown; anything that escapes it is, by contract, node-wide and halts the process via <code>NodeFatal</code> (WS78) rather than ending <code>main</code> under a live JVM.</span></div>
+        <div class="box"><strong>Ordered, isolated shutdown</strong><span>The hook runs each failure-capable step isolated (a throwing checkpoint cannot skip the store closes), in order: checkpoints first, then <code>chainDb</code>, <code>EbTxStore</code>, <code>RawUtxoStore</code> closes (A-MED-22).</span></div>
+      </div>
+    </section>
+
+    <section id="wiring">
+      <h2>What is wired, and what is not</h2>
+      <div class="callout">
+        <strong>Honest seams, as of this snapshot.</strong>
+        <p><strong>Fast settled catch-up is off by default.</strong> The <code>SettledCatchUpBoot</code> stage runs only under <code>-Dcardano.bean.sync.fastCatchUp=true</code>; flipping the default is workstream W7, after the parity gate. <code>BEAN_TURBO_RESIDUE</code> is a deprecated no-op alias.</p>
+        <p><strong>From-genesis mainnet sync is not verified.</strong> A full historical validation sync from block 0 exists (<code>FromGenesisSync</code>, <code>ChainStore</code>, <code>MultiEraReplay</code>) but has not been verified end to end on mainnet; the supported start is a Mithril snapshot. <strong>History truncation is experimental</strong> — <code>--history-retention</code> exists (ADR-0020) but is unverified; the default keeps the full chain. <strong>The Mithril client and signer are not yet verified end to end on all three public networks.</strong></p>
+        <p><strong>Dijkstra codecs are pending.</strong> Arm-8 blocks decode through Conway-shaped routes; native codecs wait on the ledger CDDL freeze (M-06/M-07), and forging the arm-8 Leios ranking block is what keeps the testnet producer forging across the fork. Without <code>--leios</code> a chain enacting major 12 halts the follow as <code>ObsoleteNode</code>.</p>
+        <p><strong>The Leios wire is a prototype.</strong> <code>LeiosFollowMain</code> follows and serves the demo wire with real BLS12-381 votes and trust-no-verify certs; the live prototype's EB transaction payloads hash-verify but do not parse as Conway transactions (observed 0/N decoded — synthetic load), and nothing applies them to ledger state. Committee membership and <code>--voter-id</code> are owner-gated.</p>
+        <p><strong>Deliberately dark.</strong> <code>RelayServer.addNetwork</code> (multi-network dispatch on one port) is implemented but never called from production wiring. The peer governor defaults to a shadow mode that observes and ranks but does not enforce. <code>Main</code>'s diagnostic follower pins mainnet's k on every network — use <code>FullNodeMain</code> whenever the rollback bound matters.</p>
+        <p><strong>Pre-release.</strong> Flags and defaults may change before the open-source release (planned end of November 2026). The retained source boundary is <code>READY_ZW3RK_NODE_ONLY</code>: build, test and local distribution are authorized here; publication and deployment are not.</p>
+      </div>
+    </section>
+
+    <footer>
+      <p>Drawn from source in this repository, chief among them: <code>FullNodeMain</code>, <code>BootConfigStage</code>…<code>FollowStage</code>, <code>NodeConfig</code>, <code>NodeFollower</code>, <code>MultiPeerFollower</code>, <code>ChainDbReorgExecutor</code>, <code>ChainSelection</code>, <code>SelectView</code>, <code>HeaderValidator</code>, <code>BlockValidator</code>, <code>ForgeLoop</code>/<code>BlockForge</code>/<code>LeaderElection</code>, <code>Mempool</code>, <code>ChainDb</code>/<code>ImmutableDb</code>/<code>LsmUtxoStore</code>, <code>Mux</code>/<code>EgressScheduler</code>/<code>MiniProtocolId</code>, <code>Era</code>, <code>HandshakeClient</code>/<code>NodeToClientHandshake</code>, <code>RelayServer</code>, <code>NodeToClientServer</code>, <code>SodiumLibrary</code>, <code>BeanEventNames</code>, <code>MetricsServer</code>, the <code>sync/</code> engines, and the machine-checked contracts <code>settings.gradle.kts</code>, <code>config/architecture/module-layers.tsv</code>, <code>scripts/check-dependency-direction.sh</code>, <code>scripts/check-native-access.sh</code>, and the <code>scripts/check-node-diagnostics-*.sh</code> trio. Vocabulary follows <code>lode/glossary.md</code>; where notes and types disagreed, the type won.</p>
+      <p style="margin-top:10px">Self-contained: no scripts, no external resources. Snapshot 2026-11-21.</p>
+    </footer>
+  </div>
+</body>
+</html>
