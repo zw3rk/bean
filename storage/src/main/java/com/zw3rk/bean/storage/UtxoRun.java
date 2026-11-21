@@ -118,7 +118,27 @@ public final class UtxoRun implements AutoCloseable {
       MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
 
   private final String name;
-  private final Arena arena; // owns the three mmap'd segments; released on close()
+  private final Arena arena; // owns the three mmap'd segments; released once retired and idle
+
+  /**
+   * Reader leases and the retirement of the mapping, in one word: the low bits count the readers
+   * inside the run ({@link #tryAcquire} .. {@link #release}), {@link #RETIRED} refuses new leases,
+   * {@link #CLOSED} marks the arena closed.
+   *
+   * <p>Why: closing a shared {@link Arena} while another thread is inside one of its segments makes
+   * the JDK deliver the close to that thread as an asynchronous exception, and HotSpot, delivering
+   * it, also sets that thread's interrupt status — with no {@code Thread.interrupt()} call. The
+   * reader's next interruptible channel operation then fails with {@code
+   * ClosedByInterruptException} and the JDK closes that channel. So a retired run's arena is closed
+   * only when no reader is inside it: by {@link #close} when it is idle, else by the last reader's
+   * {@link #release}.
+   */
+  private final java.util.concurrent.atomic.AtomicInteger leases =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  private static final int RETIRED = 1 << 30;
+  private static final int CLOSED = 1 << 29;
+  private static final int READERS = CLOSED - 1;
   private final MemorySegment index; // the whole <name>.idx file
   private final MemorySegment data; // the whole <name>.dat file (NULL when no present bytes)
   private final long count;
@@ -1336,8 +1356,60 @@ public final class UtxoRun implements AutoCloseable {
     return (long) BA_LONG_BE.get(b, off);
   }
 
+  /**
+   * Lease the run for a read: {@code false} once it is retired, when the caller re-reads the run
+   * list (which no longer holds it). Every successful call must be paired with one {@link
+   * #release}, in a {@code finally}.
+   */
+  boolean tryAcquire() {
+    for (; ; ) {
+      int v = leases.get();
+      if ((v & RETIRED) != 0) {
+        return false;
+      }
+      if ((v & READERS) == READERS) {
+        throw new IllegalStateException("run " + name + ": reader lease count overflow");
+      }
+      if (leases.compareAndSet(v, v + 1)) {
+        return true;
+      }
+    }
+  }
+
+  /** End a lease; the last reader of a retired run closes its mapping. */
+  void release() {
+    if (leases.decrementAndGet() == RETIRED) {
+      closeIfIdle();
+    }
+  }
+
+  /**
+   * Retire the run: no new lease is granted, and the mapping is released as soon as no reader is
+   * inside it — now, if none is. Idempotent. An unleased access after the mapping is released fails
+   * with {@link IllegalStateException}, as before.
+   */
   @Override
   public void close() {
-    arena.close();
+    int before = leases.getAndUpdate(v -> v | RETIRED);
+    if ((before & READERS) == 0) {
+      closeIfIdle();
+    }
+  }
+
+  /** Close the arena exactly once, when the run is retired and no reader holds a lease. */
+  private void closeIfIdle() {
+    if (leases.compareAndSet(RETIRED, RETIRED | CLOSED)) {
+      arena.close();
+    }
+  }
+
+  /** Readers inside the run now (diagnostics and tests). */
+  int leasedReaders() {
+    return leases.get() & READERS;
+  }
+
+  /** Whether the mapping has been released. */
+  boolean mappingClosed() {
+    return (leases.get() & CLOSED) != 0;
   }
 }

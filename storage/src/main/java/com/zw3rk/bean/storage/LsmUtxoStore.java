@@ -43,9 +43,11 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p><b>Reads</b> ({@link #get}) are lock-free: consult the memtable, then each run
  * newest-to-oldest, stopping at the first {@link UtxoLookup.Present} or {@link
  * UtxoLookup.Tombstone}; each run lookup consults the run's authoritative sorted index directly
- * (see {@link UtxoRun#get}). A read may observe a run being reclaimed by a concurrent compaction
- * (an {@link IllegalStateException} from the closed mapping); it simply retries with the fresh run
- * list, which no longer contains that run.
+ * (see {@link UtxoRun#get}). Each run read holds a lease on the run ({@link UtxoRun#tryAcquire}),
+ * so a concurrent compaction that reclaims the run defers closing its mapping until no reader is
+ * inside it (closing a shared arena under a reader would set that reader's interrupt status — see
+ * {@link UtxoRun}). A read that finds a run already retired retries with the fresh run list, which
+ * no longer contains that run.
  *
  * <p><b>Writes</b> ({@link #put}/{@link #delete}) are single-writer (the block-application thread).
  * A delete of a key present in the memtable and written above the flushed frontier just removes it;
@@ -95,6 +97,9 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * Runs newest-first; an immutable list swapped atomically so readers see a consistent snapshot.
    */
   private final AtomicReference<List<RunRef>> runs;
+
+  /** Set by {@link #close}: a read then fails fast instead of retrying against retired runs. */
+  private volatile boolean closed;
 
   private long nextRunSeq; // mutated only under the flush/compaction monitor
 
@@ -447,18 +452,26 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     for (int attempt = 0; ; attempt++) {
       try {
         for (int i = 0, n = rs.size(); i < n; i++) { // newest-first
-          UtxoLookup l = rs.get(i).run().get(txId, ix);
+          UtxoRun run = rs.get(i).run();
+          if (!run.tryAcquire()) {
+            throw RECLAIMED;
+          }
+          UtxoLookup l;
+          try {
+            l = run.get(txId, ix);
+          } finally {
+            run.release();
+          }
           if (!(l instanceof UtxoLookup.Absent)) {
             return l;
           }
         }
         return UtxoLookup.ABSENT;
       } catch (IllegalStateException reclaimed) {
-        // A run was closed by a concurrent compaction; retry against the fresh list (which no
-        // longer
-        // holds it). Bounded so a real bug cannot spin forever.
-        if (attempt >= 16) {
-          throw reclaimed;
+        // A run was retired by a concurrent compaction; retry against the fresh list (which no
+        // longer holds it). Bounded so a real bug cannot spin forever.
+        if (attempt >= 16 || closed) {
+          throw readFailure(reclaimed, attempt + 1);
         }
         rs = runs.get();
       }
@@ -478,17 +491,26 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     for (int attempt = 0; ; attempt++) {
       try {
         for (int i = 0, n = crs.size(); i < n; i++) { // newest-first
-          int r = crs.get(i).run().probePresence(txId, ix);
+          UtxoRun run = crs.get(i).run();
+          if (!run.tryAcquire()) {
+            throw RECLAIMED;
+          }
+          int r;
+          try {
+            r = run.probePresence(txId, ix);
+          } finally {
+            run.release();
+          }
           if (r != 0) {
             return r > 0;
           }
         }
         return false;
       } catch (IllegalStateException reclaimed) {
-        // A run was closed by a concurrent compaction; retry against the fresh list (which no
+        // A run was retired by a concurrent compaction; retry against the fresh list (which no
         // longer holds it). Bounded so a real bug cannot spin forever.
-        if (attempt >= 16) {
-          throw reclaimed;
+        if (attempt >= 16 || closed) {
+          throw readFailure(reclaimed, attempt + 1);
         }
         crs = runs.get();
       }
@@ -523,10 +545,19 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     boolean hasEmitted = false;
     for (int attempt = 0; ; attempt++) {
       final PriorityQueue<ScanCursor> pq;
+      // Every captured run is leased for the whole merge, so a compaction that reclaims one defers
+      // closing its mapping until this scan is done (see UtxoRun).
+      List<UtxoRun> leased = new ArrayList<>();
       try {
         List<MemTable.KeyLookup> memSnapshot = memtable.snapshotSorted();
         captureGapHookForTest();
         List<RunRef> rs = runs.get();
+        for (RunRef rr : rs) {
+          if (!rr.run().tryAcquire()) {
+            throw RECLAIMED;
+          }
+          leased.add(rr.run());
+        }
         pq =
             new PriorityQueue<>(
                 Comparator.<ScanCursor, byte[]>comparing(ScanCursor::key, UtxoRun::compareKey)
@@ -542,57 +573,108 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
           }
         }
       } catch (IllegalStateException runReclaimed) {
-        // A run was reclaimed between the list capture and the merge setup; retry.
-        if (attempt >= 16) {
-          throw runReclaimed;
+        // A run was reclaimed between the list capture and its lease; retry with the fresh list.
+        releaseAll(leased);
+        if (attempt >= 16 || closed) {
+          throw readFailure(runReclaimed, attempt + 1);
         }
         continue;
+      } catch (RuntimeException | Error setupFailed) {
+        releaseAll(leased); // e.g. an OutOfMemoryError building the cursors: no lease may leak
+        throw setupFailed;
       }
       boolean reclaimed = false;
-      while (!pq.isEmpty()) {
-        final byte[] key;
-        final byte[] emit;
-        final boolean fromRun;
-        try {
-          ScanCursor first = pq.poll();
-          fromRun = first instanceof RunScanCursor;
-          byte[] k = first.key();
-          UtxoLookup winner = first.value();
-          first.step();
-          if (first.has()) {
-            pq.add(first);
-          }
-          while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().key(), k) == 0) {
-            ScanCursor s = pq.poll();
-            s.step();
-            if (s.has()) {
-              pq.add(s);
+      try {
+        while (!pq.isEmpty()) {
+          final byte[] key;
+          final byte[] emit;
+          final boolean fromRun;
+          try {
+            ScanCursor first = pq.poll();
+            fromRun = first instanceof RunScanCursor;
+            byte[] k = first.key();
+            UtxoLookup winner = first.value();
+            first.step();
+            if (first.has()) {
+              pq.add(first);
             }
+            while (!pq.isEmpty() && UtxoRun.compareKey(pq.peek().key(), k) == 0) {
+              ScanCursor s = pq.poll();
+              s.step();
+              if (s.has()) {
+                pq.add(s);
+              }
+            }
+            key = k;
+            emit = (winner instanceof UtxoLookup.Present p) ? p.value() : null;
+          } catch (IllegalStateException runReclaimed) {
+            // A concurrent compaction closed a run under this scan; retry with the fresh list.
+            if (attempt >= 16 || closed) {
+              throw readFailure(runReclaimed, attempt + 1);
+            }
+            reclaimed = true;
+            break;
           }
-          key = k;
-          emit = (winner instanceof UtxoLookup.Present p) ? p.value() : null;
-        } catch (IllegalStateException runReclaimed) {
-          // A concurrent compaction closed a run under this scan; retry with the fresh list.
-          if (attempt >= 16) {
-            throw runReclaimed;
+          if (emit == null) {
+            continue; // tombstoned: nothing to emit, and not an emission frontier
           }
-          reclaimed = true;
-          break;
+          if (hasEmitted && UtxoRun.compareKey(key, lastEmittedKey) <= 0) {
+            continue; // already emitted before the reclaim; never re-emit
+          }
+          System.arraycopy(key, 0, lastEmittedKey, 0, 40);
+          hasEmitted = true;
+          visitor.accept(fromRun ? key.clone() : key, emit);
         }
-        if (emit == null) {
-          continue; // tombstoned: nothing to emit, and not an emission frontier
-        }
-        if (hasEmitted && UtxoRun.compareKey(key, lastEmittedKey) <= 0) {
-          continue; // already emitted before the reclaim; never re-emit
-        }
-        System.arraycopy(key, 0, lastEmittedKey, 0, 40);
-        hasEmitted = true;
-        visitor.accept(fromRun ? key.clone() : key, emit);
+      } finally {
+        releaseAll(leased);
       }
       if (!reclaimed) {
         return;
       }
     }
+  }
+
+  /**
+   * The internal signal that a run a read reached was retired: the read retries with the fresh run
+   * list. Stackless and shared, so it never leaves this class — {@link #readFailure} replaces it.
+   */
+  private static final IllegalStateException RECLAIMED =
+      new IllegalStateException("run reclaimed by a concurrent compaction") {
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+          return this;
+        }
+      };
+
+  /**
+   * The exception a read that gives up throws: a genuine failure as it was; the internal {@link
+   * #RECLAIMED} signal replaced by a fresh exception (with a stack) naming the cause — the store is
+   * closed, or compactions kept retiring runs under every attempt.
+   */
+  private IllegalStateException readFailure(IllegalStateException last, int attempts) {
+    if (last != RECLAIMED) {
+      return last;
+    }
+    return closed
+        ? new IllegalStateException("LSM UTxO store is closed")
+        : new IllegalStateException(
+            "LSM UTxO store: runs were retired under " + attempts + " consecutive read attempts");
+  }
+
+  /** The store's current runs, newest first (tests: leases and mappings). */
+  List<UtxoRun> runsForTest() {
+    List<UtxoRun> out = new ArrayList<>();
+    for (RunRef rr : runs.get()) {
+      out.add(rr.run());
+    }
+    return out;
+  }
+
+  private static void releaseAll(List<UtxoRun> leased) {
+    for (UtxoRun run : leased) {
+      run.release();
+    }
+    leased.clear();
   }
 
   /** Install (or clear, with {@code null}) the {@link #scanLiveCaptureGapHookForTest} seam. */
@@ -1006,6 +1088,7 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   @Override
   public synchronized void close() {
+    closed = true;
     try {
       for (RunRef rr : runs.get()) {
         closeQuietly(rr.run());
@@ -1077,19 +1160,19 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
   }
 
-  /** Close a run's mmap, retrying briefly if a reader is mid-access (shared-arena handshake). */
+  /**
+   * Retire a run: no new read lease is granted, and its mapping is released as soon as no reader
+   * holds one — now if none does, else by the last reader ({@link UtxoRun#close}). The arena is
+   * never closed under a reader, so no reader is handed the close as an asynchronous exception (and
+   * the interrupt status HotSpot sets with it). Its files may be deleted meanwhile: an existing
+   * mapping stays valid until it is released.
+   */
   private static void closeQuietly(UtxoRun run) {
-    for (int attempt = 0; attempt < 4096; attempt++) {
-      try {
-        run.close();
-        return;
-      } catch (IllegalStateException busy) {
-        Thread.onSpinWait();
-      }
+    try {
+      run.close();
+    } catch (IllegalStateException alreadyClosed) {
+      // the mapping is already released; nothing is left to free
     }
-    // A reader has been mid-access for an implausibly long time; leave the mapping rather than risk
-    // memory unsafety. (Bounded, and effectively never reached for the microsecond-scale reads
-    // here.)
   }
 
   private void deleteRunFiles(String name) throws IOException {
