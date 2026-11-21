@@ -84,10 +84,10 @@ public final class LedgerState implements RewardAccountView {
   private static final HexFormat HEX = HexFormat.of();
 
   /** staking credential → pool id it delegates to (28-byte cold-key hash). */
-  private final Map<Credential, byte[]> delegations = new HashMap<>();
+  private Map<Credential, byte[]> delegations = new HashMap<>();
 
   /** the set of currently-registered staking credentials. */
-  private final Set<Credential> registeredStake = new HashSet<>();
+  private Set<Credential> registeredStake = new HashSet<>();
 
   /**
    * Each registered stake credential → the <b>actual deposit it paid</b> at registration (the
@@ -101,7 +101,7 @@ public final class LedgerState implements RewardAccountView {
    * keyDeposit} (exact while unchanged since registration). De-registration removes the entry; the
    * per-block undo restores it on a reorg.
    */
-  private final Map<Credential, Long> stakeDeposits = new HashMap<>();
+  private Map<Credential, Long> stakeDeposits = new HashMap<>();
 
   /**
    * Each pre-snapshot stake credential → the <b>actual deposit it paid</b> at registration, decoded
@@ -115,7 +115,7 @@ public final class LedgerState implements RewardAccountView {
    * entry (the deposit was refunded); the per-block undo restores it on a reorg. Seeded once via
    * {@link #seedStakeDeposits}; not otherwise grown.
    */
-  private final Map<Credential, Long> bootstrapStakeDeposits = new HashMap<>();
+  private Map<Credential, Long> bootstrapStakeDeposits = new HashMap<>();
 
   /**
    * L-REFUND-DREPSEED: each registered DRep credential → the deposit its registration recorded
@@ -126,13 +126,13 @@ public final class LedgerState implements RewardAccountView {
    * DRep absent here has no KNOWN deposit (e.g. restored from a pre-v9 checkpoint), which the
    * refund rule treats as "fall back to the parameter bound", never as "reject".
    */
-  private final Map<Credential, Long> drepDeposits = new HashMap<>();
+  private Map<Credential, Long> drepDeposits = new HashMap<>();
 
   /**
    * registered pools: pool id (hex) → VRF key hash. Its key set is upstream's {@code psStakePools}
    * membership, which decides a new registration from a re-registration ({@link #applyStakeCerts}).
    */
-  private final Map<String, byte[]> registeredPools = new HashMap<>();
+  private Map<String, byte[]> registeredPools = new HashMap<>();
 
   /**
    * X52: the pool ids of the snapshot's {@code psStakePools}, once {@link #seedPoolVrfKeys} has
@@ -154,7 +154,7 @@ public final class LedgerState implements RewardAccountView {
    * for the non-reward lookups that genuinely want "some registered pool's parameters" ({@link
    * #poolRewardAccount}, {@link #poolParams(String)}).
    */
-  private final Map<String, PoolParameters> poolParams = new HashMap<>();
+  private Map<String, PoolParameters> poolParams = new HashMap<>();
 
   /**
    * Registered pools' <b>current</b> registration parameters (pool id hex → {@link
@@ -172,7 +172,7 @@ public final class LedgerState implements RewardAccountView {
    * must use are read back off the {@code go} snapshot, NOT from a second live map: an earlier
    * revision of this comment claimed {@link #poolParams} held them, and it did not (L-PPFREEZE).
    */
-  private final Map<String, PoolParameters> currentPoolParams = new HashMap<>();
+  private Map<String, PoolParameters> currentPoolParams = new HashMap<>();
 
   /**
    * Registered pools' <b>Leios voting keys</b>: pool id (hex) → the key most recently registered by
@@ -198,7 +198,7 @@ public final class LedgerState implements RewardAccountView {
    * a reorg restores the map bit-for-bit — the same discipline {@link #putPool}/{@link
    * #putPoolParams} follow.
    */
-  private final Map<String, LeiosKeyState> poolLeiosKeys = new HashMap<>();
+  private Map<String, LeiosKeyState> poolLeiosKeys = new HashMap<>();
 
   /**
    * L-CERTFOLLOW C2: per pool, the epochs its registrations took effect in, upstream's {@code
@@ -216,7 +216,7 @@ public final class LedgerState implements RewardAccountView {
    * the latest stamp at or before the freeze). A same-key re-registration does not add an entry, so
    * the original epoch stays the one expiry reads. The live pair is {@link #w42BlsStamps}.
    */
-  private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
+  private Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
 
   /**
    * W42 live {@code BlsKeyState}: pool id hex → {@code (key, bksRegisteredIn)}. Written when a pool
@@ -225,7 +225,7 @@ public final class LedgerState implements RewardAccountView {
    * Checkpointed since format v14. A v2–v13 restore leaves it empty and the v10 epoch set keeps the
    * pre-W42 stamps.
    */
-  private final Map<String, W42BlsStamp> w42BlsStamps = new HashMap<>();
+  private Map<String, W42BlsStamp> w42BlsStamps = new HashMap<>();
 
   /**
    * WS11: credentialed DRep → the stake credentials in its {@code drepDelegs}. Checkpointed since
@@ -234,7 +234,7 @@ public final class LedgerState implements RewardAccountView {
    * answer, and that set is not checkpointed, so a withdrawal is never rejected merely because the
    * delegators were absent.
    */
-  private final Map<Credential, Set<Credential>> drepDelegators = new HashMap<>();
+  private Map<Credential, Set<Credential>> drepDelegators = new HashMap<>();
 
   /**
    * Stake credential → the credentialed DRep its account points at, so a move or a stake
@@ -243,7 +243,7 @@ public final class LedgerState implements RewardAccountView {
    * no set ({@link #moveDRepDelegator}). Not a checkpoint field. {@link #restore} rebuilds it from
    * the sets, so such a pointer does not survive a restart.
    */
-  private final Map<Credential, Credential> stakeDRep = new HashMap<>();
+  private Map<Credential, Credential> stakeDRep = new HashMap<>();
 
   /**
    * Major used for {@code delegVote}. Below 10 a re-delegation inserts into the new set and leaves
@@ -258,7 +258,7 @@ public final class LedgerState implements RewardAccountView {
    * Stake credentials whose DRep delegation was cleared by {@code unreg_drep} or stake
    * deregistration. Not inferred from an absent {@link #drepDelegators} entry.
    */
-  private final Set<Credential> clearedDrepDelegation = new HashSet<>();
+  private Set<Credential> clearedDrepDelegation = new HashSet<>();
 
   /**
    * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
@@ -266,7 +266,7 @@ public final class LedgerState implements RewardAccountView {
    * when the chain crosses into that epoch (cardano-ledger's POOLREAP at the EPOCH rule). A
    * re-registration before then cancels the entry (the pool is removed from {@code psRetiring}).
    */
-  private final Map<String, Long> pendingRetirements = new HashMap<>();
+  private Map<String, Long> pendingRetirements = new HashMap<>();
 
   /**
    * Re-registrations not yet activated: pool id (hex) → the parameters POOLREAP copies onto the
@@ -276,19 +276,19 @@ public final class LedgerState implements RewardAccountView {
    * #activateFutureStakePools}. Never applied earlier — SNAP must still freeze the pre-activation
    * parameters on the Conway order.
    */
-  private final Map<String, FutureStakePool> futureStakePools = new HashMap<>();
+  private Map<String, FutureStakePool> futureStakePools = new HashMap<>();
 
   /**
    * Registered pools' relays: pool id (hex) → {@link Relay}s, for P2P ledger-peer discovery (NOT
    * reward-relevant — kept separate from {@link #poolParams}, which holds the frozen reward set).
    * Best-effort: not rolled back (a stale relay just yields an unreachable peer that is dropped).
    */
-  private final Map<String, List<Relay>> poolRelays = new HashMap<>();
+  private Map<String, List<Relay>> poolRelays = new HashMap<>();
 
   /**
    * each staking credential's UTxO-controlled lovelace, maintained per produced/consumed output.
    */
-  private final IncrementalStake stake = new IncrementalStake();
+  private IncrementalStake stake = new IncrementalStake();
 
   /**
    * LED13-2: the pre-Conway certificate registration pointers: {@code Ptr(slot, txIx, certIx) →
@@ -297,10 +297,10 @@ public final class LedgerState implements RewardAccountView {
    * through this map at snapshot time ({@code resolveShelleyInstantStake}, {@code Stake.hs:158}).
    * Empty (and ignored) unless {@link #pointerStakeActive}.
    */
-  private final Map<Addresses.StakePointer, Credential> stakePointers = new HashMap<>();
+  private Map<Addresses.StakePointer, Credential> stakePointers = new HashMap<>();
 
   /** LED13-2: the inverse of {@link #stakePointers}: credential → its registration pointer. */
-  private final Map<Credential, Addresses.StakePointer> pointerByCredential = new HashMap<>();
+  private Map<Credential, Addresses.StakePointer> pointerByCredential = new HashMap<>();
 
   /**
    * LED13-2: whether pointer-address UTxO coin counts toward frozen stake snapshots. True while
@@ -389,7 +389,7 @@ public final class LedgerState implements RewardAccountView {
    * that has none. Absent at reap time, the refund is {@link #poolDeposit}. A re-registration does
    * not replace it: upstream's {@code mkStakePoolState} keeps the current deposit.
    */
-  private final Map<String, Long> poolDeposits = new HashMap<>();
+  private Map<String, Long> poolDeposits = new HashMap<>();
 
   /**
    * the reward formula params (ρ, τ, a0, nOpt, d) in force for every epoch before the first key of
@@ -406,11 +406,11 @@ public final class LedgerState implements RewardAccountView {
    * epoch against this map; {@link #tickEpoch} folds every entry no later update can need back into
    * {@link #rewardParams}. Empty unless a {@code ParameterChange} actually changed one of the five.
    */
-  private final java.util.TreeMap<Long, RewardParams> stagedRewardParams =
+  private java.util.TreeMap<Long, RewardParams> stagedRewardParams =
       new java.util.TreeMap<>();
 
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
-  private final Map<Credential, Long> rewardBalances = new HashMap<>();
+  private Map<Credential, Long> rewardBalances = new HashMap<>();
 
   /**
    * The Leios prototype generation this fold speaks, or {@code null} for the process-wide
@@ -503,16 +503,16 @@ public final class LedgerState implements RewardAccountView {
   private long accountsVersion;
 
   /** blocks each pool made in the current epoch ({@code nesBcur}); pool id (hex) → count. */
-  private final Map<String, Long> blocksThisEpoch = new HashMap<>();
+  private Map<String, Long> blocksThisEpoch = new HashMap<>();
 
   /**
    * Bounded cache of 28-byte pool-id hashes to their lowercase hex string for {@link
    * #recordBlock(byte[])}.
    */
-  private final Map<BytesKey, String> poolIdHexCache = new HashMap<>();
+  private Map<BytesKey, String> poolIdHexCache = new HashMap<>();
 
   /** blocks each pool made in the previous epoch ({@code nesBprev}) — the reward calc input. */
-  private final Map<String, Long> blocksPrevEpoch = new HashMap<>();
+  private Map<String, Long> blocksPrevEpoch = new HashMap<>();
 
   /**
    * #158 — tracked governance-action deposits awaiting return. When a gov action is removed at an
@@ -534,7 +534,7 @@ public final class LedgerState implements RewardAccountView {
    */
   public record ProposalDeposit(long deposit, Credential returnCredential, long expiresAfter) {}
 
-  private final Map<Governance.GovActionId, ProposalDeposit> proposalDeposits = new HashMap<>();
+  private Map<Governance.GovActionId, ProposalDeposit> proposalDeposits = new HashMap<>();
 
   /**
    * {@code govActionLifetime} (deployed pparam idx 26): a tabled gov action expires after {@code
@@ -551,8 +551,19 @@ public final class LedgerState implements RewardAccountView {
    */
   private int journalK = 0;
 
-  private final Deque<BlockUndo> history = new ArrayDeque<>();
+  private Deque<BlockUndo> history = new ArrayDeque<>();
   private BlockUndo current;
+
+  /** HC21: the point just below the oldest retained frame (the journal's anchor), if known. */
+  private LedgerPoint journalAnchor;
+
+  private boolean journalAnchorKnown;
+
+  /** HC21: the live past-point pins; every one is consulted on rollback and on eviction. */
+  private final List<Pin> pins = new ArrayList<>();
+
+  /** HC21: rollbacks that undid at least one frame; a pin view cache revalidates on change. */
+  private long rollbacks;
 
   /**
    * Slot of the oldest frame still in {@link #history}, or {@link Long#MAX_VALUE} while nothing is
@@ -586,10 +597,61 @@ public final class LedgerState implements RewardAccountView {
     /** First-touch DRep deposit before this block; {@link OptionalLong#empty()} = not recorded. */
     final Map<Credential, OptionalLong> priorDRepDeposits = new HashMap<>();
 
-    BlockUndo(LedgerPoint point) {
+    /**
+     * HC21: whether this frame records typed priors ({@link #recordTypedPriors}); a past-point view
+     * can be taken only above frames that do.
+     */
+    boolean typed;
+
+    /**
+     * HC21: the typed first-touch prior of every journaled field this block changed, keyed by the
+     * field and then by the map key ({@link JournalOverlay#ABSENT} = the key did not exist). A
+     * past-point view reads these; rollback still runs {@link #undos}. {@link #NO_PRIORS} (never
+     * written: an untyped frame takes no notes) when the frame is untyped.
+     */
+    java.util.EnumMap<JField, Map<Object, Object>> priors;
+
+    /** HC21: whole-field priors, for the mutators that replace a whole field. */
+    java.util.EnumMap<JField, Map<Object, Object>> wholes;
+
+    /** HC21: how many typed priors this frame holds; a view cache revalidates on change. */
+    int notes;
+
+    /** HC21: the point this block was applied on, or {@code null} when not known. */
+    LedgerPoint parent;
+
+    /** HC21 self-check only: the undo sites recorded on this frame, until a pin verified them. */
+    List<String> sites;
+
+    BlockUndo(LedgerPoint point, boolean typed) {
       this.point = point;
+      this.typed = typed;
+      this.priors = typed ? new java.util.EnumMap<>(JField.class) : NO_PRIORS;
+      this.wholes = typed ? new java.util.EnumMap<>(JField.class) : NO_PRIORS;
+    }
+
+    /** HC21: forget this frame's typed priors (recording was switched off). */
+    void dropPriors() {
+      typed = false;
+      priors = NO_PRIORS;
+      wholes = NO_PRIORS;
+      notes = 0;
     }
   }
+
+  /**
+   * HC21: the priors of an untyped frame. Shared and never written: {@link #noteInto} and {@link
+   * #noteWholeInto} return before writing to an untyped frame.
+   */
+  private static final java.util.EnumMap<JField, Map<Object, Object>> NO_PRIORS =
+      new java.util.EnumMap<>(JField.class);
+
+  /**
+   * HC21: whether frames record typed priors. On by default (every journaled test and tool); the
+   * node switches it off, before following, when LocalStateQuery past points are neither served
+   * nor shadowed, so a default node pays nothing for them ({@link #recordTypedPriors}).
+   */
+  private volatile boolean typedPriors = true;
 
   private record AccountPrior(boolean registered, long balance) {}
 
@@ -606,6 +668,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     boolean prior = pointerStakeActive;
+    noteScalar(Scalar.POINTER_STAKE_ACTIVE);
     recordUndo(() -> pointerStakeActive = prior);
     pointerStakeActive = active;
   }
@@ -622,6 +685,8 @@ public final class LedgerState implements RewardAccountView {
   private void putStakePointer(Credential cred, Addresses.StakePointer ptr) {
     Addresses.StakePointer priorPtr = pointerByCredential.get(cred);
     Credential priorCred = stakePointers.get(ptr);
+    noteKey(JField.POINTER_BY_CREDENTIAL, cred);
+    noteKey(JField.STAKE_POINTERS, ptr);
     recordUndo(
         () -> {
           if (priorPtr == null) {
@@ -641,10 +706,12 @@ public final class LedgerState implements RewardAccountView {
 
   /** LED13-2: drop {@code cred}'s certificate registration pointer (journaled). */
   private void removeStakePointer(Credential cred) {
+    noteKey(JField.POINTER_BY_CREDENTIAL, cred);
     Addresses.StakePointer priorPtr = pointerByCredential.remove(cred);
     if (priorPtr == null) {
       return;
     }
+    noteKey(JField.STAKE_POINTERS, priorPtr);
     Credential priorCred = stakePointers.get(priorPtr);
     if (priorCred != null && priorCred.equals(cred)) {
       stakePointers.remove(priorPtr);
@@ -890,12 +957,16 @@ public final class LedgerState implements RewardAccountView {
     }
     int priorMajor = drepDelegationMajor;
     if (priorMajor != major) {
+      noteScalarOnNewestFrame(Scalar.DREP_DELEGATION_MAJOR);
       recordUndoOnNewestFrame(() -> drepDelegationMajor = priorMajor);
     }
     drepDelegationMajor = major;
   }
 
   private void migrateDRepDelegations(Set<Credential> registeredDReps) {
+    noteWholeOnNewestFrame(JField.STAKE_DREP);
+    noteWholeOnNewestFrame(JField.DREP_DELEGATORS);
+    noteWholeOnNewestFrame(JField.CLEARED_DREP_DELEGATION);
     Map<Credential, Credential> prior = new HashMap<>(stakeDRep);
     Map<Credential, Set<Credential>> priorSets = new HashMap<>();
     drepDelegators.forEach((drep, members) -> priorSets.put(drep, new HashSet<>(members)));
@@ -937,6 +1008,7 @@ public final class LedgerState implements RewardAccountView {
     Credential priorDrep = stakeDRep.get(staker);
     boolean priorMember = isDRepDelegator(priorDrep, staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
+    noteDRepDelegator(staker, priorDrep, drep);
     recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared));
     clearedDrepDelegation.remove(staker);
     boolean bootstrap = drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR;
@@ -957,6 +1029,7 @@ public final class LedgerState implements RewardAccountView {
     Credential priorDrep = stakeDRep.get(staker);
     boolean priorMember = isDRepDelegator(priorDrep, staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
+    noteDRepDelegator(staker, priorDrep, null);
     recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared));
     detachDRepDelegator(staker);
     clearedDrepDelegation.add(staker);
@@ -979,7 +1052,10 @@ public final class LedgerState implements RewardAccountView {
     for (Credential staker : copy) {
       priorAccount.put(staker, stakeDRep.get(staker));
       priorCleared.put(staker, clearedDrepDelegation.contains(staker));
+      noteKey(JField.STAKE_DREP, staker);
+      noteKey(JField.CLEARED_DREP_DELEGATION, staker);
     }
+    noteKey(JField.DREP_DELEGATORS, drep);
     recordUndo(
         () -> {
           drepDelegators.put(drep, new HashSet<>(copy));
@@ -1142,6 +1218,10 @@ public final class LedgerState implements RewardAccountView {
   // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
 
   private void recordUndo(Runnable inverse) {
+    probeUndoSite(current);
+    if (current == null && pinSelfCheck && journalK > 0) {
+      selfCheckInvalidate();
+    }
     if (current != null) {
       current.undos.add(inverse);
     }
@@ -1149,6 +1229,7 @@ public final class LedgerState implements RewardAccountView {
 
   private void putDelegation(Credential c, byte[] pool) {
     byte[] prior = delegations.get(c);
+    noteKey(JField.DELEGATIONS, c);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1165,6 +1246,7 @@ public final class LedgerState implements RewardAccountView {
     if (prior == null) {
       return;
     }
+    noteKey(JField.DELEGATIONS, c);
     recordUndo(() -> delegations.put(c, prior));
     delegations.remove(c);
   }
@@ -1174,6 +1256,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     recordAccountPrior(c);
+    noteKey(JField.REGISTERED_STAKE, c);
     recordUndo(
         () -> {
           registeredStake.remove(c);
@@ -1188,6 +1271,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     recordAccountPrior(c);
+    noteKey(JField.REGISTERED_STAKE, c);
     recordUndo(
         () -> {
           registeredStake.add(c);
@@ -1219,6 +1303,7 @@ public final class LedgerState implements RewardAccountView {
   /** Record {@code c}'s actual registration deposit (recording the prior value for undo). */
   private void putStakeDeposit(Credential c, long deposit) {
     Long prior = stakeDeposits.get(c);
+    noteKey(JField.STAKE_DEPOSITS, c);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1237,6 +1322,8 @@ public final class LedgerState implements RewardAccountView {
    * — and each removal records its inverse so a reorg restores it.
    */
   private void removeStakeDeposit(Credential c) {
+    noteKey(JField.STAKE_DEPOSITS, c);
+    noteKey(JField.BOOTSTRAP_STAKE_DEPOSITS, c);
     Long prior = stakeDeposits.remove(c);
     if (prior != null) {
       recordUndo(() -> stakeDeposits.put(c, prior));
@@ -1251,6 +1338,7 @@ public final class LedgerState implements RewardAccountView {
   private void putDRepDeposit(Credential c, long deposit) {
     Long prior = drepDeposits.get(c);
     recordDRepPrior(c);
+    noteKey(JField.DREP_DEPOSITS, c);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1268,6 +1356,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     recordDRepPrior(c);
+    noteKey(JField.DREP_DEPOSITS, c);
     Long prior = drepDeposits.remove(c);
     recordUndo(() -> drepDeposits.put(c, prior));
   }
@@ -1283,6 +1372,7 @@ public final class LedgerState implements RewardAccountView {
   private void putPool(String hex, byte[] vrf) {
     byte[] prior = registeredPools.get(hex);
     recordPoolPrior(hex);
+    noteKey(JField.REGISTERED_POOLS, hex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1299,6 +1389,8 @@ public final class LedgerState implements RewardAccountView {
   private void putPoolParams(String hex, PoolParameters params) {
     PoolParameters prior = poolParams.get(hex);
     PoolParameters priorCurrent = currentPoolParams.get(hex);
+    noteKey(JField.POOL_PARAMS, hex);
+    noteKey(JField.CURRENT_POOL_PARAMS, hex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1337,6 +1429,7 @@ public final class LedgerState implements RewardAccountView {
    */
   private void putFutureStakePool(String hex, FutureStakePool future) {
     FutureStakePool prior = futureStakePools.get(hex);
+    noteKey(JField.FUTURE_STAKE_POOLS, hex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1358,6 +1451,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long amount = poolDeposit;
+    noteKey(JField.POOL_DEPOSITS, hex);
     recordUndo(() -> poolDeposits.remove(hex));
     poolDeposits.put(hex, amount);
   }
@@ -1379,6 +1473,7 @@ public final class LedgerState implements RewardAccountView {
    */
   private void putPoolLeiosKey(String poolIdHex, byte[] blsPubKey, byte[] blsPop) {
     LeiosKeyState prior = poolLeiosKeys.get(poolIdHex);
+    noteKey(JField.POOL_LEIOS_KEYS, poolIdHex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1430,6 +1525,7 @@ public final class LedgerState implements RewardAccountView {
     if (effectiveEpoch < 0) {
       return; // epoch unknown (unseeded state): leave the stamp unknown rather than guess
     }
+    noteKey(JField.POOL_REGISTRATION_EPOCHS, poolIdHex);
     java.util.TreeSet<Long> epochs =
         poolRegistrationEpochs.computeIfAbsent(poolIdHex, k -> new java.util.TreeSet<>());
     if (epochs.add(effectiveEpoch)) {
@@ -1530,6 +1626,7 @@ public final class LedgerState implements RewardAccountView {
     if (prior != null && prior.registeredIn() == epoch && Arrays.equals(prior.rawKey(), rawKey)) {
       return;
     }
+    noteKey(JField.W42_BLS_STAMPS, poolIdHex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1542,6 +1639,7 @@ public final class LedgerState implements RewardAccountView {
   }
 
   private void clearW42BlsStamp(String poolIdHex) {
+    noteKey(JField.W42_BLS_STAMPS, poolIdHex);
     W42BlsStamp prior = w42BlsStamps.remove(poolIdHex);
     if (prior != null) {
       recordUndo(() -> w42BlsStamps.put(poolIdHex, prior));
@@ -1578,6 +1676,7 @@ public final class LedgerState implements RewardAccountView {
    */
   private void scheduleRetirement(String poolIdHex, long epoch) {
     Long prior = pendingRetirements.get(poolIdHex);
+    noteKey(JField.PENDING_RETIREMENTS, poolIdHex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -1593,6 +1692,7 @@ public final class LedgerState implements RewardAccountView {
    * Cancel a pending retirement of {@code poolIdHex} (a re-registration; no-op if none pending).
    */
   private void cancelRetirement(String poolIdHex) {
+    noteKey(JField.PENDING_RETIREMENTS, poolIdHex);
     Long prior = pendingRetirements.remove(poolIdHex);
     if (prior != null) {
       recordUndo(() -> pendingRetirements.put(poolIdHex, prior));
@@ -1622,6 +1722,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     Map<String, FutureStakePool> prior = Map.copyOf(futureStakePools);
+    noteWhole(JField.FUTURE_STAKE_POOLS);
     recordUndo(
         () -> {
           futureStakePools.clear();
@@ -1667,6 +1768,18 @@ public final class LedgerState implements RewardAccountView {
     }
     for (String hex : due) {
       recordPoolPrior(hex);
+      for (JField f :
+          new JField[] {
+            JField.POOL_DEPOSITS,
+            JField.REGISTERED_POOLS,
+            JField.POOL_PARAMS,
+            JField.CURRENT_POOL_PARAMS,
+            JField.PENDING_RETIREMENTS,
+            JField.POOL_LEIOS_KEYS,
+            JField.W42_BLS_STAMPS
+          }) {
+        noteKey(f, hex);
+      }
       // POOLREAP deposit refund (cardano-ledger a8202cd7f3, PoolReap.hs poolReapTransition):
       // refund spsDeposit — the amount this pool locked — not the poolDeposit parameter in force
       // today. A pool with no stored deposit still uses that parameter. The credit goes to the
@@ -1846,6 +1959,7 @@ public final class LedgerState implements RewardAccountView {
       }
       long priorPtrStake = stake.pointerStakeOf(ptr);
       IncrementalStake.PointerStakeRef priorPtrEntry = stake.peekPointer(ref);
+      noteKey(JField.STAKE_BY_POINTER, ptr);
       recordUndo(
           () -> {
             stake.setByPointer(ptr, priorPtrStake);
@@ -1856,6 +1970,7 @@ public final class LedgerState implements RewardAccountView {
     }
     long priorStake = stake.stakeOf(cred);
     IncrementalStake.StakeRef priorEntry = stake.peek(ref);
+    noteKey(JField.STAKE_BY_CREDENTIAL, cred);
     recordUndo(
         () -> {
           stake.setByCredential(cred, priorStake);
@@ -1874,6 +1989,7 @@ public final class LedgerState implements RewardAccountView {
         return; // not a tracked stake-bearing output: consume is a no-op, nothing to record
       }
       long priorPtrStake = stake.pointerStakeOf(ptrEntry.pointer());
+      noteKey(JField.STAKE_BY_POINTER, ptrEntry.pointer());
       recordUndo(
           () -> {
             stake.setByPointer(ptrEntry.pointer(), priorPtrStake);
@@ -1883,6 +1999,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long priorStake = stake.stakeOf(entry.credential());
+    noteKey(JField.STAKE_BY_CREDENTIAL, entry.credential());
     recordUndo(
         () -> {
           stake.setByCredential(entry.credential(), priorStake);
@@ -1894,6 +2011,7 @@ public final class LedgerState implements RewardAccountView {
 
   private void setPots(Pots next) {
     Pots prior = pots;
+    noteScalar(Scalar.POTS);
     recordUndo(() -> pots = prior);
     pots = next;
   }
@@ -1901,6 +2019,7 @@ public final class LedgerState implements RewardAccountView {
   private void mergeReward(Credential c, long delta) {
     Long prior = rewardBalances.get(c);
     recordAccountPrior(c);
+    noteKey(JField.REWARD_BALANCES, c);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -2170,6 +2289,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long prior = pendingTreasuryDonation;
+    noteScalar(Scalar.PENDING_TREASURY_DONATION);
     recordUndo(() -> pendingTreasuryDonation = prior);
     pendingTreasuryDonation = Math.addExact(prior, donation);
   }
@@ -2220,6 +2340,7 @@ public final class LedgerState implements RewardAccountView {
         new Pots(
             Math.addExact(pots.treasury(), pendingTreasuryDonation), pots.reserves(), pots.fees()));
     long prior = pendingTreasuryDonation;
+    noteScalar(Scalar.PENDING_TREASURY_DONATION);
     recordUndo(() -> pendingTreasuryDonation = prior);
     pendingTreasuryDonation = 0;
   }
@@ -3184,6 +3305,7 @@ public final class LedgerState implements RewardAccountView {
     if (unchanged ? prior == null : candidate.equals(prior)) {
       return;
     }
+    noteKeyOnNewestFrame(JField.STAGED_REWARD_PARAMS, epochInForce);
     recordUndoOnNewestFrame(
         () -> {
           if (prior == null) {
@@ -3217,6 +3339,10 @@ public final class LedgerState implements RewardAccountView {
     }
     RewardParams priorParams = rewardParams;
     Map<Long, RewardParams> priorDue = new java.util.TreeMap<>(due);
+    noteScalar(Scalar.REWARD_PARAMS);
+    for (Long epochInForce : priorDue.keySet()) {
+      noteKey(JField.STAGED_REWARD_PARAMS, epochInForce);
+    }
     recordUndo(
         () -> {
           rewardParams = priorParams;
@@ -3232,6 +3358,10 @@ public final class LedgerState implements RewardAccountView {
    * fires on, so that frame is the block that carried the enactment.
    */
   private void recordUndoOnNewestFrame(Runnable inverse) {
+    probeUndoSite(newestFrame());
+    if (newestFrame() == null && pinSelfCheck && journalK > 0) {
+      selfCheckInvalidate();
+    }
     if (current != null) {
       current.undos.add(inverse);
     } else if (journalK > 0 && !history.isEmpty()) {
@@ -3260,6 +3390,7 @@ public final class LedgerState implements RewardAccountView {
       return; // unseeded: no reward params to refine; the reward calc is inert here
     }
     RewardParams prior = rewardParams;
+    noteScalar(Scalar.REWARD_PARAMS);
     recordUndo(() -> rewardParams = prior);
     rewardParams = rewardParams.withDecentralisation(d);
   }
@@ -3402,6 +3533,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long prior = govActionLifetime;
+    noteScalarOnNewestFrame(Scalar.GOV_ACTION_LIFETIME);
     recordUndoOnNewestFrame(() -> govActionLifetime = prior);
     govActionLifetime = lifetime;
   }
@@ -3411,6 +3543,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long prior = keyDeposit;
+    noteScalarOnNewestFrame(Scalar.KEY_DEPOSIT);
     recordUndoOnNewestFrame(() -> keyDeposit = prior);
     keyDeposit = deposit;
   }
@@ -3425,6 +3558,7 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     long prior = poolDeposit;
+    noteScalarOnNewestFrame(Scalar.POOL_DEPOSIT);
     recordUndoOnNewestFrame(() -> poolDeposit = prior);
     poolDeposit = deposit;
   }
@@ -3439,6 +3573,7 @@ public final class LedgerState implements RewardAccountView {
   private void registerProposalDeposit(
       Governance.GovActionId id, long deposit, Credential returnCredential, long expiresAfter) {
     ProposalDeposit prior = proposalDeposits.get(id);
+    noteKey(JField.PROPOSAL_DEPOSITS, id);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -3545,6 +3680,7 @@ public final class LedgerState implements RewardAccountView {
   /** Count one block made by pool {@code poolIdHex} in the current epoch ({@code nesBcur}). */
   public void recordBlock(String poolIdHex) {
     Long prior = blocksThisEpoch.get(poolIdHex);
+    noteKey(JField.BLOCKS_THIS_EPOCH, poolIdHex);
     recordUndo(
         () -> {
           if (prior == null) {
@@ -4160,6 +4296,7 @@ public final class LedgerState implements RewardAccountView {
    */
   private void freezeRewardFeeSnapshot() {
     long priorFeeSnapshot = rewardFeeSnapshot;
+    noteScalar(Scalar.REWARD_FEE_SNAPSHOT);
     recordUndo(() -> rewardFeeSnapshot = priorFeeSnapshot);
     rewardFeeSnapshot = pots == null ? 0 : pots.fees();
   }
@@ -4193,6 +4330,7 @@ public final class LedgerState implements RewardAccountView {
     }
     for (Governance.GovActionId id : expired) {
       ProposalDeposit pd = proposalDeposits.get(id);
+      noteKey(JField.PROPOSAL_DEPOSITS, id);
       recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
       proposalDeposits.remove(id);
       // Return to the credential's reward half of σ if still registered, else to the treasury —
@@ -4227,6 +4365,7 @@ public final class LedgerState implements RewardAccountView {
       if (pd == null) {
         continue; // not tracked (already returned, or never seeded/folded) — nothing to return
       }
+      noteKey(JField.PROPOSAL_DEPOSITS, id);
       recordUndo(() -> proposalDeposits.put(id, pd)); // reversible: re-table on rollback
       proposalDeposits.remove(id);
       // Same registered-else-treasury routing as the expiry path (creditRewardOrTreasury): an
@@ -4387,6 +4526,8 @@ public final class LedgerState implements RewardAccountView {
   private void rotateBlocks() {
     Map<String, Long> priorPrev = new HashMap<>(blocksPrevEpoch);
     Map<String, Long> priorThis = new HashMap<>(blocksThisEpoch);
+    noteWhole(JField.BLOCKS_PREV_EPOCH);
+    noteWhole(JField.BLOCKS_THIS_EPOCH);
     recordUndo(
         () -> {
           blocksPrevEpoch.clear();
@@ -4404,6 +4545,7 @@ public final class LedgerState implements RewardAccountView {
     StakeSnapshot priorSet = snapshots.set();
     StakeSnapshot priorGo = snapshots.go();
     long priorEpoch = snapshots.currentEpoch();
+    noteScalar(Scalar.SNAPSHOTS);
     recordUndo(() -> snapshots.restore(priorMark, priorSet, priorGo, priorEpoch));
     snapshots.rotate(newMark);
   }
@@ -5513,6 +5655,745 @@ public final class LedgerState implements RewardAccountView {
     return Collections.unmodifiableMap(copy);
   }
 
+  // ---- HC21: typed journal and past-point views -----------------------------------------------
+
+  /**
+   * HC21: every field a past-point view reads. Each mutation of one of these during a journaled
+   * block records the field's first-touch prior per key ({@link #noteKey}), beside the inverse
+   * closure the rollback runs. {@link #SCALARS} holds the single-valued fields, keyed by {@link
+   * Scalar}.
+   */
+  enum JField {
+    DELEGATIONS,
+    REGISTERED_STAKE,
+    STAKE_DEPOSITS,
+    BOOTSTRAP_STAKE_DEPOSITS,
+    DREP_DEPOSITS,
+    REGISTERED_POOLS,
+    POOL_PARAMS,
+    CURRENT_POOL_PARAMS,
+    POOL_LEIOS_KEYS,
+    POOL_REGISTRATION_EPOCHS,
+    W42_BLS_STAMPS,
+    DREP_DELEGATORS,
+    STAKE_DREP,
+    CLEARED_DREP_DELEGATION,
+    PENDING_RETIREMENTS,
+    FUTURE_STAKE_POOLS,
+    STAKE_POINTERS,
+    POINTER_BY_CREDENTIAL,
+    POOL_DEPOSITS,
+    STAGED_REWARD_PARAMS,
+    REWARD_BALANCES,
+    BLOCKS_THIS_EPOCH,
+    BLOCKS_PREV_EPOCH,
+    PROPOSAL_DEPOSITS,
+    STAKE_BY_CREDENTIAL,
+    STAKE_BY_POINTER,
+    SCALARS
+  }
+
+  /** HC21: the single-valued journaled fields (keys of {@link JField#SCALARS}). */
+  enum Scalar {
+    POINTER_STAKE_ACTIVE,
+    DREP_DELEGATION_MAJOR,
+    SNAPSHOTS,
+    POTS,
+    PENDING_TREASURY_DONATION,
+    POOL_DEPOSIT,
+    KEY_DEPOSIT,
+    REWARD_PARAMS,
+    GOV_ACTION_LIFETIME,
+    REWARD_FEE_SNAPSHOT
+  }
+
+  /** The stake-snapshot triple as a value (the live {@link StakeSnapshots} is mutable). */
+  private record SnapshotsValue(StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long epoch) {}
+
+  private void noteKey(JField f, Object key) {
+    noteInto(current, f, key);
+  }
+
+  private void noteKeyOnNewestFrame(JField f, Object key) {
+    noteInto(newestFrame(), f, key);
+  }
+
+  private void noteScalar(Scalar s) {
+    noteInto(current, JField.SCALARS, s);
+  }
+
+  private void noteScalarOnNewestFrame(Scalar s) {
+    noteInto(newestFrame(), JField.SCALARS, s);
+  }
+
+  private void noteWhole(JField f) {
+    noteWholeInto(current, f);
+  }
+
+  private void noteWholeOnNewestFrame(JField f) {
+    noteWholeInto(newestFrame(), f);
+  }
+
+  /** The frame {@link #recordUndoOnNewestFrame} writes to. */
+  private BlockUndo newestFrame() {
+    if (current != null) {
+      return current;
+    }
+    return journalK > 0 && !history.isEmpty() ? history.peekLast() : null;
+  }
+
+  /** The DRep-delegation keys {@code moveDRepDelegator} / {@code dropStakeDelegator} change. */
+  private void noteDRepDelegator(Credential staker, Credential priorDrep, Credential drep) {
+    noteKey(JField.STAKE_DREP, staker);
+    noteKey(JField.CLEARED_DREP_DELEGATION, staker);
+    if (priorDrep != null) {
+      noteKey(JField.DREP_DELEGATORS, priorDrep);
+    }
+    if (drep != null) {
+      noteKey(JField.DREP_DELEGATORS, drep);
+    }
+  }
+
+  private void noteInto(BlockUndo b, JField f, Object key) {
+    if (b == null || !b.typed || b.wholes.containsKey(f)) {
+      return;
+    }
+    Map<Object, Object> m = b.priors.get(f);
+    if (m == null) {
+      m = new HashMap<>();
+      b.priors.put(f, m);
+    }
+    if (!m.containsKey(key)) {
+      m.put(key, currentOf(f, key));
+      b.notes++;
+    }
+  }
+
+  private void noteWholeInto(BlockUndo b, JField f) {
+    if (b == null || !b.typed || b.wholes.containsKey(f)) {
+      return;
+    }
+    b.wholes.put(f, wholeOf(f));
+    b.notes++;
+  }
+
+  private static Object orAbsent(Map<?, ?> m, Object key) {
+    Object v = m.get(key);
+    return v != null ? v : JournalOverlay.ABSENT;
+  }
+
+  /** The live value of {@code key} in {@code f}, as an immutable value a frame can keep. */
+  private Object currentOf(JField f, Object key) {
+    return switch (f) {
+      case REGISTERED_STAKE ->
+          registeredStake.contains(key) ? Boolean.TRUE : JournalOverlay.ABSENT;
+      case CLEARED_DREP_DELEGATION ->
+          clearedDrepDelegation.contains(key) ? Boolean.TRUE : JournalOverlay.ABSENT;
+      case DREP_DELEGATORS -> {
+        Set<Credential> members = drepDelegators.get(key);
+        yield members == null ? JournalOverlay.ABSENT : Set.copyOf(members);
+      }
+      case POOL_REGISTRATION_EPOCHS -> {
+        java.util.TreeSet<Long> epochs = poolRegistrationEpochs.get(key);
+        yield epochs == null ? JournalOverlay.ABSENT : new java.util.TreeSet<>(epochs);
+      }
+      case SCALARS -> scalarOf((Scalar) key);
+      default -> orAbsent(liveMap(f), key);
+    };
+  }
+
+  /** The whole live field {@code f}, copied (sets as {@code key -> TRUE}). */
+  private Map<Object, Object> wholeOf(JField f) {
+    Map<Object, Object> w = new HashMap<>();
+    switch (f) {
+      case REGISTERED_STAKE -> registeredStake.forEach(k -> w.put(k, Boolean.TRUE));
+      case CLEARED_DREP_DELEGATION -> clearedDrepDelegation.forEach(k -> w.put(k, Boolean.TRUE));
+      case DREP_DELEGATORS -> drepDelegators.forEach((k, v) -> w.put(k, Set.copyOf(v)));
+      case POOL_REGISTRATION_EPOCHS ->
+          poolRegistrationEpochs.forEach((k, v) -> w.put(k, new java.util.TreeSet<>(v)));
+      case SCALARS -> throw new IllegalArgumentException("scalars are journaled per key");
+      default -> w.putAll(liveMap(f));
+    }
+    return w;
+  }
+
+  /** The live map behind a map-valued field. */
+  private Map<?, ?> liveMap(JField f) {
+    return switch (f) {
+      case DELEGATIONS -> delegations;
+      case STAKE_DEPOSITS -> stakeDeposits;
+      case BOOTSTRAP_STAKE_DEPOSITS -> bootstrapStakeDeposits;
+      case DREP_DEPOSITS -> drepDeposits;
+      case REGISTERED_POOLS -> registeredPools;
+      case POOL_PARAMS -> poolParams;
+      case CURRENT_POOL_PARAMS -> currentPoolParams;
+      case POOL_LEIOS_KEYS -> poolLeiosKeys;
+      case POOL_REGISTRATION_EPOCHS -> poolRegistrationEpochs;
+      case W42_BLS_STAMPS -> w42BlsStamps;
+      case DREP_DELEGATORS -> drepDelegators;
+      case STAKE_DREP -> stakeDRep;
+      case PENDING_RETIREMENTS -> pendingRetirements;
+      case FUTURE_STAKE_POOLS -> futureStakePools;
+      case STAKE_POINTERS -> stakePointers;
+      case POINTER_BY_CREDENTIAL -> pointerByCredential;
+      case POOL_DEPOSITS -> poolDeposits;
+      case STAGED_REWARD_PARAMS -> stagedRewardParams;
+      case REWARD_BALANCES -> rewardBalances;
+      case BLOCKS_THIS_EPOCH -> blocksThisEpoch;
+      case BLOCKS_PREV_EPOCH -> blocksPrevEpoch;
+      case PROPOSAL_DEPOSITS -> proposalDeposits;
+      case STAKE_BY_CREDENTIAL -> stake.byCredential();
+      case STAKE_BY_POINTER -> stake.byPointer();
+      case REGISTERED_STAKE, CLEARED_DREP_DELEGATION, SCALARS ->
+          throw new IllegalArgumentException(f + " is not a map field");
+    };
+  }
+
+  private Object scalarOf(Scalar s) {
+    Object v =
+        switch (s) {
+          case POINTER_STAKE_ACTIVE -> pointerStakeActive;
+          case DREP_DELEGATION_MAJOR -> drepDelegationMajor;
+          case SNAPSHOTS ->
+              snapshots == null
+                  ? null
+                  : new SnapshotsValue(
+                      snapshots.mark(), snapshots.set(), snapshots.go(), snapshots.currentEpoch());
+          case POTS -> pots;
+          case PENDING_TREASURY_DONATION -> pendingTreasuryDonation;
+          case POOL_DEPOSIT -> poolDeposit;
+          case KEY_DEPOSIT -> keyDeposit;
+          case REWARD_PARAMS -> rewardParams;
+          case GOV_ACTION_LIFETIME -> govActionLifetime;
+          case REWARD_FEE_SNAPSHOT -> rewardFeeSnapshot;
+        };
+    return v == null ? JournalOverlay.ABSENT : v;
+  }
+
+  /**
+   * HC21: name the point this state is at before its first journaled block (the snapshot or
+   * resume point), so a past-point acquire of the journal's anchor resolves from the first block
+   * on. Ignored once a block is journaled.
+   */
+  public void seedJournalAnchor(LedgerPoint point) {
+    if (point != null && history.isEmpty() && current == null) {
+      journalAnchor = point;
+      journalAnchorKnown = true;
+    }
+  }
+
+  /**
+   * HC21: switch typed-prior recording off, for good. New frames then record none, the priors
+   * already recorded are dropped, and no point can be pinned ({@link #retainedPoints} is empty):
+   * the journal costs what it did before HC21. One-way, because a pin's rollback capture reads the
+   * priors of frames below it, so typed and untyped frames must never mix while pins exist;
+   * switching off while a pin is held is refused for the same reason. {@code on} is accepted only
+   * while recording is still on (a no-op). The caller holds the writer monitor.
+   *
+   * @throws IllegalStateException when switching off while a pin is held, or on again after off
+   */
+  public void recordTypedPriors(boolean on) {
+    if (on) {
+      if (!typedPriors) {
+        throw new IllegalStateException("typed priors cannot be switched back on");
+      }
+      return;
+    }
+    int diagnostic = selfCheckPins == null ? 0 : selfCheckPins.size();
+    if (pins.size() > diagnostic) {
+      throw new IllegalStateException(
+          "typed priors cannot be switched off while "
+              + (pins.size() - diagnostic)
+              + " pin(s) are held");
+    }
+    if (selfCheckPins != null) {
+      // The pin self-check's own diagnostic pins: nothing is verifiable once priors are off.
+      while (!selfCheckPins.isEmpty()) {
+        releasePin(selfCheckPins.removeFirst());
+      }
+      selfCheckRecorded.clear();
+    }
+    for (BlockUndo b : history) {
+      b.dropPriors();
+    }
+    if (current != null) {
+      current.dropPriors();
+    }
+    typedPriors = false;
+  }
+
+  /** HC21: whether frames record typed priors. */
+  public boolean recordsTypedPriors() {
+    return typedPriors;
+  }
+
+  /**
+   * HC21: the points a past-point view can be taken at, oldest first: the journal's anchor (when
+   * known) and then every retained frame's point. Empty once typed priors are off ({@link
+   * #recordTypedPriors}). The caller holds the writer monitor.
+   */
+  public List<LedgerPoint> retainedPoints() {
+    if (!typedPriors) {
+      return List.of();
+    }
+    List<LedgerPoint> out = new ArrayList<>(history.size() + 1);
+    if (journalAnchorKnown) {
+      out.add(journalAnchor);
+    }
+    for (BlockUndo b : history) {
+      out.add(b.point);
+    }
+    return out;
+  }
+
+  /**
+   * HC21: pin the state at {@code point}, an exact retained point ({@link #retainedPoints}). The
+   * pin stays exact while the chain grows, when a rollback orphans its point, and after its frames
+   * leave the journal: it keeps what it needs ({@link Pin}). Release it with {@link #releasePin}.
+   * The caller holds the writer monitor.
+   */
+  public Optional<Pin> pinAt(LedgerPoint point) {
+    if (point == null || journalK <= 0 || !typedPriors) {
+      return Optional.empty();
+    }
+    boolean retained = journalAnchorKnown && point.equals(journalAnchor);
+    for (BlockUndo b : history) {
+      retained |= b.point.equals(point);
+    }
+    if (!retained) {
+      return Optional.empty();
+    }
+    Pin pin = new Pin(this, point);
+    pins.add(pin);
+    return Optional.of(pin);
+  }
+
+  /** HC21: drop {@code pin}; its view must not be read afterwards. The caller holds the monitor. */
+  public void releasePin(Pin pin) {
+    for (java.util.Iterator<Pin> it = pins.iterator(); it.hasNext(); ) {
+      if (it.next() == pin) {
+        it.remove();
+      }
+    }
+    pin.closed = true;
+  }
+
+  /** HC21: the number of live pins. */
+  public int pinCount() {
+    return pins.size();
+  }
+
+  /**
+   * HC21: a read-only {@link LedgerState} answering exactly as this state did at {@code pin}'s
+   * point. Valid only while the caller holds the writer monitor (it reads the live maps through an
+   * overlay); build a fresh one per reply. Its own caches are empty, its journal is off, and its
+   * UTxO stake index refuses reads (no query needs it at a past point).
+   */
+  public LedgerState viewOf(Pin pin) {
+    if (pin.closed) {
+      throw new IllegalStateException("pin at " + pin.point + " was released");
+    }
+    return new LedgerState(this, pin.combined());
+  }
+
+  /** One frame's typed priors, kept by the pins that still need it after it left the journal. */
+  private record Layer(
+      java.util.EnumMap<JField, Map<Object, Object>> keyed,
+      java.util.EnumMap<JField, Map<Object, Object>> whole) {}
+
+  /**
+   * HC21: a held past point. Its state is {@code view(base) ⊕ fwd}, where {@code base} is a point
+   * on the current chain and {@code fwd} holds the values at the pinned point of every key the
+   * blocks between {@code base} and it changed (non-empty only after a rollback orphaned the
+   * point). {@code view(base)} reads the live state overridden by the priors of every frame above
+   * {@code base}: first the frames that already left the journal ({@code evicted}, oldest first),
+   * then the retained ones. Memory is what the pin references: the evicted frames' priors (shared
+   * between pins) and the captured {@code fwd} values.
+   */
+  public static final class Pin {
+    private final LedgerState owner;
+    private final LedgerPoint point;
+    private LedgerPoint base;
+    private final JournalOverlay fwd = new JournalOverlay();
+    private final List<Layer> evicted = new ArrayList<>();
+    private boolean closed;
+
+    private JournalOverlay cache;
+    private BlockUndo cacheTop;
+    private int cacheTopNotes;
+    private long cacheRollbacks = -1;
+
+    private Pin(LedgerState owner, LedgerPoint point) {
+      this.owner = owner;
+      this.point = point;
+      this.base = point;
+    }
+
+    /** The pinned point. */
+    public LedgerPoint point() {
+      return point;
+    }
+
+    /** Entries this pin holds beyond the shared journal (captured and evicted priors). */
+    public long heldEntries() {
+      long n = fwd.entries();
+      for (Layer l : evicted) {
+        for (Map<Object, Object> m : l.keyed.values()) {
+          n += m.size();
+        }
+        for (Map<Object, Object> m : l.whole.values()) {
+          n += m.size();
+        }
+      }
+      return n;
+    }
+
+    private boolean above(BlockUndo frame) {
+      return frame.point.slot() > base.slot();
+    }
+
+    /** The journal dropped {@code frame}: keep its priors if they lie above the base. */
+    private void evict(BlockUndo frame) {
+      if (above(frame)) {
+        evicted.add(new Layer(frame.priors, frame.wholes));
+      }
+    }
+
+    /**
+     * {@code frame} is about to be undone by a rollback to {@code target}. If it belongs to the
+     * pinned chain (at or below the base, above the target), record the live value of every key it
+     * changed: newer frames are already undone, so the live value is the value at the base.
+     */
+    private void beforeUndo(BlockUndo frame, LedgerPoint target) {
+      if (frame.point.slot() > base.slot() || frame.point.slot() <= target.slot()) {
+        return;
+      }
+      for (Map.Entry<JField, Map<Object, Object>> e : frame.priors.entrySet()) {
+        JField f = e.getKey();
+        if (fwd.whole.containsKey(f)) {
+          continue;
+        }
+        Map<Object, Object> into = fwd.keyed.computeIfAbsent(f, x -> new HashMap<>());
+        for (Object key : e.getValue().keySet()) {
+          if (!into.containsKey(key)) {
+            into.put(key, owner.currentOf(f, key));
+          }
+        }
+      }
+      for (JField f : frame.wholes.keySet()) {
+        fwd.whole.putIfAbsent(f, owner.wholeOf(f));
+      }
+    }
+
+    /** After a rollback to {@code target}: a base above it now lives on the orphaned branch. */
+    private void afterRollback(LedgerPoint target) {
+      if (base.slot() > target.slot()) {
+        base = target;
+      }
+      cache = null;
+    }
+
+    /** {@code fwd ⊕ evicted ⊕ retained frames above base}, revalidated against the journal. */
+    private JournalOverlay combined() {
+      if (cache != null && cacheRollbacks == owner.rollbacks) {
+        // Frames appended since the cache was built (and the cached top frame again if it gained
+        // notes since: merging a frame twice is idempotent). They have the lowest precedence.
+        List<BlockUndo> newer = new ArrayList<>();
+        boolean found = false;
+        for (java.util.Iterator<BlockUndo> it = owner.history.descendingIterator();
+            it.hasNext(); ) {
+          BlockUndo b = it.next();
+          if (cacheTop != null && b == cacheTop) {
+            found = true;
+            if (b.notes != cacheTopNotes) {
+              newer.add(b);
+            }
+            break;
+          }
+          if (!above(b)) {
+            found = cacheTop == null; // reached the base: complete only if nothing was cached
+            break;
+          }
+          newer.add(b);
+        }
+        if (!found && cacheTop == null) {
+          found = true; // every retained frame is above the base and none was cached
+        }
+        if (found) {
+          for (int i = newer.size() - 1; i >= 0; i--) {
+            cache.mergeUnder(newer.get(i).priors, newer.get(i).wholes);
+          }
+          retop();
+          return cache;
+        }
+      }
+      JournalOverlay c = new JournalOverlay();
+      c.mergeUnder(fwd);
+      for (Layer l : evicted) {
+        c.mergeUnder(l.keyed, l.whole);
+      }
+      for (BlockUndo b : owner.history) {
+        if (above(b)) {
+          c.mergeUnder(b.priors, b.wholes);
+        }
+      }
+      cache = c;
+      cacheRollbacks = owner.rollbacks;
+      retop();
+      return cache;
+    }
+
+    private void retop() {
+      BlockUndo top = owner.history.isEmpty() ? null : owner.history.peekLast();
+      if (top != null && !above(top)) {
+        top = null;
+      }
+      if (top != null) {
+        cacheTop = top;
+        cacheTopNotes = top.notes;
+      }
+    }
+  }
+
+  /** HC21: the view constructor — see {@link #viewOf}. */
+  @SuppressWarnings("unchecked")
+  private LedgerState(LedgerState live, JournalOverlay o) {
+    delegations = o.map(live.delegations, JField.DELEGATIONS);
+    registeredStake = o.set(live.registeredStake, JField.REGISTERED_STAKE);
+    stakeDeposits = o.map(live.stakeDeposits, JField.STAKE_DEPOSITS);
+    bootstrapStakeDeposits = o.map(live.bootstrapStakeDeposits, JField.BOOTSTRAP_STAKE_DEPOSITS);
+    drepDeposits = o.map(live.drepDeposits, JField.DREP_DEPOSITS);
+    registeredPools = o.map(live.registeredPools, JField.REGISTERED_POOLS);
+    seededStakePoolIds =
+        live.seededStakePoolIds == null
+            ? null
+            : Collections.unmodifiableSet(live.seededStakePoolIds);
+    poolParams = o.map(live.poolParams, JField.POOL_PARAMS);
+    currentPoolParams = o.map(live.currentPoolParams, JField.CURRENT_POOL_PARAMS);
+    poolLeiosKeys = o.map(live.poolLeiosKeys, JField.POOL_LEIOS_KEYS);
+    poolRegistrationEpochs = o.map(live.poolRegistrationEpochs, JField.POOL_REGISTRATION_EPOCHS);
+    w42BlsStamps = o.map(live.w42BlsStamps, JField.W42_BLS_STAMPS);
+    drepDelegators = o.map(live.drepDelegators, JField.DREP_DELEGATORS);
+    stakeDRep = o.map(live.stakeDRep, JField.STAKE_DREP);
+    clearedDrepDelegation = o.set(live.clearedDrepDelegation, JField.CLEARED_DREP_DELEGATION);
+    pendingRetirements = o.map(live.pendingRetirements, JField.PENDING_RETIREMENTS);
+    futureStakePools = o.map(live.futureStakePools, JField.FUTURE_STAKE_POOLS);
+    // Peer-discovery hints, not journaled and not part of the checkpoint: served live.
+    poolRelays = Collections.unmodifiableMap(live.poolRelays);
+    stake =
+        new IncrementalStake(
+            o.map(live.stake.byCredential(), JField.STAKE_BY_CREDENTIAL),
+            o.map(live.stake.byPointer(), JField.STAKE_BY_POINTER));
+    stakePointers = o.map(live.stakePointers, JField.STAKE_POINTERS);
+    pointerByCredential = o.map(live.pointerByCredential, JField.POINTER_BY_CREDENTIAL);
+    poolDeposits = o.map(live.poolDeposits, JField.POOL_DEPOSITS);
+    stagedRewardParams =
+        new java.util.TreeMap<>(o.map(live.stagedRewardParams, JField.STAGED_REWARD_PARAMS));
+    rewardBalances = o.map(live.rewardBalances, JField.REWARD_BALANCES);
+    blocksThisEpoch = o.map(live.blocksThisEpoch, JField.BLOCKS_THIS_EPOCH);
+    blocksPrevEpoch = o.map(live.blocksPrevEpoch, JField.BLOCKS_PREV_EPOCH);
+    proposalDeposits = o.map(live.proposalDeposits, JField.PROPOSAL_DEPOSITS);
+    pointerStakeActive =
+        (Boolean) o.scalar(Scalar.POINTER_STAKE_ACTIVE, live.pointerStakeActive);
+    drepDelegationMajor =
+        (Integer) o.scalar(Scalar.DREP_DELEGATION_MAJOR, live.drepDelegationMajor);
+    Object snaps = o.scalar(Scalar.SNAPSHOTS, live.scalarOf(Scalar.SNAPSHOTS));
+    snapshots =
+        snaps == null || snaps == JournalOverlay.ABSENT
+            ? null
+            : new StakeSnapshots(
+                ((SnapshotsValue) snaps).mark(),
+                ((SnapshotsValue) snaps).set(),
+                ((SnapshotsValue) snaps).go(),
+                ((SnapshotsValue) snaps).epoch());
+    pots = (Pots) o.scalar(Scalar.POTS, live.pots);
+    pendingTreasuryDonation =
+        (Long) o.scalar(Scalar.PENDING_TREASURY_DONATION, live.pendingTreasuryDonation);
+    poolDeposit = (Long) o.scalar(Scalar.POOL_DEPOSIT, live.poolDeposit);
+    keyDeposit = (Long) o.scalar(Scalar.KEY_DEPOSIT, live.keyDeposit);
+    rewardParams = (RewardParams) o.scalar(Scalar.REWARD_PARAMS, live.rewardParams);
+    govActionLifetime = (Long) o.scalar(Scalar.GOV_ACTION_LIFETIME, live.govActionLifetime);
+    rewardFeeSnapshot = (Long) o.scalar(Scalar.REWARD_FEE_SNAPSHOT, live.rewardFeeSnapshot);
+    registeredPoolsVersion = live.registeredPoolsVersion;
+    accountsVersion = live.accountsVersion;
+    leiosPrototype = live.leiosPrototype;
+    strictTreasury = live.strictTreasury;
+    withdrawalOverdrawals = live.withdrawalOverdrawals;
+  }
+
+  // ---- HC21: pin self-check (tests and diagnostics; default off) --------------------------------
+
+  /**
+   * HC21 self-check, {@code -Dcardano.bean.ledger.pinSelfCheck=true} (default off; tests turn it
+   * on). Before each journaled block it records the state the block starts from; after each commit
+   * it checks that a fresh pin at that point reads exactly that state (every mutation of a journaled
+   * field left its typed prior), and keeps a bounded set of pins whose views it re-checks after
+   * every commit and rollback (eviction, orphaning and cache revalidation). A mismatch is recorded
+   * in {@link #pinSelfCheckFailures} and thrown as an {@link AssertionError}.
+   */
+  static volatile boolean pinSelfCheck = Boolean.getBoolean("cardano.bean.ledger.pinSelfCheck");
+
+  /** HC21: test probe told the caller ({@code method:line}) of every undo record; null off. */
+  static volatile java.util.function.Consumer<String> undoSiteProbe;
+
+  static final java.util.concurrent.atomic.AtomicLong pinSelfChecks =
+      new java.util.concurrent.atomic.AtomicLong();
+  static final List<String> pinSelfCheckFailures =
+      Collections.synchronizedList(new ArrayList<>());
+
+  private static final int SELF_CHECK_PINS = 24;
+
+  /** Self-check only: the anchor named for a journal whose first block's parent is unknown. */
+  private static final LedgerPoint SELF_CHECK_ANCHOR = new LedgerPoint(Long.MIN_VALUE, new byte[32]);
+
+  private Map<LedgerPoint, Fingerprint> selfCheckRecorded;
+  private ArrayDeque<Pin> selfCheckPins;
+
+  private static final StackWalker WALKER = StackWalker.getInstance();
+
+  /**
+   * Remember the caller ({@code method:line}) of an undo record on {@code frame}; the self-check
+   * reports it to {@link #undoSiteProbe} once a pin verified the frame's typed priors.
+   */
+  private void probeUndoSite(BlockUndo frame) {
+    if (undoSiteProbe == null || frame == null) {
+      return;
+    }
+    String site =
+        WALKER.walk(
+            frames ->
+                frames
+                    .skip(2)
+                    .findFirst()
+                    .map(f -> f.getMethodName() + ":" + f.getLineNumber())
+                    .orElse("?"));
+    if (frame.sites == null) {
+      frame.sites = new ArrayList<>();
+    }
+    frame.sites.add(site);
+  }
+
+  /** Report the sites of every frame above {@code slot}: a pin below them was just verified. */
+  private void reportVerifiedSites(long slot) {
+    java.util.function.Consumer<String> probe = undoSiteProbe;
+    if (probe == null) {
+      return;
+    }
+    for (BlockUndo b : history) {
+      if (b.point.slot() > slot && b.sites != null) {
+        b.sites.forEach(probe);
+        b.sites.clear();
+      }
+    }
+  }
+
+  /** What a pin must reproduce: the checkpoint bytes and the stake maps the checkpoint omits. */
+  private record Fingerprint(String checkpoint, Map<Credential, Long> byCredential,
+      Map<Addresses.StakePointer, Long> byPointer) {}
+
+  private static Fingerprint fingerprint(LedgerState s) {
+    String checkpoint;
+    try {
+      checkpoint = HEX.formatHex(LedgerStateCheckpointCodec.encode(s.snapshot()));
+    } catch (RuntimeException unencodable) {
+      checkpoint = "unencodable: " + unencodable.getClass().getName() + ": "
+          + unencodable.getMessage();
+    }
+    return new Fingerprint(
+        checkpoint, new HashMap<>(s.stake.byCredential()), new HashMap<>(s.stake.byPointer()));
+  }
+
+  /** Self-check: mutations outside a journaled block (a fixture's direct tick or seed). */
+  static final java.util.concurrent.atomic.AtomicLong pinSelfCheckInvalidations =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * A journaled field changed outside any block frame: no frame recorded it, so neither a rollback
+   * nor a pin can reproduce the states recorded before it. The self-check forgets them (it asserts
+   * only over fully journaled histories); production folds every mutation inside a frame.
+   */
+  private void selfCheckInvalidate() {
+    if (selfCheckRecorded == null) {
+      return;
+    }
+    pinSelfCheckInvalidations.incrementAndGet();
+    selfCheckRecorded.clear();
+    while (!selfCheckPins.isEmpty()) {
+      releasePin(selfCheckPins.removeFirst());
+    }
+  }
+
+  private void selfCheckRecord(LedgerPoint point) {
+    if (selfCheckRecorded == null) {
+      selfCheckRecorded = new HashMap<>();
+      selfCheckPins = new ArrayDeque<>();
+    }
+    selfCheckRecorded.put(point, fingerprint(this));
+  }
+
+  private void selfCheckAfterCommit(LedgerPoint committed, LedgerPoint parent) {
+    if (selfCheckRecorded == null || committed == null || parent == null) {
+      return;
+    }
+    Optional<Pin> fresh = pinAt(parent);
+    if (fresh.isPresent()) {
+      try {
+        selfCheckPin(fresh.get(), "fresh pin after the block at " + committed);
+      } finally {
+        releasePin(fresh.get());
+      }
+      Optional<Pin> held = pinAt(parent);
+      held.ifPresent(selfCheckPins::addLast);
+      while (selfCheckPins.size() > SELF_CHECK_PINS) {
+        releasePin(selfCheckPins.removeFirst());
+      }
+    }
+    selfCheckHeld("after the block at " + committed);
+    long verifiedBelow = parent.slot();
+    for (Pin pin : selfCheckPins) {
+      verifiedBelow = Math.min(verifiedBelow, pin.base.slot());
+    }
+    if (fresh.isPresent()) {
+      reportVerifiedSites(verifiedBelow);
+    }
+  }
+
+  private void selfCheckAfterRollback(LedgerPoint target) {
+    if (selfCheckRecorded == null) {
+      return;
+    }
+    Fingerprint atTarget = selfCheckRecorded.get(target);
+    if (atTarget != null && !atTarget.equals(fingerprint(this))) {
+      selfCheckFail("the live state after the rollback to " + target + " differs from its record");
+    }
+    selfCheckHeld("after the rollback to " + target);
+  }
+
+  private void selfCheckHeld(String when) {
+    for (Pin pin : selfCheckPins) {
+      selfCheckPin(pin, "held pin " + when);
+    }
+  }
+
+  private void selfCheckPin(Pin pin, String what) {
+    Fingerprint expected = selfCheckRecorded.get(pin.point());
+    if (expected == null) {
+      return;
+    }
+    pinSelfChecks.incrementAndGet();
+    Fingerprint actual = fingerprint(viewOf(pin));
+    if (!expected.equals(actual)) {
+      selfCheckFail(what + ": the view at " + pin.point() + " differs from the state recorded"
+          + " there" + (expected.checkpoint().equals(actual.checkpoint()) ? " (stake maps)" : ""));
+    }
+  }
+
+  private static void selfCheckFail(String message) {
+    pinSelfCheckFailures.add(message);
+    throw new AssertionError("HC21 pin self-check: " + message);
+  }
+
+
   // ---- bounded per-block undo log (plan item 4) -----------------------------------------------
 
   /**
@@ -5577,6 +6458,36 @@ public final class LedgerState implements RewardAccountView {
    * #rollbackTo} before opening the next block.
    */
   public void beginBlock(LedgerPoint point) {
+    beginBlock(point, null);
+  }
+
+  /**
+   * As {@link #beginBlock(LedgerPoint)}, naming the point the block is applied on, so the journal
+   * knows its anchor (HC21: the oldest point a past-point view can be taken at).
+   */
+  public void beginBlock(LedgerPoint point, LedgerPoint parent) {
+    if (journalK > 0 && current == null && history.isEmpty() && !journalAnchorKnown) {
+      journalAnchor = parent;
+      journalAnchorKnown = parent != null;
+    }
+    if (pinSelfCheck && journalK > 0 && current == null && history.isEmpty()
+        && !journalAnchorKnown) {
+      // Self-check only: name the state before the first frame, so the first block is verified.
+      journalAnchor = SELF_CHECK_ANCHOR;
+      journalAnchorKnown = true;
+    }
+    LedgerPoint before =
+        history.isEmpty() ? (journalAnchorKnown ? journalAnchor : null) : history.peekLast().point;
+    if (pinSelfCheck && journalK > 0 && current == null && before != null) {
+      selfCheckRecord(before);
+    }
+    beginFrame(point);
+    if (current != null) {
+      current.parent = parent != null ? parent : before;
+    }
+  }
+
+  private void beginFrame(LedgerPoint point) {
     if (journalK > 0) {
       if (current != null) {
         throw new IllegalStateException(
@@ -5584,7 +6495,7 @@ public final class LedgerState implements RewardAccountView {
                 + current.point
                 + " is still open (missing commitBlock/rollbackTo) — refusing to overwrite it");
       }
-      current = new BlockUndo(point);
+      current = new BlockUndo(point, typedPriors);
     }
   }
 
@@ -5593,9 +6504,19 @@ public final class LedgerState implements RewardAccountView {
     if (current != null) {
       history.addLast(current);
       while (history.size() > journalK) {
-        history.removeFirst();
+        BlockUndo evicted = history.removeFirst();
+        for (Pin pin : pins) {
+          pin.evict(evicted);
+        }
+        journalAnchor = evicted.point;
+        journalAnchorKnown = true;
       }
+      LedgerPoint committed = current.point;
+      LedgerPoint committedParent = current.parent;
       current = null;
+      if (pinSelfCheck) {
+        selfCheckAfterCommit(committed, committedParent);
+      }
       oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
     }
   }
@@ -5612,8 +6533,27 @@ public final class LedgerState implements RewardAccountView {
       undo(current);
       current = null;
     }
+    boolean undone = false;
     while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
+      BlockUndo frame = history.peekLast();
+      for (Pin pin : pins) {
+        pin.beforeUndo(frame, point);
+      }
       undo(history.removeLast());
+      undone = true;
+    }
+    if (undone) {
+      rollbacks++;
+      for (Pin pin : pins) {
+        pin.afterRollback(point);
+      }
+      if (history.isEmpty()) {
+        journalAnchor = point;
+        journalAnchorKnown = true;
+      }
+      if (pinSelfCheck) {
+        selfCheckAfterRollback(point);
+      }
     }
     oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
   }
@@ -5653,7 +6593,7 @@ public final class LedgerState implements RewardAccountView {
     Map<String, List<Relay>> priorRelays = new HashMap<>(poolRelays);
     // Q8: the diagnostic counter is not journalled; a closure folded by a view must not count.
     long priorOverdrawals = withdrawalOverdrawals;
-    current = new BlockUndo(DRY_RUN_POINT);
+    current = new BlockUndo(DRY_RUN_POINT, typedPriors);
     try {
       transition.run();
       return Optional.ofNullable(read.get());

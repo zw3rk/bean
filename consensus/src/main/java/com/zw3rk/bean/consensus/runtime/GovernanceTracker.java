@@ -466,6 +466,14 @@ public final class GovernanceTracker implements BlockSink {
   private LedgerPoint seedPoint;
 
   /**
+   * HC21: the point the seed state is at ({@link #seedPointStateAnchor}), or null — what {@link
+   * #pointState} names while no checkpoint has been dropped. Kept apart from {@link #seedAnchor}
+   * (the mithril-boot-stall seed for {@link #govStateAt} before the first fold), which a TRUST
+   * resume deliberately leaves unset; both name the snapshot point on a fresh snapshot boot.
+   */
+  private LedgerPoint pointStateAnchor;
+
+  /**
    * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
    * from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before its first
    * block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit}, which is
@@ -2099,6 +2107,101 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * HC21: the governance a LocalStateQuery at a past point reads — proposals and votes, the vote
+   * delegations and the DRep activity — as values that stay exact however the tracker moves on.
+   */
+  public record PointState(GovState govState, VoteDelegationState delegationState) {}
+
+  /**
+   * HC21: the governance at {@code point}, read-only: the current point, any retained checkpoint's
+   * point, or the history floor (the point just below the oldest retained checkpoint, whose state
+   * every retained delta together reconstructs). Empty for any other point. Both values are
+   * immutable or persistent, so the caller may keep them.
+   */
+  public synchronized java.util.Optional<PointState> pointState(LedgerPoint point) {
+    if (point == null) {
+      return java.util.Optional.empty();
+    }
+    if (!pendingDelegations.isEmpty()
+        || !pendingRegistered.isEmpty()
+        || !pendingDrepDelegs.isEmpty()
+        || !pendingTabled.isEmpty()
+        || !pendingMeta.isEmpty()
+        || !pendingVotes.isEmpty()
+        || pendingMajor != null
+        || pendingDRepActivity != null) {
+      // An open (uncommitted) window: the live values are between two points. A query acquires
+      // under the adoption lock, so this is not reached; refuse rather than mix.
+      return java.util.Optional.empty();
+    }
+    if (currentPoint != null && currentPoint.equals(point)) {
+      return java.util.Optional.of(new PointState(govState, delegationState));
+    }
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
+        tabledOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> metaOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
+        votesOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
+        new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
+    GovState orderBase = null;
+    Integer majorBase = null;
+    DRepActivity activityAtPoint = govState.drepActivity();
+    boolean found = false;
+    for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
+      Checkpoint c = it.next();
+      if (c.point().equals(point)) {
+        found = true;
+        break;
+      }
+      if (c.point().slot() <= point.slot()) {
+        break;
+      }
+      if (c.prePrune() != null) {
+        orderBase = c.prePrune();
+      }
+      if (c.priorMajor() != null) {
+        majorBase = c.priorMajor();
+      }
+      if (c.priorDRepActivity() != null) {
+        activityAtPoint = c.priorDRepActivity();
+      }
+      tabledOverrides.putAll(c.priorTabled());
+      metaOverrides.putAll(c.priorMeta());
+      votesOverrides.putAll(c.priorVotes());
+      delegationOverrides.putAll(c.priorDelegations());
+      registeredOverrides.putAll(c.priorRegistered());
+      drepSetOverrides.putAll(c.priorDrepDelegs());
+    }
+    // The state below the oldest retained checkpoint: the floor's, or — while no checkpoint has
+    // been dropped — the seed's, at the anchor the boot named (pointStateAnchor).
+    boolean belowOldest =
+        (historyFloor != null
+                ? historyFloor.equals(point)
+                : pointStateAnchor != null && pointStateAnchor.equals(point))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
+      return java.util.Optional.empty();
+    }
+    GovState gov =
+        reconstructGovState(
+                orderBase != null ? orderBase : govState,
+                tabledOverrides,
+                metaOverrides,
+                votesOverrides)
+            .withDRepActivity(activityAtPoint);
+    VoteDelegationState delegations =
+        reconstructDelegationState(delegationOverrides, registeredOverrides, drepSetOverrides);
+    if (majorBase != null) {
+      delegations = delegations.withEnactedMajor(majorBase);
+    }
+    return java.util.Optional.of(new PointState(gov, delegations));
+  }
+
+  /**
    * Reconstruct governance at an exact retained canonical point without changing the live tracker
    * or consuming rollback history. Candidate-branch validation uses this read-only projection.
    */
@@ -2258,6 +2361,19 @@ public final class GovernanceTracker implements BlockSink {
    */
   public synchronized void seedPoint(LedgerPoint point) {
     this.seedPoint = point;
+  }
+
+  /**
+   * HC21: name the point the seed state is at (the snapshot or resume point, which the ledger
+   * journal names as its anchor), so {@link #pointState} answers there while no checkpoint has
+   * been dropped: the state below the oldest retained checkpoint is then the seed. Ignored once a
+   * block is folded. Separate from {@link #seedPoint}, which only the TRUST resume sets (CON11-1),
+   * and from {@link #seedAnchor} (see {@link #pointStateAnchor}).
+   */
+  public synchronized void seedPointStateAnchor(LedgerPoint point) {
+    if (point != null && history.isEmpty() && historyFloor == null && currentPoint == null) {
+      this.pointStateAnchor = point;
+    }
   }
 
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */

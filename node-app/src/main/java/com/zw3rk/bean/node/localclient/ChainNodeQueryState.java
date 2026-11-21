@@ -306,4 +306,24 @@ public final class ChainNodeQueryState implements NodeQueryState {
     Supplier<Map<String, Long>> src = ocertCountersSource;
     return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
   }
+
+  /**
+   * HC21: a copy of this query state that answers from {@code sources} (the snapshot-less path
+   * serves no protocol parameters or governance of its own, so only the tip, UTxO and ledger are
+   * pinned).
+   */
+  @Override
+  public NodeQueryState atPoint(PointSources sources) {
+    ChainNodeQueryState at = new ChainNodeQueryState(sources.reader(), sources.utxo());
+    at.ledgerBind.resolve();
+    at.ledgerGate = sources.ledgerGate();
+    at.ocertCountersSource = ocertCountersSource;
+    at.networkId = networkId;
+    at.maxLovelaceSupply = maxLovelaceSupply;
+    at.leiosParamsForEpoch = leiosParamsForEpoch;
+    at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
+    at.enactedProtocolMajorSource = enactedProtocolMajorSource;
+    at.maxBlockHeaderSizeSource = maxBlockHeaderSizeSource;
+    return at;
+  }
 }

@@ -508,6 +508,9 @@ FROZEN\-in\-effect, (i). same reason
 LIVE (tool, once), (iii). the distribution\-bundle self\-check tool, not the live node's own path — no other reader of this key exists
 .SS LEDGER\-CONWAY
 .TP
+\fBcardano.bean.ledger.pinSelfCheck\fR
+FROZEN, (iii). HC21, default false (tests turn it on): after each journaled block, check that a fresh pin at the block's start point reads exactly that state, and re\-check a bounded set of pins after every commit and rollback; a mismatch throws AssertionError. Test/verification harness only: it records the start state of every journaled block.
+.TP
 \fBcardano.bean.phase2.capture\fR
 LIVE, (iii). dev capture\-directory dump
 .TP
@@ -683,6 +686,12 @@ LIVE (boot), (i). set by \-\-dns\-nonblocking; read once at composition time so 
 \fBcardano.bean.leios.notify.rotate\fR
 LIVE, (ii). Leios\-only
 .SS NODE\-APP
+.TP
+\fBcardano.bean.n2c.lsq.pastPoints\fR
+LIVE (boot), (i). HC21, default false: LocalStateQuery acquires of any point in the volatile window, answered at that point. Off keeps upstream\-compatible tip\-only acquires and records no typed priors. Set at launch only: the journal's typed priors and the resolver are fixed at boot. Flip only after a zero\-disagreement oracle (count first, then flip).
+.TP
+\fBcardano.bean.n2c.lsq.pastPointShadow\fR
+LIVE (boot), (iii). HC21, default false; ignored when pastPoints is on. Binds the resolver without serving: each granted tip acquire is pinned and compared with the live answer while the tip holds, exported as bean_lsq_pin_shadow_queries_total{result=…}. Captures are released when the tip moves or by a 5 s idle sweep. Evidence for the pastPoints flip.
 .TP
 \fBcardano.bean.follow.catchupFastPath\fR
 FROZEN (de\-frozen in this step), (i). see "Fix 2" below — its own javadoc names the class\-load hazard by name
