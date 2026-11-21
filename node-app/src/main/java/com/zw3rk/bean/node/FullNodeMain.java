@@ -616,7 +616,9 @@ public final class FullNodeMain {
         LocalServicesStage.start(bootConfig, bootStorage);
     final LocalStateQueryDispatcher queries = localServices.queries();
     final N2cCertRbStats n2cCertRbStats = N2cCertRbStats.exported();
-    try (NodeToClientServer localClient =
+    // Closed last, on every way out of the boot: see stopsTheBootOnExit.
+    try (AutoCloseable bootStopped = stopsTheBootOnExit(localServices.running());
+        NodeToClientServer localClient =
             new NodeToClientServer(
                 socket,
                 target.magic(),
@@ -736,8 +738,22 @@ public final class FullNodeMain {
                   peerSelection,
                   foldSinks,
                   followSinks,
-                  production));
+                  production),
+          localServices.running()::get);
     }
+  }
+
+  /**
+   * Clears {@code running} when the boot leaves {@link #runWithEgress}, by any path. Every loop the
+   * boot starts runs on {@code running} (the forge loop, the σ-drift monitor, the status loops, the
+   * follows). A normal return comes only after the node stopped ({@code running} is already false).
+   * A boot that unwinds with an exception left it true: in production the JVM ends right after
+   * ({@link #runMain} exits with 1, or {@link NodeFatal} halts), so nothing outlived it, but an
+   * in-process driver kept every one of those loops running — the boot-harness JVM accumulated a
+   * forge loop and a σ-drift monitor per boot (found by the t6 flake fix, {@code b4a5d9ed2}).
+   */
+  static AutoCloseable stopsTheBootOnExit(java.util.concurrent.atomic.AtomicBoolean running) {
+    return () -> running.set(false);
   }
 
   /**
@@ -782,6 +798,24 @@ public final class FullNodeMain {
     } catch (Throwable unhandled) {
       NodeFatal.fail(Thread.currentThread().getName() + " (follow)", unhandled);
       throw unhandled;
+    }
+  }
+
+  /**
+   * As {@link #followOnMain(FollowLoop)}, and a follow that RETURNS while {@code running} still
+   * holds halts the node too. Every follow (multi-peer, single-peer, peerless) returns only once
+   * {@code running} is false; returning earlier would end {@code main} while the metrics server's
+   * non-daemon thread keeps an unsupervised JVM up with no follow (the stray-interrupt exits of
+   * 2026-11-21 were exactly that). The follows now absorb a stray interrupt ({@link
+   * StrayInterrupt}); this is the backstop for any other early return.
+   */
+  static void followOnMain(FollowLoop follow, java.util.function.BooleanSupplier running)
+      throws Exception {
+    followOnMain(follow);
+    if (running.getAsBoolean()) {
+      NodeFatal.fail(
+          Thread.currentThread().getName() + " (follow)",
+          new IllegalStateException("the follow returned while the node is still running"));
     }
   }
 

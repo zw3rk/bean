@@ -323,12 +323,16 @@ final class FollowStage {
               + " on "
               + network
               + " — serving the local chain, dialling nothing");
-      try {
-        while (running.get()) {
+      // A stray interrupt must not end the park while the node runs (main would return, leaving a
+      // node that serves but is no longer supervised by its follow): absorb it, as the follows do.
+      while (running.get()) {
+        try {
           Thread.sleep(1_000);
+        } catch (InterruptedException interrupted) {
+          if (!StrayInterrupt.absorb("peerless park", running.get())) {
+            break;
+          }
         }
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
       }
     } else {
       // Single-peer (--target): the stage does not run here (one WARNING when the switch is on).
