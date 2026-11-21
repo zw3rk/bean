@@ -104,10 +104,24 @@ public final class KStateMeasureMain {
     int journalK = Integer.parseInt(opt.getOrDefault("--journal-k", "2160"));
     long maxBlocks = Long.parseLong(opt.getOrDefault("--blocks", "6000"));
     long sampleEvery = Long.parseLong(opt.getOrDefault("--sample", "1000"));
+    boolean typedPriors = onOff(opt, "--typed-priors", true);
+    boolean light = onOff(opt, "--light", false);
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
-    run(snapshot, chunks, network, out, work, journalK, maxBlocks, sampleEvery);
+    run(snapshot, chunks, network, out, work, journalK, maxBlocks, sampleEvery, typedPriors, light);
     System.exit(0);
+  }
+
+  private static boolean onOff(Map<String, String> opt, String key, boolean dflt) {
+    String v = opt.get(key);
+    if (v == null) {
+      return dflt;
+    }
+    return switch (v) {
+      case "on" -> true;
+      case "off" -> false;
+      default -> throw new IllegalArgumentException(key + " takes on or off, not " + v);
+    };
   }
 
   private static String required(Map<String, String> opt, String key) {
@@ -115,7 +129,8 @@ public final class KStateMeasureMain {
     if (v == null) {
       throw new IllegalArgumentException(
           "usage: kStateMeasure --snapshot <dir> --chunks <dir> --network <net> --out <prefix>"
-              + " --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]; missing "
+              + " --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]"
+              + " [--typed-priors on|off] [--light on|off]; missing "
               + key);
     }
     return v;
@@ -129,7 +144,9 @@ public final class KStateMeasureMain {
       Path work,
       int journalK,
       long maxBlocks,
-      long sampleEvery)
+      long sampleEvery,
+      boolean typedPriors,
+      boolean light)
       throws Exception {
     Path ledgerDir = CatchUpParityMain.ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -142,16 +159,18 @@ public final class KStateMeasureMain {
     List<Path> chunkFiles = chunkFiles(chunks);
     Map<String, Object> report = new LinkedHashMap<>();
     report.put("network", network);
-    report.put("jvm", System.getProperty("java.vm.name") + " " + System.getProperty("java.version"));
+    report.put(
+        "jvm", System.getProperty("java.vm.name") + " " + System.getProperty("java.version"));
     report.put("snapshotSlot", point.slot());
     report.put("snapshotEpoch", epochs.epochOf(point.slot()));
     report.put("snapshotStateFileBytes", stateBytes.length);
     report.put("journalK", journalK);
     report.put("maxHeap", Runtime.getRuntime().maxMemory());
+    report.put("typedPriors", typedPriors);
+    report.put("light", light);
     Path chainTmp = Files.createTempDirectory(work, "chain-");
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
-            MonitoredRuleSoakMain.openTablesBase(
-                work, tables, networkId, point, tablesFactory());
+            MonitoredRuleSoakMain.openTablesBase(work, tables, networkId, point, tablesFactory());
         ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
       LiveUtxo utxo = tablesBase.live();
       LedgerStateTracker ledger =
@@ -168,6 +187,11 @@ public final class KStateMeasureMain {
       ledger
           .ledgerState()
           .seedPendingTreasuryDonation(SnapshotGovStateLoader.loadUtxosDonation(stateBytes));
+      if (!typedPriors) {
+        // HC21 flag-off: what PastPointWiring does when past points are neither served nor
+        // shadowed (the node's default).
+        ledger.disableTypedPriors();
+      }
       com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
           com.zw3rk.bean.storage.CollateralFeeStore.inMemory();
       BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
@@ -190,7 +214,7 @@ public final class KStateMeasureMain {
       LedgerState state = ledger.ledgerState();
 
       List<Object> samples = new ArrayList<>();
-      samples.add(sample("boot", 0, point.slot(), ledger, state, governance));
+      samples.add(sample("boot", 0, point.slot(), ledger, state, governance, light));
       List<LedgerPoint> points = new ArrayList<>();
       List<long[]> rows = new ArrayList<>();
       Path csv = Path.of(out + ".blocks.csv");
@@ -202,7 +226,7 @@ public final class KStateMeasureMain {
       try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(csv))) {
         w.println(
             "block,slot,epoch,boundary,txs,adopt_ns,sink_ns,undo_closures,prior_accounts,"
-                + "prior_pools,prior_dreps,gov_delta_entries");
+                + "prior_pools,prior_dreps,gov_delta_entries,typed_notes,typed_keyed,typed_whole");
         outer:
         for (Path chunk : chunkFiles) {
           byte[] bytes = Files.readAllBytes(chunk);
@@ -241,8 +265,21 @@ public final class KStateMeasureMain {
             long[] frame = lastFrame(state);
             long gov = lastGovDelta(governance);
             long[] row = {
-              blocks, slot, epoch, boundary ? 1 : 0, txNow - prevTx, adopt, sink.ns,
-              frame[0], frame[1], frame[2], frame[3], gov
+              blocks,
+              slot,
+              epoch,
+              boundary ? 1 : 0,
+              txNow - prevTx,
+              adopt,
+              sink.ns,
+              frame[0],
+              frame[1],
+              frame[2],
+              frame[3],
+              gov,
+              frame[4],
+              frame[5],
+              frame[6]
             };
             prevTx = txNow;
             rows.add(row);
@@ -253,11 +290,14 @@ public final class KStateMeasureMain {
             w.println(line);
             if (boundary) {
               boundaryAt = blocks;
-              samples.add(sample("after-boundary", blocks, slot, ledger, state, governance));
+              Map<String, Object> s =
+                  sample("after-boundary", blocks, slot, ledger, state, governance, light);
+              s.put("boundaryFrame", boundaryFrame(state));
+              samples.add(s);
             } else if (boundaryAt > 0 && blocks == boundaryAt + 1) {
-              samples.add(sample("boundary+1", blocks, slot, ledger, state, governance));
+              samples.add(sample("boundary+1", blocks, slot, ledger, state, governance, light));
             } else if (blocks % sampleEvery == 0) {
-              samples.add(sample("periodic", blocks, slot, ledger, state, governance));
+              samples.add(sample("periodic", blocks, slot, ledger, state, governance, light));
             }
             if (blocks % 500 == 0) {
               LOG.log(System.Logger.Level.INFO, "kstate blocks " + blocks + " slot " + slot);
@@ -275,9 +315,11 @@ public final class KStateMeasureMain {
         // No block after the snapshot (a boot-only run, e.g. an ancillary without its chunks):
         // the boot sample is the whole measurement.
         LedgerPoint tip = points.get(points.size() - 1);
-        samples.add(sample("end", blocks, tip.slot(), ledger, state, governance));
+        samples.add(sample("end", blocks, tip.slot(), ledger, state, governance, light));
         report.put("foldStats", foldStats(rows));
-        report.put("reconstruct", reconstruct(state, governance, points, rows, journalK));
+        if (!light) {
+          report.put("reconstruct", reconstruct(state, governance, points, rows, journalK));
+        }
       }
       Files.writeString(Path.of(out + ".json"), Json.write(report) + "\n");
       LOG.log(System.Logger.Level.INFO, "wrote " + out + ".json and " + csv);
@@ -288,20 +330,69 @@ public final class KStateMeasureMain {
 
   // ---- per-block probes -------------------------------------------------------------------------
 
-  /** The newest committed undo frame: {closures, priorAccounts, priorPools, priorDReps}. */
+  /**
+   * The newest committed undo frame: {closures, priorAccounts, priorPools, priorDReps, HC21 typed
+   * notes, typed keyed entries, typed whole-field entries}.
+   */
   private static long[] lastFrame(LedgerState state) throws ReflectiveOperationException {
     Deque<?> history = (Deque<?>) field(LedgerState.class, "history").get(state);
     Object frame = history.peekLast();
     if (frame == null) {
-      return new long[] {-1, -1, -1, -1};
+      return new long[] {-1, -1, -1, -1, -1, -1, -1};
     }
     Class<?> c = frame.getClass();
     return new long[] {
       ((List<?>) field(c, "undos").get(frame)).size(),
       ((Map<?, ?>) field(c, "priorAccounts").get(frame)).size(),
       ((Map<?, ?>) field(c, "priorRegisteredPools").get(frame)).size(),
-      ((Map<?, ?>) field(c, "priorDRepDeposits").get(frame)).size()
+      ((Map<?, ?>) field(c, "priorDRepDeposits").get(frame)).size(),
+      field(c, "notes").getInt(frame),
+      entries((Map<?, ?>) field(c, "priors").get(frame)),
+      entries((Map<?, ?>) field(c, "wholes").get(frame))
     };
+  }
+
+  private static long entries(Map<?, ?> byField) {
+    long n = 0;
+    for (Object m : byField.values()) {
+      n += ((Map<?, ?>) m).size();
+    }
+    return n;
+  }
+
+  /**
+   * HC21: the newest frame's typed priors, at the boundary: entry counts and their size walked on
+   * their own (a fresh walk, so keys shared with the live state are counted too: an upper bound;
+   * the heap-after-GC difference against a {@code --typed-priors off} run is the marginal cost).
+   */
+  private static Map<String, Object> boundaryFrame(LedgerState state) throws Exception {
+    Deque<?> history = (Deque<?>) field(LedgerState.class, "history").get(state);
+    Object frame = history.peekLast();
+    Map<String, Object> m = new LinkedHashMap<>();
+    if (frame == null) {
+      return m;
+    }
+    Class<?> c = frame.getClass();
+    Object priors = field(c, "priors").get(frame);
+    Object wholes = field(c, "wholes").get(frame);
+    m.put("notes", field(c, "notes").getInt(frame));
+    m.put("keyedEntries", entries((Map<?, ?>) priors));
+    m.put("wholeEntries", entries((Map<?, ?>) wholes));
+    Map<String, Object> perField = new LinkedHashMap<>();
+    for (Map.Entry<?, ?> e : ((Map<?, ?>) priors).entrySet()) {
+      perField.put(String.valueOf(e.getKey()), ((Map<?, ?>) e.getValue()).size());
+    }
+    m.put("keyedByField", perField);
+    long t0 = System.nanoTime();
+    Walker w = new Walker();
+    w.exclude(state); // never enter the live state through a prior that references it
+    m.put("keyedPriorBytesStandalone", w.walk(priors));
+    // Whole-field priors (e.g. the rotated stake snapshots) share structure with the live state,
+    // so this one overstates most.
+    m.put("wholePriorBytesStandalone", w.walk(wholes));
+    m.put("walkNs", System.nanoTime() - t0);
+    LOG.log(System.Logger.Level.INFO, "kstate boundaryFrame " + Json.write(m));
+    return m;
   }
 
   /** Total entries over the newest governance checkpoint's delta maps and sets. */
@@ -337,7 +428,8 @@ public final class KStateMeasureMain {
       long slot,
       LedgerStateTracker tracker,
       LedgerState state,
-      GovernanceTracker governance)
+      GovernanceTracker governance,
+      boolean light)
       throws Exception {
     long t0 = System.nanoTime();
     Map<String, Object> s = new LinkedHashMap<>();
@@ -345,6 +437,15 @@ public final class KStateMeasureMain {
     s.put("block", block);
     s.put("slot", slot);
     s.put("heapUsedAfterGc", heapAfterGc());
+    if (light) {
+      // Heap after GC and the journal only: a full walk and copy take minutes on mainnet.
+      // (No journal walk here: its closures capture the live state, which only the full walk
+      // excludes correctly.)
+      s.put("journalFrames", ((Deque<?>) field(LedgerState.class, "history").get(state)).size());
+      s.put("sampleWallNs", System.nanoTime() - t0);
+      LOG.log(System.Logger.Level.INFO, "kstate sample " + Json.write(s));
+      return s;
+    }
     Walker walker = new Walker();
     Object history = field(LedgerState.class, "history").get(state);
     Object govHistory = field(GovernanceTracker.class, "history").get(governance);
@@ -361,8 +462,11 @@ public final class KStateMeasureMain {
       s.put("snapshotsFields", walker.walkFields(snaps, snaps.getClass()));
     }
     Map<String, Object> stateFields = walker.walkFields(state, LedgerState.class);
-    s.put("ledgerStateBytes", sum(stateFields) + sum(stakeFields)
-        + (snaps == null ? 0 : sum(castMap(s.get("snapshotsFields")))));
+    s.put(
+        "ledgerStateBytes",
+        sum(stateFields)
+            + sum(stakeFields)
+            + (snaps == null ? 0 : sum(castMap(s.get("snapshotsFields")))));
     s.put("ledgerStateFields", stateFields);
     walker.unexclude(history);
     s.put("journalBytes", walker.walk(history));
@@ -514,9 +618,26 @@ public final class KStateMeasureMain {
     return t[1];
   }
 
+  /** The {@code blocks.csv} columns {@link #foldStats} summarises, by index. */
+  private static final String[] STAT_NAMES = {
+    "",
+    "",
+    "",
+    "",
+    "",
+    "adoptNs",
+    "sinkNs",
+    "undoClosures",
+    "priorAccounts",
+    "",
+    "",
+    "govDeltaEntries",
+    "typedNotes"
+  };
+
   private static Map<String, Object> foldStats(List<long[]> rows) {
     Map<String, Object> m = new LinkedHashMap<>();
-    for (int col : new int[] {5, 6, 7, 8, 11}) {
+    for (int col : new int[] {5, 6, 7, 8, 11, 12}) {
       long[] v = rows.stream().mapToLong(r -> r[col]).sorted().toArray();
       if (v.length == 0) {
         continue;
@@ -527,12 +648,7 @@ public final class KStateMeasureMain {
       s.put("p99", v[Math.min(v.length - 1, (int) (v.length * 0.99))]);
       s.put("max", v[v.length - 1]);
       s.put("sum", Arrays.stream(v).sum());
-      m.put(
-          new String[] {
-                "", "", "", "", "", "adoptNs", "sinkNs", "undoClosures", "priorAccounts", "", "",
-                "govDeltaEntries"
-              }[col],
-          s);
+      m.put(STAT_NAMES[col], s);
     }
     return m;
   }
@@ -703,7 +819,9 @@ public final class KStateMeasureMain {
       }
     }
 
-    /** Marginal size of each declared instance field of {@code owner} (as declared in {@code c}). */
+    /**
+     * Marginal size of each declared instance field of {@code owner} (as declared in {@code c}).
+     */
     Map<String, Object> walkFields(Object owner, Class<?> c) throws IllegalAccessException {
       Map<String, Object> out = new LinkedHashMap<>();
       seen.put(owner, Boolean.TRUE);
