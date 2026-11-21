@@ -475,11 +475,25 @@ public final class NodeToClientServer implements AutoCloseable {
    * Unwrap a submitted GenTx and admit it to the mempool, mapping the outcome to the protocol. A
    * malformed GenTx envelope is rejected with {@code MsgRejectTx} (STOR-12) rather than throwing
    * out of the protocol thread and dropping the connection.
+   *
+   * <p>issue#1: a GenTx of any era is decoded ({@link GenTx#decodeSubmitted}) and its arm goes to
+   * admission, which matches a historical-era tx to the tip era ({@code Mempool.admitFromEra},
+   * upstream's {@code matchTx}). One that does not match is answered with upstream's {@code
+   * HardForkApplyTxErrWrongEra} reject, {@code [[txEra, name], [tipEra, name]]}; one that matches
+   * is judged by the tip-era rules like any submission.
+   *
+   * <p><b>Deliberate bean policy (Q2, owner 2026-11-18).</b> A malformed envelope, an unknown era
+   * index, or a payload that is not a transaction of its era gets a text {@code MsgRejectTx} and
+   * the connection stays up; upstream's codec failure tears the connection down.
    */
   private LocalTxSubmitHandler.Verdict admit(byte[] genTx) {
     byte[] standaloneTx;
+    int sourceArm;
     try {
-      standaloneTx = GenTx.extractStandaloneTx(genTx);
+      com.zw3rk.bean.network.protocols.era.GenTxWire.SourceTx submitted =
+          GenTx.decodeSubmitted(genTx);
+      standaloneTx = submitted.payload();
+      sourceArm = submitted.arm();
     } catch (RuntimeException malformed) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -493,7 +507,8 @@ public final class NodeToClientServer implements AutoCloseable {
     // re-diffuse.
     // WS81 item 4: an Error inside the admission is node-wide (MempoolTxConsumer.admitNodeWide).
     Mempool.Result result =
-        com.zw3rk.bean.node.relay.MempoolTxConsumer.admitNodeWide(mempool, standaloneTx, true);
+        com.zw3rk.bean.node.relay.MempoolTxConsumer.admitNodeWide(
+            mempool, sourceArm, standaloneTx, true);
     if (result instanceof Mempool.Accepted accepted) {
       // LF-7 (#186): log the mempool size AFTER admit + the GenTx era + the standalone arity, so a
       // single run shows the tx was actually inserted (size>0), what era arm the client sent, and
@@ -519,6 +534,10 @@ public final class NodeToClientServer implements AutoCloseable {
     // emit the real wire form so the client can decode it; otherwise fall back to the legacy text
     // string for the not-yet-modelled long tail (those still break the client — a known gap, not a
     // regression). The accept path — a valid tx — is unaffected either way.
+    if (rejected.wrongEra().isPresent()) {
+      // issue#1: upstream's HardForkApplyTxErrWrongEra, encodeEitherMismatch's Left.
+      return LocalTxSubmitHandler.Verdict.reject(rejected.wrongEra().get().encode());
+    }
     byte[] rejectReason =
         rejected
             .structured()

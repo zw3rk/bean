@@ -438,6 +438,26 @@ public final class GovernanceTracker implements BlockSink {
   private volatile LedgerPoint currentPoint;
 
   /**
+   * Mithril boot stall (2026-11-18): the point the SEEDED governance state is exactly at — the
+   * verified snapshot's AnnTip — while nothing has been folded ({@link #currentPoint} {@code
+   * null}). {@link #govStateAt} and {@link #committeeHotAuthorizationsAt} answer it from the live
+   * state, as upstream answers a lookup at the LedgerDB anchor from the snapshot state
+   * (ouroboros-consensus 0ce94ef21: Storage/LedgerDB/V2.hs:90-99, V2/LedgerSeq.hs:508-510). Never
+   * consulted once a block has been folded.
+   */
+  private volatile LedgerPoint seedAnchor;
+
+  /** Record the point the seeded state is at (the snapshot AnnTip); call before the first fold. */
+  public synchronized void seedAnchor(LedgerPoint point) {
+    this.seedAnchor = point;
+  }
+
+  /** The point the live state is exactly at: the last fold, else the seed anchor, else null. */
+  private LedgerPoint liveStatePoint() {
+    return currentPoint != null ? currentPoint : seedAnchor;
+  }
+
+  /**
    * The TRUST-resume seed point (the checkpoint's settled point) this tracker was seeded from, or
    * null. Before the first fold ({@code currentPoint == null}) the pre-tick EB closure's epoch is
    * attributed to this seeded parent epoch instead of the incoming child block's epoch (a slot
@@ -445,8 +465,13 @@ public final class GovernanceTracker implements BlockSink {
    */
   private LedgerPoint seedPoint;
 
-  /** HC21: the point the seed state is at ({@link #seedAnchor}), or null. */
-  private LedgerPoint seedAnchor;
+  /**
+   * HC21: the point the seed state is at ({@link #seedPointStateAnchor}), or null — what {@link
+   * #pointState} names while no checkpoint has been dropped. Kept apart from {@link #seedAnchor}
+   * (the mithril-boot-stall seed for {@link #govStateAt} before the first fold), which a TRUST
+   * resume deliberately leaves unset; both name the snapshot point on a fresh snapshot boot.
+   */
+  private LedgerPoint pointStateAnchor;
 
   /**
    * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not updated
@@ -596,7 +621,8 @@ public final class GovernanceTracker implements BlockSink {
     if (point == null) {
       return java.util.Optional.empty();
     }
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return java.util.Optional.of(new java.util.LinkedHashMap<>(committeeHotKeys));
     }
     java.util.Map<Credential, java.util.Optional<java.util.Optional<Credential>>> overrides =
@@ -2151,11 +2177,11 @@ public final class GovernanceTracker implements BlockSink {
       drepSetOverrides.putAll(c.priorDrepDelegs());
     }
     // The state below the oldest retained checkpoint: the floor's, or — while no checkpoint has
-    // been dropped — the seed's, at the anchor the boot named (seedAnchor).
+    // been dropped — the seed's, at the anchor the boot named (pointStateAnchor).
     boolean belowOldest =
         (historyFloor != null
                 ? historyFloor.equals(point)
-                : seedAnchor != null && seedAnchor.equals(point))
+                : pointStateAnchor != null && pointStateAnchor.equals(point))
             && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
     if (!found && !belowOldest) {
       return java.util.Optional.empty();
@@ -2180,7 +2206,8 @@ public final class GovernanceTracker implements BlockSink {
    * or consuming rollback history. Candidate-branch validation uses this read-only projection.
    */
   public synchronized java.util.Optional<GovState> govStateAt(LedgerPoint point) {
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return java.util.Optional.of(govState);
     }
     java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
@@ -2340,11 +2367,12 @@ public final class GovernanceTracker implements BlockSink {
    * HC21: name the point the seed state is at (the snapshot or resume point, which the ledger
    * journal names as its anchor), so {@link #pointState} answers there while no checkpoint has
    * been dropped: the state below the oldest retained checkpoint is then the seed. Ignored once a
-   * block is folded. Separate from {@link #seedPoint}, which only the TRUST resume sets (CON11-1).
+   * block is folded. Separate from {@link #seedPoint}, which only the TRUST resume sets (CON11-1),
+   * and from {@link #seedAnchor} (see {@link #pointStateAnchor}).
    */
-  public synchronized void seedAnchor(LedgerPoint point) {
+  public synchronized void seedPointStateAnchor(LedgerPoint point) {
     if (point != null && history.isEmpty() && historyFloor == null && currentPoint == null) {
-      this.seedAnchor = point;
+      this.pointStateAnchor = point;
     }
   }
 

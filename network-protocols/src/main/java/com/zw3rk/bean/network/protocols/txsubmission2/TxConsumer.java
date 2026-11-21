@@ -33,6 +33,18 @@ public interface TxConsumer {
   /** Accept a received transaction (inner standalone Conway tx CBOR) for mempool admission. */
   void receive(byte[] tx);
 
+  /**
+   * issue#1: {@link #receive(byte[])} for a transaction that arrived under the HardFork arm {@code
+   * arm} (an arm code of {@code GenTxWire}: the era index, Byron's kind in the high byte, {@code
+   * -1} when unknown). A historical arm's payload is that era's transaction (for Byron its {@code
+   * MempoolPayload}), which the mempool must <em>match</em> to its tip era before admitting it.
+   * Default: {@link #receive(byte[])}, for a consumer that judges no era (a capture records the
+   * payload as it came).
+   */
+  default void receive(byte[] tx, int arm) {
+    receive(tx);
+  }
+
   /** The mempool's verdict on one received transaction, for the V2 inbound's bookkeeping. */
   enum Verdict {
     /** Admitted (or already held): the txid is resolved. */
@@ -51,6 +63,16 @@ public interface TxConsumer {
    */
   default Verdict admit(byte[] tx) {
     receive(tx);
+    return Verdict.UNKNOWN;
+  }
+
+  /**
+   * issue#1: {@link #admit(byte[])} for a transaction that arrived under the HardFork arm {@code
+   * arm} (see {@link #receive(byte[], int)}). Default: {@link #receive(byte[], int)}, then {@link
+   * Verdict#UNKNOWN}.
+   */
+  default Verdict admit(byte[] tx, int arm) {
+    receive(tx, arm);
     return Verdict.UNKNOWN;
   }
 

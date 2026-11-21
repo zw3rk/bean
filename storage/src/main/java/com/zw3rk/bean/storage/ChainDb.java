@@ -217,8 +217,27 @@ public final class ChainDb implements AutoCloseable {
   // different chain. See VolatileFragmentStore + lode/research/consensus/fast-restart-rca.md.
   private final Path volatileFragmentFile;
   private final VolatileRecoveryValidator volatileRecoveryValidator;
+
+  /**
+   * The parent the owner-gated exact chain-extension ADMISSION rule checks the first block against
+   * ({@link #addBlockLocked}, {@link #acceptsExtension}, CON-7). Null on the production default
+   * posture, where that rule is off (9d98df8a1, e7b06131e). It is admission context only; the
+   * position of the store's anchor is {@link #verifiedAnchorParent}.
+   */
   private final ChainExtension.Parent bootstrapParent;
-  private final ChainExtension.Parent volatileRecoveryParent;
+
+  /**
+   * The verified snapshot AnnTip (or the origin placeholder) this store's first block extends,
+   * whatever the admission posture: the volatile-sidecar recovery anchor and the authoritative
+   * position {@link #extensionParent} reports for the anchor of an empty store. Mithril boot stall
+   * (2026-11-18): {@code extensionParent} used to read {@link #bootstrapParent}, which the default
+   * posture leaves null, so an empty store could not position the snapshot point and the follower's
+   * M3 gate (7ef7ec99a) refused every peer. Upstream anchors the chain at the snapshot's annotated
+   * tip on every posture (ouroboros-consensus 0ce94ef21: HeaderValidation.hs:186 {@code
+   * headerStateTip}; :368-380 {@code validateEnvelope} checks the first header against it).
+   */
+  private final ChainExtension.Parent verifiedAnchorParent;
+
   private final boolean enforceExactChainExtensions;
 
   // The ≤k volatile fragment: the ordered chain plus its by-hash / by-number indices, owned by one
@@ -613,7 +632,7 @@ public final class ChainDb implements AutoCloseable {
       DurabilitySync durabilitySync,
       long syncIntervalMillis,
       ChainExtension.Parent bootstrapParent,
-      ChainExtension.Parent volatileRecoveryParent,
+      ChainExtension.Parent verifiedAnchorParent,
       boolean enforceExactChainExtensions,
       Thread.UncaughtExceptionHandler backgroundFailure) {
     if (syncIntervalMillis <= 0) {
@@ -624,7 +643,7 @@ public final class ChainDb implements AutoCloseable {
     this.volatileFragmentFile = volatileFragmentFile;
     this.volatileRecoveryValidator = volatileRecoveryValidator;
     this.bootstrapParent = bootstrapParent;
-    this.volatileRecoveryParent = volatileRecoveryParent;
+    this.verifiedAnchorParent = verifiedAnchorParent;
     this.enforceExactChainExtensions = enforceExactChainExtensions;
     this.durabilitySync = durabilitySync;
     this.syncIntervalMillis = syncIntervalMillis;
@@ -889,8 +908,11 @@ public final class ChainDb implements AutoCloseable {
     if (settled.isPresent()) {
       return settled;
     }
-    return bootstrapParent != null && java.util.Arrays.equals(bootstrapParent.hash(), hash)
-        ? Optional.of(bootstrapParent)
+    // The verified anchor positions the snapshot point on every posture; it equals bootstrapParent
+    // whenever that is set, and admission (addBlockLocked) still reads only bootstrapParent.
+    return verifiedAnchorParent != null
+            && java.util.Arrays.equals(verifiedAnchorParent.hash(), hash)
+        ? Optional.of(verifiedAnchorParent)
         : Optional.empty();
   }
 
@@ -2609,7 +2631,7 @@ public final class ChainDb implements AutoCloseable {
     if (blocks.isEmpty()) {
       return; // the fragment was empty at close (nothing volatile to resume)
     }
-    ChainExtension.Parent recoveryParent = immutable.tipParent().orElse(volatileRecoveryParent);
+    ChainExtension.Parent recoveryParent = immutable.tipParent().orElse(verifiedAnchorParent);
     byte[] recoveryParentHash =
         recoveryParent == null ? new byte[0] : recoveryParent.hash().clone();
     if (!java.util.Arrays.equals(loaded.get().anchorHash(), recoveryParentHash)) {
@@ -2714,9 +2736,9 @@ public final class ChainDb implements AutoCloseable {
               .map(ChainExtension.Parent::hash)
               .orElseGet(
                   () ->
-                      volatileRecoveryParent == null
+                      verifiedAnchorParent == null
                           ? new byte[0]
-                          : volatileRecoveryParent.hash().clone());
+                          : verifiedAnchorParent.hash().clone());
     }
     if (snapshot.size() > k) {
       // The close drain did not finish (see closeDrainFailure / closeDrainFenced): a > k fragment

@@ -67,7 +67,7 @@ final class Regression_hc21_governance_anchor_point_state {
   @Test
   void theSeedPointReadsAsTheSeedUntilTheFloorPassesIt() {
     GovernanceTracker t = seededAt5();
-    t.seedAnchor(point(5));
+    t.seedPointStateAnchor(point(5));
     String seed = live(t);
     assertEquals(seed, encode(t.pointState(point(5)).orElseThrow()), "before any fold");
     t.applyBlock(point(10), conwayBlock(voteTx(3, 2, D, 1, P)));
@@ -85,7 +85,7 @@ final class Regression_hc21_governance_anchor_point_state {
   @Test
   void theAnchorSurvivesARollbackToIt() {
     GovernanceTracker t = seededAt5();
-    t.seedAnchor(point(5));
+    t.seedPointStateAnchor(point(5));
     String seed = live(t);
     t.applyBlock(point(10), conwayBlock(voteTx(3, 2, D, 1, P)));
     t.applyBlock(point(20), conwayBlock(voteTx(4, 2, E, 0, P)));
@@ -103,7 +103,7 @@ final class Regression_hc21_governance_anchor_point_state {
     GovernanceTracker t = seededAt5();
     t.applyBlock(point(10), conwayBlock(voteTx(3, 2, D, 1, P)));
     assertTrue(t.pointState(point(5)).isEmpty(), "no anchor seeded");
-    t.seedAnchor(point(5)); // after a fold: ignored, the seed is no longer the live state
+    t.seedPointStateAnchor(point(5)); // after a fold: ignored, the seed is no longer the live state
     assertTrue(t.pointState(point(5)).isEmpty(), "a late anchor is ignored");
   }
 

@@ -1,0 +1,10 @@
+# Marker lines the verifier requires in the executed cells' OUTPUT (never their source).
+# One per line: `re:<regex>` or a literal substring.
+re:^BEAN_HARNESS_CLEAN platform=
+re:^BEAN_JAVA_OK java=[^ ]+ spec=2[5-9]
+re:^BEAN_SHA256_OK archive=
+PASS: portable distribution
+re:^BEAN_HELP_OK version=
+NODE_DISTRIBUTION_NATIVE_OK
+re:^BEAN_LOCAL_N2C_OK pid=[0-9]+
+re:^BEAN_NO_JAVA_REFUSED exit=3

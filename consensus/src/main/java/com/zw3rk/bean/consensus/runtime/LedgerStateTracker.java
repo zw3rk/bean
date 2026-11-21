@@ -114,6 +114,32 @@ public final class LedgerStateTracker
   private volatile LedgerPoint currentPoint;
 
   /**
+   * Mithril boot stall (2026-11-18): the point the SEEDED state is exactly at — the verified
+   * snapshot's AnnTip — while nothing has been folded yet ({@link #currentPoint} {@code null}). The
+   * point-exact reads ({@link #lookupAt}, {@link #certStateAt}) answer it from the live state, as
+   * they do for {@code currentPoint}; without it the branch ledger gate found no state at the
+   * snapshot point and held the first branch of a fresh snapshot boot for ever. Upstream opens the
+   * LedgerDB from a snapshot as an empty sequence ANCHORED at the snapshot state, and a lookup of
+   * the anchor's point returns that state (ouroboros-consensus 0ce94ef21: Storage/LedgerDB/V2.hs
+   * :90-99 {@code initFromSnapshot}, V2/LedgerSeq.hs:508-510 {@code rollback} to the anchor). It is
+   * never consulted once a block has been folded.
+   */
+  private volatile LedgerPoint seedAnchor;
+
+  /**
+   * Record the point the seeded state is at (the snapshot AnnTip). Call at boot, before the first
+   * {@link #applyBlock}; this is a seed, not a fold. See {@link #seedAnchor}.
+   */
+  public synchronized void seedAnchor(LedgerPoint point) {
+    this.seedAnchor = point;
+  }
+
+  /** The point the live state is exactly at: the last fold, else the seed anchor, else null. */
+  private LedgerPoint liveStatePoint() {
+    return currentPoint != null ? currentPoint : seedAnchor;
+  }
+
+  /**
    * The chain point this tracker's reward and registration state has actually been folded to, or
    * {@code null} before the first successful apply.
    *
@@ -2095,7 +2121,8 @@ public final class LedgerStateTracker
       lookupAt(
           LedgerPoint point,
           java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return Optional.of(ledgerState.lookup(credentials));
     }
     return ledgerState.lookupAt(point, credentials);
@@ -2106,7 +2133,8 @@ public final class LedgerStateTracker
       LedgerPoint point,
       java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials,
       java.util.Collection<String> poolIds) {
-    if (currentPoint != null && currentPoint.equals(point)) {
+    LedgerPoint live = liveStatePoint();
+    if (live != null && live.equals(point)) {
       return Optional.of(validationCertState(credentials, poolIds));
     }
     return ledgerState.certStateAt(point, credentials, poolIds);

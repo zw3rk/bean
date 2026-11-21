@@ -272,9 +272,14 @@ final class TxSubmission2Test {
 
   @Test
   void rejectsAnUndecodableEra() {
-    // RequestTxs with a txid in era arm 1 (Shelley) — bean decodes only Conway (6) and Dijkstra
-    // (7).
+    // issue#1: a txid in era arm 1 (Shelley) now decodes, as upstream's decodeNS does on every
+    // N2N version; only an index past Dijkstra (8) is undecodable. (Before issue#1 this test
+    // asserted that the Shelley arm was refused.)
     byte[] shelleyArm = HexFormat.of().parseHex("82029f820158" + "20" + "01".repeat(32) + "ff");
-    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(shelleyArm)));
+    TxSubmission2Message.RequestTxs request =
+        (TxSubmission2Message.RequestTxs) TxSubmission2.decode(reader(shelleyArm));
+    assertEquals(1, request.eraOf(0));
+    byte[] pastDijkstra = HexFormat.of().parseHex("82029f820858" + "20" + "01".repeat(32) + "ff");
+    assertThrows(ProtocolException.class, () -> TxSubmission2.decode(reader(pastDijkstra)));
   }
 }

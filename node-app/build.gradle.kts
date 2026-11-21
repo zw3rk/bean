@@ -179,6 +179,8 @@ tasks.test {
         excludeTestsMatching("*ForgeBodyBench")
         // The ~40-minute real-data soak regression runs only through `make soak-regression`.
         excludeTestsMatching("*Regression_v3cm_soak_validator_follows_enacted_cost_models")
+        // The live fresh-Mithril-boot regression dials the network; only `make mithril-boot-regression`.
+        excludeTestsMatching("*Regression_mithril_boot_stall_live_fresh_snapshot_boot")
     }
 }
 
@@ -221,6 +223,36 @@ tasks.register<Test>("soakRegression") {
     listOf("bean.v3cm.snapshot", "bean.v3cm.chunks", "cardano.bean.libsodium.path").forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
+    testLogging {
+        events("passed", "failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    outputs.upToDateWhen { false }
+}
+
+// mithril-boot-stall: a fresh Mithril snapshot boot with the relay flags (--peers + --ledger-peers,
+// multi-peer, ledger gate ENFORCE) must adopt and reach the tip. LIVE (dials the public network) and
+// minutes long, so excluded from `test` above; it self-skips without both paths.
+//   nix develop -c gradle :node-app:mithrilBootRegression -Dbean.mithrilboot.snapshot=<ledger/slot dir> \
+//     -Dbean.mithrilboot.genesis=<shelley-genesis.json>
+tasks.register<Test>("mithrilBootRegression") {
+    group = "verification"
+    description = "Live fresh-Mithril-boot regression: multi-peer relay flags adopt and reach the tip."
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    useJUnitPlatform()
+    filter { includeTestsMatching("*Regression_mithril_boot_stall_live_fresh_snapshot_boot") }
+    listOf(
+        "bean.mithrilboot.snapshot",
+        "bean.mithrilboot.genesis",
+        "bean.mithrilboot.network",
+        "bean.mithrilboot.peer",
+        "bean.mithrilboot.budgetSeconds",
+        "bean.mithrilboot.tipWithinSeconds",
+        "bean.mithrilboot.out",
+        "cardano.bean.libsodium.path",
+    ).forEach { p -> System.getProperty(p)?.let { systemProperty(p, it) } }
     testLogging {
         events("passed", "failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

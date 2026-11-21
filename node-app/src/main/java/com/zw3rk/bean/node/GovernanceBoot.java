@@ -1226,7 +1226,7 @@ final class GovernanceBoot {
       governanceTracker.seedPoint(ledgerResume.get().settledPoint());
       // HC21: the resume point is the ledger journal's anchor too (SnapshotLedgerStateFactory), the
       // oldest point a past-point LocalStateQuery acquire can name.
-      governanceTracker.seedAnchor(ledgerResume.get().settledPoint());
+      governanceTracker.seedPointStateAnchor(ledgerResume.get().settledPoint());
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
@@ -1279,7 +1279,7 @@ final class GovernanceBoot {
       // there.
       if (governanceTracker != null && snapshotStateBytes != null) {
         try {
-          governanceTracker.seedAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+          governanceTracker.seedPointStateAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
         } catch (RuntimeException e) {
           LOG.log(
               System.Logger.Level.WARNING,

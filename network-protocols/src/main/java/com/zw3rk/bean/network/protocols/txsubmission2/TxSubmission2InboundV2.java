@@ -116,6 +116,10 @@ final class TxSubmission2InboundV2 {
   // acknowledged txids whose body is still in flight from this peer or buffered here, in order
   private final ArrayDeque<TxInboundV2Registry.Key> ackedPending = new ArrayDeque<>();
   private final Map<TxInboundV2Registry.Key, byte[]> buffered = new LinkedHashMap<>();
+  // issue#1: the HardFork arm each buffered body came under (a GenTxWire arm code), so a
+  // historical-era body is matched to the tip era at submission. Entries are added and removed
+  // with the buffered bodies they describe, so it never holds more keys than `buffered`.
+  private final Map<TxInboundV2Registry.Key, Integer> bufferedArm = new HashMap<>();
   private final Map<TxInboundV2Registry.Key, Long> requestedHere = new HashMap<>();
   private final ArrayDeque<Outstanding> outstanding = new ArrayDeque<>();
   private int bodyBatches;
@@ -210,6 +214,7 @@ final class TxSubmission2InboundV2 {
         if (registry.orphaned(peer, k)) {
           // another peer resolved it meanwhile: the body can never be submitted (State.hs:113-146)
           buffered.remove(k);
+          bufferedArm.remove(k);
           registry.abandon(peer, k);
           ackedPending.remove(k);
           progress = true;
@@ -220,7 +225,9 @@ final class TxSubmission2InboundV2 {
         }
         buffered.remove(k);
         ackedPending.remove(k);
-        TxConsumer.Verdict verdict = owner(() -> consumer.admit(body));
+        Integer armOrNull = bufferedArm.remove(k);
+        int arm = armOrNull == null ? -1 : armOrNull;
+        TxConsumer.Verdict verdict = owner(() -> consumer.admit(body, arm));
         registry.submitted(peer, k, verdict != TxConsumer.Verdict.REJECTED);
         if (verdict == TxConsumer.Verdict.ACCEPTED) {
           accepted++;
@@ -401,16 +408,20 @@ final class TxSubmission2InboundV2 {
     // body; it is no violation (handleReceivedTxs re-buffers the same key with no penalty,
     // V2/State.hs:1146-1155).
     Map<TxInboundV2Registry.Key, byte[]> received = new LinkedHashMap<>();
+    Map<TxInboundV2Registry.Key, Integer> receivedArms = new HashMap<>();
     for (int t = 0; t < reply.txs().size(); t++) {
       byte[] tx = reply.txs().get(t);
       TxInboundV2Registry.Key k =
           new TxInboundV2Registry.Key(TxSubmission2Server.txIdOf(tx, reply.eraOf(t)));
-      if (!requested.containsKey(k)) {
+      // issue#1 review N2: the era-tagged id — the same hash under another arm was not requested.
+      if (!requested.containsKey(k)
+          || !TxSubmission2Server.armsAgree(requested.get(k).era(), reply.eraOf(t))) {
         throw new TxSubmissionV2ProtocolError(
             TxSubmissionV2ProtocolError.Kind.TX_NOT_REQUESTED,
             "MsgReplyTxs body " + t + " answers a txid not requested");
       }
       received.put(k, tx); // last wins, as Map.fromList
+      receivedArms.put(k, reply.eraOf(t)); // and so does its arm
     }
     List<String> wrongSized = new ArrayList<>();
     for (Map.Entry<TxInboundV2Registry.Key, byte[]> r : received.entrySet()) {
@@ -437,6 +448,7 @@ final class TxSubmission2InboundV2 {
       boolean inMempool = owner(() -> consumer.hasTx(k.id()));
       if (registry.deliver(peer, k, inMempool) == TxInboundV2Registry.Delivery.BUFFERED) {
         buffered.put(k, tx);
+        bufferedArm.put(k, receivedArms.get(k));
       } else {
         ackedPending.remove(k);
         penalty++; // a late body (State.hs:1286-1365; Registry.hs applyReceivedTxsImp)

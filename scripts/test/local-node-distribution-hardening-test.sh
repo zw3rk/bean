@@ -61,17 +61,10 @@ fresh_bundle() {
   local label=$1
   local sentinel=$2
   local bundle="$TMP/$label-bundle"
-  mkdir -p "$bundle/bin" "$bundle/jdk/bin" "$bundle/jdk/lib" \
-    "$bundle/lib" "$bundle/lib-native"
+  mkdir -p "$bundle/bin" "$bundle/lib" "$bundle/lib-native"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$bundle/bin/cardano-bean"
   chmod 0555 "$bundle/bin/cardano-bean"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$bundle/jdk/bin/java"
-  chmod 0555 "$bundle/jdk/bin/java"
-  printf 'JAVA_VERSION="25.0.3"\nIMPLEMENTOR="Eclipse Adoptium"\n' \
-    >"$bundle/jdk/release"
-  printf 'jdk-runtime\n' >"$bundle/jdk/lib/runtime"
-  mkdir -p "$bundle/jdk/legal"
-  printf 'jdk notice\n' >"$bundle/jdk/NOTICE"
+  "$ROOT/scripts/test/write-natives-properties-fixture.sh" "$OS-$ARCH" "$bundle/lib-native/natives.properties"
   write_fixture_jar "$bundle/lib/node-app-$VERSION.jar"
   printf 'libsodium-vrf\n' >"$bundle/lib-native/libsodium.dylib"
   printf 'blst\n' >"$bundle/lib-native/libblst.dylib"

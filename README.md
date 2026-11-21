@@ -68,19 +68,33 @@ Expect flags and defaults to change before the release. Read the release notes b
 
 ### Pre-built distribution
 
-Download a tarball from the [Releases page](https://github.com/zw3rk/bean/releases). Each release
-has one tarball per platform:
+First install a **Java 25** runtime (or newer) with your system's package manager. The package
+does not bundle one:
 
-- `cardano-bean-node-<version>-linux-x86_64.tar.gz`
+| Host | Command |
+|---|---|
+| Debian / Ubuntu | `sudo apt install openjdk-25-jre-headless` |
+| Debian / Ubuntu releases without `openjdk-25` (Debian 12, Ubuntu 22.04) | `sudo apt install temurin-25-jre` from the [Adoptium apt repository](https://adoptium.net/installation/linux/) |
+| macOS | `brew install openjdk@25`, then `export PATH="$(brew --prefix openjdk@25)/bin:$PATH"`; or `brew install --cask temurin@25` |
+| Windows | `winget install EclipseAdoptium.Temurin.25.JRE` |
+
+`bin/cardano-bean` uses `BEAN_JAVA` (a `java` executable) if set, else `$JAVA_HOME/bin/java`, else
+`java` on `PATH`, and refuses anything older than Java 25 with these install commands.
+
+Then download a package from the [Releases page](https://github.com/zw3rk/bean/releases). Each
+release has one package per platform:
+
+- `cardano-bean-node-<version>-linux-x86_64.tar.gz` (glibc 2.35 or newer: Ubuntu 22.04+, Debian 12+)
 - `cardano-bean-node-<version>-linux-aarch64.tar.gz`
-- `cardano-bean-node-<version>-darwin-aarch64.tar.gz`
+- `cardano-bean-node-<version>-darwin-aarch64.tar.gz` (macOS 11 or newer)
+- `cardano-bean-node-<version>-windows-x86_64.zip` (Windows 10 or newer; see [Windows](#windows))
 
-The tarball has everything Bean needs to run: the Temurin JDK 25 runtime, the native crypto
-libraries (libsodium with VRF, blst, libsecp256k1), the jars, `LICENSE`, `NOTICE` and
-`THIRD-PARTY-NOTICES.md`. You do not need Java or Nix on the host. Each release also has
-`<platform>-sha256sums.tsv`, a CycloneDX SBOM (`<platform>-sbom.cdx.json`) and
-`<platform>-provenance.properties`, where `<platform>` is `linux-x86_64`, `linux-aarch64` or
-`darwin-aarch64`.
+A package holds the jars, the native crypto libraries (libsodium with VRF, blst, libsecp256k1, built
+from pinned source archives that `lib-native/natives.properties` names), the launcher, `LICENSE`,
+`NOTICE` and `THIRD-PARTY-NOTICES.md`. You do not need Nix. Each release also has
+`<platform>-sha256sums.tsv`, a CycloneDX SBOM (`<platform>-sbom.cdx.json`),
+`<platform>-provenance.properties` and `<platform>-contents.sha256.tsv`, where `<platform>` is
+`linux-x86_64`, `linux-aarch64`, `darwin-aarch64` or `windows-x86_64`.
 
 Check the tarball against `<platform>-sha256sums.tsv` before you unpack it:
 
@@ -100,7 +114,27 @@ bin/cardano-bean native-smoke
 ```
 
 `bin/cardano-bean <flags>` runs the full node. Set JVM options, such as the heap size, with
-`BEAN_JAVA_OPTS`, for example `BEAN_JAVA_OPTS="-Xmx5g"`.
+`BEAN_JAVA_OPTS`, for example `BEAN_JAVA_OPTS="-Xmx5g"`. `bin/cardano-bean --version` prints the
+version, and `bin/cardano-bean query-tip --socket <path> --magic <n>` asks a running node for its
+tip over its N2C socket.
+
+The runnable versions of these steps are the walkthrough notebooks
+[`notebooks/install.nb`](notebooks/install.nb/) (install and verify) and
+[`notebooks/mithril-sync.nb`](notebooks/mithril-sync.nb/) (boot from Mithril and follow preprod,
+preview or mainnet). CI executes both against every release build. Run one with
+`BEAN_PACKAGE=<dir with the release files> make notebook-run NB=install`; its Nix flake provides
+only Jupyter, never Java.
+
+#### Windows
+
+The Windows package runs `bin\cardano-bean.cmd` (a wrapper around `bin\cardano-bean.ps1`) with the
+same modes and the same Java lookup. Check it with `Get-FileHash -Algorithm SHA256` against
+`windows-x86_64-sha256sums.tsv`, then `Expand-Archive`. `--help`, `--version`, `native-smoke`,
+`local-n2c`, `query-tip` and `mithril-download` work. **Running a node (`run-node`, the default) does
+not work on Windows yet**: the UTxO store needs POSIX directory handles (`SecureDirectoryStream`,
+file keys, directory fsync) that Windows does not provide. Use Linux, macOS or WSL 2 for a node.
+`local-n2c` uses an AF_UNIX socket, which Windows `cardano-cli` does not speak (it uses named
+pipes).
 
 ### Build from source
 
@@ -137,7 +171,7 @@ the commands from the unpacked distribution directory.
    to replay the chain:
 
    ```sh
-   jdk/bin/java -cp 'lib/*' com.zw3rk.bean.node.SnapshotMain --network preprod --db snapshots/preprod
+   bin/cardano-bean mithril-download --network preprod --db snapshots/preprod
    ls snapshots/preprod/ledger          # one directory, named by its slot
    ```
 

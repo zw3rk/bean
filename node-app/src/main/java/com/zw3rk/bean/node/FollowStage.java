@@ -147,6 +147,16 @@ final class FollowStage {
                 .withClosures(BranchClosures.of(foldSinks))
                 .withBoundaryCut() // ZD8: the gate does not judge past an epoch boundary
             : null;
+    // mithril-boot-stall: the 30 s 📶 sync line and the one-shot no-adoption alarm, on every node
+    // kind (multi-peer, single-peer, peerless), before the blocking follow starts.
+    SyncStatusReporter.start(
+        syncStatusSampler(
+            chainDb,
+            snapshotPoint,
+            slotClock(network, shelleyGenesis),
+            !peers.isEmpty() ? followerRef : null,
+            localServices.ledgerGateRef()),
+        running::get);
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
       // write its handoff checkpoint at the chain tip, which is k blocks above the settled tip. A
@@ -393,6 +403,76 @@ final class FollowStage {
               .withForensicsRef(localServices.forensicsRef())
               .build());
     }
+  }
+
+  /**
+   * The begin-of-slot wall-clock time of a slot, as the header monitor's clock reads it (the loaded
+   * genesis for a respun or unnamed net, else the named table), or null when neither is known.
+   */
+  static java.util.function.LongUnaryOperator slotClock(
+      String network, Optional<ShelleyGenesis> shelleyGenesis) {
+    try {
+      com.zw3rk.bean.ledger.conway.SlotTime clock =
+          shelleyGenesis.isPresent() && FullNodeMain.genesisClockOverridesNamedTable(network)
+              ? FullNodeMain.slotTimeFromGenesis(shelleyGenesis.get())
+              : com.zw3rk.bean.ledger.conway.SlotTime.forNetwork(network);
+      return clock::posixMillis;
+    } catch (RuntimeException unknownNetwork) {
+      return null;
+    }
+  }
+
+  /**
+   * One {@link SyncStatus.Sample} from the live store, the follower (multi-peer, else the
+   * single-peer shape) and the branch ledger gate. On an empty store the position is the snapshot
+   * point.
+   */
+  static java.util.function.Supplier<SyncStatus.Sample> syncStatusSampler(
+      ChainDb chainDb,
+      Point snapshotPoint,
+      java.util.function.LongUnaryOperator slotClock,
+      java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef,
+      java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> gateRef) {
+    return () -> {
+      var tip = chainDb.tip();
+      java.util.OptionalLong tipBlockNo =
+          tip.isPresent()
+              ? java.util.OptionalLong.of(tip.get().blockNo())
+              : java.util.OptionalLong.empty();
+      java.util.OptionalLong position =
+          tip.isPresent()
+              ? java.util.OptionalLong.of(tip.get().slotNo())
+              : snapshotPoint != null && !snapshotPoint.isOrigin()
+                  ? java.util.OptionalLong.of(snapshotPoint.slotNo())
+                  : java.util.OptionalLong.empty();
+      java.util.OptionalLong positionMillis =
+          slotClock != null && position.isPresent()
+              ? java.util.OptionalLong.of(slotClock.applyAsLong(position.getAsLong()))
+              : java.util.OptionalLong.empty();
+      SyncStatus.Peers peers = SyncStatus.Peers.SINGLE_PEER;
+      java.util.OptionalLong best = java.util.OptionalLong.empty();
+      if (followerRef != null) {
+        MultiPeerFollower follower = followerRef.get();
+        if (follower == null) {
+          peers = new SyncStatus.Peers(0, 0, 0);
+        } else {
+          var tips = follower.registry().candidateTips();
+          best =
+              tips.values().stream().mapToLong(com.zw3rk.bean.consensus.SelectView::blockNo).max();
+          peers =
+              new SyncStatus.Peers(
+                  follower.connectedPeerCount(), tips.size(), follower.registry().bannedCount());
+        }
+      }
+      MultiPeerBranchLedgerGate gate = gateRef == null ? null : gateRef.get();
+      SyncStatus.Counters counters =
+          new SyncStatus.Counters(
+              MultiPeerFollower.hashOnlyAnchorRefusals(),
+              gate == null ? 0 : gate.unavailableBranches(),
+              gate == null ? 0 : gate.divergentBranches() + gate.phase2DivergentBranches());
+      return new SyncStatus.Sample(
+          System.currentTimeMillis(), tipBlockNo, position, positionMillis, best, peers, counters);
+    };
   }
 
   /**

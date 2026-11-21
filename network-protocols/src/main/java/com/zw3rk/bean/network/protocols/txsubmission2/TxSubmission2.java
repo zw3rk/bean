@@ -17,13 +17,12 @@
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.era.DijkstraIntake;
 import com.zw3rk.bean.network.protocols.era.Era;
-import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.network.protocols.era.GenTxWire;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -37,6 +36,20 @@ import java.util.function.Function;
  * {@code [6, #6.24(bstr .cbor conway_tx)]} (HardFork era index 6 = Conway). The three list-bearing
  * messages encode their lists indefinite-length ({@code 0x9f … 0xff}); decode accepts both forms
  * (RFC 8949 §3.4) — a real node emits indefinite, mirroring the FindIntersect points list.
+ *
+ * <p>issue#1: decode accepts the txid and tx arm of <b>every</b> era (Byron 0 … Dijkstra 7), as
+ * upstream's hard-fork codecs do on every N2N version ({@link GenTxWire}); a decoded item keeps its
+ * arm code ({@link TxSubmission2Message.TxIdAndSize#era}, {@link
+ * TxSubmission2Message.ReplyTxs#eras}) so the mempool can match a historical-era tx to the tip era.
+ * Only an index past Dijkstra, or a malformed item, is a protocol error.
+ *
+ * <p><b>Deliberate bean policy (Q2, owner 2026-11-18).</b> Such an error ends only this
+ * mini-protocol's responder (the bearer, ChainSync and BlockFetch stay up; the violation is counted
+ * against the peer). Upstream is stricter: a codec failure is a {@code DecoderFailure}
+ * (ouroboros-network 1.2.0.0 {@code Driver/Limits.hs:139}) that fails the whole mux (network-mux
+ * 0.11.0.0 {@code Network/Mux.hs:458-463}) and shuts the peer down ({@code
+ * RethrowPolicy.hs:95-103}, an unhandled exception is {@code ShutdownPeer}; ouroboros-consensus
+ * {@code 0ce94ef21}'s {@code consensusRethrowPolicy} adds no handler that softens it).
  */
 public final class TxSubmission2 {
 
@@ -120,9 +133,12 @@ public final class TxSubmission2 {
     };
   }
 
-  /** A txid on the wire: the era arm {@code [eraIndex, bstr32]}. */
-  private static void writeTxId(CborWriter w, byte[] txId, int eraIndex) {
-    w.writeArrayHeader(2).writeUInt(eraIndex).writeBytes(txId);
+  /**
+   * A txid on the wire: {@code [eraIndex, bstr32]}, or Byron's nested {@code [0, [kind, bstr32]]}
+   * for a Byron arm code (issue#1, {@link GenTxWire#writeGenTxId}).
+   */
+  private static void writeTxId(CborWriter w, byte[] txId, int arm) {
+    GenTxWire.writeGenTxId(w, arm, txId);
   }
 
   /**
@@ -309,12 +325,13 @@ public final class TxSubmission2 {
                     throw new ProtocolException(
                         "ReplyTxs entry: expected arity 2, got " + innerArity);
                   }
-                  long era = rr.readUInt();
-                  requireDecodableEra(era, "tx");
-                  eras.add((int) era);
-                  byte[] tx = rr.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
-                  admitTxEra(era, tx);
-                  return tx;
+                  // issue#1: every era's arm (GenTxWire): a Shelley-family tag-24 tx, or Byron's
+                  // MempoolPayload verbatim.
+                  GenTxWire.SourceTx tx =
+                      GenTxWire.readPayload(rr, GenTxWire.readEraIndex(rr, "tx"));
+                  eras.add(tx.arm());
+                  admitTxEra(tx.era(), tx.payload());
+                  return tx.payload();
                 });
         yield new TxSubmission2Message.ReplyTxs(txs, List.copyOf(eras));
       }
@@ -322,21 +339,13 @@ public final class TxSubmission2 {
     };
   }
 
-  /** Read the 32-byte txid and its era arm out of {@code [eraIndex, bstr32]}. */
+  /**
+   * Read the 32-byte txid and its arm code out of a {@code GenTxId} of any era (issue#1, {@link
+   * GenTxWire#readGenTxId}): {@code [eraIndex, bstr32]}, or Byron's {@code [0, [kind, bstr32]]}.
+   */
   private static byte[] readTxId(CborReader r, int[] eraOut) {
-    long innerArity = r.readArrayHeader();
-    if (innerArity != 2) {
-      throw new ProtocolException("txid arm: expected arity 2, got " + innerArity);
-    }
-    long era = r.readUInt();
-    requireDecodableEra(era, "txid");
-    byte[] txId = CborSegments.bytes(r.readByteString());
-    if (txId.length != 32) {
-      throw new ProtocolException(
-          "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);
-    }
-    admitTxIdEra(era, txId);
-    eraOut[0] = (int) era;
+    byte[] txId = GenTxWire.readGenTxId(r, eraOut);
+    admitTxIdEra(GenTxWire.eraOf(eraOut[0]), txId);
     return txId;
   }
 
@@ -344,6 +353,11 @@ public final class TxSubmission2 {
    * LF2 (gate G2): the Dijkstra arm is decoded by its tag, then refused by name in a process that
    * does not run the Dijkstra era ({@code --leios} off). The responder ends on it as on any other
    * refusal of the peer's data.
+   *
+   * <p><b>Deliberate bean policy, not upstream parity (Q1, owner 2026-11-18).</b> Upstream enables
+   * the Dijkstra arm on every N2N version and would decode such a tx and try to match it down to
+   * Conway ({@code matchTx}, {@code HardFork/Combinator/InjectTxs.hs:215-247}). bean keeps the
+   * owner's ruling that Leios and the Dijkstra era are opt-in by {@code --leios} in the same build.
    */
   private static void admitTxEra(long era, byte[] tx) {
     if (era == DIJKSTRA_ERA) {
@@ -388,20 +402,6 @@ public final class TxSubmission2 {
           "TxSubmission2 SizeInBytes (Word32) out of range: " + Long.toUnsignedString(v));
     }
     return v;
-  }
-
-  /**
-   * Accept the Conway or Dijkstra era arm — both carry a Conway-shaped tx (the Dijkstra/Leios tx
-   * body reuses the Conway layout), so bean parses txs/txids from a peer on either side of the
-   * Conway→Dijkstra fork. Other eras name themselves via the registry for a clear error.
-   */
-  private static void requireDecodableEra(long era, String what) {
-    if (era != CONWAY_ERA && era != DIJKSTRA_ERA) {
-      throw new ProtocolException(
-          Era.forTelescopeIndex((int) era)
-              .map(e -> what + " era " + e + " (index " + era + ") is not yet decodable")
-              .orElse("unknown " + what + " era index " + era));
-    }
   }
 
   /** Read a CBOR list (definite or indefinite) applying {@code item} per element. */

@@ -1,0 +1,11 @@
+# Pinned source archives for the native libraries the node distribution bundles.
+#
+# These are the exact sources the Nix dev shell builds (flake.lock): libsodium-vrf and secp256k1 are
+# the iohkNix `sodium` and `secp256k1` inputs, blst is nixpkgs#blst (tag v0.3.16). Each archive's NAR
+# hash was checked against flake.lock / nixpkgs on 2026-11-17, so the portable build and the dev
+# shell compile the same tree. scripts/build-portable-natives.sh downloads each archive, refuses it
+# unless its SHA-256 matches, and records url + sha256 in the distribution provenance and SBOM.
+component	version	url	sha256
+blst	0.3.16	https://github.com/supranational/blst/archive/refs/tags/v0.3.16.tar.gz	e04805b7d6ef9e1d89b7f511a5b86136c57b455d97924d7324da2305a864673f
+libsecp256k1	0.3.2	https://github.com/bitcoin-core/secp256k1/archive/acf5c55ae6a94e5ca847e07def40427547876101.tar.gz	e8b6e9ea5a6b8020025335a22940ddca60d565bd42163fc8390eefba3163d41c
+libsodium	1.0.18	https://github.com/input-output-hk/libsodium/archive/dbb48cce5429cb6585c9034f002568964f1ce567.tar.gz	e4f29ae3c16037e484bb69e3fa22a5565c42adf497f8f88e61ff8d9486ab863e
