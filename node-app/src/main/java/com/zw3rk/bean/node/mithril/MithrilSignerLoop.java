@@ -392,6 +392,8 @@ public final class MithrilSignerLoop {
   // from-genesis digest on each 30 s tick. Written by the loop thread only.
   private MithrilBeacon memoRootBeacon;
   private String memoRoot;
+  // The epoch whose CardanoDatabase digest-unavailable WARNING was logged (once per epoch).
+  private long digestUnavailableWarnedEpoch = -1;
   private volatile Thread thread;
 
   // The last tick's outcome (+ the epoch it happened at), so tick() logs at INFO only on a STATE
@@ -809,7 +811,7 @@ public final class MithrilSignerLoop {
         memoRoot = merkleRoot;
       }
     } catch (RuntimeException digestUnavailable) {
-      logCardanoDatabaseDigestUnavailable(epoch, digestUnavailable);
+      warnCardanoDatabaseDigestUnavailable(epoch, digestUnavailable);
       return TickOutcome.CARDANO_DATABASE_UNAVAILABLE;
     }
 
@@ -841,6 +843,20 @@ public final class MithrilSignerLoop {
             + " immutable="
             + beacon.immutableFileNumber(),
         () -> lastSignedImmutableFile = beacon.immutableFileNumber());
+  }
+
+  /**
+   * The legacy CardanoDatabase path's skip, at WARNING once per epoch (rel-mithril 2026-11-22). The
+   * tick runs every 30 s and a snapshot-bootstrapped store cannot gain the from-genesis digest
+   * within an epoch, so a WARNING per tick (about 2,800 a day, seen on the mainnet producer) adds
+   * nothing after the first and drowns the signer's state lines. Called on the loop thread only.
+   */
+  void warnCardanoDatabaseDigestUnavailable(long epoch, RuntimeException cause) {
+    if (epoch == digestUnavailableWarnedEpoch) {
+      return;
+    }
+    digestUnavailableWarnedEpoch = epoch;
+    logCardanoDatabaseDigestUnavailable(epoch, cause);
   }
 
   /**
