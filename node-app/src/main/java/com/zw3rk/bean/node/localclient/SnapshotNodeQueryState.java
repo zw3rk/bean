@@ -199,46 +199,57 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * Replace the served protocol parameters with the result of an enactment (e.g. {@link
-   * com.zw3rk.bean.ledger.conway.Enact#applyHardFork} for an observed protocol-version bump,
-   * or {@code applyParameterChange} for a ratified change). The new bytes must be the full Conway
-   * {@code PParams} positional-array CBOR, as served. Called from the follow thread; the volatile
-   * field makes it visible to query threads.
+   * Replace the served protocol parameters at boot: the array in force at the resume point (a TRUST
+   * resume's one-shot or freeze hand-over, WS46 / WS49), or a test's starting array. The new bytes
+   * must be the full Conway {@code PParams} positional-array CBOR, as served. HC21 F5: it is the
+   * array for every point a past-point acquire can name until the next folded enactment ({@link
+   * #enactInEpoch}): the retained window starts at the resume point. A folded enactment must use
+   * {@link #enactInEpoch}, which knows the epoch it puts the array in force for.
    */
   public void enact(byte[] newProtocolParams) {
+    enactInEpoch(Long.MIN_VALUE, newProtocolParams);
+  }
+
+  /**
+   * Replace the served protocol parameters with the result of an enactment folded for {@code epoch}
+   * (e.g. {@link com.zw3rk.bean.ledger.conway.Enact#applyHardFork} for an observed protocol-version
+   * bump, or {@code applyParameterChange} for a ratified change), or put the parent epoch's array
+   * back when a rollback undoes the boundary into {@code epoch}. The new bytes must be the full
+   * Conway {@code PParams} positional-array CBOR, as served. Called from the follow thread; the
+   * volatile field makes it visible to query threads.
+   *
+   * @param epoch the epoch the array is in force from (the enact sink's {@code effectiveEpoch}), or
+   *     {@link Long#MIN_VALUE} for the whole retained window ({@link #enact})
+   */
+  public void enactInEpoch(long epoch, byte[] newProtocolParams) {
     byte[] prior = rawPParams;
     this.rawPParams = newProtocolParams.clone();
     this.cachedProtocolMajor = decodeProtocolMajor(newProtocolParams);
-    recordEnacted(prior, rawPParams);
+    recordEnacted(epoch, prior, rawPParams);
   }
 
   /**
    * HC21: the served parameters per epoch they came into force in, for an acquire at a past point.
-   * An enactment happens while the boundary's first block is folded, so the chain tip names the
-   * epoch it enters. Keyed by that epoch; {@link #HISTORY_EPOCHS} newest kept (the acquire window,
-   * k blocks, spans at most two epochs). Guarded by itself.
+   * Keyed by the epoch the enact sink names (F5: not the chain store's tip, which can lead the fold
+   * by an epoch during catch-up); {@link #HISTORY_EPOCHS} newest kept (the acquire window, k
+   * blocks, spans at most two epochs). Guarded by itself.
    */
   private final java.util.TreeMap<Long, byte[]> enactedByEpoch = new java.util.TreeMap<>();
 
   private static final int HISTORY_EPOCHS = 4;
 
-  private void recordEnacted(byte[] prior, byte[] enacted) {
-    java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
-    ChainReader chain = reader;
-    if (toEpoch == null || chain == null) {
-      // No schedule or no chain to name the epoch (a query state built without a reader): keep
-      // no history; a past-point acquire then serves the current parameters, as before HC21.
-      return;
-    }
-    Tip tip = chain.tip();
-    if (tip.point().isOrigin()) {
-      return;
-    }
-    long epoch = toEpoch.applyAsLong(tip.point().slotNo());
+  private void recordEnacted(long epoch, byte[] prior, byte[] enacted) {
     synchronized (enactedByEpoch) {
-      if (enactedByEpoch.isEmpty() && prior != null) {
+      if (epoch == Long.MIN_VALUE) {
+        // A boot hand-over: in force for the whole window (F5: the snapshot file's array is not
+        // what the epoch before the restart tip was under).
+        enactedByEpoch.clear();
+      } else if (enactedByEpoch.isEmpty() && prior != null) {
         enactedByEpoch.put(Long.MIN_VALUE, prior); // in force before the first recorded boundary
       }
+      // A later key cannot outlive a write for an earlier epoch: on the forward path keys only
+      // grow, and a rollback restore for this epoch undid every boundary after it.
+      enactedByEpoch.tailMap(epoch, false).clear();
       enactedByEpoch.put(epoch, enacted);
       while (enactedByEpoch.size() > HISTORY_EPOCHS) {
         enactedByEpoch.pollFirstEntry();
