@@ -345,8 +345,14 @@ public final class SnapshotLedgerStateFactory {
             "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
       }
       snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
-      // HC21: the snapshot point is the state before the first journaled block.
-      ls.seedJournalAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+      // HC21: the snapshot point is the state before the first journaled block. Only past-point
+      // reads use it, so a snapshot whose header-state tip cannot be read seeds no anchor (the
+      // anchor's past-point acquire is then refused) instead of disabling the tracker.
+      try {
+        ls.seedJournalAnchor(SnapshotLoader.loadChainPoint(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "past-point journal anchor not seeded: " + e);
+      }
       System.out.printf("📊 live ledger-state tracker seeded at epoch %d%n", snapshotEpoch);
       LedgerStateTracker tracker =
           new LedgerStateTracker(
