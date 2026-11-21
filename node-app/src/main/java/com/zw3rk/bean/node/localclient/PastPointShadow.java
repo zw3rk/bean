@@ -252,11 +252,19 @@ final class PastPointShadow {
               skippedReleased.incrementAndGet();
               return liveSession.answer(queryCbor, open);
             }
+            // Both tips, before and after the live answer: the chain store takes a block first,
+            // then the UTxO applies it, and the ledger commits it last — so while the ledger tip
+            // still names the pinned point the live UTxO can be a block ahead (re-check R2). The
+            // chain store never trails the sinks, so its tip at the pinned point rules that out.
             Optional<LedgerPoint> before = resolver.tipPointLockFree();
+            Optional<Tip> chainBefore = dispatcher.liveTip();
             byte[] answer = liveSession.answer(queryCbor, open);
+            Optional<Tip> chainAfter = dispatcher.liveTip();
             Optional<LedgerPoint> after = resolver.tipPointLockFree();
             if (!before.equals(Optional.of(pinnedPoint))
-                || !after.equals(Optional.of(pinnedPoint))) {
+                || !after.equals(Optional.of(pinnedPoint))
+                || !chainBefore.equals(Optional.of(pinnedTip))
+                || !chainAfter.equals(Optional.of(pinnedTip))) {
               // The tip moved: this session can never compare again, so its pins go now.
               skippedMoved.incrementAndGet();
               releasedEarly.incrementAndGet();

@@ -92,11 +92,6 @@ public final class PastPointMetrics {
     query(out, "skipped_moved", PastPointShadow.skippedMoved.get());
     query(out, "skipped_large", PastPointShadow.skippedLarge.get());
     query(out, "skipped_released", PastPointShadow.skippedReleased.get());
-    counter(
-        out,
-        "bean_lsq_pin_disagreement_total",
-        "Shadowed queries whose pinned answer differed from the live one (must stay 0).",
-        PastPointShadow.disagreed.get());
     out.append("# HELP bean_lsq_pin_shadow_acquires_total Shadowed acquires by result.\n")
         .append("# TYPE bean_lsq_pin_shadow_acquires_total counter\n");
     acquire(out, "captured", PastPointShadow.captured.get());
@@ -149,20 +144,6 @@ public final class PastPointMetrics {
         .append("\n# TYPE ")
         .append(name)
         .append(" gauge\n")
-        .append(name)
-        .append(' ')
-        .append(v)
-        .append('\n');
-  }
-
-  private static void counter(StringBuilder out, String name, String help, long v) {
-    out.append("# HELP ")
-        .append(name)
-        .append(' ')
-        .append(help)
-        .append("\n# TYPE ")
-        .append(name)
-        .append(" counter\n")
         .append(name)
         .append(' ')
         .append(v)

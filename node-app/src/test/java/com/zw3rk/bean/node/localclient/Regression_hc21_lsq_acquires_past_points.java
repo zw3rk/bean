@@ -391,6 +391,30 @@ final class Regression_hc21_lsq_acquires_past_points {
   }
 
   /**
+   * HC21 re-check R2: the chain store takes a block before the UTxO applies it and the ledger
+   * commits it, so while the ledger tip still names the pinned point the live UTxO may already be
+   * a block ahead. A query in that window is not compared (a false disagreement), it is skipped.
+   */
+  @Test
+  void aShadowedQueryIsNotComparedWhileTheChainStoreLeadsTheLedger() {
+    Node n = chainOf(6);
+    n.serving.set(false);
+    Acquisition tip = n.dispatcher.acquireSession(null, false);
+    assertEquals(AcquireOutcome.ACQUIRED, tip.outcome());
+    // The chain store holds the next block; the ledger has not committed it.
+    LedgerPoint stored = point(17, 0);
+    n.blockNos.put(stored, n.blockNos.get(n.chain.get(5)) + 1);
+    n.chain.add(stored);
+    long compared = PastPointShadow.compared.get();
+    long moved = PastPointShadow.skippedMoved.get();
+    tip.session().answer(GET_CHAIN_POINT);
+    assertEquals(compared, PastPointShadow.compared.get(), "not compared while the store leads");
+    assertTrue(PastPointShadow.skippedMoved.get() > moved, "counted as a moved tip");
+    assertEquals(0, n.ledgerPins(), "and the capture is released");
+    tip.release().run();
+  }
+
+  /**
    * HC21 review F1: a shadowed session that never queries again is released by the sweep once the
    * tip moved (the sweeper runs it every {@link PastPointShadow#SWEEP_SECONDS} s; run directly
    * here), and a later query passes the live answer through.
