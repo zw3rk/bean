@@ -1382,9 +1382,17 @@ size on a long run (ADR-0020). The node, the follow-only `Main` and `fromGenesis
 flags.
 
 ```
+BEAN_JAVA_OPTS="-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true" \
 cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... \
   --history-retention 2d --immutable-chunk 6h
 ```
+
+**A snapshot node needs TRUST ledger checkpoints to prune.** Without
+`-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true` every restart
+folds the ledger again from the Mithril snapshot over the stored blocks, so the node keeps every
+block above the snapshot and logs `⚠ history retention: every restart folds the ledger from the
+snapshot, …`. With them a restart resumes at the last settled ledger checkpoint, and the pruner
+keeps only the blocks from there on.
 
 | Flag | Values | Default |
 |---|---|---|
@@ -1393,8 +1401,9 @@ cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... 
 
 - **What is kept.** The window counts back from the settled tip, the newest block that is `k`
   blocks deep, not from the network tip. The node always keeps the `k` volatile blocks above the
-  settled tip (the rollback window) and never deletes at or above its durable ledger checkpoint
-  (the slot a restart resumes from). Hours, days and months are converted to slots with the
+  settled tip (the rollback window). It never deletes at or above the point the next restart
+  folds the ledger from (the snapshot, or the last settled ledger checkpoint with TRUST
+  checkpoints), nor the settled nonce checkpoint that new peers' header validators start from. Hours, days and months are converted to slots with the
   network's slot length; epochs use the genesis epoch length.
 - **Chunks.** The store is a directory of segment files (`<db>/immutable/seg-NNNNNNNN.dat`). The
   pruner deletes whole segments whose last block is below the horizon, so the kept span is the
@@ -1413,6 +1422,11 @@ cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... 
 - **No snapshot, no pruning.** A node started without `--snapshot` replays its ledger from block 0
   at every boot, so it keeps the whole chain whatever the window. It logs
   `⚠ history retention: --history-retention has no effect on a node started without --snapshot`.
+- **A store that no longer reaches its fold point.** If a restart cannot resume at a ledger
+  checkpoint (TRUST off, or the checkpoint is refused) and the blocks above the snapshot were
+  pruned, the boot stops with `the ledger folds from slot S at this boot, but the oldest retained
+  block (slot T) does not extend the fold base …`. Move the `--db-dir` aside and boot from a fresh
+  snapshot.
 - **Changing the window.** A restart with a shorter window deletes the extra history at the first
   tick. A longer window does not bring deleted blocks back; the store refills as the chain grows.
 - **Disk.** Only the block store is bounded. The UTxO base, the LSM overlay and the checkpoints under
