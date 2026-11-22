@@ -107,6 +107,7 @@ public final class KStateMeasureMain {
     boolean typedPriors = onOff(opt, "--typed-priors", true);
     boolean light = onOff(opt, "--light", false);
     int pins = Integer.parseInt(opt.getOrDefault("--pins", "0"));
+    int sessions = Integer.parseInt(opt.getOrDefault("--sessions", "0"));
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
     run(
@@ -120,7 +121,8 @@ public final class KStateMeasureMain {
         sampleEvery,
         typedPriors,
         light,
-        pins);
+        pins,
+        sessions);
     System.exit(0);
   }
 
@@ -142,7 +144,7 @@ public final class KStateMeasureMain {
       throw new IllegalArgumentException(
           "usage: kStateMeasure --snapshot <dir> --chunks <dir> --network <net> --out <prefix>"
               + " --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]"
-              + " [--typed-priors on|off] [--light on|off] [--pins N]; missing "
+              + " [--typed-priors on|off] [--light on|off] [--pins N] [--sessions N]; missing "
               + key);
     }
     return v;
@@ -159,7 +161,8 @@ public final class KStateMeasureMain {
       long sampleEvery,
       boolean typedPriors,
       boolean light,
-      int pins)
+      int pins,
+      int sessions)
       throws Exception {
     Path ledgerDir = CatchUpParityMain.ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -182,6 +185,7 @@ public final class KStateMeasureMain {
     report.put("typedPriors", typedPriors);
     report.put("light", light);
     report.put("pins", pins);
+    report.put("sessions", sessions);
     Path chainTmp = Files.createTempDirectory(work, "chain-");
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
             MonitoredRuleSoakMain.openTablesBase(work, tables, networkId, point, tablesFactory());
@@ -237,6 +241,8 @@ public final class KStateMeasureMain {
       long prevEpoch = epochs.epochOf(point.slot());
       long prevTx = 0;
       long boundaryAt = -1;
+      List<LedgerState.Pin> sessionPins = new ArrayList<>();
+      List<Object> sessionRows = new ArrayList<>();
       try (PrintWriter w = new PrintWriter(Files.newBufferedWriter(csv))) {
         w.println(
             "block,slot,epoch,boundary,txs,adopt_ns,sink_ns,undo_closures,prior_accounts,"
@@ -319,6 +325,28 @@ public final class KStateMeasureMain {
               samples.add(s);
             } else if (blocks % sampleEvery == 0) {
               samples.add(sample("periodic", blocks, slot, ledger, state, governance, light));
+            }
+            if (sessions > 0 && typedPriors && boundaryAt > 0 && blocks > boundaryAt) {
+              // HC21 R3-4: one ImmutableTip session per block after the boundary, each at that
+              // block's window anchor (k back, below the boundary), all held.
+              sessionCost(ledger, state, points, journalK, sessionPins, sessionRows);
+              if (sessionPins.size() == sessions) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("n", sessions);
+                m.put("perSession", new ArrayList<>(sessionRows));
+                m.put("heapWithSessions", heapAfterGc());
+                synchronized (ledger) {
+                  for (LedgerState.Pin pin : sessionPins) {
+                    state.releasePin(pin);
+                  }
+                }
+                m.put("overlayEntriesAfterRelease", state.pinOverlayEntries());
+                m.put("heapAfterRelease", heapAfterGc());
+                LOG.log(System.Logger.Level.INFO, "kstate sessions " + Json.write(m));
+                report.put("immutableTipSessionsAfterTheBoundary", m);
+                sessionPins.clear();
+                sessions = 0; // once
+              }
             }
             if (blocks % 500 == 0) {
               LOG.log(System.Logger.Level.INFO, "kstate blocks " + blocks + " slot " + slot);
@@ -479,6 +507,32 @@ public final class KStateMeasureMain {
     m.put("heapAfterRelease", heapAfterGc());
     LOG.log(System.Logger.Level.INFO, "kstate pins " + Json.write(m));
     return m;
+  }
+
+  /**
+   * HC21 R3-4: pin the current window anchor (the {@code k+1}-th newest point, what {@code
+   * ImmutableTip} acquires) and build its view; record the view time and the overlay entries all
+   * held sessions copied. Pins at different points share nothing (F6 shares one base only).
+   */
+  private static void sessionCost(
+      LedgerStateTracker tracker,
+      LedgerState state,
+      List<LedgerPoint> points,
+      int k,
+      List<LedgerState.Pin> held,
+      List<Object> rows) {
+    LedgerPoint anchor = points.get(points.size() - 1 - k);
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("anchorSlot", anchor.slot());
+    synchronized (tracker) {
+      LedgerState.Pin pin = state.pinAt(anchor).orElseThrow();
+      held.add(pin);
+      long t0 = System.nanoTime();
+      state.viewOf(pin);
+      row.put("viewNs", System.nanoTime() - t0);
+      row.put("overlayEntriesHeld", state.pinOverlayEntries());
+    }
+    rows.add(row);
   }
 
   // ---- samples: retained heap, checkpoint size, copy cost ---------------------------------------
