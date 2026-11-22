@@ -16,11 +16,14 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.util.Optional;
-import java.util.function.Supplier;
+import java.util.function.LongFunction;
 
 /**
  * H1: the shutdown hook's three checkpoint writes at ONE settled block, so a TRUST restart resumes.
@@ -33,18 +36,52 @@ import java.util.function.Supplier;
  * left the overlay one block past the checkpoint (preview, 2026-11-22: frontier 128643825,
  * checkpoint 128643815). On a pruned store that refusal stops the boot.
  *
- * <p>The order is: seal the nonce checkpointer at the settled tip (it writes η there and then
- * nothing more), persist the overlay no further than that block, and fold the ledger checkpoint to
- * exactly that block. Each step stays a separate isolated shutdown step; without a sealed block (no
- * multi-peer follow, or nothing settled) the last two behave as before.
+ * <p>The order is: seal the nonce checkpointer at the settled tip, but at no block above what the
+ * overlay has applied (it writes η there and then nothing more), persist the overlay no further
+ * than that block, and fold the ledger checkpoint to exactly that block. Each step stays a separate
+ * isolated shutdown step; without a sealed block (no multi-peer follow, or nothing settled) the
+ * last two behave as before.
  */
 final class ShutdownCheckpointAlignment {
 
   private ShutdownCheckpointAlignment() {}
 
-  /** Step 1: the block the sealed η checkpoint names, or empty. */
-  static Optional<StoredBlock> sealNonceCheckpoint(Supplier<Optional<StoredBlock>> seal) {
-    return seal == null ? Optional.empty() : seal.get();
+  /**
+   * Step 1: the block the sealed η checkpoint names, or empty. {@code overlayApplied} is the point
+   * the UTxO overlay has applied: η is sealed at no block above it, or the overlay could not be
+   * persisted at the same block (a stop during catch-up, or a stored block not yet applied).
+   */
+  static Optional<StoredBlock> sealNonceCheckpoint(
+      LongFunction<Optional<StoredBlock>> seal, Optional<LedgerPoint> overlayApplied) {
+    if (seal == null || overlayApplied.isEmpty()) {
+      return Optional.empty();
+    }
+    return seal.apply(overlayApplied.get().slot());
+  }
+
+  /** The point the UTxO overlay has applied: the multi-fork sink's, else the live overlay's. */
+  static Optional<LedgerPoint> overlayApplied(MultiForkUtxoSink sink, LiveUtxo overlay) {
+    if (sink != null) {
+      return sink.appliedPoint();
+    }
+    return overlay == null ? Optional.empty() : Optional.ofNullable(overlay.currentPoint());
+  }
+
+  /**
+   * The block number of the UTxO overlay's durable frontier, the highest block the settled ledger
+   * checkpointer may fold to (the periodic tick and the boot use the same bound): {@code -1} while
+   * the frontier is still the unstored snapshot base, {@link Long#MAX_VALUE} (no bound) for an
+   * overlay that reports no durable frontier.
+   */
+  static long overlayFrontierBlockNo(LiveUtxo overlay, ChainDb chainDb) {
+    if (!(overlay instanceof SnapshotUtxoLsm lsm)) {
+      return Long.MAX_VALUE;
+    }
+    LedgerPoint frontier = lsm.resumePoint();
+    if (frontier == null) {
+      return -1L;
+    }
+    return chainDb.get(frontier.hash()).map(StoredBlock::blockNo).orElse(-1L);
   }
 
   /** Step 2: the slot the final UTxO-overlay checkpoint may reach. */

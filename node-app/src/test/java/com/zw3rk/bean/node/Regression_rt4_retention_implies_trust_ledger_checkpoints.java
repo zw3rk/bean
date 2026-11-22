@@ -84,4 +84,11 @@ final class Regression_rt4_retention_implies_trust_ledger_checkpoints {
     HistoryRetention.implyLedgerCheckpoints("2d");
     assertEquals(LedgerCheckpointResume.Mode.OFF, LedgerCheckpointResume.mode());
   }
+
+  @Test
+  void trustAloneGetsTheSwitchItNeeds() {
+    System.setProperty(HistoryRetention.LEDGER_CHECKPOINT_TRUST, "true");
+    assertTrue(HistoryRetention.implyLedgerCheckpoints("1h").orElseThrow().contains("needs"));
+    assertEquals(LedgerCheckpointResume.Mode.TRUST, LedgerCheckpointResume.mode());
+  }
 }

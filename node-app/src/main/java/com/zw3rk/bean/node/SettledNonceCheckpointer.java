@@ -172,6 +172,11 @@ final class SettledNonceCheckpointer {
    * back to the snapshot seed under the seed-gap guard).
    */
   synchronized void advance(ChainDb chainDb) {
+    advance(chainDb, Long.MAX_VALUE);
+  }
+
+  /** As {@link #advance(ChainDb)}, folding no block whose slot is above {@code ceilingSlot}. */
+  private void advance(ChainDb chainDb, long ceilingSlot) {
     if (sealed) {
       return; // H1: the shutdown alignment named the final checkpoint; nothing may move it
     }
@@ -192,7 +197,9 @@ final class SettledNonceCheckpointer {
       boolean cursorStored = chainDb.get(cursorHash).isPresent();
       Optional<StoredBlock> cur = cursorStored ? chainDb.next(cursorHash) : chainDb.next(null);
       boolean advanced = false;
-      while (cur.isPresent() && cur.get().blockNo() <= settledNo) {
+      while (cur.isPresent()
+          && cur.get().blockNo() <= settledNo
+          && cur.get().slotNo() <= ceilingSlot) {
         StoredBlock b = cur.get();
         BlockHeader h = BlockHeader.decode(b.header());
         // Contiguity: every folded block must chain from the cursor. A mismatch at the very first
@@ -281,18 +288,20 @@ final class SettledNonceCheckpointer {
   }
 
   /**
-   * H1: fold to the settled tip, write the checkpoint there, and stop writing for the rest of the
-   * process. Returns the stored block the η file now names, or empty when the file does not name
-   * the cursor (nothing settled yet, or a gap). The shutdown hook then persists the UTxO overlay
-   * and the settled ledger checkpoint at this same block, so a TRUST restart finds all three at one
-   * point ({@code LedgerCheckpointResume.validate} predicates 1 and 3). Without the seal the nonce
-   * thread kept rewriting η at a newer settled tip, and a clean stop left the three apart.
+   * H1: fold to the settled tip, but to no block above {@code ceilingSlot} (the point the UTxO
+   * overlay has applied, so the overlay can be persisted at the same block), write the checkpoint
+   * there, and stop writing for the rest of the process. Returns the stored block the η file now
+   * names, or empty when the file does not name the cursor (nothing settled yet, a gap, or η
+   * already past the ceiling). The shutdown hook then persists the UTxO overlay and the settled
+   * ledger checkpoint at this same block, so a TRUST restart finds all three at one point ({@code
+   * LedgerCheckpointResume.validate} predicates 1 and 3). Without the seal the nonce thread kept
+   * rewriting η at a newer settled tip, and a clean stop left the three apart.
    */
-  synchronized Optional<StoredBlock> sealAtSettledTip(ChainDb chainDb) {
-    advance(chainDb);
+  synchronized Optional<StoredBlock> sealAtSettledTip(ChainDb chainDb, long ceilingSlot) {
+    advance(chainDb, ceilingSlot);
     sealed = true;
-    if (cursorBlockNo == Long.MIN_VALUE) {
-      return Optional.empty();
+    if (cursorBlockNo == Long.MIN_VALUE || cursorSlot > ceilingSlot) {
+      return Optional.empty(); // nothing folded yet, or η already past what the overlay applied
     }
     Optional<PraosNonceCheckpoint> onDisk = PraosNonceCheckpoint.readFrom(checkpointFile);
     if (onDisk.isEmpty()

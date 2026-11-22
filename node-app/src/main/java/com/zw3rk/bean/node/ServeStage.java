@@ -223,7 +223,7 @@ final class ServeStage {
             com.zw3rk.bean.storage.ImmutableDb.StoredBlock>
         sealedSettled = new java.util.concurrent.atomic.AtomicReference<>();
     final java.util.concurrent.atomic.AtomicReference<
-            java.util.function.Supplier<
+            java.util.function.LongFunction<
                 java.util.Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock>>>
         nonceSeal = localServices.nonceCheckpointSeal();
     Runtime.getRuntime()
@@ -268,7 +268,9 @@ final class ServeStage {
                                   // write the overlay and the ledger checkpoint at this block.
                                   sealedSettled.set(
                                       ShutdownCheckpointAlignment.sealNonceCheckpoint(
-                                              nonceSeal.get())
+                                              nonceSeal.get(),
+                                              ShutdownCheckpointAlignment.overlayApplied(
+                                                  multiForkSinkRef.get(), snapshotUtxo))
                                           .orElse(null))),
                           new ShutdownStep(
                               "final UTxO-overlay checkpoint",

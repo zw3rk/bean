@@ -291,11 +291,17 @@ final class BootServices {
                     // settled σ+gov checkpointer and (re)write the LedgerCheckpoint at that same
                     // settled tip (it self-gates on the #78 η checkpoint keying to the same point,
                     // so the set is always consistent, never torn). Best-effort inside the sink.
+                    // H1: no further than the overlay's durable frontier — the checkpoint can only
+                    // resume there, and a fold past it (the store leads the overlay in a catch-up)
+                    // left nothing the shutdown could align.
                     SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
                     if (ledgerCk != null) {
+                      long frontier =
+                          ShutdownCheckpointAlignment.overlayFrontierBlockNo(
+                              overlayForCheckpoint, chainDb);
                       syncTimers.time(
                           com.zw3rk.bean.node.sync.SyncTimers.Phase.CHECKPOINT_LEDGER,
-                          () -> ledgerCk.advance(chainDb));
+                          () -> ledgerCk.advanceTo(chainDb, frontier));
                     }
                   } catch (RuntimeException e) {
                     // Defensive: a transient flush failure must never kill the follow — log + retry

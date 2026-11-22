@@ -167,11 +167,11 @@ final class FollowStage {
       localServices
           .nonceCheckpointSeal()
           .set(
-              () -> {
+              ceiling -> {
                 MultiPeerFollower follower = followerRef.get();
                 return follower == null
                     ? java.util.Optional.empty()
-                    : follower.sealNonceCheckpoint();
+                    : follower.sealNonceCheckpoint(ceiling);
               });
     }
     if (!peers.isEmpty()) {

@@ -323,6 +323,21 @@ public final class SettledLedgerCheckpointer {
   }
 
   /**
+   * H1: as {@link #advance(ChainDb)}, folding no further than the settled block numbered {@code
+   * targetBlockNo}: the block the UTxO overlay's durable frontier names. The checkpoint can only be
+   * resumed at that frontier, so a fold past it (the chain store leads the overlay during a
+   * catch-up) would leave nothing the shutdown could align.
+   */
+  public Optional<Long> advanceTo(ChainDb chainDb, long targetBlockNo) {
+    passLock.lock();
+    try {
+      return pass(chainDb, Long.MAX_VALUE, Long.MAX_VALUE, targetBlockNo).writtenSlot();
+    } finally {
+      passLock.unlock();
+    }
+  }
+
+  /**
    * H1: the final pass, folding no further than the settled block numbered {@code targetBlockNo}
    * (the block the sealed η checkpoint and the final UTxO-overlay checkpoint name), so the three
    * files a TRUST restart compares name one point. Writes nothing when the fold cannot stop there
@@ -388,9 +403,9 @@ public final class SettledLedgerCheckpointer {
           && cursorBlockNo > targetBlockNo) {
         LOG.log(
             System.Logger.Level.WARNING,
-            "[ledger-checkpoint] final settled checkpoint skipped: the fold is already past block "
+            "[ledger-checkpoint] settled checkpoint skipped: the fold is already past block "
                 + targetBlockNo
-                + " that the η and UTxO checkpoints name");
+                + " that the UTxO (and at shutdown the η) checkpoint names");
         return result(Optional.empty(), budget);
       }
       if (cursorBlockNo != Long.MIN_VALUE

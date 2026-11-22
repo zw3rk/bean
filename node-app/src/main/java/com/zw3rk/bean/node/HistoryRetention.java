@@ -201,6 +201,14 @@ public final class HistoryRetention {
     }
     String on = System.getProperty(LEDGER_CHECKPOINT);
     String trust = System.getProperty(LEDGER_CHECKPOINT_TRUST);
+    if (on == null && Boolean.parseBoolean(trust)) {
+      // The operator asked for TRUST without the switch it needs: turn the switch on.
+      System.setProperty(LEDGER_CHECKPOINT, "true");
+      return java.util.Optional.of(
+          String.format(
+              "📦 history retention: -D%s=true needs -D%s=true; turning it on",
+              LEDGER_CHECKPOINT_TRUST, LEDGER_CHECKPOINT));
+    }
     if (on != null || trust != null) {
       return java.util.Optional.of(
           String.format(

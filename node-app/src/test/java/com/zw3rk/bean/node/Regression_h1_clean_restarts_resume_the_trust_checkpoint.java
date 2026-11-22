@@ -157,6 +157,15 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
           PraosNonceCheckpoint.readForResume(dirs.eta()));
     }
 
+    /** Store and settle one block that the overlay has not applied yet (the store leads). */
+    void storeOnly(long blockNo, long slot, byte[] prev) {
+      byte[] header = header(blockNo, slot, prev);
+      byte[] hash = BlockHeader.decode(header).headerHash();
+      assertTrue(
+          db.addBlock(new ChainDb.Block(blockNo, slot, hash, prev, header, block(header, slot))));
+      db.awaitSettled();
+    }
+
     /** Follow one block: store it, settle it, fold it into the overlay. */
     void follow(long blockNo, long slot, byte[] prev) {
       byte[] header = header(blockNo, slot, prev);
@@ -170,7 +179,7 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
     /** The node's periodic overlay + ledger tick (BootServices), bounded to the durable tip. */
     void periodicTick() {
       overlay.persistUpTo(db.immutable().tipSlot().orElse(Long.MIN_VALUE));
-      ledger.advance(db);
+      ledger.advanceTo(db, ShutdownCheckpointAlignment.overlayFrontierBlockNo(overlay, db));
     }
 
     /** The pruner with the production floors (Pruner.tick takes the min). */
@@ -187,7 +196,9 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
     /** The production shutdown order (ServeStage's hook steps). */
     void shutdown() {
       Optional<StoredBlock> sealed =
-          ShutdownCheckpointAlignment.sealNonceCheckpoint(() -> nonce.sealAtSettledTip(db));
+          ShutdownCheckpointAlignment.sealNonceCheckpoint(
+              ceiling -> nonce.sealAtSettledTip(db, ceiling),
+              ShutdownCheckpointAlignment.overlayApplied(null, overlay));
       overlay.persistUpTo(
           ShutdownCheckpointAlignment.overlayBound(
               db.immutable().tipSlot().orElse(Long.MIN_VALUE), sealed));
@@ -253,6 +264,32 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
     try (Boot last = new Boot(dirs, false)) {
       assertTrue(
           last.db.firstSlot().orElseThrow() > 5L, "the store was pruned above the snapshot point");
+    }
+  }
+
+  @Test
+  void aStopWhileTheOverlayLagsTheStoreStillResumes(@TempDir Path dir) throws Exception {
+    // Review M1: a SIGTERM during catch-up, when settled blocks are stored but not yet applied to
+    // the overlay. η is sealed at no block above what the overlay applied, so all three agree.
+    Dirs dirs = new Dirs(dir);
+    Files.createDirectories(dir);
+    byte[] prev = BASE_HASH;
+    try (Boot boot = new Boot(dirs, true)) {
+      for (int i = 0; i < BLOCKS_PER_RUN; i++) {
+        if (i < BLOCKS_PER_RUN - 3) {
+          boot.follow(i, 5 + 10L * i, prev);
+        } else {
+          boot.storeOnly(i, 5 + 10L * i, prev);
+        }
+        prev = boot.db.tip().orElseThrow().hash();
+        if (i % 4 == 3) {
+          boot.periodicTick();
+        }
+      }
+      boot.shutdown();
+    }
+    try (Boot restart = new Boot(dirs, false)) {
+      assertTrue(restart.resume(dirs).isPresent(), "η, overlay and ledger name one block");
     }
   }
 

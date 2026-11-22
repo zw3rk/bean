@@ -94,7 +94,7 @@ final class LocalServicesStage {
       // H1: seals the settled nonce checkpoint at shutdown and names its block; set by FollowStage
       // on a multi-peer node, empty otherwise (ShutdownCheckpointAlignment).
       java.util.concurrent.atomic.AtomicReference<
-              java.util.function.Supplier<
+              java.util.function.LongFunction<
                   java.util.Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock>>>
           nonceCheckpointSeal) {}
 
@@ -321,7 +321,7 @@ final class LocalServicesStage {
         new java.util.concurrent.atomic.AtomicReference<>(),
         new CertRbFoldProgress(),
         followSeedFloor,
-        new java.util.concurrent.atomic.AtomicReference<>(java.util.Optional::empty));
+        new java.util.concurrent.atomic.AtomicReference<>(ceiling -> java.util.Optional.empty()));
   }
 
   /**

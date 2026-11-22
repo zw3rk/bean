@@ -1114,20 +1114,21 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /** H1: seals the settled nonce checkpointer at shutdown; empty until wired. */
-  private volatile Supplier<Optional<StoredBlock>> nonceCheckpointSeal = Optional::empty;
+  private volatile java.util.function.LongFunction<Optional<StoredBlock>> nonceCheckpointSeal =
+      ceiling -> Optional.empty();
 
   /** H1: wire the settled nonce checkpointer's shutdown seal ({@code null} unwires). */
-  public void setNonceCheckpointSeal(Supplier<Optional<StoredBlock>> seal) {
-    this.nonceCheckpointSeal = seal == null ? Optional::empty : seal;
+  public void setNonceCheckpointSeal(java.util.function.LongFunction<Optional<StoredBlock>> seal) {
+    this.nonceCheckpointSeal = seal == null ? ceiling -> Optional.empty() : seal;
   }
 
   /**
-   * H1: seal the settled nonce checkpoint at the settled tip (no later η write) and return the
-   * block it names, or empty. Called once by the shutdown hook ({@code
-   * ShutdownCheckpointAlignment}).
+   * H1: seal the settled nonce checkpoint at the settled tip, but at no block above {@code
+   * ceilingSlot} (no later η write), and return the block it names, or empty. Called once by the
+   * shutdown hook ({@code ShutdownCheckpointAlignment}).
    */
-  public Optional<StoredBlock> sealNonceCheckpoint() {
-    return nonceCheckpointSeal.get();
+  public Optional<StoredBlock> sealNonceCheckpoint(long ceilingSlot) {
+    return nonceCheckpointSeal.apply(ceilingSlot);
   }
 
   /**
