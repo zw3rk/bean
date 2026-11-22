@@ -17,12 +17,15 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.math.BigInteger;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,8 +37,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * rc-2026w47 (ouroboros-consensus #2534) as ProductionStage wires it: the demo store relays a
  * peer's vote only while its announcing RB is among the newest 8 blocks of the ChainDb's current
- * chain, once, and the tally observer still receives every vote. Before the fix the store relayed
- * every deposit, whatever the point.
+ * chain, once, and only when its signature decodes as a G1 point in the subgroup; the tally
+ * observer still receives every vote. Before the fix the store relayed every deposit, whatever the
+ * point or the signature.
  */
 final class Regression_w47_production_relays_votes_only_in_window {
 
@@ -56,12 +60,48 @@ final class Regression_w47_production_relays_votes_only_in_window {
         new byte[] {(byte) n});
   }
 
+  /** A real demo-wire vote: the seat's pool key signs the announcing RB, as a voter does. */
   private static DemoLeiosNotify.Vote vote(int block, int seat) {
-    byte[] sig = new byte[48];
-    sig[0] = (byte) 0x80;
-    sig[47] = (byte) seat;
-    sig[46] = (byte) block;
+    byte[] pool = new byte[28];
+    pool[0] = (byte) seat;
+    pool[27] = 0x42;
+    byte[] sig =
+        BlsVote.signDemoVote(
+            BlsVote.demoVoteSecretKeyFromPoolId(pool),
+            com.zw3rk.bean.consensus.leios.LeiosVoteTally.preimage(hash(block)));
     return new DemoLeiosNotify.Vote(hash(block), seat, sig);
+  }
+
+  /** A flag-set 48-byte value off the curve: {@code x^3 + 4} is not a square mod p. */
+  static byte[] offCurveSignature() {
+    BigInteger p =
+        new BigInteger(
+            "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0"
+                + "f6b0f6241eabfffeb153ffffb9feffffffffaaab",
+            16);
+    BigInteger half = p.subtract(BigInteger.ONE).shiftRight(1);
+    BigInteger x = BigInteger.ONE;
+    while (x.pow(3).add(BigInteger.valueOf(4)).mod(p).modPow(half, p).equals(BigInteger.ONE)) {
+      x = x.add(BigInteger.ONE);
+    }
+    byte[] raw = x.toByteArray();
+    byte[] sig = new byte[48];
+    System.arraycopy(raw, 0, sig, 48 - raw.length, raw.length);
+    sig[0] |= (byte) 0x80;
+    return sig;
+  }
+
+  private static List<DemoLeiosNotify.Vote> drain(
+      LeiosRelayStore store, DemoLeiosNotifyServer.Source sub, DemoLeiosNotify.Vote end)
+      throws InterruptedException {
+    store.putVotes(List.of(end));
+    List<DemoLeiosNotify.Vote> served = new ArrayList<>();
+    while (!served.contains(end)) {
+      if (sub.next() instanceof DemoLeiosNotify.Votes vs) {
+        served.addAll(vs.votes());
+      }
+    }
+    return served;
   }
 
   @Test
@@ -85,18 +125,40 @@ final class Regression_w47_production_relays_votes_only_in_window {
       chainDb.addBlock(block(12)); // height 4 leaves the window
       store.putVotes(List.of(vote(4, 1)));
       DemoLeiosNotify.Vote end = vote(12, 0);
-      store.putVotes(List.of(end));
 
-      List<DemoLeiosNotify.Vote> served = new ArrayList<>();
-      while (!served.contains(end)) {
-        if (sub.next() instanceof DemoLeiosNotify.Votes vs) {
-          served.addAll(vs.votes());
-        }
-      }
-      assertEquals(List.of(oldest, tip, end), served);
+      assertEquals(List.of(oldest, tip, end), drain(store, sub, end));
       assertEquals(6, observed.size(), "the tally observer sees every deposited vote");
       assertEquals(2, store.votesNotVotable(), "height 3, then height 4 after it aged out");
       assertEquals(1, store.votesRelayDuplicates());
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void anOffCurveSignatureOnTheTipIsNotRelayedAndIsCountedMalformed(@TempDir Path dir)
+      throws Exception {
+    // w47 answers a flagged non-point on an in-window RB with MalformedSignature and disconnects
+    // the sender (NodeToNode.hs:745-751 at d91b35575); w46 fails its decode. Bean must not send it.
+    try (ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      for (int i = 0; i <= 3; i++) {
+        chainDb.addBlock(block(i));
+      }
+      LeiosRelayStore store = new LeiosRelayStore();
+      ProductionStage.relayVotesInWindow(store, chainDb);
+      List<DemoLeiosNotify.Vote> observed = new CopyOnWriteArrayList<>();
+      store.setVoteObserver(observed::addAll);
+      DemoLeiosNotifyServer.Source sub = store.notificationSource();
+
+      byte[] offCurve = offCurveSignature();
+      assertTrue((offCurve[0] & 0x80) != 0, "the compression flag is set: it passes the decoder");
+      DemoLeiosNotify.Vote bad = new DemoLeiosNotify.Vote(hash(3), 0, offCurve);
+      DemoLeiosNotify.Vote good = vote(3, 1);
+      store.putVotes(List.of(bad, good));
+      assertEquals(List.of(bad, good), observed, "the tally sees both, as before");
+
+      assertEquals(List.of(good, vote(3, 2)), drain(store, sub, vote(3, 2)));
+      assertEquals(1, store.votesRelayMalformed());
+      assertEquals(0, store.votesNotVotable());
     }
   }
 }

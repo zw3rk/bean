@@ -74,10 +74,13 @@ final class ProductionStage {
    * rc-2026w47 (ouroboros-consensus #2534): relay a peer's vote only while its announcing RB is
    * among the newest 8 blocks of our chain ({@code LeiosVotable.LEIOS_VOTE_WINDOW}), and only
    * once. Without it a vote the bounded dedup gate had forgotten was relayed again, which fed the
-   * vote storm. The tally still sees every vote (rc-2026w46 counts any point).
+   * vote storm. A relayed vote's signature must also decode as a G1 point in the subgroup, as the
+   * peers' decoders require. The tally still sees every vote (rc-2026w46 counts any point).
    */
   static void relayVotesInWindow(LeiosRelayStore store, ChainDb chainDb) {
-    store.setVotable(com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb));
+    store.setVotable(
+        com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb),
+        com.zw3rk.bean.crypto.BlsVote::isSignaturePoint);
   }
 
   /**

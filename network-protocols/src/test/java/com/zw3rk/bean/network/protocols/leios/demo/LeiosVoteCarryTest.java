@@ -88,6 +88,7 @@ final class LeiosVoteCarryTest {
     for (int i = 0; i < 48; i++) {
       sig[i] = (byte) (seed + i + 1);
     }
+    sig[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return new DemoLeiosNotify.Vote(hash(seed), seed & 0xFFFF, sig);
   }
 

@@ -111,7 +111,7 @@ final class RelayLeiosTcpTest {
 
         // The subscription now exists (we received its seeded offers), so a vote forwarded onward
         // reaches this live peer.
-        store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, new byte[48])));
+        store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, flaggedSig())));
         notify.send(new DemoLeiosNotify.RequestNext().encode());
         DemoLeiosNotify.Votes votes =
             assertInstanceOf(
@@ -144,5 +144,12 @@ final class RelayLeiosTcpTest {
     } finally {
       chainDb.close();
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

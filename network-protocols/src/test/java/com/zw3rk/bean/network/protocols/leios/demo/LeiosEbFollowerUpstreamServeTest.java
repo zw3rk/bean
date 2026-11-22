@@ -87,6 +87,7 @@ final class LeiosEbFollowerUpstreamServeTest {
     for (int i = 0; i < 48; i++) {
       b[i] = (byte) (seed + i);
     }
+    b[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return b;
   }
 

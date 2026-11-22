@@ -135,6 +135,11 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   }
 
   @Override
+  public boolean isSignaturePoint(byte[] signature) {
+    return Bls12381.g1IsSubgroupPoint(signature);
+  }
+
+  @Override
   public boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
     return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
   }

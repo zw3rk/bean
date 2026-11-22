@@ -77,7 +77,7 @@ final class DemoLeiosRelayLoopbackTest {
       // Subscribe this peer (seeded with offers for the held EB) before forwarding the vote, so the
       // vote arrives on its live stream after the seeded offers.
       DemoLeiosNotifyServer.Source notifySource = store.notificationSource();
-      store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, new byte[48])));
+      store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 7, flaggedSig())));
       Thread.ofVirtual()
           .start(() -> new DemoLeiosFetchServer(fetchResponder, store).serve(running::get));
       Thread.ofVirtual()
@@ -125,5 +125,12 @@ final class DemoLeiosRelayLoopbackTest {
     } finally {
       running.set(false);
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

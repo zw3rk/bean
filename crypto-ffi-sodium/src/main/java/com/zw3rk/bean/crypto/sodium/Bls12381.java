@@ -397,6 +397,32 @@ public final class Bls12381 {
   }
 
   /**
+   * Whether {@code bytes} is a 48-byte compressed G1 point in the prime-order subgroup: exactly
+   * cardano-base's {@code blsUncompress} for a signature ({@code blst_p1_uncompress}, then {@code
+   * blst_p1_affine_in_g1}; {@code EllipticCurve/BLS12_381/Internal.hs:949-960} at c1e1ed8d7, the
+   * revision ouroboros-consensus d91b35575 pins), which is what upstream's {@code
+   * rawDecodeFixedSized} for {@code SigDSIGN} runs. The identity is accepted, as there. No
+   * compression round-trip, no cache entry, no exception on the reject path: a relay calls it once
+   * per vote it forwards.
+   */
+  public static boolean g1IsSubgroupPoint(byte[] bytes) {
+    if (bytes == null || bytes.length != COMP_G1) {
+      return false;
+    }
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = arena.allocate(COMP_G1);
+      MemorySegment.copy(bytes, 0, in, ValueLayout.JAVA_BYTE, 0, COMP_G1);
+      MemorySegment affine = arena.allocate(P1_AFFINE);
+      if ((int) P1_UNCOMPRESS.invokeExact(affine, in) != BLST_SUCCESS) {
+        return false;
+      }
+      return (boolean) P1_AFFINE_IN_G1.invokeExact(affine);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_isSubgroupPoint", t);
+    }
+  }
+
+  /**
    * Validate a 48-byte compressed G1 signature (length, non-identity, on-curve, subgroup — {@link
    * #checkedG1Affine}) and return its 96-byte uncompressed serialization in a single arena — the
    * fused validate-then-serialize behind {@code hashSigs}, without the intermediate compressed

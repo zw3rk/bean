@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Predicate;
 
 /**
  * Which of a peer's votes {@link LeiosRelayStore} forwards downstream: the rc-2026w47 rule (see
@@ -51,13 +52,17 @@ import java.util.concurrent.atomic.AtomicLong;
  * switch back; its votes are then relayed once more. Bounded (one extra relay per re-entry) and
  * no storm: a w47 receiver still holds the point and answers {@code AlreadyKnown}.
  *
- * <p><b>Not verification.</b> A relayed vote has not been signature-checked here (the tally checks
- * it later, after the relay). Only the signature's wire shape is checked ({@link
- * #compressedSignature}); see the class users for what that leaves open.
+ * <p><b>Decodes, not verifies.</b> A relayed vote's signature is checked to DECODE as upstream
+ * decodes it: the compression flag ({@link #compressedSignature}, w47's decoder) and, through the
+ * injected point check, a G1 point in the subgroup (w46's decoder, and w47's {@code
+ * MalformedSignature}, on which a w47 peer disconnects the sender). It is not verified against a
+ * key here; the tally does that after the relay, as before. Relaying a validly-encoded vote whose
+ * signature does not verify costs bean nothing with either pin (w47: {@code InvalidSignature},
+ * peer kept).
  *
- * <p>Thread-safe. The predicate is called under this filter's monitor; it must not call back into
- * the store (the chain window takes only the ChainDb monitor, and nothing holding that calls
- * {@code putVotes}).
+ * <p>Thread-safe. The votable predicate is called under this filter's monitor; it must not call
+ * back into the store (the chain window takes only the ChainDb monitor, and nothing holding that
+ * calls {@code putVotes}). The point check runs outside it.
  */
 final class LeiosVoteRelayFilter {
 
@@ -69,6 +74,13 @@ final class LeiosVoteRelayFilter {
 
   private final LeiosVotable votable;
 
+  /**
+   * Whether a signature decodes as a G1 point in the subgroup (production: {@code
+   * BlsVote::isSignaturePoint}). Called OUTSIDE the monitor, and only for a vote that would
+   * otherwise be relayed, so a non-votable or repeated vote never pays the unpack (#2536).
+   */
+  private final Predicate<byte[]> signaturePoint;
+
   /** Votes relayed, per point, in first-seen point order. Guarded by {@code this}. */
   private final LinkedHashMap<ByteBuffer, Set<LeiosVoteBuffer.VoteKey>> relayed =
       new LinkedHashMap<>();
@@ -78,32 +90,83 @@ final class LeiosVoteRelayFilter {
   private final AtomicLong duplicates = new AtomicLong();
   private final AtomicLong full = new AtomicLong();
   private final AtomicLong pointsEvicted = new AtomicLong();
+  private final AtomicLong pointChecks = new AtomicLong();
 
+  /** A filter that checks the signature's wire shape only (tests, tools without a BLS backend). */
   LeiosVoteRelayFilter(LeiosVotable votable) {
+    this(votable, sig -> true);
+  }
+
+  LeiosVoteRelayFilter(LeiosVotable votable, Predicate<byte[]> signaturePoint) {
     this.votable = java.util.Objects.requireNonNull(votable, "votable");
+    this.signaturePoint = java.util.Objects.requireNonNull(signaturePoint, "signaturePoint");
   }
 
   /**
-   * The votes of {@code batch} to relay, in order: votable, and not relayed before. Returns the
-   * caller's own list when every vote qualifies, so a fully fresh batch is published unchanged.
+   * The votes of {@code batch} to relay, in order: well-formed, votable, and not relayed before.
+   * Returns the caller's own list when every vote qualifies, so a fully fresh batch is published
+   * unchanged.
+   *
+   * <p>Three steps, upstream's order ({@code addVote}: window, then seen, then validation, which
+   * unpacks the signature first): under the monitor, the shape, window, duplicate and capacity
+   * checks pick the candidates; outside it, each candidate's signature is checked to be a G1
+   * point (the unpack must not serialise every intake thread); under the monitor again the
+   * survivors are recorded. Two threads holding the same new vote may both check it; only the
+   * first records it, the other counts a duplicate (upstream's "one redundant verification per
+   * concurrently-received duplicate").
    */
-  synchronized List<DemoLeiosNotify.Vote> relayable(List<DemoLeiosNotify.Vote> batch) {
-    List<DemoLeiosNotify.Vote> out = null; // stays null while every vote so far qualifies
-    for (int i = 0; i < batch.size(); i++) {
-      DemoLeiosNotify.Vote vote = batch.get(i);
-      if (!admit(vote)) {
-        if (out == null) {
-          out = new ArrayList<>(batch.subList(0, i));
+  List<DemoLeiosNotify.Vote> relayable(List<DemoLeiosNotify.Vote> batch) {
+    int n = batch.size();
+    boolean[] candidate = new boolean[n];
+    int candidates = 0;
+    // A batch may hold the same new vote more than once: only its first copy is a candidate, so a
+    // repeat inside one batch pays no point check either.
+    Set<LeiosVoteBuffer.VoteKey> inBatch = n > 1 ? new HashSet<>() : null;
+    synchronized (this) {
+      for (int i = 0; i < n; i++) {
+        DemoLeiosNotify.Vote vote = batch.get(i);
+        candidate[i] = isCandidate(vote);
+        if (candidate[i] && inBatch != null && !inBatch.add(LeiosVoteBuffer.VoteKey.probe(vote))) {
+          duplicates.incrementAndGet();
+          candidate[i] = false;
         }
-      } else if (out != null) {
-        out.add(vote);
+        candidates += candidate[i] ? 1 : 0;
       }
     }
-    return out == null ? batch : List.copyOf(out);
+    for (int i = 0; i < n && candidates > 0; i++) {
+      if (candidate[i]) {
+        pointChecks.incrementAndGet();
+        if (!signaturePoint.test(batch.get(i).signature())) {
+          malformed.incrementAndGet();
+          candidate[i] = false;
+          candidates--;
+        }
+      }
+    }
+    if (candidates > 0) {
+      synchronized (this) {
+        for (int i = 0; i < n; i++) {
+          if (candidate[i] && !record(batch.get(i))) {
+            candidate[i] = false;
+            candidates--;
+          }
+        }
+      }
+    }
+    if (candidates == n) {
+      return batch;
+    }
+    List<DemoLeiosNotify.Vote> out = new ArrayList<>(candidates);
+    for (int i = 0; i < n; i++) {
+      if (candidate[i]) {
+        out.add(batch.get(i));
+      }
+    }
+    return List.copyOf(out);
   }
 
-  /** Whether {@code vote} is to be relayed now; records it if so. Caller holds the monitor. */
-  private boolean admit(DemoLeiosNotify.Vote vote) {
+  /** The checks short of the point check; counts a refusal. Caller holds the monitor. */
+  private boolean isCandidate(DemoLeiosNotify.Vote vote) {
     if (!compressedSignature(vote)) {
       malformed.incrementAndGet();
       return false;
@@ -112,6 +175,23 @@ final class LeiosVoteRelayFilter {
       notVotable.incrementAndGet();
       return false;
     }
+    Set<LeiosVoteBuffer.VoteKey> votes = relayed.get(ByteBuffer.wrap(vote.rbHash()));
+    if (votes != null && votes.contains(LeiosVoteBuffer.VoteKey.probe(vote))) {
+      duplicates.incrementAndGet();
+      return false;
+    }
+    if (votes != null && votes.size() >= MAX_VOTES_PER_POINT) {
+      full.incrementAndGet();
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Record a candidate that passed the point check; {@code false} (counted) when a concurrent
+   * batch recorded the same vote, or filled its point, in between. Caller holds the monitor.
+   */
+  private boolean record(DemoLeiosNotify.Vote vote) {
     ByteBuffer point = ByteBuffer.wrap(vote.rbHash());
     Set<LeiosVoteBuffer.VoteKey> votes = relayed.get(point);
     LeiosVoteBuffer.VoteKey probe = LeiosVoteBuffer.VoteKey.probe(vote);
@@ -164,7 +244,15 @@ final class LeiosVoteRelayFilter {
     return notVotable.get();
   }
 
-  /** Votes not relayed because the signature is not 48 bytes with the compression flag set. */
+  /** Point checks run (each a blst uncompress + subgroup check in production). */
+  long pointChecks() {
+    return pointChecks.get();
+  }
+
+  /**
+   * Votes not relayed because the signature is not 48 bytes with the compression flag set, or
+   * does not decode as a G1 point in the subgroup.
+   */
   long malformed() {
     return malformed.get();
   }
@@ -199,6 +287,8 @@ final class LeiosVoteRelayFilter {
         + duplicates.get()
         + " full="
         + full.get()
+        + " point-checks="
+        + pointChecks.get()
         + " evicted="
         + pointsEvicted.get();
   }

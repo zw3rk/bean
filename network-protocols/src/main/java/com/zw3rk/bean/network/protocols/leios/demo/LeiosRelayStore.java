@@ -950,16 +950,37 @@ public final class LeiosRelayStore implements LeiosServable {
     this.voteRelay = votable == null ? null : new LeiosVoteRelayFilter(votable);
   }
 
+  /**
+   * As {@link #setVotable(LeiosVotable)}, also relaying a vote only when {@code signaturePoint}
+   * says its signature decodes as a G1 point in the subgroup (production: {@code
+   * BlsVote::isSignaturePoint}). Checked only for a vote that would otherwise be relayed, outside
+   * every lock. A vote it refuses is counted {@code malformed} and still reaches the observer.
+   */
+  public void setVotable(
+      LeiosVotable votable, java.util.function.Predicate<byte[]> signaturePoint) {
+    this.voteRelay =
+        votable == null ? null : new LeiosVoteRelayFilter(votable, signaturePoint);
+  }
+
   /** Peer votes not relayed because their point was outside the window (tests/ops). */
   public long votesNotVotable() {
     LeiosVoteRelayFilter f = voteRelay;
     return f == null ? 0L : f.notVotable();
   }
 
-  /** Peer votes not relayed because the signature lacks w47's compressed shape (tests/ops). */
+  /**
+   * Peer votes not relayed because the signature lacks the compression flag or is not a G1 point in
+   * the subgroup (tests/ops).
+   */
   public long votesRelayMalformed() {
     LeiosVoteRelayFilter f = voteRelay;
     return f == null ? 0L : f.malformed();
+  }
+
+  /** Point checks the relay ran (tests/ops). */
+  public long votesRelayPointChecks() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.pointChecks();
   }
 
   /** Peer votes not relayed because they were already relayed while votable (tests/ops). */
@@ -1401,7 +1422,12 @@ public final class LeiosRelayStore implements LeiosServable {
         + opened
         + " votes-served="
         + votesServed.get()
-        + (relay == null ? "" : " " + relay.status());
+        + (relay == null
+            ? ""
+            : " "
+                + relay.status()
+                + " decode-refused="
+                + DemoLeiosNotify.uncompressedSignaturesRefused());
   }
 
   /** Votes actually delivered to a downstream subscriber (tests/ops). */

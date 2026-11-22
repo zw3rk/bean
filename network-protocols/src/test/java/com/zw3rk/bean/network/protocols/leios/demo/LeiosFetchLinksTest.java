@@ -320,7 +320,7 @@ final class LeiosFetchLinksTest {
     Fixture fx = fixture(2, 11);
     CountDownLatch release = new CountDownLatch(1);
     LeiosRelayStore notifying = new LeiosRelayStore();
-    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(new byte[32], 3, new byte[48]);
+    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(new byte[32], 3, flaggedSig());
     Peer peer = peer(fx.serving, p -> release, notifying);
     LeiosFetchLinks links = new LeiosFetchLinks();
     links.register(SRC, peer.clientFetch(), System.nanoTime() - AGED_NANOS);
@@ -1052,5 +1052,12 @@ final class LeiosFetchLinksTest {
     try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       return s.getLocalPort();
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

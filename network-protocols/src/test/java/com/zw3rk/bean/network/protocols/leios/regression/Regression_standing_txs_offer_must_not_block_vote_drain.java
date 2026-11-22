@@ -137,7 +137,7 @@ final class Regression_standing_txs_offer_must_not_block_vote_drain {
   }
 
   private static DemoLeiosNotify.Vote vote(DemoPoint point, int voterId) {
-    return new DemoLeiosNotify.Vote(point.ebHash(), voterId, new byte[48]);
+    return new DemoLeiosNotify.Vote(point.ebHash(), voterId, flaggedSig());
   }
 
   /**
@@ -319,5 +319,12 @@ final class Regression_standing_txs_offer_must_not_block_vote_drain {
     } finally {
       running.set(false);
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

@@ -297,10 +297,17 @@ final class Regression_leios_declared_count_allocation_bomb {
   @Test
   void demoNotifyStillDecodesTheSingletonVoteBatchTheTestnetSends() {
     DemoLeiosNotify.Votes votes =
-        new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(hash32(9), 3, new byte[48])));
+        new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(hash32(9), 3, flaggedSig())));
     DemoLeiosNotify.Votes back =
         assertInstanceOf(DemoLeiosNotify.Votes.class, DemoLeiosNotify.decode(votes.encode()));
     assertEquals(1, back.votes().size());
     assertEquals(3, back.votes().getFirst().voterId());
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

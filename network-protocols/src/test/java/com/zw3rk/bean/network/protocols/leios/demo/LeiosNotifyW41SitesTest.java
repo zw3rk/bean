@@ -76,6 +76,7 @@ final class LeiosNotifyW41SitesTest {
     byte[] sig = new byte[48];
     java.util.Arrays.fill(rb, (byte) seed);
     java.util.Arrays.fill(sig, (byte) (seed + 1));
+    sig[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return new DemoLeiosNotify.Vote(rb, seed, sig);
   }
 

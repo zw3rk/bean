@@ -225,7 +225,7 @@ final class LeiosNotifyPipelineWiringTest {
     rb[0] = (byte) (k >> 8);
     rb[1] = (byte) k;
     return new DemoLeiosNotify.Votes(
-        List.of(new DemoLeiosNotify.Vote(rb, k & 0xFFFF, new byte[48])));
+        List.of(new DemoLeiosNotify.Vote(rb, k & 0xFFFF, flaggedSig())));
   }
 
   @Test
@@ -288,5 +288,12 @@ final class LeiosNotifyPipelineWiringTest {
         intake.interrupt();
       }
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

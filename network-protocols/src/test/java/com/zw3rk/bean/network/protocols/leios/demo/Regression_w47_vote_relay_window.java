@@ -337,4 +337,58 @@ final class Regression_w47_vote_relay_window {
     assertEquals(1, filter.pointsEvicted());
     assertEquals(LeiosVoteRelayFilter.MAX_POINTS, filter.heldPoints());
   }
+
+  @Test
+  @Timeout(30)
+  void aVoteWhoseSignatureIsNotAPointIsNotRelayedButIsObserved() throws InterruptedException {
+    // The point check stands in for blst here; node-app's production regression runs the real one.
+    byte[] notAPoint = vote(1, 1).signature();
+    LeiosRelayStore store = new LeiosRelayStore();
+    store.setVotable(new Window(1), sig -> !java.util.Arrays.equals(sig, notAPoint));
+    List<DemoLeiosNotify.Vote> observed = new CopyOnWriteArrayList<>();
+    store.setVoteObserver(observed::addAll);
+    DemoLeiosNotifyServer.Source sub = store.notificationSource();
+    DemoLeiosNotify.Vote bad = vote(1, 1);
+    DemoLeiosNotify.Vote good = vote(1, 2);
+    store.putVotes(List.of(bad, good));
+    assertEquals(List.of(bad, good), observed, "the tally sees both; it counts what it did before");
+
+    assertEquals(List.of(good), drain(store, sub, 0));
+    assertEquals(1, store.votesRelayMalformed());
+    store.putVotes(List.of(bad));
+    assertEquals(2, store.votesRelayMalformed(), "never recorded: a repeat is refused again");
+  }
+
+  @Test
+  void thePointCheckRunsOnlyForAVoteThatWouldOtherwiseBeRelayed() {
+    // Upstream's order: window, then seen, then validation (which unpacks the point, #2536).
+    java.util.concurrent.atomic.AtomicInteger checks =
+        new java.util.concurrent.atomic.AtomicInteger();
+    LeiosVoteRelayFilter filter =
+        new LeiosVoteRelayFilter(
+            new Window(0),
+            sig -> {
+              checks.incrementAndGet();
+              return true;
+            });
+    DemoLeiosNotify.Vote live = vote(0, 0);
+    assertEquals(List.of(live), filter.relayable(List.of(live)));
+    assertEquals(1, checks.get());
+    filter.relayable(List.of(live)); // a duplicate
+    filter.relayable(List.of(vote(5, 0))); // not votable
+    byte[] flagClear = vote(0, 1).signature().clone();
+    flagClear[0] = 0;
+    filter.relayable(List.of(new DemoLeiosNotify.Vote(point(0), 1, flagClear))); // not compressed
+    assertEquals(1, checks.get(), "none of those paid a point check");
+    assertEquals(1, filter.pointChecks());
+  }
+
+  @Test
+  void aBatchHoldingTheSameNewVoteTwiceRelaysItOnce() {
+    LeiosVoteRelayFilter filter = new LeiosVoteRelayFilter(new Window(0), sig -> true);
+    DemoLeiosNotify.Vote a = vote(0, 0);
+    assertEquals(List.of(a), filter.relayable(List.of(a, a)));
+    assertEquals(1, filter.duplicates());
+    assertEquals(1, filter.pointChecks(), "the in-batch repeat pays no point check");
+  }
 }
