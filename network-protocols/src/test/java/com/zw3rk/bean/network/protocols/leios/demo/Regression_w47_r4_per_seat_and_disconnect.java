@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -151,6 +152,108 @@ final class Regression_w47_r4_per_seat_and_disconnect {
     assertEquals(1, f.seatTaken());
     assertEquals(1, f.duplicates());
     assertEquals(1, f.pointChecks());
+  }
+
+  // ---- relay tally-accepted votes too (round 5) ----------------------------------------------
+
+  @Test
+  void twoForgeriesTakeTheSeatThenTheAcceptedHonestVoteIsRelayedOnce() {
+    LeiosVoteRelayFilter f = filter();
+    DemoLeiosNotify.Vote forged1 = vote(0, 5, 1);
+    DemoLeiosNotify.Vote forged2 = vote(0, 5, 2);
+    DemoLeiosNotify.Vote honest = vote(0, 5, 3);
+    f.relayable(List.of(forged1));
+    f.provenInvalid(point(0), 5, forged1.signature());
+    assertEquals(List.of(forged2), f.relayable(List.of(forged2)), "the one reopen");
+    f.provenInvalid(point(0), 5, forged2.signature());
+    assertTrue(f.relayable(List.of(honest)).isEmpty(), "both relays spent: the honest vote waits");
+    assertTrue(f.provenValid(honest), "the tally accepted it: relay it");
+    assertFalse(f.provenValid(honest), "once");
+    assertEquals(1, f.acceptedRelays());
+    // The seat now holds the accepted vote: its copies are duplicates, anything else is refused,
+    // and no verdict reopens it.
+    assertTrue(f.relayable(List.of(honest)).isEmpty());
+    f.provenInvalid(point(0), 5, honest.signature());
+    assertTrue(f.relayable(List.of(vote(0, 5, 4))).isEmpty());
+    assertFalse(f.provenValid(vote(0, 5, 4)), "the accepted relay happens once per seat");
+  }
+
+  @Test
+  void theThreeRelayBoundHoldsUnderJunk() {
+    // Any verdict stream: every junk vote is both "disproven" and "accepted" (a hostile or buggy
+    // tally); however the verdicts fall, seat 7 never relays more than the bound.
+    LeiosVoteRelayFilter f = filter();
+    int relayed = 0;
+    for (int v = 0; v < 4096; v++) {
+      DemoLeiosNotify.Vote junkVote = junkSignature(3, 7, v);
+      relayed += f.relayable(List.of(junkVote)).size();
+      f.provenInvalid(point(3), 7, junkVote.signature());
+      relayed += f.provenValid(junkVote) ? 1 : 0;
+    }
+    assertTrue(relayed <= LeiosVoteRelayFilter.MAX_RELAYS_PER_SEAT_TOTAL, "relayed " + relayed);
+    // The tally's real order reaches the bound exactly: the two relayed votes disproven, a third
+    // one accepted; nothing after that, whatever arrives.
+    LeiosVoteRelayFilter g = filter();
+    int reached = 0;
+    for (int v = 0; v < 4096; v++) {
+      DemoLeiosNotify.Vote junkVote = junkSignature(4, 7, v);
+      List<DemoLeiosNotify.Vote> out = g.relayable(List.of(junkVote));
+      reached += out.size();
+      if (!out.isEmpty()) {
+        g.provenInvalid(point(4), 7, junkVote.signature()); // a relayed forgery: disproven
+      } else {
+        // Seat taken: the first such vote the tally counts is relayed (v == 2); any later
+        // "acceptance" changes nothing.
+        reached += g.provenValid(junkVote) ? 1 : 0;
+      }
+    }
+    assertEquals(LeiosVoteRelayFilter.MAX_RELAYS_PER_SEAT_TOTAL, reached);
+  }
+
+  private static DemoLeiosNotify.Vote junkSignature(int point, int seat, int v) {
+    byte[] sig = vote(point, seat, 0).signature();
+    sig[40] = (byte) v;
+    sig[41] = (byte) (v >>> 8);
+    return new DemoLeiosNotify.Vote(point(point), seat, sig);
+  }
+
+  @Test
+  void anAcceptedVoteThatIsTheRelayedOneOrHasNoSeatIsNotRelayedAgain() {
+    LeiosVoteRelayFilter f = filter();
+    DemoLeiosNotify.Vote first = vote(0, 1, 1);
+    f.relayable(List.of(first));
+    assertFalse(f.provenValid(first), "it is the vote already relayed");
+    assertFalse(f.provenValid(vote(0, 2, 1)), "no seat taken: the relay never refused it");
+    assertFalse(f.provenValid(vote(100, 1, 1)), "out of the window");
+    assertEquals(0, f.acceptedRelays());
+  }
+
+  @Test
+  @Timeout(30)
+  void theStorePublishesAnAcceptedVoteWithoutDeliveringItAgain() throws Exception {
+    LeiosRelayStore store = new LeiosRelayStore();
+    store.setVotable(
+        Regression_w47_r4_per_seat_and_disconnect::votable,
+        Regression_w47_r4_per_seat_and_disconnect::isPoint);
+    List<DemoLeiosNotify.Vote> observed = new CopyOnWriteArrayList<>();
+    store.setVoteObserver(observed::addAll);
+    DemoLeiosNotifyServer.Source sub = store.notificationSource();
+    DemoLeiosNotify.Vote forged = vote(0, 5, 1);
+    DemoLeiosNotify.Vote honest = vote(0, 5, 2);
+    store.putVotes(List.of(forged));
+    store.putVotes(List.of(honest)); // seat taken: observed, not relayed
+    store.voteProvenValid(honest); // the tally accepted it
+    DemoLeiosNotify.Vote end = vote(0, 6, 1);
+    store.putVotes(List.of(end));
+    List<DemoLeiosNotify.Vote> served = new ArrayList<>();
+    while (!served.contains(end)) {
+      if (sub.next() instanceof DemoLeiosNotify.Votes vs) {
+        served.addAll(vs.votes());
+      }
+    }
+    assertEquals(List.of(forged, honest, end), served);
+    assertEquals(List.of(forged, honest, end), observed, "the accepted relay is not re-delivered");
+    assertEquals(1, store.votesRelayAccepted());
   }
 
   // ---- disconnect like upstream -------------------------------------------------------------

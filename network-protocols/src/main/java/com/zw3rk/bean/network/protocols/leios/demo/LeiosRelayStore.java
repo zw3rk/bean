@@ -1128,6 +1128,27 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
+   * The tally fully verified and counted {@code vote} (owner, 2026-11-22): when its seat already
+   * relayed another signature, publish this one downstream too, once per seat (see {@link
+   * LeiosVoteRelayFilter#provenValid}). The published node has no local delivery: the tally has
+   * already counted the vote. Called from the vote observer, outside the producer's lifecycle lock;
+   * takes the filter's monitor, then only the {@code votePublication} leaf. A no-op without a relay
+   * window.
+   */
+  public void voteProvenValid(DemoLeiosNotify.Vote vote) {
+    LeiosVoteRelayFilter f = voteRelay;
+    if (f != null && f.provenValid(vote)) {
+      publishVotes(new DemoLeiosNotify.Votes(List.of(vote)), null, false);
+    }
+  }
+
+  /** Tally-accepted votes relayed for a seat a forgery had taken (tests/ops). */
+  public long votesRelayAccepted() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.acceptedRelays();
+  }
+
+  /**
    * Publish a batch this node ORIGINATED from inside a lock the caller holds, delivering AT MOST
    * that one batch on the calling thread.
    *

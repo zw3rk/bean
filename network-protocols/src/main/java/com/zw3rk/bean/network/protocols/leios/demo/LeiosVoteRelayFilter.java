@@ -38,8 +38,9 @@ import java.util.function.Predicate;
  * Bean relays before the tally verifies, so it records the FIRST vote for a seat whose signature is
  * a G1 point, refuses any other signature for that seat ({@link #seatTaken()}), and lets the tally
  * free the seat once: when it proves the relayed vote's signature invalid ({@link #provenInvalid}),
- * ONE more vote for that seat may be relayed. A seat is therefore relayed at most {@link
- * #MAX_RELAYS_PER_SEAT} times per point, however many signatures a peer invents for it.
+ * ONE more vote for that seat may be relayed; and a vote the tally fully verified and counted is
+ * relayed even when a forgery holds its seat ({@link #provenValid}). A seat is therefore relayed at
+ * most {@link #MAX_RELAYS_PER_SEAT_TOTAL} times per point, however many signatures a peer invents.
  *
  * <p><b>No re-relay after eviction.</b> A point's seats are dropped only once the point has left
  * the window; a vote for a dropped point is refused by the window check first, so forgetting it
@@ -78,6 +79,12 @@ final class LeiosVoteRelayFilter {
   /** Relays per (point, seat): the first valid one, and one more after the tally disproves it. */
   static final int MAX_RELAYS_PER_SEAT = 2;
 
+  /**
+   * All relays a seat can make per point: {@link #MAX_RELAYS_PER_SEAT}, plus the one vote the tally
+   * fully verified and accepted ({@link #provenValid}), at most once per seat.
+   */
+  static final int MAX_RELAYS_PER_SEAT_TOTAL = MAX_RELAYS_PER_SEAT + 1;
+
   /** No in-window malformed vote in the batch: {@link Decision#malformedAt()}. */
   static final int NONE = -1;
 
@@ -95,6 +102,7 @@ final class LeiosVoteRelayFilter {
     byte[] signature;
     int relays;
     boolean disproven;
+    boolean acceptedRelayed;
 
     Seat(byte[] signature) {
       this.signature = signature;
@@ -111,6 +119,7 @@ final class LeiosVoteRelayFilter {
   private final AtomicLong duplicates = new AtomicLong();
   private final AtomicLong seatTaken = new AtomicLong();
   private final AtomicLong reopened = new AtomicLong();
+  private final AtomicLong acceptedRelays = new AtomicLong();
   private final AtomicLong full = new AtomicLong();
   private final AtomicLong pointsEvicted = new AtomicLong();
   private final AtomicLong pointChecks = new AtomicLong();
@@ -240,7 +249,7 @@ final class LeiosVoteRelayFilter {
       duplicates.incrementAndGet();
       return false;
     }
-    if (!seat.disproven || seat.relays >= MAX_RELAYS_PER_SEAT) {
+    if (seat.acceptedRelayed || !seat.disproven || seat.relays >= MAX_RELAYS_PER_SEAT) {
       seatTaken.incrementAndGet();
       return false;
     }
@@ -284,13 +293,49 @@ final class LeiosVoteRelayFilter {
    * vote is ignored, so a peer cannot free a seat by sending junk the tally rejects.
    */
   synchronized void provenInvalid(byte[] rbHash, int voterId, byte[] signature) {
+    provenInvalidLocked(rbHash, voterId, signature);
+  }
+
+  /**
+   * The tally fully verified {@code vote} and counted it (owner, 2026-11-22, "relay tally-accepted
+   * votes too"): if its seat already relayed ANOTHER signature (a forgery that won the race), this
+   * vote is relayed as well, once per seat. Returns whether the caller must publish it. The window
+   * is checked again (the verdict comes after the relay decision). Bounded by {@link
+   * #MAX_RELAYS_PER_SEAT_TOTAL}: the tally accepts one vote per seat, and the flag makes it one
+   * even across a committee change.
+   */
+  synchronized boolean provenValid(DemoLeiosNotify.Vote vote) {
+    if (vote == null || vote.rbHash() == null || vote.signature() == null) {
+      return false;
+    }
+    Map<Integer, Seat> seats = relayed.get(ByteBuffer.wrap(vote.rbHash()));
+    Seat seat = seats == null ? null : seats.get(vote.voterId());
+    if (seat == null || seat.acceptedRelayed) {
+      return false; // the relay never held the seat, or the accepted relay already happened
+    }
+    if (Arrays.equals(seat.signature, vote.signature())) {
+      seat.acceptedRelayed = true; // the relayed vote IS the counted one: the seat is settled
+      return false;
+    }
+    if (!votable.votable(vote.rbHash())) {
+      return false; // the point left the window since the relay decision
+    }
+    seat.acceptedRelayed = true;
+    seat.signature = vote.signature().clone(); // later copies of it are duplicates
+    seat.disproven = false;
+    seat.relays++;
+    acceptedRelays.incrementAndGet();
+    return true;
+  }
+
+  private void provenInvalidLocked(byte[] rbHash, int voterId, byte[] signature) {
     if (rbHash == null || signature == null) {
       return;
     }
     Map<Integer, Seat> seats = relayed.get(ByteBuffer.wrap(rbHash));
     Seat seat = seats == null ? null : seats.get(voterId);
-    if (seat != null && Arrays.equals(seat.signature, signature)) {
-      seat.disproven = true;
+    if (seat != null && !seat.acceptedRelayed && Arrays.equals(seat.signature, signature)) {
+      seat.disproven = true; // an accepted vote is never disproven: the tally counted it
     }
   }
 
@@ -358,6 +403,11 @@ final class LeiosVoteRelayFilter {
     return reopened.get();
   }
 
+  /** Tally-accepted votes relayed for a seat a forgery had taken ({@link #provenValid}). */
+  long acceptedRelays() {
+    return acceptedRelays.get();
+  }
+
   /** Votes not relayed because their point already held {@link #MAX_SEATS_PER_POINT} seats. */
   long full() {
     return full.get();
@@ -387,6 +437,8 @@ final class LeiosVoteRelayFilter {
         + seatTaken.get()
         + " reopened="
         + reopened.get()
+        + " accepted-relayed="
+        + acceptedRelays.get()
         + " full="
         + full.get()
         + " point-checks="

@@ -60,6 +60,8 @@ import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetchServer;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotifyServer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteMalformedException;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteUncompressedSignatureException;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.bench.StageTimer;
 import com.zw3rk.bean.observability.trace.TraceEvents;
@@ -283,6 +285,56 @@ public final class NodeFollower {
    */
   public static boolean followBearerOpensDemoLeios(LeiosRelayStore demoLeiosStore) {
     return false;
+  }
+
+  /** The {@link PeerThreadFailures} role a LeiosNotify protocol violation is counted under. */
+  static final String DEMO_EB_VIOLATION_ROLE = "consume-demo-leios-eb-violation";
+
+  /**
+   * Run the demo-wire EB/vote consumer of one connection. These LeiosNotify protocol violations
+   * close the whole connection, counted under {@link #DEMO_EB_VIOLATION_ROLE} and logged, as
+   * upstream does (rc-2026w47 {@code throwIO LeiosNotifyMalformedVote}, {@code
+   * NodeToNode.hs:745-751} at d91b35575) and as bean's standing follower and offer intake do: an
+   * in-window vote whose signature is not a G1 point ({@link LeiosVoteMalformedException}), a vote
+   * signature without the compression flag ({@link LeiosVoteUncompressedSignatureException}), and
+   * a message out of the W41 discipline or an EB body that fails its check ({@link
+   * ProtocolException}). Other decoder failures (a wrong field length or arity, a CBOR error) are
+   * plain {@code IllegalStateException}s that cannot be told from a local fault here; they keep the
+   * old behaviour on this path (upstream would close for them too).
+   *
+   * <p>Anything else ends this consumer only, as the catch here always did. Its comment and the
+   * commit that added it (785439f9b, B3.4b) name the case it guards: the connection dropping under
+   * the consumer, which surfaces as a {@code MuxException} from {@code receiveItem} once the mux
+   * closes; the consumer then ends quietly with the connection the other threads already lost.
+   * Tearing down a live connection for a non-protocol fault is not its job. (Production does not
+   * reach this today: {@link #followBearerOpensDemoLeios} is always {@code false}, #165.)
+   */
+  static void consumeDemoLeiosEb(Mux mux, Runnable consumer) {
+    try {
+      consumer.run();
+    } catch (RuntimeException ended) {
+      if (isLeiosNotifyViolation(ended)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 LeiosNotify protocol violation from "
+                + mux.peerLabel()
+                + " ("
+                + ended.getClass().getSimpleName()
+                + ": "
+                + ended.getMessage()
+                + ") — closing the connection, as upstream does");
+        PeerThreadFailures.connectionFailedQuietly(
+            DEMO_EB_VIOLATION_ROLE, mux.peerLabel(), ended, mux);
+      }
+      // Otherwise the connection dropped: end the consumer with it, like the servers above.
+    }
+  }
+
+  /** Whether {@code e} is a LeiosNotify protocol violation that ends the peer's connection. */
+  static boolean isLeiosNotifyViolation(Throwable e) {
+    return e instanceof LeiosVoteMalformedException
+        || e instanceof LeiosVoteUncompressedSignatureException
+        || e instanceof ProtocolException;
   }
 
   /**
@@ -598,19 +650,17 @@ public final class NodeFollower {
                 .uncaughtExceptionHandler(
                     PeerThreadFailures.endsConnection("consume-demo-leios-eb", mux))
                 .start(
-                    () -> {
-                      try {
-                        LeiosEbFollower.followInto(
-                            mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
-                            mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
-                            demoLeiosStore,
-                            Integer.MAX_VALUE,
-                            p.demoWire(),
-                            p.maxEbTxBytesAt());
-                      } catch (RuntimeException ignored) {
-                        // connection dropped — end the consumer with it, like the servers above.
-                      }
-                    });
+                    () ->
+                        consumeDemoLeiosEb(
+                            mux,
+                            () ->
+                                LeiosEbFollower.followInto(
+                                    mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID),
+                                    mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID),
+                                    demoLeiosStore,
+                                    Integer.MAX_VALUE,
+                                    p.demoWire(),
+                                    p.maxEbTxBytesAt())));
           }
 
           ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));

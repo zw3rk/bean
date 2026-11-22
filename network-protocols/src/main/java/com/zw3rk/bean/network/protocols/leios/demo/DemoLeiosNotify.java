@@ -539,8 +539,7 @@ public sealed interface DemoLeiosNotify {
         // session; so does this, exactly as the 48-byte length check above does. Only the flag
         // is checked here: a flagged non-point decodes under w47, so bean decodes it too.
         VoteDecodeCounters.UNCOMPRESSED_SIGNATURES_REFUSED.incrementAndGet();
-        throw new IllegalStateException(
-            "LeiosNotify vote signature is not a compressed G1 point (flag bit clear)");
+        throw new LeiosVoteUncompressedSignatureException();
       }
       votes.add(new Vote(rbHash, (int) rawVoterId, sig));
     }

@@ -153,4 +153,33 @@ final class Regression_w47_r4_tally_frees_a_disproven_seat {
     assertEquals(List.of(forged, end), drain(h.store(), sub, end));
     assertEquals(0, h.store().votesRelayReopened());
   }
+
+  @Test
+  @Timeout(60)
+  void twoForgeriesTakeTheSeatThenTheHonestVoteIsRelayedOnceTheTallyAcceptsIt() throws Exception {
+    // Owner 2026-11-22, "relay tally-accepted votes too": two forged votes spend the seat's two
+    // relays (the first, and the one after its disproof); the honest vote is then refused by the
+    // relay, but the tally verifies and counts it, and the relay publishes it after all.
+    byte[] p0 = pool(0);
+    byte[] p1 = pool(40);
+    Harness h = harness(p0, p1);
+    byte[] rbHash = rb(3);
+    announce(h.svc(), rbHash, 1000);
+    DemoLeiosNotifyServer.Source sub = h.store().notificationSource();
+
+    DemoLeiosNotify.Vote forged1 = signedBy(pool(99), rbHash, 0);
+    DemoLeiosNotify.Vote forged2 = signedBy(pool(98), rbHash, 0);
+    DemoLeiosNotify.Vote honest = signedBy(p1, rbHash, 0);
+    h.store().putVotes(List.of(forged1));
+    h.store().putVotes(List.of(forged2));
+    h.store().putVotes(List.of(honest));
+    // Junk keeps coming, and so do copies of the honest vote: nothing more goes out for seat 0.
+    h.store().putVotes(List.of(signedBy(pool(97), rbHash, 0)));
+    h.store().putVotes(List.of(honest));
+
+    DemoLeiosNotify.Vote end = signedBy(p0, rbHash, 1);
+    assertEquals(List.of(forged1, forged2, honest, end), drain(h.store(), sub, end));
+    assertEquals(1, h.store().votesRelayReopened());
+    assertEquals(1, h.store().votesRelayAccepted());
+  }
 }
