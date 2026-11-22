@@ -100,6 +100,27 @@ public final class FromGenesisSync {
   /** A unit of work: a contiguous run of points (a BlockFetch range), with its chain-order seq. */
   private record Unit(long seq, List<Point> points) {}
 
+  /**
+   * The largest block a unit may hold, for the heap bound of {@link #inFlightUnits}: the Conway
+   * {@code maxBlockBodySize} of mainnet (90112) plus the header. Earlier eras' blocks are smaller.
+   */
+  static final long MAX_BLOCK_BYTES = 90_112 + 1_100;
+
+  /**
+   * How many units may be produced and not yet stored: {@code 3 × fetchConnections + 2}, capped so
+   * that that many units of full blocks take at most half of {@code maxHeapBytes} (at least 2). The
+   * other half is for the store's decode batch and the certified chunk being assembled.
+   *
+   * <p>Release item 2 (mainnet from genesis, 2026-11-21): uncapped, 64 connections allowed 194
+   * units of 1000 blocks, about 17 GB of full Conway blocks; the run ended with {@code
+   * OutOfMemoryError: Java heap space} at {@code -Xmx8g} in epoch 315.
+   */
+  static int inFlightUnits(int fetchConnections, int unitSize, long maxHeapBytes) {
+    long byConnections = 3L * fetchConnections + 2;
+    long byHeap = (maxHeapBytes / 2) / Math.max(1L, (long) unitSize * MAX_BLOCK_BYTES);
+    return (int) Math.max(2, Math.min(byConnections, byHeap));
+  }
+
   private static final int CHAINSYNC_PIPELINE = 500; // peer resets above ~1000; 500 is safe
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
   // Max units (each `unitSize` blocks) the store drains into one MultiEraReplay batch — a big batch
@@ -307,7 +328,10 @@ public final class FromGenesisSync {
     long[] storedSeq = {0};
     long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
-    Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
+    // Bounds produced-but-unconsumed units, and with them the fetched blocks the heap holds.
+    final int inFlightCap =
+        inFlightUnits(fetchConnections, unitSize, Runtime.getRuntime().maxMemory());
+    Semaphore inFlight = new Semaphore(inFlightCap);
     try {
       // Header connection — a pool peer that accepts our intersection. On a RESUME we intersect at
       // the stored tip (only new blocks stream); on a fresh store, at origin (re-streaming origin
@@ -549,14 +573,17 @@ public final class FromGenesisSync {
               + fetchConnections
               + " (peer pool "
               + pool.size()
-              + ")");
+              + "), units in flight at most "
+              + inFlightCap
+              + " of "
+              + unitSize
+              + " blocks");
 
       // Throughput monitor (M8-net #29): every 5s log blk/s + the per-stage queue depths so the
       // bottleneck is visible — an empty unitQueue means the header stage is starving fetch; a full
       // queue with a large reorder buffer means the store is the cap; a full queue with a small
       // buffer means fetch is the cap.
       final int unitQueueCap = 2 * fetchConnections + 2;
-      final int inFlightCap = 3 * fetchConnections + 2;
       threads.add(
           Thread.ofVirtual()
               .name("sync-monitor")
