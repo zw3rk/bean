@@ -62,6 +62,7 @@ final class Regression_hc21_r3_a_pinned_scan_never_holds_a_fold {
       UtxoPin pin = f.pinAfterThreeBlocks();
       AtomicLong next = new AtomicLong(104);
       List<Long> foldMs = new CopyOnWriteArrayList<>();
+      List<Boolean> doneWhileTheScanWaited = new ArrayList<>();
       List<Thread> folds = new ArrayList<>();
       f.lsm.byAddressScanHookForTest =
           () -> {
@@ -76,10 +77,14 @@ final class Regression_hc21_r3_a_pinned_scan_never_holds_a_fold {
                         });
             folds.add(t);
             try {
-              t.join(2_000); // the scan is "long": it outlasts the fold unless the fold waits on it
+              // The scan is "long": it waits here for the fold. A fold that needs a lock the scan
+              // holds cannot finish before this wait ends, however fast the host; one that does not
+              // finishes within it unless the host stalls a fold for 10 s.
+              t.join(10_000);
             } catch (InterruptedException e) {
               Thread.currentThread().interrupt();
             }
+            doneWhileTheScanWaited.add(!t.isAlive());
           };
       try {
         pin.byAddress(addrSet(addr(0)));
@@ -93,9 +98,12 @@ final class Regression_hc21_r3_a_pinned_scan_never_holds_a_fold {
 
       assertTrue(folds.size() >= 2, "fixture: folds landed in several attempts: " + folds.size());
       assertEquals(folds.size(), foldMs.size(), "every fold finished");
-      for (long ms : foldMs) {
-        assertTrue(ms < 1_000, "a fold finished while the scan ran, in " + ms + " ms: " + foldMs);
-      }
+      assertTrue(
+          !doneWhileTheScanWaited.contains(false),
+          "every fold finished while the scan was still running: "
+              + doneWhileTheScanWaited
+              + ", fold times (ms) "
+              + foldMs);
       pin.close();
     }
   }
