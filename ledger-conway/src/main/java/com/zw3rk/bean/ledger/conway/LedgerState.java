@@ -562,6 +562,13 @@ public final class LedgerState implements RewardAccountView {
   /** HC21: the live past-point pins; every one is consulted on rollback and on eviction. */
   private final List<Pin> pins = new ArrayList<>();
 
+  /**
+   * HC21 F6: the entries of the merged prior overlays the pins' views read (each built from the
+   * priors above its base, {@link Pin#combined}), beyond the journal itself. Written under the
+   * writer monitor, read lock-free by a metrics gauge ({@link #pinOverlayEntries}).
+   */
+  private volatile long pinOverlayEntries;
+
   /** HC21: rollbacks that undid at least one frame; a pin view cache revalidates on change. */
   private long rollbacks;
 
@@ -5976,11 +5983,20 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     pin.closed = true;
+    pin.dropCache();
   }
 
   /** HC21: the number of live pins. */
   public int pinCount() {
     return pins.size();
+  }
+
+  /**
+   * HC21 F6: the keyed entries the merged prior overlays of the live pins' views copied (on top of
+   * the journal's own priors and {@link Pin#heldEntries}). A lock-free read, for a gauge.
+   */
+  public long pinOverlayEntries() {
+    return pinOverlayEntries;
   }
 
   /**
@@ -6022,6 +6038,9 @@ public final class LedgerState implements RewardAccountView {
     private BlockUndo cacheTop;
     private int cacheTopNotes;
     private long cacheRollbacks = -1;
+
+    /** The cache's entries as last counted into {@link LedgerState#pinOverlayEntries}. */
+    private long cacheCounted;
 
     private Pin(LedgerState owner, LedgerPoint point) {
       this.owner = owner;
@@ -6090,7 +6109,22 @@ public final class LedgerState implements RewardAccountView {
       if (base.slot() > target.slot()) {
         base = target;
       }
+      dropCache();
+    }
+
+    /** Forget the merged overlay (rebuilt on the next view) and uncount it. */
+    private void dropCache() {
       cache = null;
+      recount();
+    }
+
+    /** Bring {@link LedgerState#pinOverlayEntries} in line with this pin's cache. */
+    private void recount() {
+      long now = cache == null ? 0 : cache.copiedEntries();
+      if (now != cacheCounted) {
+        owner.pinOverlayEntries += now - cacheCounted;
+        cacheCounted = now;
+      }
     }
 
     /** {@code fwd ⊕ evicted ⊕ retained frames above base}, revalidated against the journal. */
@@ -6124,6 +6158,7 @@ public final class LedgerState implements RewardAccountView {
             cache.mergeUnder(newer.get(i).priors, newer.get(i).wholes);
           }
           retop();
+          recount();
           return cache;
         }
       }
@@ -6140,6 +6175,7 @@ public final class LedgerState implements RewardAccountView {
       cache = c;
       cacheRollbacks = owner.rollbacks;
       retop();
+      recount();
       return cache;
     }
 

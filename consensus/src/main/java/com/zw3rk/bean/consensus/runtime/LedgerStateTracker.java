@@ -2095,6 +2095,14 @@ public final class LedgerStateTracker
     return ledgerState.pinCount();
   }
 
+  /**
+   * HC21 F6: the entries the pins' merged prior overlays copied, read without the monitor (a
+   * volatile, for a metrics gauge); see {@link LedgerState#pinOverlayEntries}.
+   */
+  public long pinOverlayEntriesLockFree() {
+    return ledgerState.pinOverlayEntries();
+  }
+
   /** HC21: pin the ledger state at a retained point; see {@link LedgerState#pinAt}. */
   public synchronized Optional<com.zw3rk.bean.ledger.conway.LedgerState.Pin> pinAt(
       LedgerPoint point) {

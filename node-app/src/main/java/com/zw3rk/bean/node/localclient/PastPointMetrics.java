@@ -44,6 +44,21 @@ public final class PastPointMetrics {
       LongSupplier utxoPins,
       LongSupplier utxoPinLogEntries,
       LongSupplier utxoPinLogBytes) {
+    register(mode, ledgerPins, () -> 0L, typedPriors, utxoPins, utxoPinLogEntries, utxoPinLogBytes);
+  }
+
+  /**
+   * As {@link #register(String, IntSupplier, BooleanSupplier, LongSupplier, LongSupplier,
+   * LongSupplier)}, with the entries the ledger pins' merged prior overlays copied (F6).
+   */
+  public static synchronized void register(
+      String mode,
+      IntSupplier ledgerPins,
+      LongSupplier ledgerPinOverlayEntries,
+      BooleanSupplier typedPriors,
+      LongSupplier utxoPins,
+      LongSupplier utxoPinLogEntries,
+      LongSupplier utxoPinLogBytes) {
     if (registration != null) {
       registration.close();
     }
@@ -55,6 +70,7 @@ public final class PastPointMetrics {
                     render(
                         mode,
                         ledgerPins.getAsInt(),
+                        ledgerPinOverlayEntries.getAsLong(),
                         typedPriors.getAsBoolean(),
                         utxoPins.getAsLong(),
                         utxoPinLogEntries.getAsLong(),
@@ -65,6 +81,18 @@ public final class PastPointMetrics {
   static String render(
       String mode,
       int ledgerPins,
+      boolean typedPriors,
+      long utxoPins,
+      long utxoPinLogEntries,
+      long utxoPinLogBytes) {
+    return render(mode, ledgerPins, 0, typedPriors, utxoPins, utxoPinLogEntries, utxoPinLogBytes);
+  }
+
+  /** The Prometheus text, with the ledger pins' overlay entries (F6); package-visible for tests. */
+  static String render(
+      String mode,
+      int ledgerPins,
+      long ledgerPinOverlayEntries,
       boolean typedPriors,
       long utxoPins,
       long utxoPinLogEntries,
@@ -123,6 +151,11 @@ public final class PastPointMetrics {
         .append(PastPointFallbacks.lostRefused.get())
         .append('\n');
     gauge(out, "bean_lsq_ledger_pins", "Ledger pins held (sessions and shadow).", ledgerPins);
+    gauge(
+        out,
+        "bean_lsq_ledger_pin_overlay_entries",
+        "Entries the ledger pins' merged prior overlays copied for their views (F6).",
+        ledgerPinOverlayEntries);
     gauge(out, "bean_lsq_utxo_pins", "UTxO pins held (sessions and shadow).", utxoPins);
     gauge(
         out,

@@ -19,13 +19,12 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.PastPointMetrics;
 import com.zw3rk.bean.node.localclient.PastPointResolver;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
-import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Supplier;
 
@@ -58,6 +57,7 @@ final class PastPointWiring {
     PastPointMetrics.register(
         serving ? "serving" : shadow ? "shadow" : "off",
         ledger == null ? () -> 0 : ledger::pinCountLockFree,
+        ledger == null ? () -> 0L : ledger::pinOverlayEntriesLockFree,
         ledger == null ? () -> false : ledger::recordsTypedPriors,
         utxo == null ? () -> 0L : () -> utxo.pinCount(),
         utxo == null ? () -> 0L : utxo::pinLogEntries,
