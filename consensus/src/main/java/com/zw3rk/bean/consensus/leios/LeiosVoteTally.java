@@ -316,14 +316,34 @@ public final class LeiosVoteTally {
    * return).
    */
   public boolean offer(byte[] voteRbHash, int voterId, byte[] signature) {
+    return judge(voteRbHash, voterId, signature) == Judgement.ACCEPTED;
+  }
+
+  /**
+   * What {@link #offer(byte[], int, byte[])} did with a vote. {@link Judgement#INVALID_SIGNATURE}
+   * is the one verdict about the signature itself: no committee key verifies it, or one does only
+   * at another seat than the claimed one (L-VOTEID), so it is not a vote for this seat at all. The
+   * demo relay uses it to free that seat for one more vote (owner, 2026-11-22).
+   */
+  public enum Judgement {
+    /** Counted. */
+    ACCEPTED,
+    /** Not counted for a reason other than its signature (another RB, seat range, known seat). */
+    REJECTED,
+    /** Not counted: the signature is not this seat's vote on this RB. */
+    INVALID_SIGNATURE
+  }
+
+  /** {@link #offer(byte[], int, byte[])}, reporting why a vote was not counted. */
+  public Judgement judge(byte[] voteRbHash, int voterId, byte[] signature) {
     if (!Arrays.equals(voteRbHash, rbHash)) {
-      return false; // a vote for a different announcing RB
+      return Judgement.REJECTED; // a vote for a different announcing RB
     }
     if (voterId < 0 || voterId >= committee.size()) {
-      return false; // SignerNotInCommittee (voter_id past the committee bound)
+      return Judgement.REJECTED; // SignerNotInCommittee (voter_id past the committee bound)
     }
     if (signatures.containsKey(voterId)) {
-      return false; // AlreadyKnown — one vote per network seat
+      return Judgement.REJECTED; // AlreadyKnown — one vote per network seat
     }
     if (!rejectedSignatures.isEmpty()
         && rejectedSignatures.containsKey(new RejectedSignature(signature))) {
@@ -332,7 +352,7 @@ public final class LeiosVoteTally {
       // pairing. Counted exactly like a fresh INVALID so the status-line rate stays truthful.
       resolvedVotes++;
       logInvalid(voterId, ++invalidVotes);
-      return false;
+      return Judgement.INVALID_SIGNATURE;
     }
     resolvedVotes++;
     Resolution resolution = resolveSignerSeat(voterId, signature);
@@ -345,7 +365,7 @@ public final class LeiosVoteTally {
       // pools" into "bean is short THESE pools" (throttled — see logInvalid).
       rejectedSignatures.put(new RejectedSignature(copySignature(signature)), Boolean.TRUE);
       logInvalid(voterId, ++invalidVotes);
-      return false; // no committee key verifies it (forged, wrong message, or a foreign RB's vote)
+      return Judgement.INVALID_SIGNATURE; // no committee key verifies it (forged, wrong RB)
     }
     if (signerSeat == RESOLVE_UNRECOVERABLE) {
       // WP16-instr: a real committee member signed, but at a seat whose weight is too far from
@@ -354,10 +374,10 @@ public final class LeiosVoteTally {
       // (widen it) or the vote is genuinely inconsistent.
       unrecoverableVotes++;
       logUnrecoverable(voterId, resolution.verifiedSeat());
-      return false;
+      return Judgement.INVALID_SIGNATURE;
     }
     if (countedSigners.get(signerSeat)) {
-      return false; // this pool already signed (under another claimed seat) — count it once
+      return Judgement.REJECTED; // this pool already signed (under another claimed seat)
     }
     countedSigners.set(signerSeat);
     // The stored signature is an owned copy: the caller's array is only borrowed.
@@ -366,7 +386,7 @@ public final class LeiosVoteTally {
       cachedSignedWeight += committee.members().get(signerSeat).stake();
       cachedSignedCount = signatures.size();
     }
-    return true;
+    return Judgement.ACCEPTED;
   }
 
   /** {@link #resolveSignerSeat} sentinels: no key verifies, or verified-but-not-at-the-claim. */

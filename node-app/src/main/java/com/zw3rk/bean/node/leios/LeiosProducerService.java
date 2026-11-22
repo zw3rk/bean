@@ -2153,10 +2153,28 @@ public final class LeiosProducerService {
      * by {@link #advanceTo} and the vote is not counted anywhere.
      */
     synchronized boolean offer(DemoLeiosNotify.Vote vote, CommitteeState current) {
+      return offerJudged(vote, current).newQuorum();
+    }
+
+    /**
+     * {@link #offer}, also saying whether the tally proved the vote's signature invalid for its
+     * seat ({@link LeiosVoteTally.Judgement#INVALID_SIGNATURE}), which frees that seat of the demo
+     * relay for one more vote. A superseded {@code current} judges nothing.
+     */
+    synchronized Offered offerJudged(DemoLeiosNotify.Vote vote, CommitteeState current) {
       if (!advanceTo(current)) {
-        return false;
+        return Offered.NOT_JUDGED;
       }
-      return finalizeIfQuorum(gen.tally().offer(vote.rbHash(), vote.voterId(), vote.signature()));
+      LeiosVoteTally.Judgement judged =
+          gen.tally().judge(vote.rbHash(), vote.voterId(), vote.signature());
+      return new Offered(
+          finalizeIfQuorum(judged == LeiosVoteTally.Judgement.ACCEPTED),
+          judged == LeiosVoteTally.Judgement.INVALID_SIGNATURE);
+    }
+
+    /** What {@link #offerJudged} did: a newly finalized certificate; a disproven signature. */
+    record Offered(boolean newQuorum, boolean invalidSignature) {
+      static final Offered NOT_JUDGED = new Offered(false, false);
     }
 
     /**
@@ -4493,11 +4511,22 @@ public final class LeiosProducerService {
       boolean ownRb = adaptive != null && adaptive.follows(vote.rbHash());
       int signersBefore = ownRb ? ctx.tallyStat().signers() : 0;
       long arrivalMillis = ownRb ? System.currentTimeMillis() : 0L;
+      RbContext.Offered offered;
       committeeLifecycle.readLock().lock();
       try {
-        quorum = ctx.offer(vote, committeeState);
+        offered = ctx.offerJudged(vote, committeeState);
       } finally {
         committeeLifecycle.readLock().unlock();
+      }
+      quorum = offered.newQuorum();
+      if (offered.invalidSignature()) {
+        // Owner 2026-11-22, "per seat, first valid wins": the relay holds this seat for the first
+        // vote it relayed; a proven-invalid one frees the seat for ONE more vote. Outside the
+        // lifecycle lock; takes only the relay filter's monitor.
+        LeiosRelayStore ds = this.demoStore;
+        if (ds != null) {
+          ds.voteProvenInvalid(vote.rbHash(), vote.voterId(), vote.signature());
+        }
       }
       if (ownRb && ctx.tallyStat().signers() > signersBefore) {
         adaptive.noteVote(vote.rbHash(), arrivalMillis);

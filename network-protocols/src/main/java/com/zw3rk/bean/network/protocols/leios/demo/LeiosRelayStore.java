@@ -977,6 +977,24 @@ public final class LeiosRelayStore implements LeiosServable {
     return f == null ? 0L : f.malformed();
   }
 
+  /** Peer sessions ended for an in-window vote whose signature is not a G1 point (tests/ops). */
+  public long votesMalformedInWindow() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.malformedInWindow();
+  }
+
+  /** Votes not relayed because their seat already relayed an undisproven vote (tests/ops). */
+  public long votesRelaySeatTaken() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.seatTaken();
+  }
+
+  /** Seats that relayed a second vote after the tally disproved the first (tests/ops). */
+  public long votesRelayReopened() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.reopened();
+  }
+
   /** Point checks the relay ran (tests/ops). */
   public long votesRelayPointChecks() {
     LeiosVoteRelayFilter f = voteRelay;
@@ -1059,20 +1077,54 @@ public final class LeiosRelayStore implements LeiosServable {
    * never sit inside anyone's critical section.
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
-    Runnable notifyObserver = () -> voteObserver.accept(votes);
-    Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
-    // rc-2026w47: a peer's vote goes downstream only while its point is votable, once. Decided
-    // here, before any lock: the predicate may take the ChainDb monitor on a tip change.
+    // rc-2026w47: a peer's vote goes downstream only while its point is votable, one per seat.
+    // Decided here, before any lock: the predicate may take the ChainDb monitor on a tip change.
     LeiosVoteRelayFilter relay = own == null ? voteRelay : null;
-    List<DemoLeiosNotify.Vote> relayed = relay == null ? votes : relay.relayable(votes);
+    LeiosVoteRelayFilter.Decision decision =
+        relay == null
+            ? new LeiosVoteRelayFilter.Decision(votes, LeiosVoteRelayFilter.NONE)
+            : relay.decide(votes);
+    int malformedAt = decision.malformedAt();
+    // Upstream handles the votes of a message in order and stops at the one it disconnects on:
+    // the ones before it were taken, it and the rest were not. The observer sees the same prefix.
+    List<DemoLeiosNotify.Vote> taken =
+        malformedAt == LeiosVoteRelayFilter.NONE
+            ? votes
+            : List.copyOf(votes.subList(0, malformedAt));
+    Runnable notifyObserver = () -> voteObserver.accept(taken);
+    Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
+    List<DemoLeiosNotify.Vote> relayed = decision.relay();
     if (relayed == votes || !relayed.isEmpty()) {
       publishVotes(new DemoLeiosNotify.Votes(relayed), delivery, false);
-    } else {
+    } else if (!taken.isEmpty() || malformedAt == LeiosVoteRelayFilter.NONE) {
       // Nothing to relay, but the observer still takes the batch at its place in the log, so the
       // tally keeps the one published order. No seed entry: there is nothing to serve.
-      appendNode(NotificationNode.deliveryOnly(delivery, votes.size()));
+      appendNode(NotificationNode.deliveryOnly(delivery, taken.size()));
     }
     driveDelivery();
+    if (malformedAt != LeiosVoteRelayFilter.NONE) {
+      DemoLeiosNotify.Vote bad = votes.get(malformedAt);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 LeiosNotify: a peer sent a vote for an in-window RB whose signature is not a G1"
+              + " point (seat "
+              + bad.voterId()
+              + ") — ending the session, as rc-2026w47 disconnects on MalformedSignature");
+      throw new LeiosVoteMalformedException(bad);
+    }
+  }
+
+  /**
+   * The tally proved {@code signature} invalid for seat {@code voterId} of {@code rbHash}: if that
+   * is the vote this store relayed for the seat, the seat may relay ONE more vote (see {@link
+   * LeiosVoteRelayFilter#provenInvalid}). A no-op without a relay window. Called from the vote
+   * observer; takes only the filter's monitor.
+   */
+  public void voteProvenInvalid(byte[] rbHash, int voterId, byte[] signature) {
+    LeiosVoteRelayFilter f = voteRelay;
+    if (f != null) {
+      f.provenInvalid(rbHash, voterId, signature);
+    }
   }
 
   /**

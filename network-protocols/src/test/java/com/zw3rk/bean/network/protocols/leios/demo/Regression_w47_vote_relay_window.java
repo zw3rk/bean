@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
@@ -317,7 +318,7 @@ final class Regression_w47_vote_relay_window {
   @Test
   void aFullPointRefusesNewVotesInsteadOfEvictingRelayedOnes() {
     LeiosVoteRelayFilter filter = new LeiosVoteRelayFilter(rb -> true);
-    for (int seat = 0; seat < LeiosVoteRelayFilter.MAX_VOTES_PER_POINT; seat++) {
+    for (int seat = 0; seat < LeiosVoteRelayFilter.MAX_SEATS_PER_POINT; seat++) {
       assertEquals(1, filter.relayable(List.of(vote(0, seat))).size());
     }
     assertTrue(filter.relayable(List.of(vote(0, 65_000))).isEmpty(), "full: not relayed");
@@ -340,8 +341,10 @@ final class Regression_w47_vote_relay_window {
 
   @Test
   @Timeout(30)
-  void aVoteWhoseSignatureIsNotAPointIsNotRelayedButIsObserved() throws InterruptedException {
+  void aVoteWhoseSignatureIsNotAPointIsNotRelayedAndEndsTheSession() throws InterruptedException {
     // The point check stands in for blst here; node-app's production regression runs the real one.
+    // Round 4 (owner, 2026-11-22): an in-window non-point ends the peer's session, as rc-2026w47
+    // disconnects on MalformedSignature; the votes after it in the message are not taken.
     byte[] notAPoint = vote(1, 1).signature();
     LeiosRelayStore store = new LeiosRelayStore();
     store.setVotable(new Window(1), sig -> !java.util.Arrays.equals(sig, notAPoint));
@@ -350,13 +353,13 @@ final class Regression_w47_vote_relay_window {
     DemoLeiosNotifyServer.Source sub = store.notificationSource();
     DemoLeiosNotify.Vote bad = vote(1, 1);
     DemoLeiosNotify.Vote good = vote(1, 2);
-    store.putVotes(List.of(bad, good));
-    assertEquals(List.of(bad, good), observed, "the tally sees both; it counts what it did before");
+    assertThrows(LeiosVoteMalformedException.class, () -> store.putVotes(List.of(bad, good)));
+    assertEquals(List.of(), observed, "nothing before the malformed vote, nothing after it");
 
-    assertEquals(List.of(good), drain(store, sub, 0));
+    assertEquals(List.of(), drain(store, sub, 0), "nothing was relayed");
     assertEquals(1, store.votesRelayMalformed());
-    store.putVotes(List.of(bad));
-    assertEquals(2, store.votesRelayMalformed(), "never recorded: a repeat is refused again");
+    assertThrows(LeiosVoteMalformedException.class, () -> store.putVotes(List.of(bad)));
+    assertEquals(2, store.votesRelayMalformed(), "never recorded: a repeat ends the session again");
   }
 
   @Test
