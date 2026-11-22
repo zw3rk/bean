@@ -121,8 +121,12 @@ final class PastPointWiring {
             ordering,
             securityParamK,
             () -> serving);
-    // F3: the window's anchor must keep its UTxO handle through every settle.
-    utxo.retainPastPointWindow(securityParamK);
+    // F3: the window's anchor must keep its UTxO handle through every settle. R3-1: the settle
+    // stops at the anchor's slot, which is the chain store's durable tip whenever the chain store
+    // does not lead the ledger (quiet, and at shutdown), so the settled checkpoints still key to
+    // the UTxO frontier.
+    ledger.publishPastPointWindow(securityParamK);
+    utxo.retainPastPointWindow(ledger::pastPointAnchorSlotLockFree);
     queries.bindPastPoints(resolver);
     LOG.log(
         System.Logger.Level.INFO,

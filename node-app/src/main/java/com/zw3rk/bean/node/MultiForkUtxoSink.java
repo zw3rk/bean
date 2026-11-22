@@ -147,11 +147,11 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private final int maxVolatileBlocks;
 
   /**
-   * HC21 F3: how many of the newest volatile points a settle leaves unsettled, so the past-point
-   * window's anchor keeps its handle; {@code 0} (the default, past points off) leaves the settle
-   * bounded by the durable tip alone, as before HC21. See {@link #retainPastPointWindow}.
+   * HC21 F3 / R3-1: the slot of the past-point window's anchor, which a settle never passes, so the
+   * anchor keeps its handle; {@code null} (the default, past points off) leaves the settle bounded
+   * by the durable tip alone, as before HC21. See {@link #retainPastPointWindow}.
    */
-  private int pastPointRetain;
+  private LongSupplier pastPointAnchorSlot;
 
   /**
    * The window size at which the apply path next tries a fold. Raised past {@link
@@ -485,9 +485,10 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       return;
     }
     long bound = Math.min(currentPoint.slot(), durableSlot);
-    if (pastPointRetain > 0) {
-      // HC21 F3: never past the window's anchor, whatever the chain store's durable tip says.
-      bound = Math.min(bound, pastPointFloor());
+    LongSupplier anchor = pastPointAnchorSlot;
+    if (anchor != null) {
+      // HC21 F3 / R3-1: never past the window's anchor, whatever the chain store's durable tip.
+      bound = Math.min(bound, anchor.getAsLong());
     }
     LedgerPoint target = highestVolatileAtOrBelow(bound);
     if (target == null || target.slot() <= snapshotUtxo.highestFlushedSlot()) {
@@ -521,37 +522,19 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
    * anchor the oldest; the settle ({@link #persistUpTo}) is bounded by the chain store's durable
    * tip (its tip minus k), and the chain store leads the sinks during every adoption (the block is
    * stored first) and by many blocks in catch-up, so that bound alone can fold past the anchor and
-   * drop its handle. From now on a settle leaves this sink's newest {@code k + 2} points unsettled:
-   * the UTxO applies a block before the ledger commits it, so its tip leads the ledger's by at most
-   * one, and its {@code (k+2)}-th newest point is never above the anchor. The volatile window this
-   * keeps is bounded by {@code k + 2} layers beyond what the durable tip already keeps. Call once,
-   * at wiring, before following.
+   * drop its handle. From now on a settle also stops at {@code anchorSlot}, the ledger's published
+   * anchor (a lock-free read, {@code LedgerState#pastPointAnchorSlot}).
    *
-   * @param k the window's length in blocks (the network's security parameter)
+   * <p>R3-1: the bound is the anchor's slot, not a count of points. Whenever the chain store does
+   * not lead the ledger (quiet, and at shutdown) the anchor is the durable tip itself, so the UTxO
+   * frontier lands on the chain store's settled tip, the point the settled ledger and η checkpoints
+   * key to, and a TRUST restart validates. A block the ledger never commits (rejected after the
+   * UTxO applied it) does not move the anchor. Call once, at wiring, before following.
+   *
+   * @param anchorSlot the window's anchor slot ({@link Long#MAX_VALUE} for none)
    */
-  public synchronized void retainPastPointWindow(int k) {
-    if (k <= 0) {
-      throw new IllegalArgumentException("k must be positive: " + k);
-    }
-    pastPointRetain = k + 2;
-  }
-
-  /**
-   * The slot of the oldest of the {@link #pastPointRetain} newest volatile points ({@link
-   * Long#MIN_VALUE}, settle nothing, while the window holds no more than that).
-   */
-  private long pastPointFloor() {
-    int n = volatilePoints.size();
-    if (n <= pastPointRetain) {
-      return Long.MIN_VALUE;
-    }
-    int skip = n - pastPointRetain;
-    java.util.Iterator<LedgerPoint> it = volatilePoints.iterator();
-    LedgerPoint p = null;
-    for (int i = 0; i <= skip; i++) {
-      p = it.next();
-    }
-    return p.slot();
+  public synchronized void retainPastPointWindow(LongSupplier anchorSlot) {
+    pastPointAnchorSlot = java.util.Objects.requireNonNull(anchorSlot, "anchorSlot");
   }
 
   /**

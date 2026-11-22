@@ -5886,7 +5886,63 @@ public final class LedgerState implements RewardAccountView {
     if (point != null && history.isEmpty() && current == null) {
       journalAnchor = point;
       journalAnchorKnown = true;
+      publishPastPointAnchor();
     }
+  }
+
+  /**
+   * HC21 R3-1: the length of the past-point window ({@code k}) whose anchor {@link
+   * #pastPointAnchorSlot} publishes; {@code 0}, the default, publishes nothing.
+   */
+  private int pastPointWindow;
+
+  /** HC21 R3-1: the slot of the window's anchor, or {@link Long#MAX_VALUE} when none. */
+  private volatile long pastPointAnchorSlot = Long.MAX_VALUE;
+
+  /**
+   * HC21 R3-1: publish, after every commit, rollback and seed, the slot of the anchor of the
+   * past-point window of length {@code k} (the {@code (k+1)}-th newest of {@link #retainedPoints}),
+   * for a reader that must not take the writer monitor ({@link #pastPointAnchorSlot}). The caller
+   * holds the writer monitor.
+   */
+  public void publishPastPointWindow(int k) {
+    if (k <= 0) {
+      throw new IllegalArgumentException("k must be positive: " + k);
+    }
+    pastPointWindow = k;
+    publishPastPointAnchor();
+  }
+
+  /**
+   * HC21 R3-1: the slot of the past-point window's anchor ({@link #publishPastPointWindow}), {@link
+   * Long#MAX_VALUE} while there is none (nothing retained, typed priors off, or no window). A
+   * volatile read.
+   */
+  public long pastPointAnchorSlot() {
+    return pastPointAnchorSlot;
+  }
+
+  private void publishPastPointAnchor() {
+    int k = pastPointWindow;
+    if (k <= 0) {
+      return;
+    }
+    long slot = Long.MAX_VALUE;
+    if (typedPriors) {
+      if (history.size() > k) {
+        java.util.Iterator<BlockUndo> it = history.descendingIterator();
+        BlockUndo b = it.next();
+        for (int i = 0; i < k; i++) {
+          b = it.next();
+        }
+        slot = b.point.slot();
+      } else if (journalAnchorKnown) {
+        slot = journalAnchor.slot();
+      } else if (!history.isEmpty()) {
+        slot = history.peekFirst().point.slot();
+      }
+    }
+    pastPointAnchorSlot = slot;
   }
 
   /**
@@ -5927,6 +5983,7 @@ public final class LedgerState implements RewardAccountView {
       current.dropPriors();
     }
     typedPriors = false;
+    publishPastPointAnchor();
   }
 
   /** HC21: whether frames record typed priors. */
@@ -6664,6 +6721,7 @@ public final class LedgerState implements RewardAccountView {
       LedgerPoint committed = current.point;
       LedgerPoint committedParent = current.parent;
       current = null;
+      publishPastPointAnchor();
       if (pinSelfCheck) {
         selfCheckAfterCommit(committed, committedParent);
       }
@@ -6713,6 +6771,7 @@ public final class LedgerState implements RewardAccountView {
       if (pinSelfCheck) {
         selfCheckAfterRollback(point);
       }
+      publishPastPointAnchor();
     }
     oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
   }

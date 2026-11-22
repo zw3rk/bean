@@ -2096,6 +2096,19 @@ public final class LedgerStateTracker
   }
 
   /**
+   * HC21 R3-1: publish the anchor slot of the past-point window of length {@code k}; see {@link
+   * LedgerState#publishPastPointWindow}.
+   */
+  public synchronized void publishPastPointWindow(int k) {
+    ledgerState.publishPastPointWindow(k);
+  }
+
+  /** HC21 R3-1: the past-point window's anchor slot, without the monitor (a volatile read). */
+  public long pastPointAnchorSlotLockFree() {
+    return ledgerState.pastPointAnchorSlot();
+  }
+
+  /**
    * HC21 F6: the entries the pins' merged prior overlays copied, read without the monitor (a
    * volatile, for a metrics gauge); see {@link LedgerState#pinOverlayEntries}.
    */
