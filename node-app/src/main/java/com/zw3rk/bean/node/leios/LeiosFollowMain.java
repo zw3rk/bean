@@ -530,7 +530,9 @@ public final class LeiosFollowMain {
                           .castFor(announcingRb)
                           .ifPresent(
                               v -> {
-                                relayStore.putVotes(List.of(v));
+                                // Our own vote: the OwnVoteDelivery overload bypasses the
+                                // relay filter (no seat check against a peer's forgery).
+                                relayStore.putVotes(List.of(v), Runnable::run);
                                 LOG.log(
                                     System.Logger.Level.INFO,
                                     String.format(

@@ -48,6 +48,8 @@ import org.openjdk.jmh.annotations.Warmup;
  *       it but outside the subgroup).
  *   <li>{@code relayFresh}: a new votable vote, relayed (window, dedup, log append, observer no-op).
  *   <li>{@code relayDuplicate}: a vote already relayed (the storm's common case once deduped).
+ *   <li>{@code relaySeatTaken}: another signature for a seat that already relayed one (round 4,
+ *       "per seat, first valid wins": refused before any point check).
  *   <li>{@code relayNotVotable}: a vote for a point outside the window (delivery-only node).
  * </ul>
  *
@@ -159,6 +161,15 @@ public class LeiosVoteRelayBench {
         r.store.putVotes(
             List.of(
                 new DemoLeiosNotify.Vote(r.known.rbHash(), r.known.voterId(), r.known.signature())));
+    }
+
+    /** Another signature for a seat that already relayed one (round 4: refused, no check). */
+    @Benchmark
+    public void relaySeatTaken(Relay r) {
+        r.store.putVotes(
+            List.of(
+                new DemoLeiosNotify.Vote(
+                    r.known.rbHash(), r.known.voterId(), valid[1 + (r.sigIndex++ & (SIGS - 2))])));
     }
 
     @Benchmark
