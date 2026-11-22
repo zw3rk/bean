@@ -88,6 +88,8 @@ public final class MultiEraReplay {
 
   // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
+  private static final System.Logger LOG = System.getLogger(MultiEraReplay.class.getName());
+
   private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
   private final long poolDeposit; // negative: not known, a pool registration is not judged
@@ -149,6 +151,15 @@ public final class MultiEraReplay {
   private final java.util.HashSet<java.nio.ByteBuffer> unknownAddressOutpoints =
       new java.util.HashSet<>();
   private boolean byronAddressesKnown = true;
+  // The Shelley-to-Allegra translation (returnRedeemAddrsToReserves): before the first Allegra
+  // block the outputs at redeem (AVVM) addresses leave the UTxO for the reserves. allegraPassed:
+  // the fold has applied a block of Allegra or later; lastArm: the arm of the last block applied
+  // (-1 before the first). redeemReturned*: what the translation took out.
+  private boolean allegraPassed;
+  private int lastArm = -1;
+  private long redeemReturnedOutputs;
+  private long redeemReturnedLovelace;
+  private boolean redeemReturnIncomplete;
   private long byronRuleJudged;
   private long byronRuleAbstained;
   private long byronRuleViolations;
@@ -539,6 +550,113 @@ public final class MultiEraReplay {
    * Validate and apply one era-tagged block. For throughput, prefer {@link #applyBlocks} — a single
    * block's ~100 witnesses do not saturate the cores; a whole chunk's do.
    */
+  /** The {@code cardanoBlock} arm of the Allegra era (Byron EBB 0, Byron 1, Shelley 2). */
+  static final int ALLEGRA_ARM = 3;
+
+  /** The arm of an era-tagged block, {@code [arm, block]}. */
+  static int armOf(byte[] eraTaggedBlock) {
+    CborReader r = new CborReader(MemorySegment.ofArray(eraTaggedBlock));
+    r.readArrayHeader();
+    return (int) r.readUInt();
+  }
+
+  /**
+   * The index of the first block of a batch before which the Shelley-to-Allegra translation runs,
+   * or -1. It runs once, before the fold's first block of Allegra or later: on a chain that starts
+   * there, or after a restart from a checkpoint written after it, it finds no redeem outputs and
+   * takes nothing.
+   */
+  private int allegraSplit(int[] arms) {
+    if (allegraPassed) {
+      return -1;
+    }
+    for (int i = 0; i < arms.length; i++) {
+      if (arms[i] >= ALLEGRA_ARM) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * Run the era translations due before a block of {@code arm}, now rather than at that block: for
+   * a caller that reads the UTxO at an epoch boundary (the import tools' epoch probe), so that what
+   * it reads is the state the next epoch starts from. Applying that block later does not run them
+   * again.
+   */
+  public void enterArm(int arm) {
+    if (!allegraPassed && arm >= ALLEGRA_ARM) {
+      returnRedeemAddrsToReserves();
+    }
+  }
+
+  private void noteLastArm(int arm) {
+    if (arm >= 0) {
+      lastArm = arm;
+    }
+    if (arm >= ALLEGRA_ARM) {
+      allegraPassed = true;
+    }
+  }
+
+  /**
+   * The UTxO half of cardano-ledger's Shelley-to-Allegra translation (a8202cd7f3 {@code
+   * eras/allegra/impl/src/Cardano/Ledger/Allegra/Translation.hs:59-72}, {@code
+   * returnRedeemAddrsToReserves} in {@code Shelley/LedgerState/NewEpochState.hs:126-145}): the
+   * outputs at redeem (AVVM) addresses the Byron-to-Shelley translation stashed ({@code
+   * stashedAVVMAddresses}, the Byron UTxO's redeem outputs) leave the UTxO, and their coin goes to
+   * the reserves, which this fold does not keep. The stash is this fold's redeem outpoints: Shelley
+   * has no redeem witness, so none of them can be spent in between.
+   *
+   * <p>A fold restored from a checkpoint before Allegra does not know its redeem outputs (a
+   * checkpoint holds no addresses): the translation then takes only those it knows. {@link
+   * #redeemReturnIncomplete()} is set whenever the fold took an output without its address, which
+   * also covers a restore after Allegra (where nothing is missing).
+   */
+  private void returnRedeemAddrsToReserves() {
+    allegraPassed = true;
+    // A fold that took an output without its address (a checkpoint, a coin-only seed) may not
+    // know every redeem output: say so. A fold restored after Allegra also lands here, harmlessly.
+    redeemReturnIncomplete = !byronAddressesKnown;
+    for (java.nio.ByteBuffer op : redeemOutpoints) {
+      byte[] txId = new byte[op.remaining() - Long.BYTES];
+      op.duplicate().get(txId);
+      long index = op.getLong(txId.length);
+      long coin = utxo.remove(txId, index);
+      if (coin != ShardedCoinUtxoMap.NOT_FOUND) {
+        redeemReturnedOutputs++;
+        redeemReturnedLovelace = Math.addExact(redeemReturnedLovelace, coin);
+      }
+    }
+    redeemOutpoints.clear();
+    LOG.log(
+        redeemReturnIncomplete ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        "[allegra] returnRedeemAddrsToReserves: "
+            + redeemReturnedOutputs
+            + " redeem output(s), "
+            + redeemReturnedLovelace
+            + " lovelace leave the UTxO for the reserves"
+            + (redeemReturnIncomplete
+                ? " (MAY BE INCOMPLETE: the fold took outputs without their addresses, e.g. from a"
+                    + " checkpoint; one written before Allegra holds redeem outputs it cannot name)"
+                : ""));
+  }
+
+  /** Redeem outputs the Shelley-to-Allegra translation took out of the UTxO (0 before it ran). */
+  public long redeemReturnedOutputs() {
+    return redeemReturnedOutputs;
+  }
+
+  /** Their lovelace. */
+  public long redeemReturnedLovelace() {
+    return redeemReturnedLovelace;
+  }
+
+  /** Whether the translation ran without knowing every redeem output (a restored fold). */
+  public boolean redeemReturnIncomplete() {
+    return redeemReturnIncomplete;
+  }
+
   public void applyBlock(byte[] rawBlock) {
     applyBlocks(List.of(rawBlock));
   }
@@ -553,6 +671,19 @@ public final class MultiEraReplay {
    * result is identical to applying the blocks one at a time.
    */
   public void applyBlocks(List<byte[]> rawBlocks) {
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(rawBlocks.stream().mapToInt(MultiEraReplay::armOf).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        applyBlocks(rawBlocks.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      applyBlocks(rawBlocks.subList(split, rawBlocks.size()));
+      return;
+    }
+    noteLastArm(rawBlocks.isEmpty() ? -1 : armOf(rawBlocks.get(rawBlocks.size() - 1)));
     // Phase 1 — decode every block in parallel. Decoding (CBOR parse of bodies + witness sets) is
     // pure and independent per block and was the 2nd-largest cost (~20%); the stream preserves
     // encounter order, so the sequential UTxO fold below is unchanged. Each element is a byte[]
@@ -571,6 +702,19 @@ public final class MultiEraReplay {
    * dominant cost of the fold. A caller must not use it for a block of any other origin.
    */
   public void refoldBlocks(List<byte[]> rawBlocks) {
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(rawBlocks.stream().mapToInt(MultiEraReplay::armOf).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        refoldBlocks(rawBlocks.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      refoldBlocks(rawBlocks.subList(split, rawBlocks.size()));
+      return;
+    }
+    noteLastArm(rawBlocks.isEmpty() ? -1 : armOf(rawBlocks.get(rawBlocks.size() - 1)));
     fold(rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList(), false);
   }
 
@@ -593,6 +737,19 @@ public final class MultiEraReplay {
    * without re-slicing the chunk.
    */
   public void applyChunkSlices(List<ImmutableChunk.BlockSlice> slices) {
+    int split =
+        allegraPassed
+            ? -1
+            : allegraSplit(slices.stream().mapToInt(ImmutableChunk.BlockSlice::eraTag).toArray());
+    if (split >= 0) {
+      if (split > 0) {
+        applyChunkSlices(slices.subList(0, split));
+      }
+      returnRedeemAddrsToReserves();
+      applyChunkSlices(slices.subList(split, slices.size()));
+      return;
+    }
+    noteLastArm(slices.isEmpty() ? -1 : slices.get(slices.size() - 1).eraTag());
     applyDecoded(slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList());
   }
 

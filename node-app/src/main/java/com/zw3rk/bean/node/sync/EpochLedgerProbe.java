@@ -99,6 +99,8 @@ final class EpochLedgerProbe {
           replay.applyBlocks(blocksIn.subList(from, i));
           from = i;
         }
+        // The state the next epoch starts from: the era translation at this boundary first.
+        replay.enterArm(metas.get(i).arm());
         writeRow(replay);
         start(replay, e, true);
       }
