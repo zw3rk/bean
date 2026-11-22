@@ -196,6 +196,15 @@ public final class PastPointResolver {
   public List<LedgerPoint> window() {
     List<LedgerPoint> all = ledger.retainedPoints();
     int from = Math.max(0, all.size() - (k + 1));
+    // R4-2: never below the published anchor (monotone, as upstream's immutable tip), so a
+    // rollback that leaves the chain shorter does not move ImmutableTip back. Unpublished
+    // (Long.MAX_VALUE: no window bound by the wiring) leaves the newest k+1 points.
+    long floor = ledger.pastPointAnchorSlotLockFree();
+    if (floor != Long.MAX_VALUE) {
+      while (from < all.size() && all.get(from).slot() < floor) {
+        from++;
+      }
+    }
     return new ArrayList<>(all.subList(from, all.size()));
   }
 

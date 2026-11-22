@@ -5916,7 +5916,7 @@ public final class LedgerState implements RewardAccountView {
   /**
    * HC21 R3-1: the slot of the past-point window's anchor ({@link #publishPastPointWindow}), {@link
    * Long#MAX_VALUE} while there is none (nothing retained, typed priors off, or no window). A
-   * volatile read.
+   * volatile read. R4-2: monotone, it never moves back.
    */
   public long pastPointAnchorSlot() {
     return pastPointAnchorSlot;
@@ -5941,6 +5941,12 @@ public final class LedgerState implements RewardAccountView {
       } else if (!history.isEmpty()) {
         slot = history.peekFirst().point.slot();
       }
+    }
+    long prior = pastPointAnchorSlot;
+    if (slot != Long.MAX_VALUE && prior != Long.MAX_VALUE && prior > slot) {
+      // R4-2: the anchor never moves back, as upstream's immutable tip: a rollback that leaves the
+      // chain shorter keeps it, and the window holds fewer points until the chain grows again.
+      slot = prior;
     }
     pastPointAnchorSlot = slot;
   }
