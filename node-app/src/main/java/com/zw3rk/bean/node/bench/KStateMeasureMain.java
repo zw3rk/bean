@@ -106,9 +106,21 @@ public final class KStateMeasureMain {
     long sampleEvery = Long.parseLong(opt.getOrDefault("--sample", "1000"));
     boolean typedPriors = onOff(opt, "--typed-priors", true);
     boolean light = onOff(opt, "--light", false);
+    int pins = Integer.parseInt(opt.getOrDefault("--pins", "0"));
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
-    run(snapshot, chunks, network, out, work, journalK, maxBlocks, sampleEvery, typedPriors, light);
+    run(
+        snapshot,
+        chunks,
+        network,
+        out,
+        work,
+        journalK,
+        maxBlocks,
+        sampleEvery,
+        typedPriors,
+        light,
+        pins);
     System.exit(0);
   }
 
@@ -130,7 +142,7 @@ public final class KStateMeasureMain {
       throw new IllegalArgumentException(
           "usage: kStateMeasure --snapshot <dir> --chunks <dir> --network <net> --out <prefix>"
               + " --work <dir> [--journal-k 2160] [--blocks 6000] [--sample 1000]"
-              + " [--typed-priors on|off] [--light on|off]; missing "
+              + " [--typed-priors on|off] [--light on|off] [--pins N]; missing "
               + key);
     }
     return v;
@@ -146,7 +158,8 @@ public final class KStateMeasureMain {
       long maxBlocks,
       long sampleEvery,
       boolean typedPriors,
-      boolean light)
+      boolean light,
+      int pins)
       throws Exception {
     Path ledgerDir = CatchUpParityMain.ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -168,6 +181,7 @@ public final class KStateMeasureMain {
     report.put("maxHeap", Runtime.getRuntime().maxMemory());
     report.put("typedPriors", typedPriors);
     report.put("light", light);
+    report.put("pins", pins);
     Path chainTmp = Files.createTempDirectory(work, "chain-");
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
             MonitoredRuleSoakMain.openTablesBase(work, tables, networkId, point, tablesFactory());
@@ -295,7 +309,14 @@ public final class KStateMeasureMain {
               s.put("boundaryFrame", boundaryFrame(state));
               samples.add(s);
             } else if (boundaryAt > 0 && blocks == boundaryAt + 1) {
-              samples.add(sample("boundary+1", blocks, slot, ledger, state, governance, light));
+              Map<String, Object> s =
+                  sample("boundary+1", blocks, slot, ledger, state, governance, light);
+              if (pins > 0 && typedPriors && boundaryAt >= 2) {
+                s.put(
+                    "pinsBelowTheBoundary",
+                    pinCost(ledger, state, points.get((int) boundaryAt - 2), pins));
+              }
+              samples.add(s);
             } else if (blocks % sampleEvery == 0) {
               samples.add(sample("periodic", blocks, slot, ledger, state, governance, light));
             }
@@ -418,6 +439,46 @@ public final class KStateMeasureMain {
       }
     }
     return n;
+  }
+
+  /**
+   * HC21 F6: {@code n} ledger pins at {@code p} (the block before the boundary, so every view
+   * merges the boundary frame's priors), one view each: per-view time, the overlay entries the pins
+   * copied ({@code bean_lsq_ledger_pin_overlay_entries}) and the heap after GC with them held and
+   * after their release.
+   */
+  private static Map<String, Object> pinCost(
+      LedgerStateTracker tracker, LedgerState state, LedgerPoint p, int n) {
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("point", p.slot());
+    m.put("n", n);
+    long heapBefore = heapAfterGc();
+    List<LedgerState.Pin> held = new ArrayList<>();
+    List<Long> viewNs = new ArrayList<>();
+    List<Long> overlay = new ArrayList<>();
+    synchronized (tracker) {
+      for (int i = 0; i < n; i++) {
+        LedgerState.Pin pin = state.pinAt(p).orElseThrow();
+        held.add(pin);
+        long t0 = System.nanoTime();
+        state.viewOf(pin); // builds (or, F6, shares) the merged overlay
+        viewNs.add(System.nanoTime() - t0);
+        overlay.add(state.pinOverlayEntries());
+      }
+    }
+    m.put("viewNs", viewNs);
+    m.put("overlayEntriesAfterEach", overlay);
+    m.put("heapBefore", heapBefore);
+    m.put("heapWithPins", heapAfterGc());
+    synchronized (tracker) {
+      for (LedgerState.Pin pin : held) {
+        state.releasePin(pin);
+      }
+    }
+    m.put("overlayEntriesAfterRelease", state.pinOverlayEntries());
+    m.put("heapAfterRelease", heapAfterGc());
+    LOG.log(System.Logger.Level.INFO, "kstate pins " + Json.write(m));
+    return m;
   }
 
   // ---- samples: retained heap, checkpoint size, copy cost ---------------------------------------
