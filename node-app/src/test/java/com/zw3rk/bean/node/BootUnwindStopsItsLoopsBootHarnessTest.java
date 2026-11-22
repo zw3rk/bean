@@ -56,9 +56,9 @@ import org.junit.jupiter.api.io.TempDir;
  * leak, not a node defect.
  *
  * <p>The boot is node-1's shape (the producer boot of {@code B22Node1ShapeBootHarnessTest}:
- * preview, synthesized snapshot, synthetic pool keys, {@code --monitor}). Threads are counted by
- * name from a JVM thread dump, which lists virtual threads too (the σ-drift monitor and the status
- * loops are virtual).
+ * preview, synthesized snapshot, synthetic pool keys, {@code --monitor}). Threads are identified by
+ * thread id and filtered by name, from a JVM thread dump, which lists virtual threads too (the
+ * σ-drift monitor and the status loops are virtual).
  *
  * <p>Not covered, because they are not loops on {@code running} and do no periodic work: the
  * queue-fed shadow workers ({@code ratify-enact-shadow}, {@code mempool-param-shadow}) and the
@@ -75,8 +75,8 @@ final class BootUnwindStopsItsLoopsBootHarnessTest {
   }
 
   /**
-   * Loops a boot starts on {@code running} that wake at least every 30 s (the status loops), so the
-   * wait below is bounded by that.
+   * Loops a boot starts on {@code running}. The slowest wakes every 60 s ({@code
+   * overlay-checkpoint}), from the local-services stage on, so the wait below is bounded by that.
    */
   private static final List<String> BOOT_LOOPS =
       List.of(
@@ -91,48 +91,58 @@ final class BootUnwindStopsItsLoopsBootHarnessTest {
   @Test
   @Timeout(300)
   void anUnwoundProducerBootLeavesNoLoopRunning(@TempDir Path dir) throws Exception {
-    Map<String, Integer> before = loopThreads();
-    Map<String, Integer> atSeam = boot(dir);
+    // By thread id, not by name: this JVM runs other boot-harness classes first, and with the fix
+    // their loops are still winding down (up to 60 s) when this test starts. Only the threads this
+    // boot started are judged.
+    Map<Long, String> before = loopThreads();
+    Map<Long, String> ours = new TreeMap<>(boot(dir));
+    ours.keySet().removeAll(before.keySet());
     // The boot did start the loops this is about (else the test would prove nothing).
     for (String loop : List.of("block-producer", "sigma-drift-monitor", "mem-report")) {
       assertTrue(
-          atSeam.getOrDefault(loop, 0) > before.getOrDefault(loop, 0),
-          "the producer boot started " + loop + ": before " + before + ", at the seam " + atSeam);
+          ours.containsValue(loop),
+          "the producer boot started " + loop + ": its loop threads at the seam " + ours);
     }
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-    Map<String, Integer> after = loopThreads();
-    while (!after.equals(before) && System.nanoTime() < deadline) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
+    Map<Long, String> alive = stillAlive(ours);
+    while (!alive.isEmpty() && System.nanoTime() < deadline) {
       Thread.sleep(500);
-      after = loopThreads();
+      alive = stillAlive(ours);
     }
     assertTrue(
-        after.equals(before),
-        "the unwound boot's loops still run 45 s later: before "
-            + before
-            + ", at the seam "
-            + atSeam
-            + ", after "
-            + after);
+        alive.isEmpty(),
+        "the unwound boot's loops still run 90 s later: " + alive + " (started: " + ours + ")");
   }
 
   // ----- helpers
 
-  /** Live threads (platform and virtual) per {@link #BOOT_LOOPS} name, from a JVM thread dump. */
-  private static Map<String, Integer> loopThreads() throws Exception {
+  private static Map<Long, String> stillAlive(Map<Long, String> threads) throws Exception {
+    Map<Long, String> alive = new TreeMap<>(loopThreads());
+    alive.keySet().retainAll(threads.keySet());
+    return alive;
+  }
+
+  /**
+   * Live {@link #BOOT_LOOPS} threads (platform and virtual), thread id to name, from a JVM thread
+   * dump in JSON (each thread object carries its {@code tid} before its {@code name}).
+   */
+  private static Map<Long, String> loopThreads() throws Exception {
     Path d = Files.createTempDirectory("boot-unwind-threads");
     Path file = d.resolve("threads.json"); // dumpThreads refuses an existing file
     try {
       ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class)
           .dumpThreads(file.toString(), HotSpotDiagnosticMXBean.ThreadDumpFormat.JSON);
       String json = Files.readString(file, StandardCharsets.UTF_8);
-      Map<String, Integer> counts = new TreeMap<>();
-      Matcher m = Pattern.compile("\"name\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+      Map<Long, String> threads = new TreeMap<>();
+      Matcher m =
+          Pattern.compile("\"tid\"\\s*:\\s*\"?(\\d+)\"?[^\\[\\]{}]*?\"name\"\\s*:\\s*\"([^\"]*)\"")
+              .matcher(json);
       while (m.find()) {
-        if (BOOT_LOOPS.contains(m.group(1))) {
-          counts.merge(m.group(1), 1, Integer::sum);
+        if (BOOT_LOOPS.contains(m.group(2))) {
+          threads.put(Long.parseLong(m.group(1)), m.group(2));
         }
       }
-      return counts;
+      return threads;
     } finally {
       Files.deleteIfExists(file);
       Files.deleteIfExists(d);
@@ -140,7 +150,7 @@ final class BootUnwindStopsItsLoopsBootHarnessTest {
   }
 
   /** Boot node-1's shape to the follow seam and unwind there; the loop threads at the seam. */
-  private static Map<String, Integer> boot(Path dir) throws Exception {
+  private static Map<Long, String> boot(Path dir) throws Exception {
     String[] args = {
       "--network",
       "preview",
@@ -163,7 +173,7 @@ final class BootUnwindStopsItsLoopsBootHarnessTest {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     PrintStream savedOut = System.out;
     PrintStream savedErr = System.err;
-    List<Map<String, Integer>> atSeam = new ArrayList<>();
+    List<Map<Long, String>> atSeam = new ArrayList<>();
     Throwable thrown;
     try {
       PrintStream capture = new PrintStream(out, true);
