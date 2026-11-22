@@ -318,6 +318,9 @@ public final class GenesisLedgerFoldMain {
         }
         tip = d.point;
         lastEbbHash = null;
+        if (o.dumpAtSlot.contains(d.point.slot())) {
+          dumpLedger(d.point);
+        }
         blocks++;
         txs += d.transactions.size();
         if (!result.boundaries().isEmpty()) {
@@ -520,6 +523,77 @@ public final class GenesisLedgerFoldMain {
         update.forEach((c, v) -> sorted.put(credential(c), v));
         for (Map.Entry<String, Long> e : sorted.entrySet()) {
           bw.write(e.getKey() + "," + e.getValue() + "\n");
+        }
+      }
+    }
+
+    /**
+     * The ledger after the block at {@code point}, in the file set of the chain-truth dumps of a
+     * stock node's ledger snapshot (grok/data/rca-rewards/truthdump: accounts, mark/set/go per
+     * credential, blocks, scalars), so {@code cmp.py} compares the two directly.
+     */
+    private void dumpLedger(Point point) throws IOException {
+      LedgerAccountingProvider.LedgerDump dump = provider.dump();
+      Path dir =
+          o.out.resolve("slot-" + point.slot() + "-" + HEX.formatHex(point.hash()).substring(0, 8));
+      Files.createDirectories(dir);
+      try (BufferedWriter bw = Files.newBufferedWriter(dir.resolve("accounts.tsv"))) {
+        for (Map.Entry<String, Long> e : dump.rewardBalances().entrySet()) {
+          bw.write(
+              e.getKey()
+                  + "\t"
+                  + e.getValue()
+                  + "\t"
+                  + dump.delegatedPool().get(e.getKey())
+                  + "\n");
+        }
+      }
+      String[] names = {"mark", "set", "go"};
+      for (int i = 0; i < dump.stakes().size(); i++) {
+        try (BufferedWriter bw = Files.newBufferedWriter(dir.resolve(names[i] + ".tsv"))) {
+          for (Map.Entry<String, Long> e : dump.stakes().get(i).entrySet()) {
+            bw.write(
+                e.getKey()
+                    + "\t"
+                    + e.getValue()
+                    + "\t"
+                    + dump.stakePools().get(i).get(e.getKey())
+                    + "\n");
+          }
+        }
+      }
+      writeCounts(dir.resolve("blocks-prev.tsv"), dump.blocksPrevEpoch());
+      writeCounts(dir.resolve("blocks-cur.tsv"), dump.blocksThisEpoch());
+      long sum = 0L;
+      long nonZero = 0L;
+      for (long v : dump.rewardBalances().values()) {
+        sum += v;
+        nonZero += v != 0 ? 1 : 0;
+      }
+      List<String> scalars =
+          List.of(
+              "epoch=" + dump.epoch(),
+              "point=" + point.slot() + ":" + HEX.formatHex(point.hash()),
+              "treasury=" + dump.pots().treasury(),
+              "reserves=" + dump.pots().reserves(),
+              "fees=" + dump.pots().fees(),
+              "ssFee=" + dump.rewardFeeSnapshot(),
+              "registered=" + dump.rewardBalances().size(),
+              "rewardBalanceSum=" + sum,
+              "rewardBalanceNonZero=" + nonZero,
+              "blocksPrevTotal="
+                  + dump.blocksPrevEpoch().values().stream().mapToLong(Long::longValue).sum(),
+              "blocksCurTotal="
+                  + dump.blocksThisEpoch().values().stream().mapToLong(Long::longValue).sum(),
+              "poolParams=" + dump.registeredPools());
+      Files.write(dir.resolve("scalars.txt"), scalars);
+      OUT.printf("[ledger-fold] ledger dump at slot %d -> %s%n", point.slot(), dir);
+    }
+
+    private static void writeCounts(Path file, Map<String, Long> counts) throws IOException {
+      try (BufferedWriter bw = Files.newBufferedWriter(file)) {
+        for (Map.Entry<String, Long> e : new TreeMap<>(counts).entrySet()) {
+          bw.write(e.getKey() + "\t" + e.getValue() + "\n");
         }
       }
     }
@@ -839,7 +913,8 @@ public final class GenesisLedgerFoldMain {
         "usage: GenesisLedgerFoldMain (--immutable DIR | --mithril-stream [--stream-work DIR]"
             + " [--window N] [--fetch-threads N]) --network mainnet --genesis-dir DIR --out DIR"
             + " [--to-epoch N] [--checkpoint-every N] [--keep-checkpoints N] [--resume FILE]"
-            + " [--accounts FILE] [--dump-at E,E,...] [--dump-every N] [--dump-updates]";
+            + " [--accounts FILE] [--dump-at E,E,...] [--dump-every N] [--dump-updates]"
+            + " [--dump-at-slot S,S,...]";
 
     Path immutable;
     boolean mithrilStream;
@@ -856,6 +931,7 @@ public final class GenesisLedgerFoldMain {
     Path accounts;
     Set<Long> dumpAt = Set.of();
     long dumpEvery;
+    Set<Long> dumpAtSlot = Set.of();
     boolean dumpUpdates;
 
     static Options parse(String[] args) {
@@ -877,6 +953,13 @@ public final class GenesisLedgerFoldMain {
           case "--resume" -> o.resume = Path.of(next(args, ++i, a));
           case "--accounts" -> o.accounts = Path.of(next(args, ++i, a));
           case "--dump-every" -> o.dumpEvery = Long.parseLong(next(args, ++i, a));
+          case "--dump-at-slot" -> {
+            Set<Long> set = new TreeSet<>();
+            for (String e : next(args, ++i, a).split(",")) {
+              set.add(Long.parseLong(e.strip()));
+            }
+            o.dumpAtSlot = set;
+          }
           case "--dump-updates" -> o.dumpUpdates = true;
           case "--dump-at" -> {
             Set<Long> set = new TreeSet<>();

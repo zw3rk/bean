@@ -1548,6 +1548,74 @@ public final class LedgerAccountingProvider {
     return out;
   }
 
+  /**
+   * A full read-out of the ledger's accounting state, for comparison with a dump of a stock node's
+   * ledger snapshot at the same point: every registered credential with its reward balance and
+   * delegated pool, each stake snapshot (mark, set, go) per credential, the pots, the frozen fee
+   * snapshot and the blocks made. Costs a full copy of the ledger's maps: for a handful of points,
+   * not per block. Credential keys are {@code k:<hex>} / {@code s:<hex>}; pools lower-case hex.
+   */
+  public LedgerDump dump() {
+    LedgerState.Snapshot snap = ledger.snapshot();
+    Map<String, Long> balances = new java.util.TreeMap<>();
+    Map<String, String> pools = new java.util.TreeMap<>();
+    for (Credential c : snap.registeredStake()) {
+      String key = credentialKey(c);
+      balances.put(key, snap.rewardBalances().getOrDefault(c, 0L));
+      byte[] pool = snap.delegations().get(c);
+      pools.put(key, pool == null ? "-" : HEX.formatHex(pool));
+    }
+    List<Map<String, Long>> stakes = new ArrayList<>();
+    List<Map<String, String>> stakePools = new ArrayList<>();
+    snap.snapshots()
+        .ifPresent(
+            s -> {
+              for (com.zw3rk.bean.ledger.conway.StakeSnapshot one :
+                  List.of(s.mark(), s.set(), s.go())) {
+                Map<String, Long> stake = new java.util.TreeMap<>();
+                Map<String, String> pool = new java.util.TreeMap<>();
+                one.delegations()
+                    .forEach(
+                        (c, p) -> {
+                          String key = credentialKey(c);
+                          stake.put(key, one.stake().getOrDefault(c, 0L));
+                          pool.put(key, HEX.formatHex(p));
+                        });
+                stakes.add(stake);
+                stakePools.add(pool);
+              }
+            });
+    Pots pots = ledger.pots().orElse(new Pots(0L, 0L, 0L));
+    return new LedgerDump(
+        ledger.currentEpoch(),
+        new PotsView(pots.treasury(), pots.reserves(), pots.fees()),
+        ledger.rewardFeeSnapshot(),
+        balances,
+        pools,
+        stakes,
+        stakePools,
+        Map.copyOf(snap.blocksPrevEpoch()),
+        Map.copyOf(snap.blocksThisEpoch()),
+        ledger.registeredPoolCount());
+  }
+
+  private static String credentialKey(Credential c) {
+    return (c.isScript() ? "s:" : "k:") + HEX.formatHex(c.hash());
+  }
+
+  /** See {@link #dump()}. {@code stakes}/{@code stakePools}: mark, set, go (empty if unseeded). */
+  public record LedgerDump(
+      long epoch,
+      PotsView pots,
+      long rewardFeeSnapshot,
+      Map<String, Long> rewardBalances,
+      Map<String, String> delegatedPool,
+      List<Map<String, Long>> stakes,
+      List<Map<String, String>> stakePools,
+      Map<String, Long> blocksPrevEpoch,
+      Map<String, Long> blocksThisEpoch,
+      int registeredPools) {}
+
   /** Divergence counters of a fold over a validated chain: all zero when the fold is exact. */
   public record Diagnostics(
       long withdrawalMismatches, long withdrawalMismatchDelta, long withdrawalOverdrawals) {}
