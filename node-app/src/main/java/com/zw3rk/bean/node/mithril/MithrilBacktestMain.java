@@ -117,13 +117,13 @@ public final class MithrilBacktestMain {
         new MithrilBacktest.Source() {
           @Override
           public Object json(String path) throws IOException {
-            return http.getJson(url + path);
+            return retrying(() -> http.getJson(url + path));
           }
 
           @Override
           public Optional<SignerAggregatorClient.CertificateEntry> certificate(String hash)
               throws IOException {
-            return certs.certificate(hash);
+            return retrying(() -> certs.certificate(hash));
           }
         };
     System.exit(run(a, src, System.out));
@@ -172,7 +172,14 @@ public final class MithrilBacktestMain {
                   () -> bounded(permits, () -> MithrilBacktest.mithrilStakeDistributions(src))));
         }
         for (Future<List<MithrilBacktest.Row>> f : jobs) {
-          rows.addAll(f.get());
+          try {
+            rows.addAll(f.get());
+          } catch (java.util.concurrent.ExecutionException e) {
+            // One epoch's fetch gave up after the retries: record it, keep the rest of the run.
+            rows.add(
+                new MithrilBacktest.Row(
+                    "FETCH", "-", "-", "ERROR(" + e.getCause() + ")", "NOT_COMPUTABLE", "fetch"));
+          }
         }
       }
       if (a.kinds().contains("ctx")) {
@@ -225,6 +232,36 @@ public final class MithrilBacktestMain {
               MithrilBacktest.NOT_COMPUTABLE,
               "listing: " + e.getMessage()));
     }
+  }
+
+  private interface Fetch<T> {
+    T get() throws IOException;
+  }
+
+  /**
+   * A public aggregator times out now and then (one timeout ended a 37-minute mainnet run): retry a
+   * fetch up to 5 times, 2, 4, 8, 16 s apart. A 404 is an answer, not a failure, and is not retried
+   * (both clients return it as a value or a distinct exception the caller handles).
+   */
+  static <T> T retrying(Fetch<T> fetch) throws IOException {
+    IOException last = null;
+    for (int attempt = 0; attempt < 5; attempt++) {
+      try {
+        return fetch.get();
+      } catch (IOException e) {
+        if (e.getMessage() != null && e.getMessage().contains("HTTP 404")) {
+          throw e;
+        }
+        last = e;
+        try {
+          Thread.sleep(2000L << attempt);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          throw new IOException("interrupted while retrying", ie);
+        }
+      }
+    }
+    throw last;
   }
 
   private interface Job {
