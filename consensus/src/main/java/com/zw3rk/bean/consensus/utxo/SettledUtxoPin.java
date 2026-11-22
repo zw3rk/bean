@@ -20,7 +20,6 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -166,13 +165,108 @@ final class SettledUtxoPin implements UtxoPin {
 
   /**
    * The net effect over the settled store for a scan: the log, overlaid by the handle's layers (the
-   * two agree on every key both hold — each is the pin's answer).
+   * two agree on every key both hold — each is the pin's answer). HC21 F8.3: a view over the live
+   * log, not a copy of it (a pin held for long logs every key the settles since overwrote); a key
+   * the log gains while the scan runs is the pin's answer too, and the log version the scan checks
+   * afterwards says whether one did.
    */
   Map<UtxoKey, UtxoLookup> scanNet() {
-    Map<UtxoKey, UtxoLookup> net = new HashMap<>();
-    log.forEach((k, v) -> net.put(k, asLookup(v)));
-    net.putAll(handle.volatileNet());
-    return net;
+    return new ScanNet(log, handle.volatileNet());
+  }
+
+  /** {@link #scanNet}: the layers' net first, then the log's keys the layers do not hold. */
+  private static final class ScanNet extends java.util.AbstractMap<UtxoKey, UtxoLookup> {
+    private final ConcurrentHashMap<UtxoKey, byte[]> log;
+    private final Map<UtxoKey, UtxoLookup> layers;
+
+    ScanNet(ConcurrentHashMap<UtxoKey, byte[]> log, Map<UtxoKey, UtxoLookup> layers) {
+      this.log = log;
+      this.layers = layers;
+    }
+
+    @Override
+    public UtxoLookup get(Object key) {
+      UtxoLookup l = layers.get(key);
+      if (l != null) {
+        return l;
+      }
+      byte[] logged = log.get(key);
+      return logged == null ? null : asLookup(logged);
+    }
+
+    @Override
+    public boolean containsKey(Object key) {
+      return layers.containsKey(key) || log.containsKey(key);
+    }
+
+    @Override
+    public void forEach(java.util.function.BiConsumer<? super UtxoKey, ? super UtxoLookup> action) {
+      layers.forEach(action);
+      log.forEach(
+          (k, v) -> {
+            if (!layers.containsKey(k)) {
+              action.accept(k, asLookup(v));
+            }
+          });
+    }
+
+    @Override
+    public java.util.Set<Map.Entry<UtxoKey, UtxoLookup>> entrySet() {
+      return new java.util.AbstractSet<>() {
+        @Override
+        public java.util.Iterator<Map.Entry<UtxoKey, UtxoLookup>> iterator() {
+          java.util.Iterator<Map.Entry<UtxoKey, UtxoLookup>> first = layers.entrySet().iterator();
+          java.util.Iterator<Map.Entry<UtxoKey, byte[]>> second = log.entrySet().iterator();
+          return new java.util.Iterator<>() {
+            private Map.Entry<UtxoKey, UtxoLookup> next = advance();
+
+            private Map.Entry<UtxoKey, UtxoLookup> advance() {
+              if (first.hasNext()) {
+                return first.next();
+              }
+              while (second.hasNext()) {
+                Map.Entry<UtxoKey, byte[]> e = second.next();
+                if (!layers.containsKey(e.getKey())) {
+                  return Map.entry(e.getKey(), asLookup(e.getValue()));
+                }
+              }
+              return null;
+            }
+
+            @Override
+            public boolean hasNext() {
+              return next != null;
+            }
+
+            @Override
+            public Map.Entry<UtxoKey, UtxoLookup> next() {
+              if (next == null) {
+                throw new java.util.NoSuchElementException();
+              }
+              Map.Entry<UtxoKey, UtxoLookup> e = next;
+              next = advance();
+              return e;
+            }
+          };
+        }
+
+        @Override
+        public int size() {
+          int n = layers.size();
+          for (UtxoKey k : log.keySet()) {
+            if (!layers.containsKey(k)) {
+              n++;
+            }
+          }
+          return n;
+        }
+      };
+    }
+  }
+
+  /** HC21 F8.3: run {@code scan} with folds held off ({@link UtxoPinRegistry#holdingFolds}). */
+  <T> T withFoldsHeld(java.util.function.Supplier<T> scan) {
+    return registry.holdingFolds(scan);
   }
 
   /** The log version a scan brackets itself with. */

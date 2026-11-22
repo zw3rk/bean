@@ -217,6 +217,18 @@ final class UtxoPinRegistry {
     }
   }
 
+  /**
+   * HC21 F8.3: run {@code scan} with folds held off. A fold logs its keys under this lock before it
+   * writes them and re-anchors the pins under it after, so while {@code scan} runs no pin's log
+   * grows and no handle moves (a fold that logged before keeps writing keys already in the log).
+   * For the last attempt of a pinned scan that a steady fold kept re-running.
+   */
+  <T> T holdingFolds(java.util.function.Supplier<T> scan) {
+    synchronized (lock) {
+      return scan.get();
+    }
+  }
+
   int count() {
     synchronized (lock) {
       return pins.size();
