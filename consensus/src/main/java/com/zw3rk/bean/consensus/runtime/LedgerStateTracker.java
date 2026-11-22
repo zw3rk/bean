@@ -2096,6 +2096,22 @@ public final class LedgerStateTracker
   }
 
   /**
+   * HC21 Origin: on a from-genesis boot, name {@link LedgerPoint#ORIGIN} as the journal's anchor
+   * (the state before the first block is the genesis state), so a past-point acquire of Origin
+   * resolves while it is the window's anchor. Ignored once a block is journaled or an anchor is
+   * known.
+   *
+   * @return whether the anchor is now Origin
+   */
+  public synchronized boolean seedOriginAnchor() {
+    if (!ledgerState.retainedPoints().isEmpty() || appliedPointLockFree().isPresent()) {
+      return ledgerState.retainedPoints().equals(java.util.List.of(LedgerPoint.ORIGIN));
+    }
+    ledgerState.seedJournalAnchor(LedgerPoint.ORIGIN);
+    return ledgerState.retainedPoints().equals(java.util.List.of(LedgerPoint.ORIGIN));
+  }
+
+  /**
    * HC21 R3-1: publish the anchor slot of the past-point window of length {@code k}; see {@link
    * LedgerState#publishPastPointWindow}.
    */

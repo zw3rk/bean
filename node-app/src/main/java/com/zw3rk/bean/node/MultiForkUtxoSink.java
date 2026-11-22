@@ -153,6 +153,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
    */
   private LongSupplier pastPointAnchorSlot;
 
+  /** HC21 Origin: the point this sink was built at (the snapshot point, or genesis). */
+  private final LedgerPoint basePoint;
+
   /**
    * The window size at which the apply path next tries a fold. Raised past {@link
    * #maxVolatileBlocks} when a try could not fold (the durable tip lags), so the window is not
@@ -192,6 +195,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     this.durableTip = durableTip;
     this.maxVolatileBlocks = durableTip == null ? Integer.MAX_VALUE : 2 * maxHistory;
     this.nextBoundCheckAt = maxVolatileBlocks;
+    this.basePoint = basePoint;
     this.currentPoint = basePoint;
     this.settledPoint = basePoint;
     this.settledHandle = forks.selected();
@@ -612,11 +616,34 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     if (snapshotUtxo == null) {
       return Optional.empty();
     }
+    if (LedgerPoint.ORIGIN.equals(point)) {
+      // HC21 Origin: the genesis UTxO, while nothing has settled since genesis. The pin is
+      // registered at Origin's slot (-1), so every settled write (slot >= 0) is logged into it.
+      return genesisBase() ? snapshotUtxo.pin(point, settledHandle) : Optional.empty();
+    }
     Optional<LedgerHandle> exact = handleAt(point);
     if (exact.isEmpty()) {
       return Optional.empty();
     }
     return snapshotUtxo.pin(point, exact.get());
+  }
+
+  /**
+   * HC21 Origin: whether this sink started at genesis ({@code FullNodeMain.GENESIS_POINT}, a
+   * from-genesis boot) and has settled nothing since, so its settled handle is the genesis UTxO.
+   */
+  private boolean genesisBase() {
+    return FullNodeMain.GENESIS_POINT.equals(basePoint)
+        && basePoint.equals(settledPoint)
+        && settledHandle != null;
+  }
+
+  /**
+   * HC21 Origin: whether the UTxO is the genesis UTxO with nothing applied yet: a from-genesis boot
+   * before its first block, where Origin is the past-point window's anchor.
+   */
+  public synchronized boolean atGenesis() {
+    return genesisBase() && basePoint.equals(currentPoint);
   }
 
   @Override

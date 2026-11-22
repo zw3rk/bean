@@ -139,6 +139,12 @@ public final class PastPointResolver {
   private final java.util.function.BooleanSupplier serving;
 
   /**
+   * HC21 Origin: the live era, for a session at Origin before any block (no header to read it
+   * from: the genesis state is in the era the node is in at genesis); {@code null} when unbound.
+   */
+  private volatile java.util.function.Supplier<Era> liveEra;
+
+  /**
    * @param ledger the live ledger tracker (its journal defines the window)
    * @param governance the live governance tracker, or {@code null} on a path without one
    * @param utxo pins the UTxO at a point
@@ -174,6 +180,11 @@ public final class PastPointResolver {
     this.ordering = java.util.Objects.requireNonNull(ordering, "ordering");
     this.k = k;
     this.serving = java.util.Objects.requireNonNull(serving, "serving");
+  }
+
+  /** HC21 Origin: bind the live era ({@link #liveEra}); the dispatcher's current-era source. */
+  public void bindLiveEra(java.util.function.Supplier<Era> era) {
+    this.liveEra = era;
   }
 
   /** Whether past-point acquires are served now ({@code false}: the dispatcher only shadows). */
@@ -228,9 +239,17 @@ public final class PastPointResolver {
     } else {
       Optional<LedgerPoint> requested = decode(pointCbor);
       if (requested.isEmpty()) {
-        // Origin: upstream compares Origin < At slot, so it is too old unless the anchor is Origin;
-        // bean's journal anchor is always a block point, never Origin.
-        return Result.failed(AcquireOutcome.POINT_TOO_OLD);
+        // Origin. Upstream (ouroboros-consensus 0ce94ef21,
+        // Storage/LedgerDB/V2/LedgerSeq.hs:508-512)
+        // `rollback pt` answers the anchor when pt is the anchor's tip, and a from-genesis
+        // LedgerDB starts as an empty sequence anchored at the genesis state, whose tip is Origin
+        // (V2.hs:86-89, initFromGenesis); otherwise Origin < At slot makes it PointTooOld
+        // (V2.hs:626-633). So Origin acquires exactly while it is the window's anchor (the first
+        // k blocks of a from-genesis sync).
+        if (!anchor.equals(LedgerPoint.ORIGIN)) {
+          return Result.failed(AcquireOutcome.POINT_TOO_OLD);
+        }
+        requested = Optional.of(LedgerPoint.ORIGIN);
       }
       LedgerPoint p = requested.get();
       if (!window.contains(p)) {
@@ -251,11 +270,13 @@ public final class PastPointResolver {
       byte[] at =
           pointCbor == null && !immutableTip
               ? null
-              : new CborWriter()
-                  .writeArrayHeader(2)
-                  .writeUInt(tip.slot())
-                  .writeBytes(tip.hash())
-                  .toByteArray();
+              : LedgerPoint.ORIGIN.equals(tip)
+                  ? new CborWriter().writeArrayHeader(0).toByteArray()
+                  : new CborWriter()
+                      .writeArrayHeader(2)
+                      .writeUInt(tip.slot())
+                      .writeBytes(tip.hash())
+                      .toByteArray();
       return Result.fallback(new Fallback(kind, at, false));
     }
     return Result.lostPoint();
@@ -293,9 +314,15 @@ public final class PastPointResolver {
               : governance
                   .pointState(p)
                   .orElseThrow(() -> new IllegalStateException("no governance retained at " + p));
-      Tip tip = new Tip(new Point(p.slot(), p.hash()), blockNo(p, window));
+      // Origin's tip is the genesis point with block number 0, as upstream's TipGenesis.
+      Tip tip =
+          LedgerPoint.ORIGIN.equals(p)
+              ? new Tip(Point.ORIGIN, 0)
+              : new Tip(new Point(p.slot(), p.hash()), blockNo(p, window));
       OptionalLong epoch =
-          live instanceof SnapshotNodeQueryState sqs ? sqs.epochOfSlot(p.slot()) : OptionalLong.empty();
+          live instanceof SnapshotNodeQueryState sqs
+              ? sqs.epochOfSlot(Math.max(0, p.slot()))
+              : OptionalLong.empty();
       byte[] pparams =
           epoch.isPresent()
               ? live.protocolParametersInEpoch(epoch.getAsLong())
@@ -328,7 +355,7 @@ public final class PastPointResolver {
    * newer window block's.
    */
   private Era era(LedgerPoint p, List<LedgerPoint> window, byte[] pparams) {
-    Optional<Era> own = eraAt.apply(p);
+    Optional<Era> own = LedgerPoint.ORIGIN.equals(p) ? Optional.empty() : eraAt.apply(p);
     if (own.isPresent()) {
       return own.get();
     }
@@ -346,10 +373,17 @@ public final class PastPointResolver {
       }
     }
     for (int i = window.indexOf(p); i < window.size(); i++) {
+      if (LedgerPoint.ORIGIN.equals(window.get(i))) {
+        continue; // no block, no header
+      }
       Optional<Era> e = eraAt.apply(window.get(i));
       if (e.isPresent()) {
         return e.get();
       }
+    }
+    java.util.function.Supplier<Era> era = liveEra;
+    if (LedgerPoint.ORIGIN.equals(p) && era != null) {
+      return era.get(); // Origin with no block after it yet: the node's own era at genesis
     }
     throw new IllegalStateException("no era for " + p);
   }

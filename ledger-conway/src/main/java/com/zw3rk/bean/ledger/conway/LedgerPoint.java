@@ -27,6 +27,15 @@ import java.util.HexFormat;
 public record LedgerPoint(long slot, byte[] hash) {
 
   /**
+   * HC21: Origin, the point before the first block, as a past-point acquire names it ({@code
+   * SpecificPoint []}, and {@code ImmutableTip} while the immutable tip is still Origin). Its slot,
+   * {@code -1}, is below every block's, as upstream orders {@code Origin < At slot}. Only the
+   * past-point pins of a from-genesis boot use it (the ledger journal's anchor, the governance
+   * point-state anchor, the UTxO pin of the genesis UTxO); nothing folds or stores it.
+   */
+  public static final LedgerPoint ORIGIN = new LedgerPoint(-1, new byte[0]);
+
+  /**
    * Defensively copies {@code hash} so the value type cannot be mutated through a retained
    * reference; the {@link #hash()} accessor returns the internal array, which must not be mutated.
    */

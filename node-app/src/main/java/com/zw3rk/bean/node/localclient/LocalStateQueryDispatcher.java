@@ -1712,6 +1712,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return new Acquisition(AcquireOutcome.ACQUIRED, sessionAt(r.capture()), r.capture().release());
   }
 
+  /** HC21 Origin: the era this dispatcher answers in now. */
+  public Era currentEra() {
+    return currentEra.get();
+  }
+
   /** HC21: the live tip this dispatcher's state names now (the shadow compares sessions at it). */
   Optional<Tip> liveTip() {
     return state.tip();
@@ -1724,7 +1729,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         new LocalStateQueryDispatcher(
             networkMagic,
             new PinnedTipState(
-                capture.state(), Optional.of(capture.tip()), capture.protocolParameters()),
+                capture.state(),
+                // HC21 Origin: a session at Origin answers as a node at genesis (no tip:
+                // GetChainPoint [], GetChainBlockNo Origin).
+                capture.tip().point().isOrigin() ? Optional.empty() : Optional.of(capture.tip()),
+                capture.protocolParameters()),
             () -> era,
             systemStartMs,
             epochScheduleOverride,
