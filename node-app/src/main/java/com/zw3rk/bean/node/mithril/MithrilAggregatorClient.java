@@ -117,6 +117,26 @@ public final class MithrilAggregatorClient {
   }
 
   /**
+   * One cardano-database artifact by its hash (an older beacon the CDN still serves, for a boot
+   * that must start before a given point, e.g. an epoch boundary). The hash must be 64 hex
+   * characters.
+   */
+  @SuppressWarnings("unchecked")
+  public Map<String, Object> cardanoDatabaseArtifact(String hash) throws IOException {
+    if (!isArtifactHash(hash)) {
+      throw new IOException("not a cardano-database artifact hash (64 hex characters): " + hash);
+    }
+    return (Map<String, Object>) getJson(aggregator + "/artifact/cardano-database/" + hash);
+  }
+
+  /** Whether {@code hash} is 64 lower- or upper-case hex characters (safe in a URL path). */
+  static boolean isArtifactHash(String hash) {
+    return hash != null
+        && hash.length() == 64
+        && hash.chars().allMatch(c -> Character.digit(c, 16) >= 0);
+  }
+
+  /**
    * Walk the certificate chain from {@code tipHash} via {@code previous_hash} to the genesis cert,
    * returning each certificate's <b>raw JSON bytes</b> tip→genesis — so the caller can persist them
    * verbatim (a {@code certificate-chain.json} array) for the boot path to re-parse + verify. Each

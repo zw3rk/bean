@@ -66,6 +66,15 @@ public final class SnapshotDownloader {
    * problem, leaving a partial layout that a re-run overwrites.
    */
   public static Path download(String network, Path dbRoot) throws IOException {
+    return download(network, dbRoot, null);
+  }
+
+  /**
+   * As {@link #download(String, Path)}, for the artifact {@code artifactHash} instead of the newest
+   * one when it is not null (an older beacon the CDN still serves). Verification is unchanged: the
+   * boot path re-verifies that artifact's certificate chain fail-closed.
+   */
+  public static Path download(String network, Path dbRoot, String artifactHash) throws IOException {
     String aggregator = AGGREGATORS.get(network);
     if (aggregator == null) {
       throw new IllegalArgumentException(
@@ -75,8 +84,13 @@ public final class SnapshotDownloader {
 
     LOG.log(
         System.Logger.Level.INFO,
-        "⤓ resolving the latest certified " + network + " cardano-database snapshot…");
-    Map<String, Object> artifact = client.latestCardanoDatabaseArtifact();
+        artifactHash == null
+            ? "⤓ resolving the latest certified " + network + " cardano-database snapshot…"
+            : "⤓ resolving " + network + " cardano-database artifact " + artifactHash + "…");
+    Map<String, Object> artifact =
+        artifactHash == null
+            ? client.latestCardanoDatabaseArtifact()
+            : client.cardanoDatabaseArtifact(artifactHash);
     String certHash = str(artifact, "certificate_hash");
     Map<String, Object> beacon = map(artifact, "beacon");
     LOG.log(
