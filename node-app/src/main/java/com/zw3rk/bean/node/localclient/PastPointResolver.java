@@ -196,6 +196,15 @@ public final class PastPointResolver {
   public List<LedgerPoint> window() {
     List<LedgerPoint> all = ledger.retainedPoints();
     int from = Math.max(0, all.size() - (k + 1));
+    // R4-2: never below the published anchor (monotone, as upstream's immutable tip), so a
+    // rollback that leaves the chain shorter does not move ImmutableTip back. Unpublished
+    // (Long.MAX_VALUE: no window bound by the wiring) leaves the newest k+1 points.
+    long floor = ledger.pastPointAnchorSlotLockFree();
+    if (floor != Long.MAX_VALUE) {
+      while (from < all.size() && all.get(from).slot() < floor) {
+        from++;
+      }
+    }
     return new ArrayList<>(all.subList(from, all.size()));
   }
 
@@ -231,11 +240,29 @@ public final class PastPointResolver {
       return Result.fallback(new Fallback(kind, pointCbor, immutableTip));
     }
     LedgerPoint anchor = window.get(0);
+    LedgerPoint newest = window.get(window.size() - 1);
+    // R4-1: the ledger and the UTxO fold only Conway-shaped blocks, so on a public network's
+    // from-genesis sync Origin would stay the window's anchor through all of Byron–Babbage. It is
+    // upstream's anchor only while the chain itself holds at most k blocks (the LedgerDB's
+    // volatile part, V2.hs:572-577 anchorNewest k), so that is when bean honours it.
+    boolean originAnchor = anchor.equals(LedgerPoint.ORIGIN);
+    boolean originLost = originAnchor && !chainWithinK();
+    Tip chainTip = liveReader.tip();
+    // R4-1: nothing folded yet while the chain store holds blocks the ledger skipped: the newest
+    // window point is Origin, not the chain's tip, so the tip targets go the tip-only path.
+    boolean ledgerSkippedTheChain =
+        newest.equals(LedgerPoint.ORIGIN) && !chainTip.point().isOrigin();
     LedgerPoint target;
     if (immutableTip) {
-      target = anchor;
+      if (originLost) {
+        return Result.lostPoint(); // upstream's anchor is a block this window does not hold
+      }
+      target = anchor; // Origin while the chain holds at most k blocks: the genesis state
     } else if (pointCbor == null) {
-      target = window.get(window.size() - 1);
+      if (ledgerSkippedTheChain) {
+        return Result.fallback(new Fallback(kind, null, false));
+      }
+      target = newest;
     } else {
       Optional<LedgerPoint> requested = decode(pointCbor);
       if (requested.isEmpty()) {
@@ -246,12 +273,17 @@ public final class PastPointResolver {
         // (V2.hs:86-89, initFromGenesis); otherwise Origin < At slot makes it PointTooOld
         // (V2.hs:626-633). So Origin acquires exactly while it is the window's anchor (the first
         // k blocks of a from-genesis sync).
-        if (!anchor.equals(LedgerPoint.ORIGIN)) {
+        if (!originAnchor || originLost) {
           return Result.failed(AcquireOutcome.POINT_TOO_OLD);
         }
         requested = Optional.of(LedgerPoint.ORIGIN);
       }
       LedgerPoint p = requested.get();
+      if (ledgerSkippedTheChain
+          && p.slot() == chainTip.point().slotNo()
+          && java.util.Arrays.equals(p.hash(), chainTip.point().hash())) {
+        return Result.fallback(new Fallback(kind, pointCbor, false)); // R4-1: the chain's tip
+      }
       if (!window.contains(p)) {
         return Result.failed(
             p.slot() < anchor.slot()
@@ -280,6 +312,27 @@ public final class PastPointResolver {
       return Result.fallback(new Fallback(kind, at, false));
     }
     return Result.lostPoint();
+  }
+
+  /** The era of the chain store's first block, if it holds one and its header decodes. */
+  private Optional<Era> firstBlockEra() {
+    try {
+      return liveReader
+          .nextHeader(Point.ORIGIN)
+          .flatMap(
+              h -> com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(h.header()).era());
+    } catch (RuntimeException unreadable) {
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * R4-1: whether the chain store holds at most k blocks (its tip is Origin or block number below
+   * k; block numbers count from 0), i.e. whether upstream's LedgerDB anchor is still Origin.
+   */
+  private boolean chainWithinK() {
+    Tip t = liveReader.tip();
+    return t.point().isOrigin() || t.blockNo() < k;
   }
 
   /**
@@ -355,6 +408,20 @@ public final class PastPointResolver {
    * newer window block's.
    */
   private Era era(LedgerPoint p, List<LedgerPoint> window, byte[] pparams) {
+    if (LedgerPoint.ORIGIN.equals(p)) {
+      // R4-1 (era): upstream's genesis ledger state is in the hard-fork combinator's first era,
+      // moved on through every hard fork triggered at epoch 0 (ouroboros-consensus-cardano
+      // 0ce94ef21 Cardano/Node.hs:961-979, injectInitialExtLedgerState): the era of the chain's
+      // first block (Byron on the public networks). Without one, the node's era at genesis.
+      Optional<Era> first = firstBlockEra();
+      if (first.isPresent()) {
+        return first.get();
+      }
+      java.util.function.Supplier<Era> live = liveEra;
+      if (live != null) {
+        return live.get();
+      }
+    }
     Optional<Era> own = LedgerPoint.ORIGIN.equals(p) ? Optional.empty() : eraAt.apply(p);
     if (own.isPresent()) {
       return own.get();
