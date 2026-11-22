@@ -322,8 +322,8 @@ public final class ChainNodeQueryState implements NodeQueryState {
     at.maxLovelaceSupply = maxLovelaceSupply;
     at.leiosParamsForEpoch = leiosParamsForEpoch;
     at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
-    at.enactedProtocolMajorSource = enactedProtocolMajorSource;
-    at.maxBlockHeaderSizeSource = maxBlockHeaderSizeSource;
+    // F8.7: not the header-envelope sources. They are the live tip's values (the multi-peer
+    // follow's header validators read them back; no query does), so a past copy binds neither.
     return at;
   }
 }

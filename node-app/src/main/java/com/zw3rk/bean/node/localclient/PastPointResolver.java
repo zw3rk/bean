@@ -314,15 +314,37 @@ public final class PastPointResolver {
       if (at == null) {
         throw new IllegalStateException("this query state cannot answer at a past point");
       }
-      return Optional.of(new Capture(tip, era(p, window), at, pparams, once(releaseAll)));
+      return Optional.of(new Capture(tip, era(p, window, pparams), at, pparams, once(releaseAll)));
     } catch (RuntimeException e) {
       releaseAll.run();
       throw e;
     }
   }
 
-  /** The era of {@code p}'s block: its header's, else the nearest newer window block's. */
-  private Era era(LedgerPoint p, List<LedgerPoint> window) {
+  /**
+   * The era of {@code p}'s block: its header's; without one (the snapshot's own block on a boot
+   * that does not hold it), the era of the protocol version in force at {@code p} (F8.5: the
+   * nearest newer block is the next era at an era boundary); without parameters either, the nearest
+   * newer window block's.
+   */
+  private Era era(LedgerPoint p, List<LedgerPoint> window, byte[] pparams) {
+    Optional<Era> own = eraAt.apply(p);
+    if (own.isPresent()) {
+      return own.get();
+    }
+    if (pparams != null) {
+      try {
+        Optional<Era> byVersion =
+            Era.forProtocolMajor(
+                Math.toIntExact(
+                    com.zw3rk.bean.ledger.conway.Enact.protocolVersionOf(pparams).major()));
+        if (byVersion.isPresent()) {
+          return byVersion.get();
+        }
+      } catch (RuntimeException unreadable) {
+        // fall back to the newer blocks below
+      }
+    }
     for (int i = window.indexOf(p); i < window.size(); i++) {
       Optional<Era> e = eraAt.apply(window.get(i));
       if (e.isPresent()) {
