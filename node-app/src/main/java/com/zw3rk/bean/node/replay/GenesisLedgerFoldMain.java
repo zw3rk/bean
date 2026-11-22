@@ -472,6 +472,11 @@ public final class GenesisLedgerFoldMain {
       for (String id : expired) {
         w.governance.write(epoch + ",expired," + id + "\n");
       }
+      // Every action the boundary removed (enacted, expired, and the siblings/descendants they
+      // take down): db-sync's dropped_epoch.
+      for (LedgerGovernanceProjection.ActionId id : b.removedActionIds()) {
+        w.governance.write(epoch + ",removed," + actionId(id) + "\n");
+      }
       if (o.dumpAt.contains(epoch) || (o.dumpEvery > 0 && epoch % o.dumpEvery == 0)) {
         dumpRewards(epoch, update);
       } else if (o.dumpUpdates) {

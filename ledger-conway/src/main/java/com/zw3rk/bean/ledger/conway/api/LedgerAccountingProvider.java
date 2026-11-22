@@ -754,6 +754,7 @@ public final class LedgerAccountingProvider {
     List<DecodedEffects> everyTransaction = new ArrayList<>(closure);
     everyTransaction.addAll(transactions);
     boolean redeemStashReturnedInTick = false;
+    List<LedgerGovernanceProjection.ActionId> boundaryRemovedActions = new ArrayList<>();
     boolean returnsRedeemStash =
         preConwayState != null
             && blockEra != null
@@ -998,6 +999,9 @@ public final class LedgerAccountingProvider {
               governanceBoundary.expired().stream()
                   .map(LedgerAccountingProvider::neutralActionId)
                   .toList();
+          governanceBoundary.removed().stream()
+              .map(LedgerAccountingProvider::neutralActionId)
+              .forEach(boundaryRemovedActions::add);
           installed = true;
         }
         boundaryResults.add(
@@ -1019,7 +1023,7 @@ public final class LedgerAccountingProvider {
         returnRedeemStashToReserves();
       }
       if (!boundaryResults.isEmpty()) {
-        lastBoundaryState = captureBoundaryState(block, boundaryResults);
+        lastBoundaryState = captureBoundaryState(block, boundaryResults, boundaryRemovedActions);
       }
       if (preConwayState != null) {
         // The tick to this block's slot: a genesis re-delegation whose slot has come signs from
@@ -1525,7 +1529,10 @@ public final class LedgerAccountingProvider {
             + " lovelace, to the reserves");
   }
 
-  private BoundaryState captureBoundaryState(Block block, List<BoundaryResult> boundaries) {
+  private BoundaryState captureBoundaryState(
+      Block block,
+      List<BoundaryResult> boundaries,
+      List<LedgerGovernanceProjection.ActionId> removedActions) {
     long utxoLovelace = 0L;
     for (long coin : liveOutputCoins.values()) {
       utxoLovelace = Math.addExact(utxoLovelace, coin);
@@ -1589,7 +1596,8 @@ public final class LedgerAccountingProvider {
         goTotal,
         protocolMajorOrMinusOne(),
         preConwayState == null ? "0" : preConwayState.decentralisation().toString(),
-        List.copyOf(boundaries));
+        List.copyOf(boundaries),
+        List.copyOf(removedActions));
   }
 
   private int protocolMajorOrMinusOne() {
@@ -1721,10 +1729,12 @@ public final class LedgerAccountingProvider {
       long goTotal,
       int protocolMajor,
       String decentralisation,
-      List<BoundaryResult> boundaries) {
+      List<BoundaryResult> boundaries,
+      List<LedgerGovernanceProjection.ActionId> removedActionIds) {
     public BoundaryState {
       markStakeByPool = Map.copyOf(markStakeByPool);
       boundaries = List.copyOf(boundaries);
+      removedActionIds = List.copyOf(removedActionIds);
     }
   }
 
