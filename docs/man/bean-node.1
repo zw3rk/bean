@@ -580,6 +580,9 @@ INSTANCE (mutable), (ii). ISVALID\-GAPS item 4, Conway BBODY BodyRefScriptsSizeT
 \fBcardano.bean.outputAddress.blockEnforce\fR
 INSTANCE (mutable), (ii). L\-NET\-POINTER, the per\-era fromCborBothAddr address decode where it is stricter than the old shape check (header bits, trailing bytes from PV7, 32/16/16\-bit pointer from PV9); off by default, counted and logged; admission always enforces — enforcement rollout posture
 .TP
+\fBcardano.bean.ledger.babbageOutputsAtV7\fR
+LIVE (read once per Babbage body), (ii). Babbage outputs at decoder version 7: a Babbage block decoded by its era arm (TxPartGrammar.decoderVersionOfBlockArm(6) = 7; chunk replay, history scan, Babbage\-tagged mempool submission) has its outputs' addresses judged as upstream's fromCborRigorousBothAddr True (no trailing bytes, unbounded pointer) instead of the lenient 6; default true since the count\-first scan of real Babbage history was clean (0 disagreements: mainnet chunks 3347\-6188, PreProd 163\-3184, Preview 59\-12920), false restores the lenient reading; Alonzo and earlier, era\-unknown readers and stored outputs are unaffected
+.TP
 \fBcardano.bean.poolVrfDuplicate.blockEnforce\fR
 INSTANCE (mutable), (ii). WS47/WS53, upstream VRFKeyHashAlreadyRegistered (Shelley Pool.hs, protocol major ≥ 11) judged against the certificate fold; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture
 .TP
