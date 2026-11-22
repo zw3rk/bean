@@ -869,7 +869,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (!workerStarted.compareAndSet(false, true)) {
       return;
     }
-    Thread thread = new Thread(this::runWorker, "multipeer-gate-monitor");
+    Thread thread = new Thread(this::runWorker, MONITOR_WORKER_NAME);
     thread.setDaemon(true);
     // WS78/T2: the async MONITOR worker is node-wide. A RuntimeException in a job is counted and
     // the worker goes on (below); a VirtualMachineError other than StackOverflowError is counted
@@ -880,14 +880,26 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     thread.start();
   }
 
+  /** The MONITOR worker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  static final String MONITOR_WORKER_NAME = "multipeer-gate-monitor";
+
   private void runWorker() {
-    while (!closed && !Thread.currentThread().isInterrupted()) {
+    // The worker stops on `closed` ({@link #close} sets it, then interrupts the poll). It used to
+    // stop on ANY interrupt too (an isInterrupted() loop guard), and nothing restarts it, so a
+    // stray interrupt (lode/postmortem/2026-11-21-lsm-shared-arena-close-interrupts-reader.md)
+    // ended MONITOR judging for good with no log line. Absorbed now (cleared, counted, logged).
+    while (!closed) {
+      if (!StrayInterrupt.absorbPending(MONITOR_WORKER_NAME, !closed)) {
+        break;
+      }
       MonitorJob job;
       try {
         job = queue.poll(200, TimeUnit.MILLISECONDS);
       } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        break;
+        if (!StrayInterrupt.absorb(MONITOR_WORKER_NAME, !closed)) {
+          break; // close(): the queue is drained there
+        }
+        continue;
       }
       if (job == null) {
         continue;

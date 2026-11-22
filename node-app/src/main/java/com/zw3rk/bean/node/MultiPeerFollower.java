@@ -1978,6 +1978,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   private volatile SelectionIdleSleep selectionIdleSleep = Thread::sleep;
 
+  /** The selection ticker's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  static final String SELECT_TICKER_NAME = "chain-select";
+
+  /** The multi-peer follow loop, as {@link StrayInterrupt} counts it (it runs on {@code main}). */
+  static final String FOLLOW_LOOP_NAME = "multi-peer follow";
+
   void useSelectionIdleSleep(SelectionIdleSleep sleep) {
     this.selectionIdleSleep = sleep;
   }
@@ -2009,7 +2015,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   Thread startSelectionTicker(BooleanSupplier running) {
     return ConsensusScheduler.startDedicatedLoop(
-        "chain-select",
+        SELECT_TICKER_NAME,
         () -> {
           // Piece D (lode/plan/leios-adopt-throughput-under-load.md §"no inter-tick idle sleep
           // while actively catching up"): while genuinely catching up (the tick's outcome
@@ -2018,8 +2024,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
           // CatchupCadence.BURST_CAP so the dedicated platform thread cannot monopolise it. A
           // benign KEPT or a fetch/verify failure (CANNOT_FETCH) never moves the tip, so this
           // never busy-spins on a failing tick (see CatchupCadence for the full rule + tests).
+          //
+          // Stray interrupts (lode/postmortem/2026-11-21-lsm-shared-arena-close-interrupts-
+          // reader.md): the ticker stops ONLY when `running` goes false (follow() clears its own
+          // predicate, then interrupts to cut the idle wait short). An interrupt while `running`
+          // holds is absorbed by StrayInterrupt — cleared, counted, logged — and the ticker carries
+          // on. It used to return silently, leaving the node without fork selection. A status left
+          // set by a tick (the reorg fetch wait's InterruptedException path re-sets it, and that
+          // fetch then counts as failed) is absorbed by the idle wait or, when the wait is skipped,
+          // before the next tick, so it is never carried into a later tick's channel reads.
           int burst = 0;
           while (running.getAsBoolean()) {
+            if (!StrayInterrupt.absorbPending(SELECT_TICKER_NAME, running.getAsBoolean())) {
+              return;
+            }
             long tipBefore = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
             runSelectionTick(this::selectAndMaybeSwitch);
             long tipAfter = chainDb.tip().map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
@@ -2032,8 +2050,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             try {
               selectionIdleSleep.await(SELECTION_TICK_MILLIS);
             } catch (InterruptedException ie) {
-              Thread.currentThread().interrupt();
-              return;
+              if (!StrayInterrupt.absorb(SELECT_TICKER_NAME, running.getAsBoolean())) {
+                return; // the shutdown interrupt: running is false
+              }
             }
           }
         });
@@ -2199,7 +2218,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     PeerHealthMonitor health = new PeerHealthMonitor(healthThresholds, EVICT_COOLDOWN_MILLIS);
     // #104: keep the adopted tip continuously fresh OFF the forge thread (replaces the #101
     // adopt-before-forge stall). Started alongside the reconcile loop; stopped at shutdown below.
-    Thread selectTicker = startSelectionTicker(running);
+    // The ticker runs while the node runs AND this follow is live: the shutdown below clears
+    // followLive before it interrupts the ticker, so that interrupt always reads as a stop, never
+    // as a stray one (see the ticker's StrayInterrupt handling).
+    AtomicBoolean followLive = new AtomicBoolean(true);
+    Thread selectTicker = startSelectionTicker(() -> followLive.get() && running.getAsBoolean());
     long lastReconcileAtMillis = 0;
     // #136: the current quiet-stall streak — consecutive watchdog fires on the same frozen tip. A
     // quiet stall preserves diffusion at first, but a sustained one (no fresh peers ever arrive)
@@ -2668,11 +2691,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       try {
         Thread.sleep(HEALTH_TICK_MILLIS);
       } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        break;
+        // Nothing in bean interrupts the follow to stop it (the node stops through `running`). A
+        // stray interrupt used to `break` here and end the whole follow — ticker and peers — while
+        // the node ran on. Absorbed now (cleared, counted, logged); a stop still ends the loop.
+        if (!StrayInterrupt.absorb(FOLLOW_LOOP_NAME, running.getAsBoolean())) {
+          break;
+        }
       }
     }
     // Shutdown: stop the selection ticker, retire every peer, then wait for the threads to drain.
+    followLive.set(false);
     selectTicker.interrupt();
     joinQuietly(selectTicker);
     wanted.values().forEach(w -> w.set(false));

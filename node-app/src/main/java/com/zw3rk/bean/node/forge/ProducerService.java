@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.ForgeAdoptionLedger;
+import com.zw3rk.bean.node.StrayInterrupt;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
@@ -1146,7 +1147,7 @@ public final class ProducerService {
       monitorForgeVetoTelemetry.set(telemetry);
     }
     return Thread.ofPlatform()
-        .name("block-producer")
+        .name(PRODUCER_THREAD_NAME)
         // WS78: node-wide (the forge loop): an unhandled failure halts the node.
         .uncaughtExceptionHandler(NodeFatal.HANDLER)
         // BEAN-AR-20260818-22: DAEMON, like every other worker this node starts
@@ -1182,6 +1183,17 @@ public final class ProducerService {
                 long nextKesCheck = 0;
                 java.util.Map<String, Integer> kesWarnedPeriod = new java.util.HashMap<>();
                 while (running.getAsBoolean()) {
+                  // Stray interrupts (lode/postmortem/2026-11-21-lsm-shared-arena-close-
+                  // interrupts-reader.md): nothing in bean interrupts this thread to stop it — it
+                  // stops when `running` goes false, within one slot. An interrupt while `running`
+                  // holds used to end the loop silently (the node ran on and never forged again).
+                  // It is absorbed now (cleared, counted, logged) and the loop carries on; a
+                  // status still set here is cleared before the produce pass's channel writes.
+                  // An interrupted wait re-reads the clock: inside the slot already produced the
+                  // ZD75 guard below only waits out the boundary, so no slot is produced twice.
+                  if (!StrayInterrupt.absorbPending(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                    return;
+                  }
                   long slot = Long.MIN_VALUE;
                   boolean produceAttempted = false;
                   try {
@@ -1330,8 +1342,9 @@ public final class ProducerService {
                         slotClock.slotLength().toMillis());
                     waitForBoundary(spinToBoundary, spinPreBoundaryMillis, nextBoundary, loopClock);
                   } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
+                    if (!StrayInterrupt.absorb(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                      return;
+                    }
                   } catch (RuntimeException e) {
                     // Never let one slot's failure kill the producer loop. If the failure happened
                     // before produceAttempted (e.g. warmPools / scheduleProvider), back off up to
@@ -1353,8 +1366,11 @@ public final class ProducerService {
                               : Math.max(1L, Math.min(50L, toBoundaryMs));
                       loopClock.sleepMillis(backoffMs);
                     } catch (InterruptedException ie) {
-                      Thread.currentThread().interrupt();
-                      break;
+                      // The rest of this back-off is skipped; produceAttempted's slot is still
+                      // guarded by ZD75 at the top of the next pass.
+                      if (!StrayInterrupt.absorb(PRODUCER_THREAD_NAME, running.getAsBoolean())) {
+                        break;
+                      }
                     } catch (RuntimeException ignored) {
                     }
                   }
@@ -1370,6 +1386,9 @@ public final class ProducerService {
               }
             });
   }
+
+  /** The consolidated loop's thread name (thread dumps, {@link StrayInterrupt}'s count). */
+  public static final String PRODUCER_THREAD_NAME = "block-producer";
 
   /**
    * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past the

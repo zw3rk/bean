@@ -381,6 +381,11 @@ public final class NodeFollower {
     AsyncForgeTelemetry followLog = new AsyncForgeTelemetry();
     try {
       while (running.getAsBoolean()) {
+        // A stray interrupt status must not fail the next connect (an interruptible channel
+        // closes on it): absorb it first (see reconnectBackoff).
+        if (!StrayInterrupt.absorbPending(SINGLE_PEER_FOLLOW_NAME, running.getAsBoolean())) {
+          return;
+        }
         forkReorg.reset();
         // Per-connection progress, logged on disconnect: how long this connection lived and how
         // many
@@ -1021,7 +1026,7 @@ public final class NodeFollower {
                   reconnectBackoffMillis,
                   disconnect),
               disconnect); // full trace for an unexpected (non-drop) failure
-          sleep(reconnectBackoffMillis); // transient failure: reconnect after a backoff
+          reconnectBackoff(reconnectBackoffMillis, running); // transient failure: back off
         } finally {
           // #124: end the stall watchdog with the connection (the mux is now closed) so it never
           // force-closes the NEXT connection's mux. The watchdog also self-exits on
@@ -2385,11 +2390,32 @@ public final class NodeFollower {
     }
   }
 
-  private static void sleep(long millis) {
-    try {
-      Thread.sleep(millis);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
+  /** The single-peer follow, as {@link StrayInterrupt} counts it (it runs on {@code main}). */
+  static final String SINGLE_PEER_FOLLOW_NAME = "single-peer follow";
+
+  /**
+   * The reconnect back-off: wait {@code millis} unless the node stops. Nothing in bean interrupts
+   * the follow to stop it (it stops through {@code running}). This used to set the interrupt status
+   * again and return, so every later back-off returned at once and every interruptible connect on
+   * the thread failed: the follow redialled back to back (2026-11-21 postmortem, "Exposure"). A
+   * stray interrupt is absorbed now (cleared, counted, logged) and the rest of the back-off is
+   * still waited; when {@code running} is false the wait ends at once.
+   */
+  static void reconnectBackoff(long millis, BooleanSupplier running) {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(millis);
+    while (true) {
+      long leftNanos = deadline - System.nanoTime();
+      if (leftNanos <= 0) {
+        return;
+      }
+      try {
+        java.util.concurrent.TimeUnit.NANOSECONDS.sleep(leftNanos);
+        return;
+      } catch (InterruptedException e) {
+        if (!StrayInterrupt.absorb(SINGLE_PEER_FOLLOW_NAME, running.getAsBoolean())) {
+          return; // stopping: the status stays set and the follow loop exits on `running`
+        }
+      }
     }
   }
 
