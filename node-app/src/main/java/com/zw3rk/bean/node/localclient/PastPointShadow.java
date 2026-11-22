@@ -63,6 +63,10 @@ final class PastPointShadow {
   static final AtomicLong skippedMoved = new AtomicLong();
   static final AtomicLong skippedLarge = new AtomicLong();
   static final AtomicLong skippedReleased = new AtomicLong();
+
+  /** R3-2: queries not compared because the pinned UTxO scan gave up under settles. */
+  static final AtomicLong skippedContended = new AtomicLong();
+
   static final AtomicLong captured = new AtomicLong();
   static final AtomicLong liveRefused = new AtomicLong();
   static final AtomicLong outcomeDiffers = new AtomicLong();
@@ -286,6 +290,11 @@ final class PastPointShadow {
             byte[] fromPin;
             try {
               fromPin = pinned.answer(queryCbor, open);
+            } catch (com.zw3rk.bean.consensus.utxo.UtxoPinScanContendedException e) {
+              // R3-2: the pinned scan gave up under settles; nothing was compared.
+              compared.decrementAndGet();
+              skippedContended.incrementAndGet();
+              return answer;
             } catch (RuntimeException e) {
               disagree(queryCbor, "the pinned session threw " + e);
               return answer;

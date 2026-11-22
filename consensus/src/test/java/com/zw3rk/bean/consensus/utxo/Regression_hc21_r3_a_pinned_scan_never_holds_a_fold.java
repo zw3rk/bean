@@ -100,6 +100,35 @@ final class Regression_hc21_r3_a_pinned_scan_never_holds_a_fold {
     }
   }
 
+  /**
+   * (+) R3-2's other half: overtaken by a settle in each of its {@code PIN_SCAN_ATTEMPTS} attempts,
+   * the query fails ({@link UtxoPinScanContendedException}, not a storage failure) instead of
+   * holding the settles off, and the pin answers once the settles stop.
+   */
+  @Test
+  @Timeout(60)
+  void aScanOvertakenByEverySettleFailsAndAnswersOnceQuiet(@TempDir Path dir) throws Exception {
+    try (Fixture f = new Fixture(dir)) {
+      UtxoPin pin = f.pinAfterThreeBlocks();
+      byte[] want = f.lsm.byAddress(addrSet(addr(0)));
+      AtomicLong next = new AtomicLong(104);
+      java.util.concurrent.atomic.AtomicInteger attempts =
+          new java.util.concurrent.atomic.AtomicInteger();
+      f.lsm.byAddressScanHookForTest =
+          () -> {
+            attempts.incrementAndGet();
+            f.forks.foldThrough(next.getAndIncrement()); // on the scan's thread: no lock is held
+          };
+      assertThrows(UtxoPinScanContendedException.class, () -> pin.byAddress(addrSet(addr(0))));
+      assertEquals(SnapshotUtxoLsm.PIN_SCAN_ATTEMPTS, attempts.get());
+      f.lsm.byAddressScanHookForTest = null;
+      assertArrayEquals(
+          f.wantAtPin, pin.byAddress(addrSet(addr(0))), "the pin's answer when quiet");
+      assertTrue(want.length > 0);
+      pin.close();
+    }
+  }
+
   // ------------------------------------------------------------------ fixture
 
   /** The SnapshotUtxoLsmPinTest fixture: three base outputs at address 0, an LSM overlay. */

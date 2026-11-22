@@ -120,6 +120,7 @@ public final class PastPointMetrics {
     query(out, "skipped_moved", PastPointShadow.skippedMoved.get());
     query(out, "skipped_large", PastPointShadow.skippedLarge.get());
     query(out, "skipped_released", PastPointShadow.skippedReleased.get());
+    query(out, "skipped_contended", PastPointShadow.skippedContended.get());
     out.append("# HELP bean_lsq_pin_shadow_acquires_total Shadowed acquires by result.\n")
         .append("# TYPE bean_lsq_pin_shadow_acquires_total counter\n");
     acquire(out, "captured", PastPointShadow.captured.get());

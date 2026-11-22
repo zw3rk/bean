@@ -264,11 +264,6 @@ final class SettledUtxoPin implements UtxoPin {
     }
   }
 
-  /** HC21 F8.3: run {@code scan} with folds held off ({@link UtxoPinRegistry#holdingFolds}). */
-  <T> T withFoldsHeld(java.util.function.Supplier<T> scan) {
-    return registry.holdingFolds(scan);
-  }
-
   /** The log version a scan brackets itself with. */
   long logVersion() {
     return logVersion;

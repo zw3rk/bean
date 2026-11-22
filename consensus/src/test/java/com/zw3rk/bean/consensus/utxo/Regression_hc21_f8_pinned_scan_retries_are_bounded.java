@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.utxo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -44,8 +45,8 @@ import org.junit.jupiter.api.io.TempDir;
  * GetUTxOWhole}) is re-run when a fold logged new priors while it ran ({@code
  * SnapshotUtxoLsm.byAddressAt} / {@code wholeCborAt}), in a {@code while (true)}. Under a steady
  * fold (catch-up) a long scan could retry for as long as blocks kept settling. The retry is now
- * bounded: after a few lock-free attempts the scan runs with the pins' registry held, so a fold
- * waits for it (folds log under that lock before they write) and the answer is the point's.
+ * bounded: after {@code PIN_SCAN_ATTEMPTS} attempts the query fails ({@link
+ * UtxoPinScanContendedException}). Review 3 (R3-2): it never holds folds off to get an answer.
  *
  * <p>Each scan attempt here lands a fold on another thread, as the node's settle would, and waits
  * up to 300 ms for it to log.
@@ -56,7 +57,7 @@ final class Regression_hc21_f8_pinned_scan_retries_are_bounded {
   private static final LedgerPoint BASE = new LedgerPoint(100, hash(100));
   private static final int LATER_BLOCKS = 30;
 
-  /** (−) By address: a fold lands in every attempt; the scan still answers, in a few attempts. */
+  /** (−) By address: a fold lands in every attempt; the query fails after bounded attempts. */
   @Test
   @Timeout(60)
   void aByAddressScanUnderASteadyFoldEndsInBoundedAttempts(@TempDir Path dir) throws Exception {
@@ -65,15 +66,19 @@ final class Regression_hc21_f8_pinned_scan_retries_are_bounded {
       byte[] want = f.wantByAddress;
       Folder folder = new Folder(f);
       f.lsm.byAddressScanHookForTest = folder::foldOneAndWait;
-      byte[] got = pin.byAddress(addrSet(addr(0)));
+      assertThrows(
+          UtxoPinScanContendedException.class,
+          () -> pin.byAddress(addrSet(addr(0))),
+          "no attempt is known to be the pin's answer");
       f.lsm.byAddressScanHookForTest = null;
       folder.finish();
 
-      assertArrayEquals(want, got, "the pinned point's answer");
-      assertTrue(
-          folder.attempts.get() <= 5,
-          "bounded attempts, not one per settled block: " + folder.attempts.get());
+      assertEquals(
+          SnapshotUtxoLsm.PIN_SCAN_ATTEMPTS,
+          folder.attempts.get(),
+          "bounded attempts, not one per settled block");
       assertTrue(folder.folded.get() >= 1, "fixture: folds did land mid-scan");
+      assertArrayEquals(want, pin.byAddress(addrSet(addr(0))), "the pin answers once quiet");
       pin.close();
     }
   }
@@ -87,12 +92,12 @@ final class Regression_hc21_f8_pinned_scan_retries_are_bounded {
       byte[] want = f.wantWhole;
       Folder folder = new Folder(f);
       f.lsm.wholeScanHookForTest = folder::foldOneAndWait;
-      byte[] got = pin.wholeCbor();
+      assertThrows(UtxoPinScanContendedException.class, pin::wholeCbor);
       f.lsm.wholeScanHookForTest = null;
       folder.finish();
 
-      assertArrayEquals(want, got, "the pinned point's answer");
-      assertTrue(folder.attempts.get() <= 5, "bounded attempts: " + folder.attempts.get());
+      assertEquals(SnapshotUtxoLsm.PIN_SCAN_ATTEMPTS, folder.attempts.get(), "bounded attempts");
+      assertArrayEquals(want, pin.wholeCbor(), "the pin answers once quiet");
       pin.close();
     }
   }
