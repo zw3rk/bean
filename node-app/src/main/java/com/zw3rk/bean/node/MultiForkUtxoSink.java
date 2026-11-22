@@ -147,6 +147,13 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private final int maxVolatileBlocks;
 
   /**
+   * HC21 F3: how many of the newest volatile points a settle leaves unsettled, so the past-point
+   * window's anchor keeps its handle; {@code 0} (the default, past points off) leaves the settle
+   * bounded by the durable tip alone, as before HC21. See {@link #retainPastPointWindow}.
+   */
+  private int pastPointRetain;
+
+  /**
    * The window size at which the apply path next tries a fold. Raised past {@link
    * #maxVolatileBlocks} when a try could not fold (the durable tip lags), so the window is not
    * rescanned on every block.
@@ -478,6 +485,10 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       return;
     }
     long bound = Math.min(currentPoint.slot(), durableSlot);
+    if (pastPointRetain > 0) {
+      // HC21 F3: never past the window's anchor, whatever the chain store's durable tip says.
+      bound = Math.min(bound, pastPointFloor());
+    }
     LedgerPoint target = highestVolatileAtOrBelow(bound);
     if (target == null || target.slot() <= snapshotUtxo.highestFlushedSlot()) {
       return; // nothing new to durably settle at or below the chain store's durable tip
@@ -502,6 +513,45 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
     snapshotUtxo.checkpointResume(target, false);
     publish();
+  }
+
+  /**
+   * HC21 F3: with LocalStateQuery past points served or shadowed, keep the window's anchor pinnable
+   * through every settle. The resolver's window is the ledger's newest {@code k + 1} points, its
+   * anchor the oldest; the settle ({@link #persistUpTo}) is bounded by the chain store's durable
+   * tip (its tip minus k), and the chain store leads the sinks during every adoption (the block is
+   * stored first) and by many blocks in catch-up, so that bound alone can fold past the anchor and
+   * drop its handle. From now on a settle leaves this sink's newest {@code k + 2} points unsettled:
+   * the UTxO applies a block before the ledger commits it, so its tip leads the ledger's by at most
+   * one, and its {@code (k+2)}-th newest point is never above the anchor. The volatile window this
+   * keeps is bounded by {@code k + 2} layers beyond what the durable tip already keeps. Call once,
+   * at wiring, before following.
+   *
+   * @param k the window's length in blocks (the network's security parameter)
+   */
+  public synchronized void retainPastPointWindow(int k) {
+    if (k <= 0) {
+      throw new IllegalArgumentException("k must be positive: " + k);
+    }
+    pastPointRetain = k + 2;
+  }
+
+  /**
+   * The slot of the oldest of the {@link #pastPointRetain} newest volatile points ({@link
+   * Long#MIN_VALUE}, settle nothing, while the window holds no more than that).
+   */
+  private long pastPointFloor() {
+    int n = volatilePoints.size();
+    if (n <= pastPointRetain) {
+      return Long.MIN_VALUE;
+    }
+    int skip = n - pastPointRetain;
+    java.util.Iterator<LedgerPoint> it = volatilePoints.iterator();
+    LedgerPoint p = null;
+    for (int i = 0; i <= skip; i++) {
+      p = it.next();
+    }
+    return p.slot();
   }
 
   /**

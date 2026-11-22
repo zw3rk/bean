@@ -121,6 +121,8 @@ final class PastPointWiring {
             ordering,
             securityParamK,
             () -> serving);
+    // F3: the window's anchor must keep its UTxO handle through every settle.
+    utxo.retainPastPointWindow(securityParamK);
     queries.bindPastPoints(resolver);
     LOG.log(
         System.Logger.Level.INFO,
