@@ -498,6 +498,14 @@ public sealed interface DemoLeiosNotify {
     return new BlockAnnouncement(announcedEb(rbHeader), rbHeader);
   }
 
+  /** The compression flag: the top bit of a compressed G1 point's first byte (ZCash encoding). */
+  int COMPRESSION_FLAG = 0x80;
+
+  /** Messages refused at decode for a signature without the compression flag (tests/ops). */
+  static long uncompressedSignaturesRefused() {
+    return VoteDecodeCounters.UNCOMPRESSED_SIGNATURES_REFUSED.get();
+  }
+
   /** The {@code [* vote]} payload of {@code MsgLeiosVotes}, the same at every generation. */
   private static Votes readVotes(DemoCbor r) {
     long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
@@ -522,6 +530,17 @@ public sealed interface DemoLeiosNotify {
       if (sig.length != 48) {
         throw new IllegalStateException(
             "LeiosNotify vote signature must be 48 bytes, got " + sig.length);
+      }
+      if ((sig[0] & COMPRESSION_FLAG) == 0) {
+        // rc-2026w47 refuses this at decode (mkLeiosSignatureBytes, LeiosDemoTypes.hs:1362-1366,
+        // 1398 at d91b35575: "LeiosVote: not a compressed signature"); rc-2026w46 refuses it too,
+        // its decodeFixedSized unpacking the point (cardano-base c1e1ed8d7 blsUncompress,
+        // BLST_BAD_ENCODING). Both are a decode failure of the whole message, which ends the
+        // session; so does this, exactly as the 48-byte length check above does. Only the flag
+        // is checked here: a flagged non-point decodes under w47, so bean decodes it too.
+        VoteDecodeCounters.UNCOMPRESSED_SIGNATURES_REFUSED.incrementAndGet();
+        throw new IllegalStateException(
+            "LeiosNotify vote signature is not a compressed G1 point (flag bit clear)");
       }
       votes.add(new Vote(rbHash, (int) rawVoterId, sig));
     }

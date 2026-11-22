@@ -160,8 +160,8 @@ public final class LeiosFollowMain {
     Files.createDirectories(dbDir);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
     // Store-and-forward state: the EBs/txs/votes we follow, re-served to downstream peers (Level
-    // 1).
-    LeiosRelayStore relayStore = new LeiosRelayStore();
+    // 1). Votes are relayed under the rc-2026w47 window, as by the node (see relayStoreFor).
+    LeiosRelayStore relayStore = relayStoreFor(chainDb);
 
     // Level 2: when a BLS voting key is given, cast a committee vote on each validated EB and
     // diffuse it over LeiosNotify (via the relay store). Real committee membership + the voter_id
@@ -382,6 +382,20 @@ public final class LeiosFollowMain {
       throw new ProtocolException("relay cannot intersect at the tip it reported: " + start);
     }
     return start;
+  }
+
+  /**
+   * The follower's store-and-forward store, relaying votes as the node does (rc-2026w47,
+   * ouroboros-consensus #2534): a vote goes downstream only while its announcing RB is among the
+   * newest 8 blocks of the followed chain, once, and only with a signature that decodes as a G1
+   * point in the subgroup. Unfiltered, this diagnostic tool re-relayed every vote it received and
+   * so took part in a storm like any node.
+   */
+  static LeiosRelayStore relayStoreFor(ChainDb chainDb) {
+    LeiosRelayStore store = new LeiosRelayStore();
+    store.setVotable(
+        LeiosChainVoteWindow.of(chainDb), com.zw3rk.bean.crypto.BlsVote::isSignaturePoint);
+    return store;
   }
 
   /**

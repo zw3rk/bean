@@ -113,6 +113,16 @@ public final class BlsVote {
     boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature);
 
     /**
+     * Whether {@code signature} decodes as a signature: 48 compressed bytes naming a G1 point in
+     * the prime-order subgroup (the identity included), with no pairing. A backend without curve
+     * arithmetic cannot answer.
+     */
+    default boolean isSignaturePoint(byte[] signature) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G1 point");
+    }
+
+    /**
      * A {@link DemoVoteKeyring} over {@code publicKeys} and {@code message}. The default answers
      * every query with one {@link #verifyDemoVote} — correct, with no precomputation; a backend
      * with pairing primitives overrides it so one signature costs one pairing however many keys it
@@ -276,6 +286,11 @@ public final class BlsVote {
 
     @Override
     public boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+      throw missing();
+    }
+
+    @Override
+    public boolean isSignaturePoint(byte[] signature) {
       throw missing();
     }
 
@@ -476,6 +491,16 @@ public final class BlsVote {
    */
   public static byte[] signDemoVote(BigInteger secretKey, byte[] message) {
     return use().signDemoVote(secretKey, message);
+  }
+
+  /**
+   * Whether {@code signature} decodes as a Leios vote signature the way upstream's decoder decodes
+   * it (cardano-base {@code rawDecodeFixedSized @(SigDSIGN BLS12381MinSigDSIGN)}): 48 compressed
+   * bytes, on the curve, in the prime-order subgroup. Rejects anything shorter, longer, off the
+   * curve or outside the subgroup; costs one decompression and one subgroup check, no pairing.
+   */
+  public static boolean isSignaturePoint(byte[] signature) {
+    return use().isSignaturePoint(signature);
   }
 
   /**

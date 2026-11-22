@@ -125,6 +125,7 @@ final class LeiosFollowMainNotifyW41Test {
   void w41StopQuits() throws Exception {
     byte[] rb = new byte[32];
     byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     DemoLeiosNotify.Votes votes =
         new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(rb, 1, sig)));
     AtomicBoolean running = new AtomicBoolean(true);
@@ -166,6 +167,7 @@ final class LeiosFollowMainNotifyW41Test {
     System.setProperty(LeiosNotifyWindow.DEPTH_PROPERTY, Integer.toString(depth));
     byte[] rb = new byte[32];
     byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     DemoLeiosNotify.Votes votes =
         new DemoLeiosNotify.Votes(List.of(new DemoLeiosNotify.Vote(rb, 1, sig)));
     AtomicBoolean running = new AtomicBoolean(true);

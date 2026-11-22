@@ -2396,6 +2396,32 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The header hashes of the newest {@code max} blocks of the current chain, newest first (fewer
+   * when the chain holds fewer). Upstream's {@code take n . AF.toNewestFirst <$> getCurrentChain},
+   * used for the rc-2026w47 Leios vote window. Unlike upstream's volatile-only fragment it walks
+   * into the settled store, so with a short volatile fragment it can name up to {@code max} blocks
+   * where upstream names fewer (wider, never narrower). Index-only, like {@link
+   * #recentCheckpointParents}: no block body is read. Under the monitor, so the list is one chain,
+   * never a mix of two sides of a concurrent switch.
+   */
+  public synchronized List<byte[]> newestHashes(int max) {
+    Optional<ChainExtension.Parent> tip = tipParent();
+    if (tip.isEmpty() || max <= 0) {
+      return List.of();
+    }
+    List<byte[]> hashes = new ArrayList<>(max);
+    long tipNo = tip.get().blockNo();
+    for (long n = tipNo; hashes.size() < max && n >= 0; n--) {
+      Optional<ChainExtension.Parent> at = atNumberParent(n);
+      if (at.isEmpty()) {
+        break; // walked past the earliest retained block (snapshot-bootstrapped start / genesis)
+      }
+      hashes.add(at.get().hash());
+    }
+    return hashes;
+  }
+
+  /**
    * The chain position and hash at chain number {@code blockNo} across both stores, resolved from
    * the in-memory indices alone with the same frontier rule as {@link #atNumber}. Caller holds the
    * monitor (like every other fragment-side read here).

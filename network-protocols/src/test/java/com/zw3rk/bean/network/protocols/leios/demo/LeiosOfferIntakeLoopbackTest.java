@@ -90,7 +90,7 @@ final class LeiosOfferIntakeLoopbackTest {
     byte[] tx = {1, 2, 3};
     DemoLeiosFetch.Block eb = ebOver(List.of(tx));
     DemoPoint point = new DemoPoint(99, eb.computeEbHash());
-    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(point.ebHash(), 3, new byte[48]);
+    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(point.ebHash(), 3, flaggedSig());
 
     LeiosRelayStore bean = new LeiosRelayStore();
     AtomicInteger votesDeposited = new AtomicInteger();
@@ -133,7 +133,7 @@ final class LeiosOfferIntakeLoopbackTest {
     byte[] tx = {1, 2, 3};
     DemoLeiosFetch.Block eb = ebOver(List.of(tx));
     DemoPoint point = new DemoPoint(99, eb.computeEbHash());
-    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(point.ebHash(), 3, new byte[48]);
+    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(point.ebHash(), 3, flaggedSig());
 
     LeiosRelayStore bean = new LeiosRelayStore();
     AtomicInteger votesDeposited = new AtomicInteger();
@@ -208,5 +208,12 @@ final class LeiosOfferIntakeLoopbackTest {
       serverSocket.close();
       listener.close();
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

@@ -102,7 +102,7 @@ final class InboundN2nListenerLeiosLayerTest {
   @Test
   @Timeout(20)
   void aSuppliedLeiosLayerIsServedToInboundPeers() throws Exception {
-    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(new byte[32], 7, new byte[48]);
+    DemoLeiosNotify.Vote vote = new DemoLeiosNotify.Vote(new byte[32], 7, flaggedSig());
     FixedVoteSource source = new FixedVoteSource(vote);
     InboundN2nListener.Settings settings =
         new InboundN2nListener.Settings(
@@ -166,5 +166,12 @@ final class InboundN2nListenerLeiosLayerTest {
         }
       }
     }
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }

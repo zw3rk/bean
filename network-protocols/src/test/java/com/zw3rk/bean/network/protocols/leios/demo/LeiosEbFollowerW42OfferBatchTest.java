@@ -149,6 +149,7 @@ final class LeiosEbFollowerW42OfferBatchTest {
     byte[] sig = new byte[48];
     java.util.Arrays.fill(rb, (byte) 4);
     java.util.Arrays.fill(sig, (byte) 5);
+    sig[0] |= (byte) 0x80; // the vote decoder requires the compressed-G1 flag
     return new DemoLeiosNotify.Vote(rb, 1, sig);
   }
 
