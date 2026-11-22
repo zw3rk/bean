@@ -226,12 +226,27 @@ final class LocalServicesStage {
             new java.util.concurrent.atomic.AtomicReference<>(
                 initialFollowSeedFloor(
                     !bootConfig.peers().isEmpty() || bootConfig.ledgerPeerTarget() > 0));
+    // RT3: and not below the point the NEXT boot folds the ledger from. A snapshot node with a
+    // ledger tracker fresh-folds from the snapshot at every restart (#157) unless TRUST ledger
+    // checkpoints let it resume at the last settled ledger checkpoint.
+    final com.zw3rk.bean.ledger.conway.LedgerPoint snapshotBase = bootStorage.basePoint();
+    final boolean trustCheckpoints =
+        bootStorage.ledgerCheckpointMode()
+            == com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Mode.TRUST;
     final java.util.function.LongSupplier foldFrontierSlot =
         () -> {
           if (replaysFromGenesis) {
             return 0L;
           }
-          return Math.min(pruneCheckpointFloor(overlayForPrune), followSeedFloor.get().getAsLong());
+          long floor =
+              Math.min(pruneCheckpointFloor(overlayForPrune), followSeedFloor.get().getAsLong());
+          return Math.min(
+              floor,
+              restartFoldFloor(
+                  snapshotStateBytes != null,
+                  snapshotBase,
+                  trustCheckpoints,
+                  lastLedgerCheckpointSlot(ledgerCheckpointerRef.get())));
         };
     final com.zw3rk.bean.storage.RetentionPolicy retention =
         HistoryRetention.policy(
@@ -241,6 +256,8 @@ final class LocalServicesStage {
                 .map(g -> java.util.OptionalLong.of(g.epochLength()))
                 .orElse(java.util.OptionalLong.empty()));
     HistoryRetention.warnIfInert(retention, replaysFromGenesis);
+    HistoryRetention.warnIfSnapshotBound(
+        retention, snapshotStateBytes != null && !replaysFromGenesis, trustCheckpoints);
     HistoryRetention.startPruner(
         retention,
         chainDb,
@@ -298,6 +315,33 @@ final class LocalServicesStage {
         new java.util.concurrent.atomic.AtomicReference<>(),
         new CertRbFoldProgress(),
         followSeedFloor);
+  }
+
+  /**
+   * RT3: the slot the next boot folds the ledger from, below which nothing may be pruned. A
+   * snapshot node with a ledger tracker ({@code trackerActive}) fresh-folds from {@code
+   * snapshotBase} unless TRUST ledger checkpoints are on and one was written, in which case it
+   * resumes at that checkpoint. A node without a tracker is not limited here. Package-visible for
+   * tests.
+   */
+  static long restartFoldFloor(
+      boolean trackerActive,
+      com.zw3rk.bean.ledger.conway.LedgerPoint snapshotBase,
+      boolean trustCheckpoints,
+      java.util.OptionalLong lastLedgerCheckpointSlot) {
+    if (!trackerActive || snapshotBase == null) {
+      return Long.MAX_VALUE;
+    }
+    if (trustCheckpoints && lastLedgerCheckpointSlot.isPresent()) {
+      return Math.max(snapshotBase.slot(), lastLedgerCheckpointSlot.getAsLong());
+    }
+    return snapshotBase.slot();
+  }
+
+  /** The slot of the last settled ledger checkpoint {@code checkpointer} wrote, if any. */
+  private static java.util.OptionalLong lastLedgerCheckpointSlot(
+      SettledLedgerCheckpointer checkpointer) {
+    return checkpointer == null ? java.util.OptionalLong.empty() : checkpointer.lastWrittenSlot();
   }
 
   /**

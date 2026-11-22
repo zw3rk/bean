@@ -126,6 +126,12 @@ public final class SettledLedgerCheckpointer {
   private long lastWrittenSlot = Long.MIN_VALUE;
 
   /**
+   * RT3: {@link #lastWrittenSlot} for other threads — the history pruner floors at it, since a
+   * TRUST restart resumes there and folds the stored blocks above it.
+   */
+  private volatile long publishedWrittenSlot = Long.MIN_VALUE;
+
+  /**
    * Payload of the pulser sidecar for a settled point, or empty when the live monitor has no freeze
    * for that epoch. Set after the monitor exists. Absent keeps the checkpoint without a sidecar,
    * and the next boot fresh-folds.
@@ -138,6 +144,14 @@ public final class SettledLedgerCheckpointer {
    */
   private volatile java.util.function.Function<Point, Optional<byte[]>> pulserSidecar =
       point -> Optional.empty();
+
+  /** RT3: the slot of the last checkpoint this process wrote, or empty before the first. */
+  public java.util.OptionalLong lastWrittenSlot() {
+    long slot = publishedWrittenSlot;
+    return slot == Long.MIN_VALUE
+        ? java.util.OptionalLong.empty()
+        : java.util.OptionalLong.of(slot);
+  }
 
   public void setPulserSidecar(java.util.function.Function<Point, Optional<byte[]>> source) {
     this.pulserSidecar = source == null ? point -> Optional.empty() : source;
@@ -426,6 +440,7 @@ public final class SettledLedgerCheckpointer {
                 + sidecarFailed);
       }
       lastWrittenSlot = cursorSlot;
+      publishedWrittenSlot = cursorSlot;
       return result(Optional.of(cursorSlot), budget);
     } catch (RuntimeException | java.io.IOException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency. Never wedge

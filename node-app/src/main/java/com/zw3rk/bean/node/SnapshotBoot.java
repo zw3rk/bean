@@ -98,6 +98,12 @@ final class SnapshotBoot {
         && settledReplayCoreSink != null
         && snapshotUtxo != null
         && snapshotUtxo.currentPoint() != null) {
+      // RT3: refuse to fold a gapped store. A restart that fresh-folds from the snapshot needs
+      // every block above it; history retention used to prune them (its floor was the overlay's
+      // resume point, which this path does not resume from), and the replay then folded the
+      // retained suffix straight onto the snapshot: a UTxO missing every pruned block, which
+      // refused the canonical chain ("no collateral inputs in the UTxO") and wedged the node.
+      refuseGappedReplay(chainDb, snapshotUtxo.currentPoint());
       // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
       // chain
       // in parallel across the cores while applying it in chain order — byte-identical to the
@@ -110,6 +116,27 @@ final class SnapshotBoot {
       } else {
         SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
       }
+    }
+  }
+
+  /**
+   * RT3: stop the boot when the chain store no longer holds the blocks right above {@code base},
+   * the point the replay folds from (the gap test of {@link DeepReanchorRederive#baseGap}).
+   * Package-visible for tests.
+   */
+  static void refuseGappedReplay(ChainDb chainDb, LedgerPoint base) {
+    Optional<String> gap = DeepReanchorRederive.baseGap(chainDb, base);
+    if (gap.isPresent()) {
+      throw new IllegalStateException(
+          "the ledger folds from slot "
+              + base.slot()
+              + " at this boot, but "
+              + gap.get()
+              + " (history retention). Folding the rest would leave the UTxO without those blocks."
+              + " Move the --db-dir aside and boot from a fresh snapshot. To keep a pruned store"
+              + " restartable, run with -Dcardano.bean.ledger.checkpoint=true"
+              + " -Dcardano.bean.ledger.checkpoint.trust=true, so a restart resumes at the settled"
+              + " ledger checkpoint instead of folding from the snapshot.");
     }
   }
 

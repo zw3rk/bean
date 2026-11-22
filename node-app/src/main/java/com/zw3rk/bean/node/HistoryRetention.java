@@ -182,6 +182,30 @@ public final class HistoryRetention {
             + " bound the store.");
   }
 
+  /**
+   * RT3: the warning for a snapshot node whose every restart folds the ledger from the snapshot
+   * (TRUST ledger checkpoints off), so no block above the snapshot can be pruned; empty otherwise.
+   * Package-visible for tests.
+   */
+  static java.util.Optional<String> snapshotBoundWarning(
+      RetentionPolicy policy, boolean snapshotTracker, boolean trustCheckpoints) {
+    if (policy.archival() || !snapshotTracker || trustCheckpoints) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        "⚠ history retention: every restart folds the ledger from the snapshot, so no block above"
+            + " the snapshot is pruned and the block store grows with uptime. Run with"
+            + " -Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true"
+            + " so a restart resumes at the settled ledger checkpoint and the window applies.");
+  }
+
+  /** Logs {@link #snapshotBoundWarning} at WARNING when it applies. */
+  static void warnIfSnapshotBound(
+      RetentionPolicy policy, boolean snapshotTracker, boolean trustCheckpoints) {
+    snapshotBoundWarning(policy, snapshotTracker, trustCheckpoints)
+        .ifPresent(w -> LOG.log(System.Logger.Level.WARNING, w));
+  }
+
   /** Logs {@link #inertRetentionWarning} at WARNING when it applies. */
   static void warnIfInert(RetentionPolicy policy, boolean replaysFromGenesis) {
     inertRetentionWarning(policy, replaysFromGenesis)
