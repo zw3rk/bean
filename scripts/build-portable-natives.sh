@@ -28,6 +28,11 @@
 #
 # Configure flags (from the flake's derivations, iohk-nix overlays/crypto and nixpkgs#blst):
 #   libsodium-vrf  --enable-static  (+ CFLAGS=-fno-stack-protector on MinGW, as iohk-nix does)
+#   both autotools components get an explicit CFLAGS=-O2: autoconf adds its "-g -O2" default only
+#   while CFLAGS is unset, so the Nix build (CFLAGS unset) is -O2, and any CFLAGS without an -O level
+#   compiles at -O0. build_autotools refuses a configured Makefile without an optimisation level.
+#   No -march/-mcpu: the libraries run on the release's minimum CPU (x86-64 baseline, ARMv8.0-A;
+#   Apple M1 on macOS) and libsodium and blst select their faster code paths at run time.
 #   libsecp256k1   --enable-benchmark=no --enable-module-recovery  (ecdh/extrakeys/schnorrsig are
 #                  on by default in 0.3.2, so the modules are ecdh, extrakeys, schnorrsig, recovery)
 #   blst           build.sh -shared, plus -D__BLST_PORTABLE__: build.sh otherwise bakes in ADX when the
@@ -179,13 +184,18 @@ build_autotools() {
   local prefix="$WORK/prefix/$component"
   local host_args=()
   [[ -z "$CROSS_HOST" ]] || host_args=(--host="$CROSS_HOST")
-  printf -v "pin_build_$component" '%s' "configure $* ${host_args[*]:-}${CFLAGS_COMPONENT:+ CFLAGS+=$CFLAGS_COMPONENT}"
+  printf -v "pin_build_$component" '%s' "configure $* ${host_args[*]:-} CFLAGS=${CFLAGS_BASE} ${CFLAGS_COMPONENT:-}"
   (
     cd "$WORK/src/$component"
     autoreconf -fi >"$WORK/$component-autoreconf.log" 2>&1 \
       || { tail -40 "$WORK/$component-autoreconf.log"; exit 1; }
     CC="$CC" CFLAGS="${CFLAGS_BASE} ${CFLAGS_COMPONENT:-}" LDFLAGS="${LDFLAGS_BASE}" \
       ./configure --prefix="$prefix" --disable-dependency-tracking ${host_args[@]+"${host_args[@]}"} "$@" >/dev/null
+    # An unoptimised (-O0) build is correct but up to an order of magnitude slower: refuse it instead
+    # of shipping it. The top-level Makefile carries the CFLAGS every subdirectory uses.
+    grep -Eq '^CFLAGS = (.* )?-O[1-3s]( |$)' Makefile \
+      || { printf '✗ %s: configured without an optimisation level: %s\n' "$component" \
+             "$(grep -E '^CFLAGS =' Makefile)" >&2; exit 1; }
     make -j"$JOBS" >/dev/null
     if [[ -z "$CROSS_HOST" ]]; then
       make -j"$JOBS" check >/dev/null || { cat test/default/test-suite.log 2>/dev/null | tail -40; exit 1; }
@@ -205,12 +215,14 @@ for component in libsodium libsecp256k1 blst; do
 done
 
 printf '→ libsodium-vrf %s\n' "$(pin version libsodium)"
-# libsodium's configure picks its own optimisation flags; keep CFLAGS to the deployment target.
-CFLAGS_BASE="${CFLAGS_EXTRA}"
+# libsodium's configure adds NO optimisation level of its own: only autoconf's default "-g -O2", and
+# only while CFLAGS is unset. Any CFLAGS (even the deployment target, or a single space) left it at
+# -O0, which made VRF prove and Ed25519 verify ~13x slower than the Nix build on Apple M1 and ~3x on
+# x86_64 (natives-perf, 2026-11-22). So CFLAGS_BASE keeps the explicit -O2 the Nix build ends up
+# with; no -march, so the library stays portable (libsodium picks its SIMD paths at run time).
 CFLAGS_COMPONENT=
 [[ -z "$CROSS_HOST" ]] || CFLAGS_COMPONENT="-fno-stack-protector"
 build_autotools libsodium --enable-static
-CFLAGS_BASE="-O2 ${CFLAGS_EXTRA}"
 CFLAGS_COMPONENT=
 
 printf '→ libsecp256k1 %s\n' "$(pin version libsecp256k1)"
