@@ -45,7 +45,7 @@ same on every network.
 |---|---|---|---|---|
 | preview | 267 MB / 710 MB | 4 GB (at most 2.4 GB used)³ | 0.7 GB snapshot + 0.7 GB node state³ | download + verify 7 min, boot verification 32 s³ |
 | preprod | 460 MB / 1.08 GB | 5 GB (at most 1.8 GB used)⁴ | 1.1 GB snapshot + 1.1 GB node state⁴ | 14 min: download + verify 105 s, boot 21 s, catch-up 328 s (2,066 blocks), 21 blocks followed in 373 s⁴ |
-| mainnet | 1.41 GB / 2.62 GB | 24 GB | printed by step 8 | printed by step 8 |
+| mainnet | 1.41 GB / 2.62 GB | 8 GB (at most 4.5 GB live)⁵ | 2.5 GB snapshot + node state | boot to the tip 13-23 min⁵ |
 
 ¹ From the Mithril aggregators' latest `cardano-database` artifacts on 2026-11-17 (preview epoch
 1484, preprod epoch 326, mainnet epoch 668). ² The heaps the production nodes run with
@@ -53,7 +53,10 @@ same on every network.
 runner, so CI runs preprod by default and mainnet only on a larger runner you name. ³ Measured on
 2026-11-18 on a macOS arm64 host (package 0.1.0-cut.226e6b23dbb3); that run stalled after the boot
 (step 5, see the report), so it has no catch-up or follow time. ⁴ CI, 2026-11-18, standard
-`ubuntu-24.04` runner (2 vCPU, 8 GB), release-smoke run 44223368310.
+`ubuntu-24.04` runner (2 vCPU, 8 GB), release-smoke run 44223368310. ⁵ Measured on 2026-11-22 on a
+macOS arm64 host with 16 GB (package 0.1.0-cut.b4a5d9ed28b6, snapshot slot 203644787): the live heap
+after a full GC peaked at 4.5 GB on Temurin and on GraalVM, and the node reached the tip with `-Xmx6g`
+and with `-Xmx8g`; `-Xmx4g` runs out of memory during the boot. An epoch boundary was not measured.
 
 Knobs (environment variables): `BEAN_NETWORK`, `BEAN_HEAP`, `BEAN_FOLLOW_BLOCKS` (default 20),
 `BEAN_TIP_WINDOW_SECONDS` (default 300), `BEAN_CATCHUP_MINUTES` (default 180),
@@ -79,7 +82,7 @@ METRICS=http://127.0.0.1:12798
 FOLLOW_MINUTES=${BEAN_FOLLOW_MINUTES:-45}
 case "$NET" in
   mainnet)
-    MAGIC=764824073; HEAP=${BEAN_HEAP:-24g}
+    MAGIC=764824073; HEAP=${BEAN_HEAP:-8g}
     PEERS=backbone.cardano.iog.io:3001,backbone.mainnet.cardanofoundation.org:3001,backbone.mainnet.emurgornd.com:3001
     SHELLEY_SLOT=4492800; SHELLEY_TIME=1596059091          # 2020-07-29T21:44:51Z
     PINS="config.json c8390a9a3821df7e90108da9c809d814024c0dc9c5a4b676c069a0f3ed4f7532

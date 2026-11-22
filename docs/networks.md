@@ -189,14 +189,15 @@ behind NAT out to a Bean relay fleet. That relay software is not part of this re
 ## Memory
 
 Set the heap with `-Xmx` (`BEAN_JAVA_OPTS` with the distribution launcher). These are the sizes the
-production nodes run with today (2026-11):
+production nodes run with today (2026-11); the mainnet row is the measured need of a relay that
+boots from a Mithril snapshot (a restart replay and an epoch boundary on mainnet were not measured):
 
 | Network | Heap | Notes |
 |---|---|---|
 | preview | `-Xmx4g` | |
 | preprod | `-Xmx5g` | 3 GB ran out of memory in the restart replay |
 | Leios testnet | `-Xmx6g` | |
-| mainnet | `-Xmx24g` | |
+| mainnet | `-Xmx8g` | the live heap peaks at 4.5 GB when a node boots from a Mithril snapshot and catches up (2026-11-22); the ZW3RK producer runs `-Xmx24g` |
 
 After a restart, Bean replays the recent part of its own chain to rebuild its in-memory state. On
 preview and preprod this replay takes about 30 to 45 seconds with the current build. Too small a
@@ -205,7 +206,8 @@ heap for the off-heap UTxO store and the page cache.
 
 ## Mainnet
 
-Use the relay or producer commands above with `NET=mainnet` and `-Xmx24g`. `cardano-cli` needs
+Use the relay or producer commands above with `NET=mainnet` and `-Xmx8g` (a 16 GB host is enough to
+boot from a Mithril snapshot and follow the tip; an epoch boundary was not measured). `cardano-cli` needs
 `--mainnet` instead of `--testnet-magic`. Plan for a few hundred GB of disk if you keep the full
 chain: the mainnet immutable chain alone is over 200 GB.
 
