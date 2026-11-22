@@ -452,6 +452,24 @@ public final class LedgerState implements RewardAccountView {
   private long withdrawalOverdrawals;
 
   /**
+   * Withdrawals this fold saw declare an amount OTHER than the balance the account held, on the
+   * drain-the-account path (every generation below W42). The chain's rule requires the two to be
+   * equal (pre-Conway {@code WithdrawalsNotInRewardsDELEGS}, Conway {@code
+   * ConwayWdrlNotDelegatedToDRep}/{@code WithdrawalsNotInRewardsCERTS}: the withdrawal must drain
+   * the account exactly), so on a fold of a validated chain each withdrawal is an exact reading of
+   * the chain's reward balance for that credential, and a positive count means this fold's balance
+   * differs from the chain's. Not journalled (a diagnostic counter, as {@link
+   * #withdrawalOverdrawals}).
+   */
+  private long withdrawalMismatches;
+
+  /**
+   * The signed sum of (declared - held) over the mismatched withdrawals of {@link
+   * #withdrawalMismatches}.
+   */
+  private long withdrawalMismatchDelta;
+
+  /**
    * Fold this state with {@code prototype}'s generation instead of the process-wide armed one —
    * both the withdrawal arithmetic and the epoch-boundary order. {@code null} restores the armed
    * one. Tests only; production arms once, at boot.
@@ -487,6 +505,35 @@ public final class LedgerState implements RewardAccountView {
    */
   public long withdrawalOverdrawals() {
     return withdrawalOverdrawals;
+  }
+
+  /**
+   * See {@link #withdrawalMismatches}: drained withdrawals whose declared amount was not the held
+   * balance.
+   */
+  public long withdrawalMismatches() {
+    return withdrawalMismatches;
+  }
+
+  /** See {@link #withdrawalMismatchDelta}. */
+  public long withdrawalMismatchDelta() {
+    return withdrawalMismatchDelta;
+  }
+
+  /** The sum of every reward balance this ledger holds. */
+  public long rewardBalanceTotal() {
+    long total = 0L;
+    for (long balance : rewardBalances.values()) {
+      total = Math.addExact(total, balance);
+    }
+    return total;
+  }
+
+  /**
+   * A read-only view of every reward balance (credential to lovelace); do not retain across folds.
+   */
+  public Map<Credential, Long> rewardBalancesView() {
+    return java.util.Collections.unmodifiableMap(rewardBalances);
   }
 
   /**
@@ -1213,6 +1260,69 @@ public final class LedgerState implements RewardAccountView {
       mergeReward(e.getKey(), e.getValue()); // credit (or debit) the reward account
     }
     setPots(after);
+  }
+
+  /**
+   * The pre-Conway MIR rule at an epoch boundary over the instantaneous rewards accumulated during
+   * the epoch (cardano-ledger {@code a8202cd7f3} {@code Shelley/Rules/Mir.hs:97-158}): only the
+   * credentials registered now are paid ({@code Map.intersection accountsMap}); the pots available
+   * are the reserves and the treasury moved by the epoch's pot-to-pot transfers ({@code
+   * deltaReserves}, {@code deltaTreasury}); when both totals fit, each pot pays its total and every
+   * credential is credited both its amounts, else nothing moves at all (not even the transfers).
+   * Journaled like every pot and reward mutation.
+   *
+   * @return whether the transfer was applied
+   */
+  public boolean applyInstantaneousRewards(
+      Map<Credential, Long> fromReserves,
+      Map<Credential, Long> fromTreasury,
+      long deltaReserves,
+      long deltaTreasury) {
+    if (pots == null) {
+      throw new IllegalStateException("instantaneous rewards need pots");
+    }
+    Map<Credential, Long> update = new java.util.HashMap<>();
+    long totR = 0L;
+    for (Map.Entry<Credential, Long> e : fromReserves.entrySet()) {
+      if (registeredStake.contains(e.getKey())) {
+        totR = Math.addExact(totR, e.getValue());
+        update.merge(e.getKey(), e.getValue(), Math::addExact);
+      }
+    }
+    long totT = 0L;
+    for (Map.Entry<Credential, Long> e : fromTreasury.entrySet()) {
+      if (registeredStake.contains(e.getKey())) {
+        totT = Math.addExact(totT, e.getValue());
+        update.merge(e.getKey(), e.getValue(), Math::addExact);
+      }
+    }
+    long availableReserves = Math.addExact(pots.reserves(), deltaReserves);
+    long availableTreasury = Math.addExact(pots.treasury(), deltaTreasury);
+    if (totR > availableReserves || totT > availableTreasury) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "[ledger] MIR: no transfer (reserves "
+              + totR
+              + " of "
+              + availableReserves
+              + ", treasury "
+              + totT
+              + " of "
+              + availableTreasury
+              + ")");
+      return false;
+    }
+    setPots(
+        new Pots(
+            Math.subtractExact(availableTreasury, totT),
+            Math.subtractExact(availableReserves, totR),
+            pots.fees()));
+    for (Map.Entry<Credential, Long> e : update.entrySet()) {
+      if (e.getValue() != 0L) {
+        mergeReward(e.getKey(), e.getValue());
+      }
+    }
+    return true;
   }
 
   // ---- recording mutators (record the inverse into the open block's undo log, plan item 4) -----
@@ -2152,6 +2262,26 @@ public final class LedgerState implements RewardAccountView {
       }
       long prior = rewardBalances.getOrDefault(c, 0L);
       if (!subtractDeclared) {
+        if (w.coin() != prior) {
+          withdrawalMismatches++;
+          withdrawalMismatchDelta = Math.addExact(withdrawalMismatchDelta, w.coin() - prior);
+          if (withdrawalMismatches <= 20) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "[ledger] withdrawal mismatch #"
+                    + withdrawalMismatches
+                    + ": tx "
+                    + java.util.HexFormat.of().formatHex(tx.txId())
+                    + " withdraws "
+                    + w.coin()
+                    + " from "
+                    + c
+                    + " which holds "
+                    + prior
+                    + " (the chain requires equality: this fold's balance differs from the"
+                    + " chain's)");
+          }
+        }
         if (prior != 0L) {
           mergeReward(c, -prior); // empty the account (post-withdrawal balance is 0)
         }
@@ -3295,11 +3425,27 @@ public final class LedgerState implements RewardAccountView {
    * enacting block unstages it.
    */
   public void stageRewardParams(long epochInForce, RewardParams enacted) {
+    stageRewardParams(epochInForce, enacted, false);
+  }
+
+  /**
+   * As {@link #stageRewardParams(long, RewardParams)}, but with the {@code d} of {@code enacted}:
+   * the pre-Conway parameters carry the decentralisation parameter, which genesis-key updates move
+   * (mainnet: 1 at Shelley, stepped to 0 by epoch 257) and the Alonzo-to-Babbage translation drops
+   * (Babbage's {@code ppDG} is {@code minBound}, 0). The reward update rewarding an epoch reads the
+   * {@code d} in force during that epoch, {@code prevPParams} (cardano-ledger {@code a8202cd7f3}
+   * {@code Shelley/LedgerState/PulsingReward.hs:120}).
+   */
+  public void stageRewardParamsWithDecentralisation(long epochInForce, RewardParams enacted) {
+    stageRewardParams(epochInForce, enacted, true);
+  }
+
+  private void stageRewardParams(long epochInForce, RewardParams enacted, boolean takeD) {
     if (rewardParams == null || enacted == null) {
       return;
     }
     RewardParams before = rewardParamsInForce(epochInForce - 1);
-    RewardParams candidate = enacted.withDecentralisation(before.d());
+    RewardParams candidate = takeD ? enacted : enacted.withDecentralisation(before.d());
     RewardParams prior = stagedRewardParams.get(epochInForce);
     boolean unchanged = candidate.equals(before);
     if (unchanged ? prior == null : candidate.equals(prior)) {
@@ -4151,6 +4297,22 @@ public final class LedgerState implements RewardAccountView {
       Map<Credential, Long> enactedWithdrawals,
       java.util.Collection<Governance.GovActionId> enactedGovActionIds,
       boolean dijkstraEpochRule) {
+    tickEpoch(rewardUpdate, enactedWithdrawals, enactedGovActionIds, dijkstraEpochRule, null);
+  }
+
+  /**
+   * As {@link #tickEpoch(RewardsCalculator.Result, Map, java.util.Collection, boolean)}, running
+   * {@code afterRewardUpdate} between the reward update and the EPOCH rule: the place of the
+   * pre-Conway MIR rule in NEWEPOCH ({@code applyRUpd}, then {@code MIR}, then {@code EPOCH},
+   * cardano-ledger {@code a8202cd7f3} {@code Shelley/Rules/NewEpoch.hs:158-166}), so its credits
+   * reach the mark the EPOCH rule's SNAP freezes. {@code null} runs nothing.
+   */
+  public void tickEpoch(
+      RewardsCalculator.Result rewardUpdate,
+      Map<Credential, Long> enactedWithdrawals,
+      java.util.Collection<Governance.GovActionId> enactedGovActionIds,
+      boolean dijkstraEpochRule,
+      Runnable afterRewardUpdate) {
     if (snapshots == null) {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
     }
@@ -4181,6 +4343,9 @@ public final class LedgerState implements RewardAccountView {
                             entering, e.getKey(), e.getValue())));
       }
       applyRewardUpdate(rewardUpdate);
+    }
+    if (afterRewardUpdate != null) {
+      afterRewardUpdate.run();
     }
     // L-RWPP: NEWEPOCH-level like the reward application — the update just applied was the last
     // one that could need parameters staged at or before the epoch that just ended.
@@ -6219,6 +6384,8 @@ public final class LedgerState implements RewardAccountView {
     leiosPrototype = live.leiosPrototype;
     strictTreasury = live.strictTreasury;
     withdrawalOverdrawals = live.withdrawalOverdrawals;
+    withdrawalMismatches = live.withdrawalMismatches;
+    withdrawalMismatchDelta = live.withdrawalMismatchDelta;
   }
 
   // ---- HC21: pin self-check (tests and diagnostics; default off) --------------------------------
@@ -6593,6 +6760,8 @@ public final class LedgerState implements RewardAccountView {
     Map<String, List<Relay>> priorRelays = new HashMap<>(poolRelays);
     // Q8: the diagnostic counter is not journalled; a closure folded by a view must not count.
     long priorOverdrawals = withdrawalOverdrawals;
+    long priorMismatches = withdrawalMismatches;
+    long priorMismatchDelta = withdrawalMismatchDelta;
     current = new BlockUndo(DRY_RUN_POINT, typedPriors);
     try {
       transition.run();
@@ -6601,6 +6770,8 @@ public final class LedgerState implements RewardAccountView {
       undo(current);
       current = null;
       withdrawalOverdrawals = priorOverdrawals;
+      withdrawalMismatches = priorMismatches;
+      withdrawalMismatchDelta = priorMismatchDelta;
       poolRelays.clear();
       poolRelays.putAll(priorRelays);
     }

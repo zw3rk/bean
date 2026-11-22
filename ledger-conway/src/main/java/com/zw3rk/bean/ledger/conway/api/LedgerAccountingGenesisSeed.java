@@ -441,6 +441,58 @@ final class LedgerAccountingGenesisSeed {
   }
 
   /**
+   * The inputs of the Byron genesis outputs whose address is a redeem (AVVM) address, {@code
+   * isBootstrapRedeemer} (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs}): the start of the redeem stash the
+   * Byron-to-Shelley translation takes ({@link LedgerAccountingPreConwayState}). Zero-valued
+   * entries are included as {@link #parseByronGenesisUtxo(String, OptionalLong, boolean)} includes
+   * them with {@code keepZeroOutputs}; the caller intersects with the UTxO it keeps.
+   */
+  static java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> byronGenesisRedeemInputs(
+      String json, OptionalLong networkMagic) {
+    Map<String, Object> genesis = asObject(JsonParser.parse(json), "byron-genesis");
+    java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> redeem =
+        new java.util.HashSet<>();
+    List<byte[]> addresses = new ArrayList<>();
+    for (String key : optionalObject(genesis, "nonAvvmBalances").keySet()) {
+      addresses.add(decodeByronAddress(key));
+    }
+    for (String key : optionalObject(genesis, "avvmDistr").keySet()) {
+      addresses.add(deriveByronAvvmAddress(Base64.getUrlDecoder().decode(key), networkMagic));
+    }
+    for (byte[] address : addresses) {
+      if (isRedeemAddress(address)) {
+        redeem.add(
+            new com.zw3rk.bean.ledger.conway.Transaction.Input(Blake2b.hash256(address), 0L));
+      }
+    }
+    return java.util.Set.copyOf(redeem);
+  }
+
+  /** The genesis redeem outputs the fold keeps in its UTxO: the start of the redeem stash. */
+  private static java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> redeemStashOf(
+      String byronJson,
+      LedgerAccountingProvider.RequiresNetworkMagic requiresNetworkMagic,
+      long protocolMagic,
+      Map<InputRef, Long> liveUtxo) {
+    java.util.Set<com.zw3rk.bean.ledger.conway.Transaction.Input> kept = new java.util.HashSet<>();
+    for (com.zw3rk.bean.ledger.conway.Transaction.Input input :
+        byronGenesisRedeemInputs(byronJson, networkMagic(requiresNetworkMagic, protocolMagic))) {
+      if (liveUtxo.containsKey(new InputRef(input.txId(), input.index()))) {
+        kept.add(input);
+      }
+    }
+    return java.util.Set.copyOf(kept);
+  }
+
+  /** Whether {@code address} is a CRC-valid Byron address of type {@code ATRedeem} (2). */
+  static boolean isRedeemAddress(byte[] address) {
+    return Addresses.decodePaymentAddress(address)
+            instanceof Addresses.PaymentAddress.Bootstrap bootstrap
+        && bootstrap.addressType() == 2;
+  }
+
+  /**
    * The initial funds of a Shelley genesis, as the outputs they are: each one keyed by the pseudo
    * input that spends it, {@code initialFundsPseudoTxIn addr = TxIn (hash of serialiseAddr addr)
    * minBound} ({@code eras/shelley/impl/src/Cardano/Ledger/Shelley/Genesis.hs:660-671} at {@code
@@ -871,7 +923,8 @@ final class LedgerAccountingGenesisSeed {
             preConwayConfig.genesisDelegations(),
             alonzo,
             conway,
-            epochSchedule);
+            epochSchedule,
+            redeemStashOf(byronJson, requiresNetworkMagic, protocolMagic, liveUtxo));
 
     LedgerState ledger = new LedgerState();
     seed(ledger, shelley, genesisUtxoLovelace);
