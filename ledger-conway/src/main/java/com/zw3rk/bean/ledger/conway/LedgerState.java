@@ -6570,12 +6570,14 @@ public final class LedgerState implements RewardAccountView {
       current = null;
     }
     boolean undone = false;
+    BlockUndo oldestUndone = null;
     while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
       BlockUndo frame = history.peekLast();
       for (Pin pin : pins) {
         pin.beforeUndo(frame, point);
       }
-      undo(history.removeLast());
+      oldestUndone = history.removeLast();
+      undo(oldestUndone);
       undone = true;
     }
     if (undone) {
@@ -6584,7 +6586,11 @@ public final class LedgerState implements RewardAccountView {
         pin.afterRollback(point);
       }
       if (history.isEmpty()) {
-        journalAnchor = point;
+        // F8.4: every frame is undone, so the state is at the oldest undone frame's parent. That is
+        // the target unless the target lay below the journal (deeper than k), where naming the
+        // target would label a state the journal is not at.
+        LedgerPoint at = oldestUndone.parent;
+        journalAnchor = at != null && at != SELF_CHECK_ANCHOR ? at : point; // unknown: as before
         journalAnchorKnown = true;
       }
       if (pinSelfCheck) {
