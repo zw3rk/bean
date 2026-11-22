@@ -29,9 +29,10 @@ listening port) on mainnet, preprod or preview:
 
 1. install Java 25 with the system package manager, get, verify and unpack the package;
 2. download the network's configuration files (pinned SHA-256);
-3. `cardano-bean mithril-download`: the latest certified Mithril snapshot (ledger state only),
-   verified against Mithril's certificate chain;
-4. boot the node from it; it verifies the snapshot again at start;
+3. `cardano-bean mithril-download`: the latest certified Mithril snapshot (ledger state only), its
+   ancillary signature and Merkle root checked;
+4. boot the node from it; at start it verifies the certificate chain to Bean's bundled genesis key
+   and binds the snapshot to it;
 5. catch up to the network tip through the settled catch-up stage, over outbound TCP only;
 6. follow the chain: adopt new blocks with full validation;
 7. check the tip over the node's N2C socket against the log, and that nothing was refused;
