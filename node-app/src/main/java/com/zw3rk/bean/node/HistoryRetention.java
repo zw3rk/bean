@@ -182,6 +182,55 @@ public final class HistoryRetention {
             + " bound the store.");
   }
 
+  /** The ledger-checkpoint switch ({@code LedgerCheckpointResume.mode}). */
+  static final String LEDGER_CHECKPOINT = "cardano.bean.ledger.checkpoint";
+
+  /** Its TRUST promotion. */
+  static final String LEDGER_CHECKPOINT_TRUST = "cardano.bean.ledger.checkpoint.trust";
+
+  /**
+   * Owner decision 2026-11-22: a pruning node needs TRUST ledger checkpoints (without them every
+   * restart folds from the snapshot and nothing above it can be pruned, RT3), so a non-archival
+   * {@code --history-retention} turns both properties on, unless the operator set either one.
+   * Returns the boot log line, or empty when nothing was changed (archival, or set explicitly).
+   * Call before the storage stage reads {@code LedgerCheckpointResume.mode()}.
+   */
+  static java.util.Optional<String> implyLedgerCheckpoints(String retentionSpec) {
+    if (archivalSpec(retentionSpec)) {
+      return java.util.Optional.empty();
+    }
+    String on = System.getProperty(LEDGER_CHECKPOINT);
+    String trust = System.getProperty(LEDGER_CHECKPOINT_TRUST);
+    if (on != null || trust != null) {
+      return java.util.Optional.of(
+          String.format(
+              "📦 history retention: keeping the operator's ledger-checkpoint settings (-D%s=%s"
+                  + " -D%s=%s)",
+              LEDGER_CHECKPOINT, on, LEDGER_CHECKPOINT_TRUST, trust));
+    }
+    System.setProperty(LEDGER_CHECKPOINT, "true");
+    System.setProperty(LEDGER_CHECKPOINT_TRUST, "true");
+    return java.util.Optional.of(
+        String.format(
+            "📦 history retention: turning on TRUST ledger checkpoints (-D%s=true -D%s=true), so a"
+                + " restart resumes at the settled ledger checkpoint and the store can be pruned",
+            LEDGER_CHECKPOINT, LEDGER_CHECKPOINT_TRUST));
+  }
+
+  /** Whether {@code spec} keeps the whole chain: omitted, {@code none}, {@code off} or {@code 0}. */
+  static boolean archivalSpec(String spec) {
+    if (spec == null) {
+      return true;
+    }
+    String s = spec.trim().toLowerCase(java.util.Locale.ROOT);
+    return s.equals("none") || s.equals("off") || s.equals("0");
+  }
+
+  /** {@link #implyLedgerCheckpoints}, logged at INFO. */
+  static void implyAndLogLedgerCheckpoints(String retentionSpec) {
+    implyLedgerCheckpoints(retentionSpec).ifPresent(l -> LOG.log(System.Logger.Level.INFO, l));
+  }
+
   /**
    * RT3: the warning for a snapshot node whose every restart folds the ledger from the snapshot
    * (TRUST ledger checkpoints off), so no block above the snapshot can be pruned; empty otherwise.

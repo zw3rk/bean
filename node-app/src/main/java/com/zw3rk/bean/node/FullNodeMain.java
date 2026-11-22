@@ -567,6 +567,8 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
+    // A pruning node needs TRUST ledger checkpoints; set them before StorageStage reads them.
+    HistoryRetention.implyAndLogLedgerCheckpoints(cfg.historyRetention());
     final NetworkTarget target = bootConfig.target();
     // Install before StorageStage opens relay clients; close even if boot aborts.
     // A peerless target has no host. List.of rejects null, and a null host is not an egress root.

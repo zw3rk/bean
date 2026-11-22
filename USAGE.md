@@ -1382,17 +1382,27 @@ size on a long run (ADR-0020). The node, the follow-only `Main` and `fromGenesis
 flags.
 
 ```
-BEAN_JAVA_OPTS="-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true" \
 cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... \
   --history-retention 2d --immutable-chunk 6h
 ```
 
-**A snapshot node needs TRUST ledger checkpoints to prune.** Without
-`-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true` every restart
-folds the ledger again from the Mithril snapshot over the stored blocks, so the node keeps every
-block above the snapshot and logs `⚠ history retention: every restart folds the ledger from the
-snapshot, …`. With them a restart resumes at the last settled ledger checkpoint, and the pruner
-keeps only the blocks from there on.
+**Retention turns on TRUST ledger checkpoints.** A snapshot node can prune only when a restart
+resumes at the settled ledger checkpoint instead of folding the ledger again from the Mithril
+snapshot over the stored blocks. So any `--history-retention` other than `none` (`off`, `0`) sets
+`-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true` at boot and logs
+`📦 history retention: turning on TRUST ledger checkpoints …`. If the operator set either property,
+the node keeps that setting and logs `📦 history retention: keeping the operator's ledger-checkpoint
+settings …`; with TRUST off it keeps every block above the snapshot and logs `⚠ history retention:
+every restart folds the ledger from the snapshot, …`. An archival node (no flag, the default) is
+unchanged.
+
+**When pruning starts.** The checkpoint a TRUST restart resumes from must carry the pulser sidecar,
+which a node has once it has crossed an epoch boundary while running (preview: up to a day after a
+fresh Mithril boot). Until then nothing above the snapshot is pruned.
+
+**Clean stops.** The shutdown writes the η checkpoint, the UTxO overlay and the ledger checkpoint
+at one settled block, so a SIGTERM restart resumes. A crash (SIGKILL, OOM) can leave them apart;
+then see "A store that no longer reaches its fold point" below.
 
 | Flag | Values | Default |
 |---|---|---|
