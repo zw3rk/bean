@@ -27,7 +27,7 @@
 #   windows-x86_64                MinGW-w64 cross compiler (x86_64-w64-mingw32-gcc) on Linux, .dll
 #
 # Configure flags (from the flake's derivations, iohk-nix overlays/crypto and nixpkgs#blst):
-#   libsodium-vrf  --enable-static  (+ CFLAGS=-fno-stack-protector on MinGW, as iohk-nix does)
+#   libsodium-vrf  --enable-static  (+ -fno-stack-protector -D_FORTIFY_SOURCE=0 on MinGW)
 #   both autotools components get an explicit CFLAGS=-O2: autoconf adds its "-g -O2" default only
 #   while CFLAGS is unset, so the Nix build (CFLAGS unset) is -O2, and any CFLAGS without an -O level
 #   compiles at -O0. build_autotools refuses a configured Makefile without an optimisation level.
@@ -221,7 +221,11 @@ printf '→ libsodium-vrf %s\n' "$(pin version libsodium)"
 # x86_64 (natives-perf, 2026-11-22). So CFLAGS_BASE keeps the explicit -O2 the Nix build ends up
 # with; no -march, so the library stays portable (libsodium picks its SIMD paths at run time).
 CFLAGS_COMPONENT=
-[[ -z "$CROSS_HOST" ]] || CFLAGS_COMPONENT="-fno-stack-protector"
+# MinGW: no stack protector (as iohk-nix), and no _FORTIFY_SOURCE. The Ubuntu cross compiler
+# fortifies optimised builds by default, and at -O2 mingw's string.h then calls __memcpy_chk,
+# which lives in libssp and is not linked (release-smoke run 45009128708). Nix's mingw build has
+# fortify off as well.
+[[ -z "$CROSS_HOST" ]] || CFLAGS_COMPONENT="-fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
 build_autotools libsodium --enable-static
 CFLAGS_COMPONENT=
 
