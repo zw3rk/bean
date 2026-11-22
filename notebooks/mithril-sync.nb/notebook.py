@@ -56,7 +56,8 @@ runner, so CI runs preprod by default and mainnet only on a larger runner you na
 `ubuntu-24.04` runner (2 vCPU, 8 GB), release-smoke run 44223368310. ⁵ Measured on 2026-11-22 on a
 macOS arm64 host with 16 GB (package 0.1.0-cut.b4a5d9ed28b6, snapshot slot 203644787): the live heap
 after a full GC peaked at 4.5 GB on Temurin and on GraalVM, and the node reached the tip with `-Xmx6g`
-and with `-Xmx8g`; `-Xmx4g` runs out of memory during the boot. An epoch boundary was not measured.
+and with `-Xmx8g`; `-Xmx4g` runs out of memory during the boot. Across three epoch boundaries and in a
+restart the live heap stayed at or below 5.0 GB ([docs/networks.md](../../docs/networks.md#memory)).
 
 Knobs (environment variables): `BEAN_NETWORK`, `BEAN_HEAP`, `BEAN_FOLLOW_BLOCKS` (default 20),
 `BEAN_TIP_WINDOW_SECONDS` (default 300), `BEAN_CATCHUP_MINUTES` (default 180),
