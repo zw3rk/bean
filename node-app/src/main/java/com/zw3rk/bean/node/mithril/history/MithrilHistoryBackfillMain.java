@@ -52,7 +52,8 @@ import java.util.Map;
  *   --digests-url &lt;url&gt;      fetch the certified digests list from this URL at startup
  *   --cdn-template &lt;url&gt;     the immutable-archive URL template, {immutable_file_number} placeholder
  *                            (default: MithrilCdnClient.MAINNET_URL_TEMPLATE, mainnet only)
- *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only)
+ *   --genesis-hash &lt;hex&gt;     the configured genesis hash (default: GenesisAnchors, mainnet only);
+ *                            {@code origin} for a network whose first block has no predecessor (preview)
  *   --fetch-threads &lt;n&gt;     archives fetched in parallel (default 8; 1 = one at a time, a BACKUP for diagnosis)
  *   --per-range-fsync        BACKUP, for diagnosis only: make every 15-block range durable on its
  *                            own (the pre-S3a behaviour; default: one durable commit per chunk)
@@ -194,6 +195,27 @@ public final class MithrilHistoryBackfillMain {
     return n;
   }
 
+  /**
+   * The {@code prevHash} the first block of chunk 0 must carry: the configured genesis hash ({@code
+   * --genesis-hash <hex>}, or {@link GenesisAnchors} for mainnet), or none at all for {@code
+   * --genesis-hash origin}: a network with no Byron blocks (preview) starts with a block whose
+   * {@code prev_hash} is CBOR nil, which the decoder reads as an empty array.
+   */
+  static byte[] expectedFirstPrevHash(String network, String genesisHashHex) {
+    if ("origin".equals(genesisHashHex)) {
+      return new byte[0];
+    }
+    return genesisHashHex != null
+        ? HexFormat.of().parseHex(genesisHashHex)
+        : GenesisAnchors.forNetwork(network)
+            .orElseThrow(
+                () ->
+                    new IllegalArgumentException(
+                        "no configured genesis hash for network '"
+                            + network
+                            + "' — pass --genesis-hash explicitly"));
+  }
+
   public static void main(String[] args) throws Exception {
     run(args, null);
   }
@@ -217,16 +239,7 @@ public final class MithrilHistoryBackfillMain {
     ImmutableChunkInfo chunkInfo = ImmutableChunkInfo.forNetwork(a.network());
     int networkMagic = (int) NetworkTarget.resolve(a.network()).magic();
 
-    byte[] genesisHash =
-        a.genesisHashHex() != null
-            ? HexFormat.of().parseHex(a.genesisHashHex())
-            : GenesisAnchors.forNetwork(a.network())
-                .orElseThrow(
-                    () ->
-                        new IllegalArgumentException(
-                            "no configured genesis hash for network '"
-                                + a.network()
-                                + "' — pass --genesis-hash explicitly"));
+    byte[] genesisHash = expectedFirstPrevHash(a.network(), a.genesisHashHex());
 
     String cdnTemplate =
         a.cdnTemplate() != null

@@ -39,7 +39,7 @@ on:
         required: false
         default: ubuntu-24.04
       mainnet:
-        description: Also run the mainnet Mithril sync (needs a runner with >= 32 GB RAM)
+        description: Also run the mainnet Mithril sync (needs a runner with >= 16 GB RAM)
         type: boolean
         default: false
       mainnet-runner:

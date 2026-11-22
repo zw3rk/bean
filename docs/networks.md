@@ -189,23 +189,38 @@ behind NAT out to a Bean relay fleet. That relay software is not part of this re
 ## Memory
 
 Set the heap with `-Xmx` (`BEAN_JAVA_OPTS` with the distribution launcher). These are the sizes the
-production nodes run with today (2026-11):
+production nodes run with today (2026-11); the mainnet row is measured (below):
 
 | Network | Heap | Notes |
 |---|---|---|
 | preview | `-Xmx4g` | |
 | preprod | `-Xmx5g` | 3 GB ran out of memory in the restart replay |
 | Leios testnet | `-Xmx6g` | |
-| mainnet | `-Xmx24g` | |
+| mainnet | `-Xmx8g` on a 16 GB host | live heap at most 5.0 GB (measured, below); with `-Dcardano.bean.ledger.checkpoint=true` use `-Xmx14g` and 24 GB of RAM. The ZW3RK producer runs `-Xmx24g` |
 
 After a restart, Bean replays the recent part of its own chain to rebuild its in-memory state. On
 preview and preprod this replay takes about 30 to 45 seconds with the current build. Too small a
 heap shows up here first: the node exits during the replay. Give the host free memory beyond the
 heap for the off-heap UTxO store and the page cache.
 
+Mainnet, measured 2026-11-22 (16 GB host, Temurin 25 and GraalVM 25, the live heap after a full GC,
+a node started from a Mithril snapshot of epoch 666 and caught up across the 667, 668 and 669
+boundaries, then stopped and restarted on the same database):
+
+| Phase | Default | `-Dcardano.bean.ledger.checkpoint=true` |
+|---|---|---|
+| boot from a fresh snapshot to the tip | 4.5 GB | not measured |
+| catch-up across three epoch boundaries | 5.0 GB | 8.9 GB |
+| restart, replaying 53,000 local blocks | 4.3 GB | 10.1 GB (out of memory at `-Xmx10g`) |
+| restart resuming from the checkpoint (`...checkpoint.trust=true`) | n/a | 10.5 GB (out of memory at `-Xmx10g`) |
+
+The checkpoint feature keeps a second copy of the ledger's stake tracker, which doubles the
+largest structure on the heap. It is off by default.
+
 ## Mainnet
 
-Use the relay or producer commands above with `NET=mainnet` and `-Xmx24g`. `cardano-cli` needs
+Use the relay or producer commands above with `NET=mainnet` and `-Xmx8g`: a 16 GB host is enough to
+boot from a Mithril snapshot, cross epoch boundaries and restart (see the measurements above). `cardano-cli` needs
 `--mainnet` instead of `--testnet-magic`. Plan for a few hundred GB of disk if you keep the full
 chain: the mainnet immutable chain alone is over 200 GB.
 

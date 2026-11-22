@@ -11,7 +11,7 @@ name: notebooks
 #   install        install.nb on ubuntu-24.04, ubuntu-24.04-arm and macos-15
 #   mithril-sync   mithril-sync.nb on Linux x86_64: the required network (preprod by default, which
 #                  fits a standard runner) and, opt-in, mainnet on a runner you name (it needs
-#                  >= 32 GB RAM for its 24 GB heap)
+#                  >= 16 GB RAM for its 8 GB heap)
 #
 # The package comes from this run's dist-<platform> artifacts (when release-smoke.yml calls this),
 # from another run's (run-id), or from a release (release-tag).
@@ -40,7 +40,7 @@ on:
         type: boolean
         default: false
       mainnet-runner:
-        description: Runner label for the mainnet Mithril sync job (>= 32 GB RAM)
+        description: Runner label for the mainnet Mithril sync job (>= 16 GB RAM)
         default: ubuntu-24.04
   workflow_call:
     inputs:
