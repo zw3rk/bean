@@ -207,27 +207,39 @@ final class Regression_f4_post_conway_output_address_decodes_at_version_9 {
   }
 
   /**
-   * (+) Pins bean's CURRENT pre-Conway behaviour: a pre-Conway output's address is judged at the
-   * lenient reading (6) whatever the block's decoder version, which only frames the parts. That is
-   * upstream's verdict below version 7 (Alonzo, 5). At version 7 (Babbage) upstream refuses the
-   * trailing-byte vectors ({@code fromCborRigorousBothAddr True}, {@code ensureBufIsConsumed};
-   * {@code Address.hs:459-476, :672} at {@code a8202cd7f3}, {@code ProtVerLow BabbageEra = 7} in
-   * {@code Internal/Definition/Era.hs:124}), so the v7 case is the documented Babbage residual, not
-   * upstream's behaviour. Owner option open: pass the block's version through to the output decode;
-   * then this case must flip for the trailing-byte vectors.
+   * (+) A pre-Conway output keeps the pre-Conway reading of its era: below version 7 (Alonzo, 5)
+   * upstream's lenient {@code fromCborBackwardsBothAddr} admits every vector here. A Babbage block
+   * (7) is read at 7 since {@code cardano.bean.ledger.babbageOutputsAtV7} went on by default
+   * (count-first scan clean): {@code fromCborRigorousBothAddr True} refuses the trailing-byte
+   * vectors ({@code ensureBufIsConsumed}) but keeps the pointer unbounded, so the over-wide
+   * pointers still decode there ({@code Address.hs:459-476, :672} at {@code a8202cd7f3}, {@code
+   * ProtVerLow BabbageEra = 7} in {@code Internal/Definition/Era.hs:124}; the version-7 cases in
+   * full: {@code Regression_babbage_output_address_decodes_at_version_7}).
    */
   @Test
-  void aPreConwayBlockKeepsTheLenientReading() {
+  void aPreConwayBlockKeepsItsEraReading() {
     for (byte[] address : refusedFromConway()) {
-      for (int version : new int[] {5, 7}) {
-        ConwayBlockBody decoded =
-            assertDoesNotThrow(
-                () -> ConwayBlockBody.decode(block(body(mapOutput(address))), true, version),
-                hex(address) + " at " + version);
-        assertEquals(1, decoded.transactions().size());
-        assertTrue(decoded.transactions().get(0).decoded(), hex(address));
-      }
+      ConwayBlockBody decoded =
+          assertDoesNotThrow(
+              () -> ConwayBlockBody.decode(block(body(mapOutput(address))), true, 5),
+              hex(address) + " at 5");
+      assertEquals(1, decoded.transactions().size());
+      assertTrue(decoded.transactions().get(0).decoded(), hex(address));
       assertDoesNotThrow(() -> ConwayTx.decodeBody(body(legacyOutput(address)), true));
+    }
+    List<byte[]> vectors = refusedFromConway();
+    for (int i = 0; i < vectors.size(); i++) {
+      byte[] address = vectors.get(i);
+      List<byte[]> babbageBlock = block(body(mapOutput(address)));
+      if (i < 4) { // the four over-wide pointers: unbounded at 7
+        assertDoesNotThrow(
+            () -> ConwayBlockBody.decode(babbageBlock, true, 7), hex(address) + " at 7");
+      } else { // trailing bytes: refused from 7
+        assertThrows(
+            TxFieldRefused.class,
+            () -> ConwayBlockBody.decode(babbageBlock, true, 7),
+            hex(address) + " at 7");
+      }
     }
   }
 

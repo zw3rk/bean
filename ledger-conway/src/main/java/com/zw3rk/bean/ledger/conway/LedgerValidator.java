@@ -4402,8 +4402,10 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>F4: a decoded Conway or Dijkstra output never reaches this split with trailing bytes or an
    * over-wide pointer any more: the output decoder refuses both, as upstream's version-9 decode
-   * does ({@code ConwayOutputCodec#requireDecodableAddress}). On a decoded block the monitored
-   * remainder is a pre-Conway output's era tightening (trailing bytes in Babbage); a transaction
+   * does ({@code ConwayOutputCodec#requireDecodableAddress}). A Babbage block decoded by its era
+   * arm reads its outputs at version 7 too, so its trailing bytes fail at decode ({@code
+   * cardano.bean.ledger.babbageOutputsAtV7}, on by default). On a decoded block the monitored
+   * remainder is a Babbage output read without its era (an era-neutral reader); a transaction
    * built in memory is still judged here in full.
    *
    * <p>Q8: every caller of this rule owes UTXO's bound on the attributes of a Byron address as

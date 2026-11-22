@@ -3864,10 +3864,9 @@ public final class Mempool {
     }
     // N4: the source era's decode first — the block path's decoder of a historical transaction.
     try {
-      TxEnvelope.Parts parts =
-          TxEnvelope.read(
-              tx, TxEnvelope.decoderVersionFor(HISTORICAL_PROTOCOL_MAJOR_LOW[sourceEra]));
-      ConwayBlockBody.requireHistoricalTxDecodes(parts.body(), parts.witnessSet());
+      int sourceVersion = TxEnvelope.decoderVersionFor(HISTORICAL_PROTOCOL_MAJOR_LOW[sourceEra]);
+      TxEnvelope.Parts parts = TxEnvelope.read(tx, sourceVersion);
+      ConwayBlockBody.requireHistoricalTxDecodes(parts.body(), parts.witnessSet(), sourceVersion);
     } catch (RuntimeException notOfItsEra) {
       return new Rejected(
           "not a "
