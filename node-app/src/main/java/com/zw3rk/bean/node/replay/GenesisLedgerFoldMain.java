@@ -52,7 +52,6 @@ import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -156,7 +155,7 @@ public final class GenesisLedgerFoldMain {
     LedgerAccountingProvider provider;
     long resumeSlot = -1L;
     if (o.resume != null) {
-      provider = LedgerAccountingProvider.restore(identity, Files.readAllBytes(o.resume));
+      provider = LedgerAccountingProvider.restore(identity, o.resume);
       resumeSlot = provider.state().frontier().point().orElseThrow().slot();
       OUT.printf(
           "[ledger-fold] resumed %s at slot %d (epoch %d, era %s)%n",
@@ -600,19 +599,14 @@ public final class GenesisLedgerFoldMain {
 
     private void writeCheckpoint(String label) throws IOException {
       long t0 = System.nanoTime();
-      byte[] bytes = provider.checkpoint();
       Path dir = o.out.resolve("ckpt");
-      Path tmp = dir.resolve(label + ".ckpt.tmp");
-      Files.write(tmp, bytes);
-      Files.move(
-          tmp,
-          dir.resolve(label + ".ckpt"),
-          StandardCopyOption.REPLACE_EXISTING,
-          StandardCopyOption.ATOMIC_MOVE);
+      Path file = dir.resolve(label + ".ckpt");
+      // Streamed: a mainnet checkpoint outgrows a Java array (2 GiB) in the Alonzo era.
+      provider.checkpointTo(file);
       OUT.printf(
           "[ledger-fold] checkpoint %s: %d bytes in %.1f s (frontier slot %d)%n",
           label,
-          bytes.length,
+          Files.size(file),
           (System.nanoTime() - t0) / 1e9,
           provider.state().frontier().point().map(Point::slot).orElse(-1L));
       pruneCheckpoints(dir);

@@ -97,6 +97,117 @@ final class LedgerAccountingCheckpointCodec {
     return new Decoded(version, payload);
   }
 
+  /** As {@link Decoded}, the payload a slice of the (mapped) checkpoint, not a copy. */
+  record SegmentDecoded(int version, MemorySegment payload) {}
+
+  /**
+   * {@link #unwrap(byte[])} over a segment of any size (a mapped checkpoint file): the same
+   * framing, versions and hash check; the payload is a zero-copy slice.
+   */
+  static SegmentDecoded unwrap(MemorySegment checkpoint) {
+    CborReader reader = new CborReader(checkpoint);
+    requireArray(reader, WRAPPER_ARITY, "accounting provider checkpoint");
+    String magic = reader.readTextString();
+    if (!MAGIC.equals(magic)) {
+      throw new IllegalStateException("unsupported accounting provider checkpoint magic: " + magic);
+    }
+    int version = Math.toIntExact(reader.readUInt());
+    if (version != VERSION) {
+      throw new IllegalStateException(
+          "a checkpoint file must be format "
+              + VERSION
+              + " (older formats restore from bytes): "
+              + version);
+    }
+    MemorySegment payload = reader.readByteString();
+    byte[] claimedHash = CborSegments.bytes(reader.readByteString());
+    requireConsumed(reader, "accounting provider checkpoint");
+    if (!MessageDigest.isEqual(claimedHash, sha256(payload))) {
+      throw new IllegalStateException("accounting provider checkpoint payload hash mismatch");
+    }
+    return new SegmentDecoded(version, payload);
+  }
+
+  /**
+   * Write {@link #wrap}'s framing of the concatenated {@code payloadSections} to {@code file},
+   * section by section: the bytes equal {@code wrap(concat(payloadSections))}, without that array.
+   * Written to a sibling temporary file and moved into place.
+   */
+  static void writeTo(java.nio.file.Path file, java.util.List<byte[]> payloadSections)
+      throws java.io.IOException {
+    long total = 0L;
+    for (byte[] section : payloadSections) {
+      total = Math.addExact(total, section.length);
+    }
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
+    java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+    try (java.io.OutputStream out =
+        new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(tmp), 1 << 20)) {
+      out.write(
+          new CborWriter(64)
+              .writeArrayHeader(WRAPPER_ARITY)
+              .writeText(MAGIC)
+              .writeUInt(VERSION)
+              .toByteArray());
+      out.write(byteStringHeader(total));
+      for (byte[] section : payloadSections) {
+        digest.update(section);
+        out.write(section);
+      }
+      out.write(new CborWriter(40).writeBytes(digest.digest()).toByteArray());
+    }
+    java.nio.file.Files.move(
+        tmp,
+        file,
+        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+  }
+
+  /** The canonical (shortest) CBOR head of a byte string of {@code length} bytes. */
+  static byte[] byteStringHeader(long length) {
+    if (length < 24) {
+      return new byte[] {(byte) (0x40 | length)};
+    }
+    if (length < 0x100) {
+      return new byte[] {0x58, (byte) length};
+    }
+    if (length < 0x10000) {
+      return new byte[] {0x59, (byte) (length >>> 8), (byte) length};
+    }
+    if (length < 0x1_0000_0000L) {
+      return new byte[] {
+        0x5A, (byte) (length >>> 24), (byte) (length >>> 16), (byte) (length >>> 8), (byte) length
+      };
+    }
+    byte[] head = new byte[9];
+    head[0] = 0x5B;
+    for (int i = 0; i < 8; i++) {
+      head[8 - i] = (byte) (length >>> (8 * i));
+    }
+    return head;
+  }
+
+  /** SHA-256 of a segment of any size, in chunks. */
+  static byte[] sha256(MemorySegment value) {
+    MessageDigest digest;
+    try {
+      digest = MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException impossible) {
+      throw new IllegalStateException("SHA-256 unavailable", impossible);
+    }
+    long size = value.byteSize();
+    long chunk = 1L << 26;
+    for (long at = 0; at < size; at += chunk) {
+      digest.update(value.asSlice(at, Math.min(chunk, size - at)).asByteBuffer());
+    }
+    return digest.digest();
+  }
+
   record Decoded(int version, byte[] payload) {
 
     Decoded {

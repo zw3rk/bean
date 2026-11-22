@@ -45,6 +45,8 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -441,18 +443,52 @@ public final class LedgerAccountingProvider {
     return restoreCheckpoint(expectedIdentity, checkpoint, false);
   }
 
+  /**
+   * As {@link #restore(ChainIdentity, byte[])}, from a checkpoint file ({@link #checkpointTo}, or
+   * {@link #checkpoint()}'s bytes written to a file). The file is mapped, not read into one
+   * array, so a checkpoint larger than a Java array (2 GiB; a mainnet fold from genesis passes it in
+   * the Alonzo era) restores; the same checks apply.
+   */
+  public static LedgerAccountingProvider restore(ChainIdentity expectedIdentity, Path checkpoint)
+      throws IOException {
+    Objects.requireNonNull(checkpoint, "checkpoint");
+    try (java.nio.channels.FileChannel channel =
+            java.nio.channels.FileChannel.open(checkpoint, java.nio.file.StandardOpenOption.READ);
+        java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+      MemorySegment mapped =
+          channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      LedgerAccountingCheckpointCodec.SegmentDecoded decoded =
+          LedgerAccountingCheckpointCodec.unwrap(mapped);
+      return restoreCheckpoint(expectedIdentity, decoded.version(), decoded.payload(), false);
+    }
+  }
+
   private static LedgerAccountingProvider restoreCheckpoint(
       ChainIdentity expectedIdentity, byte[] checkpoint, boolean allowLegacyV2) {
     Objects.requireNonNull(expectedIdentity, "expectedIdentity");
     LedgerAccountingCheckpointCodec.Decoded decodedCheckpoint =
         LedgerAccountingCheckpointCodec.unwrap(Objects.requireNonNull(checkpoint, "checkpoint"));
+    return restoreCheckpoint(
+        expectedIdentity,
+        decodedCheckpoint.version(),
+        MemorySegment.ofArray(decodedCheckpoint.payload()),
+        allowLegacyV2);
+  }
+
+  private static LedgerAccountingProvider restoreCheckpoint(
+      ChainIdentity expectedIdentity,
+      int checkpointVersion,
+      MemorySegment payload,
+      boolean allowLegacyV2) {
+    Objects.requireNonNull(expectedIdentity, "expectedIdentity");
+    record Version(int version) {}
+    Version decodedCheckpoint = new Version(checkpointVersion);
     if (decodedCheckpoint.version() == 2 && !allowLegacyV2) {
       throw new IllegalArgumentException(
           "provider checkpoint v2 requires convertProviderV2 with exact supplemental state");
     }
-    byte[] payload = decodedCheckpoint.payload();
 
-    CborReader r = reader(payload);
+    CborReader r = new CborReader(payload);
     requireArray(
         r,
         decodedCheckpoint.version() == 2
@@ -1132,6 +1168,41 @@ public final class LedgerAccountingProvider {
    * The checksum is not an authenticity boundary.
    */
   public byte[] checkpoint() {
+    List<byte[]> sections = checkpointSections();
+    long total = 0L;
+    for (byte[] section : sections) {
+      total += section.length;
+    }
+    if (total > Integer.MAX_VALUE - 256) {
+      throw new IllegalStateException(
+          "the checkpoint ("
+              + total
+              + " bytes) exceeds a Java array: write it with checkpointTo(Path)");
+    }
+    byte[] payloadBytes = new byte[(int) total];
+    int at = 0;
+    for (byte[] section : sections) {
+      System.arraycopy(section, 0, payloadBytes, at, section.length);
+      at += section.length;
+    }
+    return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
+  }
+
+  /**
+   * Write the checkpoint of {@link #checkpoint()} to {@code file}, byte for byte the same, without
+   * building it as one array: its payload is written section by section (the ledger state, the
+   * per-credential stake, the per-output stake index, the live output coins, each well under 2
+   * GiB), so a checkpoint past the size of a Java array can be written. {@link #restore(
+   * ChainIdentity, Path)} reads it back.
+   */
+  public void checkpointTo(Path file) throws IOException {
+    Objects.requireNonNull(file, "file");
+    LedgerAccountingCheckpointCodec.writeTo(file, checkpointSections());
+  }
+
+  /** The checkpoint payload, as the consecutive sections of its CBOR array. */
+  private List<byte[]> checkpointSections() {
+    List<byte[]> sections = new ArrayList<>();
     CborWriter payload = new CborWriter();
     payload.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
     LedgerAccountingProviderCheckpointCodec.writeIdentity(payload, identity);
@@ -1145,14 +1216,22 @@ public final class LedgerAccountingProvider {
     payload.writeBool(protocolComplete);
     LedgerAccountingProviderCheckpointCodec.writeRelation(payload, relation);
     payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(
         payload, ledger.incrementalStakeByCredential());
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeLiveIndex(
         payload,
         ledger.incrementalStakeIndex(),
         ledger.incrementalStakeByPointer(),
         ledger.incrementalStakePointerIndex());
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeInputLongMap(payload, liveOutputCoins);
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     payload.writeUInt(pendingTreasuryDonation);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, lastBlockFingerprint);
     payload.writeBytes(governanceState.encode());
@@ -1169,7 +1248,7 @@ public final class LedgerAccountingProvider {
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, genesisSeedCheckpoint);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
         payload, rewardPulser == null ? null : rewardPulser.encode());
-    byte[] payloadBytes = payload.toByteArray();
+    sections.add(payload.toByteArray());
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
       throw new IllegalStateException("provider rollback floor is after its frontier");
@@ -1180,7 +1259,7 @@ public final class LedgerAccountingProvider {
         ledger.incrementalStakeByPointer(),
         ledger.incrementalStakePointerIndex(),
         liveOutputCoins);
-    return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
+    return sections;
   }
 
   /** Current immutable provider state and provenance. */
