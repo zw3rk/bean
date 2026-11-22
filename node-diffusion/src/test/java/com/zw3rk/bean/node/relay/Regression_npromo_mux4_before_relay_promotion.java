@@ -340,7 +340,7 @@ final class Regression_npromo_mux4_before_relay_promotion {
                 store.putVotes(
                     List.of(
                         new DemoLeiosNotify.Vote(
-                            seed(0x40 + i), (0x40 + i) & 0xFFFF, new byte[48])));
+                            seed(0x40 + i), (0x40 + i) & 0xFFFF, flaggedSig())));
                 i++;
                 try {
                   Thread.sleep(30);
@@ -350,5 +350,12 @@ final class Regression_npromo_mux4_before_relay_promotion {
                 }
               }
             });
+  }
+
+  /** A 48-byte vote signature carrying the compressed-G1 flag, which the vote decoder requires. */
+  private static byte[] flaggedSig() {
+    byte[] sig = new byte[48];
+    sig[0] = (byte) 0x80;
+    return sig;
   }
 }
