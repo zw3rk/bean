@@ -329,9 +329,11 @@ public record MithrilCertificate(
   /**
    * Upstream {@code SignedEntityType::feed_hash} (raw bytes fed into the certificate hash): the
    * epoch (8B) for stake-distribution entities; epoch ‖ file number (16B) for database entities;
-   * epoch ‖ block number (16B) for transaction entities; {@code 3 ‖} epoch ‖ block number ‖ offset
-   * (32B) for blocks-transactions entities. Unknown shapes feed nothing — the surrounding fields
-   * still bind the certificate.
+   * epoch ‖ block number (16B) for transaction entities; the entity's database index as a
+   * big-endian {@code u16} ({@code 5}) ‖ epoch ‖ block number ‖ offset (26B) for
+   * blocks-transactions entities ({@code signed_entity_type.rs:156-186}, {@code SignedEntityTypeId
+   * = u16}, {@code ENTITY_TYPE_CARDANO_BLOCKS_TRANSACTIONS = 5} at mithril {@code 3f6cb73f}).
+   * Unknown shapes feed nothing — the surrounding fields still bind the certificate.
    */
   @SuppressWarnings("unchecked")
   private static byte[] feedHash(Object signedEntityType) {
@@ -348,27 +350,58 @@ public record MithrilCertificate(
                 beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
                 beU64(longOf(b.get("immutable_file_number"), "signed_entity_type immutable")));
           }
-          case "CardanoTransactions" -> {
-            Map<String, Object> b = (Map<String, Object>) v;
-            yield concat(
-                beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
-                beU64(longOf(b.get("block_number"), "signed_entity_type block_number")));
-          }
-          case "CardanoBlocksTransactions" -> {
-            Map<String, Object> b = (Map<String, Object>) v;
-            yield concat(
-                beU64(3L),
-                beU64(longOf(b.get("epoch"), "signed_entity_type epoch")),
-                beU64(longOf(b.get("block_number"), "signed_entity_type block_number")),
-                beU64(
-                    longOf(
-                        b.get("block_number_offset"), "signed_entity_type block_number_offset")));
-          }
+          // Tuple variants: upstream serialises them as JSON arrays ({"CardanoTransactions":
+          // [epoch, block_number]}); the object form is kept for hand-built inputs.
+          case "CardanoTransactions" ->
+              v instanceof List<?> t
+                  ? concat(
+                      beU64(longOf(element(t, 0, 2), "signed_entity_type epoch")),
+                      beU64(longOf(element(t, 1, 2), "signed_entity_type block_number")))
+                  : concat(
+                      beU64(
+                          longOf(
+                              ((Map<String, Object>) v).get("epoch"), "signed_entity_type epoch")),
+                      beU64(
+                          longOf(
+                              ((Map<String, Object>) v).get("block_number"),
+                              "signed_entity_type block_number")));
+          case "CardanoBlocksTransactions" ->
+              v instanceof List<?> t
+                  ? concat(
+                      CARDANO_BLOCKS_TRANSACTIONS_INDEX.clone(),
+                      beU64(longOf(element(t, 0, 3), "signed_entity_type epoch")),
+                      beU64(longOf(element(t, 1, 3), "signed_entity_type block_number")),
+                      beU64(longOf(element(t, 2, 3), "signed_entity_type block_number_offset")))
+                  : concat(
+                      CARDANO_BLOCKS_TRANSACTIONS_INDEX.clone(),
+                      beU64(
+                          longOf(
+                              ((Map<String, Object>) v).get("epoch"), "signed_entity_type epoch")),
+                      beU64(
+                          longOf(
+                              ((Map<String, Object>) v).get("block_number"),
+                              "signed_entity_type block_number")),
+                      beU64(
+                          longOf(
+                              ((Map<String, Object>) v).get("block_number_offset"),
+                              "signed_entity_type block_number_offset")));
           default -> new byte[0];
         };
       }
     }
     return new byte[0];
+  }
+
+  /** {@code ENTITY_TYPE_CARDANO_BLOCKS_TRANSACTIONS.to_be_bytes()}: the {@code u16} index 5. */
+  private static final byte[] CARDANO_BLOCKS_TRANSACTIONS_INDEX = {0, 5};
+
+  /** Element {@code i} of a tuple-variant array that must have exactly {@code arity} elements. */
+  private static Object element(List<?> tuple, int i, int arity) {
+    if (tuple.size() != arity) {
+      throw new IllegalArgumentException(
+          "signed_entity_type tuple has " + tuple.size() + " elements, expected " + arity);
+    }
+    return tuple.get(i);
   }
 
   /** The epoch nanoseconds of an RFC-3339 timestamp (upstream {@code timestamp_nanos_opt}). */
