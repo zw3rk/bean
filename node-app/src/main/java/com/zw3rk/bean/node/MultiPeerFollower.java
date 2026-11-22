@@ -1145,8 +1145,15 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * for tests.
    */
   ValidatorSeed seedFor(byte[] anchorHash) {
+    return seedFor(anchorHash, usableLiveSeed());
+  }
+
+  /**
+   * As {@link #seedFor(byte[])} with the live seed read once by the caller, so the seed a peer was
+   * offered is the seed it is folded from even if the checkpointer advances meanwhile.
+   */
+  private ValidatorSeed seedFor(byte[] anchorHash, Optional<ValidatorSeed> live) {
     ValidatorSeed boot = new ValidatorSeed(fallbackStart, validatorFactory);
-    Optional<ValidatorSeed> live = usableLiveSeed();
     if (live.isEmpty() || anchorHash.length == 0) {
       return boot;
     }
@@ -4444,11 +4451,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // ordinary, seedable intersection. Last means lowest priority — findIntersect takes the first
     // offered point the peer holds — so #110's real-tip lead is untouched, and a peer that shares
     // something more recent still anchors there.
-    // RT2: the live seed too (a stored settled block), before the boot seed: a peer whose best
-    // common ancestor lies between them is seeded from it, not from the (possibly pruned) boot one.
+    // RT2: the live seed too (a stored settled block), in slot order among our points: the peer
+    // answers with the first offered point it holds, so a peer whose best common ancestor is just
+    // below an offered point but at or above the seed anchors at the seed and is seeded from it,
+    // not from an older point the (possibly pruned) boot seed would have to be folded to.
     Optional<ValidatorSeed> liveSeed = usableLiveSeed();
     if (liveSeed.isPresent() && !intersectPoints.contains(liveSeed.get().point())) {
-      intersectPoints.add(liveSeed.get().point());
+      insertBySlotDescending(intersectPoints, liveSeed.get().point());
     }
     if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
       intersectPoints.add(fallbackStart);
@@ -4508,7 +4517,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
     byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
     // RT2: the live seed (the latest settled nonce checkpoint) when the anchor is at or above it.
-    ValidatorSeed seed = seedFor(anchor);
+    ValidatorSeed seed = seedFor(anchor, liveSeed);
     PeerHeaderValidator validator = seed.factory().get();
     // Fail-loud (incident #52, gap 2): seed the validator up to the anchor. A non-empty anchor that
     // is neither the fallback-start nor a real stored block cannot be fast-forwarded to — adopting
@@ -4579,6 +4588,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
             "[multipeer] peer %s connected; following from %s",
             peer, anchorPoint != null ? anchorPoint : "origin"));
     return new PeerState(fragment, validator);
+  }
+
+  /**
+   * RT2: insert {@code point} into {@code points} (newest first) before the first point with a
+   * lower slot, or at the end. Package-visible for tests.
+   */
+  static void insertBySlotDescending(List<Point> points, Point point) {
+    int at = 0;
+    while (at < points.size() && points.get(at).slotNo() >= point.slotNo()) {
+      at++;
+    }
+    points.add(at, point);
   }
 
   /** The empty (origin) anchor: the chain's start, which the store positions as block -1. */

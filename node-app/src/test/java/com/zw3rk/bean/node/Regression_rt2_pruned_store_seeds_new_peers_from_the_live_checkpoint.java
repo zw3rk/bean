@@ -302,6 +302,45 @@ final class Regression_rt2_pruned_store_seeds_new_peers_from_the_live_checkpoint
   }
 
   @Test
+  @Timeout(20)
+  void anAnchorAtTheSeedOrBelowItPicksTheRightSeed(@TempDir Path dir) {
+    try (ChainDb db = chainDb(dir)) {
+      Point tip = Point.at(SLOTS[SLOTS.length - 1], fill(db));
+      SettledNonceCheckpointer checkpointer = checkpointer(dir);
+      checkpointer.advance(db);
+      PraosNonceCheckpoint written = checkpointer.latestCheckpoint().orElseThrow();
+      MultiPeerFollower f = follower(db, new SameChainPeer(tip));
+      f.setLiveValidatorSeed(liveSeed(checkpointer));
+      assertArrayEquals(
+          written.hash(),
+          f.seedFor(written.hash()).point().hash(),
+          "an anchor at the seed block is the seed itself");
+      byte[] below = db.next(null).orElseThrow().hash(); // slot 5, below the seed at 45
+      assertEquals(
+          SNAPSHOT_POINT.slotNo(),
+          f.seedFor(below).point().slotNo(),
+          "an anchor below the live seed keeps the boot seed");
+    }
+  }
+
+  @Test
+  void theLiveSeedIsOfferedInSlotOrder() {
+    List<Point> offered =
+        new java.util.ArrayList<>(
+            List.of(
+                Point.at(500, filled(32, 1)),
+                Point.at(400, filled(32, 2)),
+                Point.at(100, filled(32, 3))));
+    MultiPeerFollower.insertBySlotDescending(offered, Point.at(300, filled(32, 4)));
+    assertEquals(
+        List.of(500L, 400L, 300L, 100L),
+        offered.stream().map(Point::slotNo).toList(),
+        "the peer answers with the first point it holds, so the seed goes before older points");
+    MultiPeerFollower.insertBySlotDescending(offered, Point.at(50, filled(32, 5)));
+    assertEquals(50L, offered.get(offered.size() - 1).slotNo(), "an older seed goes last");
+  }
+
+  @Test
   void aMultiPeerNodePrunesNothingUntilTheFollowerPublishesItsFloor() {
     assertEquals(0L, LocalServicesStage.initialFollowSeedFloor(true).getAsLong());
     assertEquals(Long.MAX_VALUE, LocalServicesStage.initialFollowSeedFloor(false).getAsLong());
