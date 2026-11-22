@@ -77,6 +77,14 @@ final class SettledNonceCheckpointer {
   private boolean gapReported;
 
   /**
+   * RT2: the checkpoint {@link #advance} last wrote, or {@code null} before the first write. It is
+   * the state a restart would seed its per-peer validators from, so the running follower seeds new
+   * peers from it too ({@link MultiPeerFollower#setLiveValidatorSeed}). That lets history retention
+   * prune below the boot seed without stranding the peers that connect later.
+   */
+  private volatile PraosNonceCheckpoint latest;
+
+  /**
    * P4a — from-genesis mode: there is NO seed point below the earliest stored block, so the
    * contiguity guard has nothing to check against until the first block is folded. Set only by
    * {@link #fromGenesis}; every snapshot/checkpoint-seeded instance keeps the guard armed from the
@@ -250,18 +258,25 @@ final class SettledNonceCheckpointer {
         cur = chainDb.next(b.hash());
       }
       if (advanced) {
-        new PraosNonceCheckpoint(
+        PraosNonceCheckpoint written =
+            new PraosNonceCheckpoint(
                 cursorSlot,
                 cursorHash,
                 folder.currentEpoch(),
                 folder.praosNonces(),
-                folder.opcertCountersSnapshot())
-            .writeTo(checkpointFile);
+                folder.opcertCountersSnapshot());
+        written.writeTo(checkpointFile);
+        latest = written; // RT2: only a checkpoint that reached the file seeds live validators
       }
     } catch (RuntimeException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency.
       LOG.log(System.Logger.Level.WARNING, "[nonce-checkpoint] advance skipped: " + best);
     }
+  }
+
+  /** The checkpoint {@link #advance} last wrote in this process, if any (RT2). */
+  Optional<PraosNonceCheckpoint> latestCheckpoint() {
+    return Optional.ofNullable(latest);
   }
 
   /**

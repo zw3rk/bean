@@ -86,7 +86,11 @@ final class LocalServicesStage {
       java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain,
       // rc-2026w44: how far the certified-EB fold has got, written by FoldSinkStage's UTxO fold
       // and read by the N2C LocalChainSync CertRB source (N2cCertRbClosures).
-      CertRbFoldProgress certRbFoldProgress) {}
+      CertRbFoldProgress certRbFoldProgress,
+      // RT2: the multi-peer follower's validator-seed floor for history retention, set by
+      // FollowStage before the follow starts; read by the pruner on every tick.
+      java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+          followSeedFloor) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -214,12 +218,20 @@ final class LocalServicesStage {
     // ledger state to rebuild (no overlay), pin the prune floor at 0L so HistoryRetention retains
     // the genesis prefix the replay needs instead of pruning it away.
     final boolean replaysFromGenesis = snapshotStateBytes == null && overlayForPrune != null;
+    // RT2: a multi-peer follow folds every new peer's validator from its seed over the stored
+    // chain, so the pruner must not go below that seed either. Until FollowStage wires the
+    // follower's floor, a multi-peer node prunes nothing; a node without one is not limited.
+    final java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+        followSeedFloor =
+            new java.util.concurrent.atomic.AtomicReference<>(
+                initialFollowSeedFloor(
+                    !bootConfig.peers().isEmpty() || bootConfig.ledgerPeerTarget() > 0));
     final java.util.function.LongSupplier foldFrontierSlot =
         () -> {
           if (replaysFromGenesis) {
             return 0L;
           }
-          return pruneCheckpointFloor(overlayForPrune);
+          return Math.min(pruneCheckpointFloor(overlayForPrune), followSeedFloor.get().getAsLong());
         };
     final com.zw3rk.bean.storage.RetentionPolicy retention =
         HistoryRetention.policy(
@@ -284,7 +296,17 @@ final class LocalServicesStage {
         committeeStatus,
         snapshotQueryState,
         new java.util.concurrent.atomic.AtomicReference<>(),
-        new CertRbFoldProgress());
+        new CertRbFoldProgress(),
+        followSeedFloor);
+  }
+
+  /**
+   * RT2: the pruner's follow-seed floor before the follower exists: {@code 0} (prune nothing) on a
+   * multi-peer node, whose follower will fold new peers from a seed the store must still hold;
+   * unlimited otherwise. Package-visible for tests.
+   */
+  static java.util.function.LongSupplier initialFollowSeedFloor(boolean multiPeer) {
+    return multiPeer ? () -> 0L : () -> Long.MAX_VALUE;
   }
 
   /** Starts the uncertified-EB collector thread; {@link HistoryRetention#startEbTxCollector}. */
