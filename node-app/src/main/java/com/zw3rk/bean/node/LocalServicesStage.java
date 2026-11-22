@@ -320,9 +320,10 @@ final class LocalServicesStage {
   /**
    * RT3: the slot the next boot folds the ledger from, below which nothing may be pruned. A
    * snapshot node with a ledger tracker ({@code trackerActive}) fresh-folds from {@code
-   * snapshotBase} unless TRUST ledger checkpoints are on and one was written, in which case it
-   * resumes at that checkpoint. A node without a tracker is not limited here. Package-visible for
-   * tests.
+   * snapshotBase} unless TRUST ledger checkpoints are on and the one on disk is resumable (it
+   * carries the pulser sidecar, which exists once the node has crossed an epoch boundary), in which
+   * case it resumes at that checkpoint. A node without a tracker is not limited here.
+   * Package-visible for tests.
    */
   static long restartFoldFloor(
       boolean trackerActive,
@@ -338,10 +339,10 @@ final class LocalServicesStage {
     return snapshotBase.slot();
   }
 
-  /** The slot of the last settled ledger checkpoint {@code checkpointer} wrote, if any. */
+  /** The slot of the settled ledger checkpoint on disk a TRUST restart can resume from, if any. */
   private static java.util.OptionalLong lastLedgerCheckpointSlot(
       SettledLedgerCheckpointer checkpointer) {
-    return checkpointer == null ? java.util.OptionalLong.empty() : checkpointer.lastWrittenSlot();
+    return checkpointer == null ? java.util.OptionalLong.empty() : checkpointer.resumableSlot();
   }
 
   /**

@@ -126,10 +126,12 @@ public final class SettledLedgerCheckpointer {
   private long lastWrittenSlot = Long.MIN_VALUE;
 
   /**
-   * RT3: {@link #lastWrittenSlot} for other threads — the history pruner floors at it, since a
-   * TRUST restart resumes there and folds the stored blocks above it.
+   * RT3: the slot of the checkpoint on disk when a TRUST restart can resume from it, else {@link
+   * Long#MIN_VALUE}. A TRUST resume needs the pulser sidecar ({@code SnapshotBoot.trustLedger}),
+   * and each write replaces the previous checkpoint, so a write without the sidecar leaves nothing
+   * resumable. The history pruner floors at this slot: below it a restart could not fold.
    */
-  private volatile long publishedWrittenSlot = Long.MIN_VALUE;
+  private volatile long publishedResumableSlot = Long.MIN_VALUE;
 
   /**
    * Payload of the pulser sidecar for a settled point, or empty when the live monitor has no freeze
@@ -145,9 +147,12 @@ public final class SettledLedgerCheckpointer {
   private volatile java.util.function.Function<Point, Optional<byte[]>> pulserSidecar =
       point -> Optional.empty();
 
-  /** RT3: the slot of the last checkpoint this process wrote, or empty before the first. */
-  public java.util.OptionalLong lastWrittenSlot() {
-    long slot = publishedWrittenSlot;
+  /**
+   * RT3: the slot of the checkpoint on disk when a TRUST restart can resume from it (it carries the
+   * pulser sidecar), or empty.
+   */
+  public java.util.OptionalLong resumableSlot() {
+    long slot = publishedResumableSlot;
     return slot == Long.MIN_VALUE
         ? java.util.OptionalLong.empty()
         : java.util.OptionalLong.of(slot);
@@ -407,7 +412,10 @@ public final class SettledLedgerCheckpointer {
               settledGov.delegationState(),
               settledGov.snapshotPulserEpoch(),
               settledGov.snapshotPulserRaw());
+      // RT3: from here until a sidecar is written, the checkpoint on disk is not resumable.
+      publishedResumableSlot = Long.MIN_VALUE;
       LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
+      boolean resumable = false;
       try {
         Optional<byte[]> pulser = pulserSidecar.apply(settledPoint);
         if (pulser.isPresent()) {
@@ -420,6 +428,7 @@ public final class SettledLedgerCheckpointer {
               pulser.get(),
               settledGov.committeeHotAuthorizations(),
               settledGov.committeeMarkersKnown());
+          resumable = true;
         }
       } catch (RuntimeException | java.io.IOException sidecarFailed) {
         LOG.log(
@@ -433,6 +442,7 @@ public final class SettledLedgerCheckpointer {
           ParamHistorySidecarStore.write(dbDir, settledPoint, params.get());
         }
       } catch (RuntimeException | java.io.IOException sidecarFailed) {
+        resumable = false;
         LOG.log(
             System.Logger.Level.WARNING,
             "[ledger-checkpoint] parameter-history sidecar not written (a TRUST resume of this"
@@ -440,7 +450,9 @@ public final class SettledLedgerCheckpointer {
                 + sidecarFailed);
       }
       lastWrittenSlot = cursorSlot;
-      publishedWrittenSlot = cursorSlot;
+      if (resumable) {
+        publishedResumableSlot = cursorSlot;
+      }
       return result(Optional.of(cursorSlot), budget);
     } catch (RuntimeException | java.io.IOException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency. Never wedge
