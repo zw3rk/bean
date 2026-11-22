@@ -217,16 +217,18 @@ final class GovernanceBoot {
                   mempoolForEnact.setProtocolParams(en);
                 }
               }
-              sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+              // N2C-served pparams (GetCurrentPParams) — committed last. HC21 F5: keyed by the
+              // epoch this boundary (or, on a rollback, the boundary it undoes) enters.
+              sqs.enactInEpoch(effectiveEpoch, pp);
             }
             // WS76 F2 (owner decision 2026-10-01): without the flag every other candidate parameter
             // stays deferred, but the protocol MAJOR the monitor enacts reaches the same consumers
             // it already reaches in governance (adoptDelegatedProtocolMajor in the sink below).
-            : enactedMajorSink(
+            : enactedMajorSinkInEpoch(
                 blockValidatorForEnact,
                 mempoolForEnact,
                 sqs == null ? null : sqs::protocolParametersCbor,
-                sqs == null ? null : sqs::enact);
+                sqs == null ? null : sqs::enactInEpoch);
     // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
     // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
     java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
@@ -1362,11 +1364,11 @@ final class GovernanceBoot {
                 treasury,
                 // N21: handed over as the reversible sink, so a rollback to before the boundary
                 // puts the parent epoch's array back in the consumers nothing else rewinds.
-                oneShotEnactSink(
+                oneShotEnactSinkInEpoch(
                     blockValidator,
                     mempool,
                     rewardParamsSink,
-                    snapshotQueryState::enact,
+                    snapshotQueryState::enactInEpoch, // HC21 F5: keyed by the folded boundary
                     governanceTracker))
             : null;
     // The snapshot serialises the pulser FORCED (DRComplete = snapshot + RatifyState). That record
@@ -2018,6 +2020,20 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.Supplier<byte[]> servedNow,
       java.util.function.Consumer<byte[]> serve) {
+    return enactedMajorSinkInEpoch(
+        blockValidator, mempool, servedNow, serve == null ? null : (e, pp) -> serve.accept(pp));
+  }
+
+  /**
+   * As {@link #enactedMajorSink(BlockValidator, Mempool, java.util.function.Supplier,
+   * java.util.function.Consumer)}, handing the served array its epoch (HC21 F5: {@code
+   * SnapshotNodeQueryState#enactInEpoch}).
+   */
+  static java.util.function.BiConsumer<Long, byte[]> enactedMajorSinkInEpoch(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedNow,
+      java.util.function.BiConsumer<Long, byte[]> serve) {
     return (effectiveEpoch, pp) -> {
       Governance.ProtocolVersion version;
       try {
@@ -2034,7 +2050,7 @@ final class GovernanceBoot {
       }
       byte[] served = servedNow == null ? null : servedNow.get();
       if (serve != null && served != null && !version.equals(Enact.protocolVersionOf(served))) {
-        serve.accept(Enact.applyHardFork(served, version));
+        serve.accept(effectiveEpoch, Enact.applyHardFork(served, version));
       }
     };
   }
@@ -2045,7 +2061,31 @@ final class GovernanceBoot {
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served,
       GovernanceTracker governanceTracker) {
+    return oneShotEnactSinkInEpoch(
+        blockValidator,
+        mempool,
+        rewardParamsSink,
+        (epoch, pp) -> served.accept(pp),
+        governanceTracker);
+  }
+
+  /**
+   * As {@link #oneShotEnactSink(BlockValidator, Mempool, java.util.function.BiConsumer,
+   * java.util.function.Consumer, GovernanceTracker)}, handing the served array the epoch it is in
+   * force from (HC21 F5: {@code SnapshotNodeQueryState#enactInEpoch}, for the one-shot's folded
+   * boundary). A restore names the boundary its {@code accept} was given; one this sink never
+   * accepted names {@link Long#MIN_VALUE}, i.e. the whole retained window, which then lies below
+   * the boundary.
+   */
+  static GovernanceEnactor.ReversibleSink oneShotEnactSinkInEpoch(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      java.util.function.BiConsumer<Long, byte[]> served,
+      GovernanceTracker governanceTracker) {
     return new GovernanceEnactor.ReversibleSink() {
+      private volatile long acceptedEpoch = Long.MIN_VALUE;
+
       @Override
       public void accept(Long effectiveEpoch, byte[] pp) {
         ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
@@ -2063,7 +2103,8 @@ final class GovernanceBoot {
           governanceTracker.setProtocolMajor(enactedMajor);
         }
         rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
-        served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+        acceptedEpoch = effectiveEpoch;
+        served.accept(effectiveEpoch, pp); // N2C-served pparams (GetCurrentPParams) — last
       }
 
       @Override
@@ -2074,7 +2115,7 @@ final class GovernanceBoot {
         // boundary still finds the parent's array and enacts for every consumer again.
         ProtocolParams parent = SnapshotLoader.protocolParamsFromArray(parentPParams);
         int parentMajor = Math.toIntExact(Enact.protocolVersionOf(parentPParams).major());
-        served.accept(parentPParams);
+        served.accept(acceptedEpoch, parentPParams);
         if (mempool != null) {
           mempool.setProtocolParamsAndMajor(parent, parentMajor);
         }

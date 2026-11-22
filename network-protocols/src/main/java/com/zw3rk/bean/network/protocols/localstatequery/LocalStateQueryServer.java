@@ -84,8 +84,16 @@ public final class LocalStateQueryServer {
    * @return the session-pinned handler for an accepted acquisition, else {@code null}
    */
   private LocalStateQueryHandler acquire(byte[] pointCbor, boolean immutableTip) {
-    LocalStateQueryHandler.Acquisition acquisition =
-        handler.acquireSession(pointCbor, immutableTip);
+    LocalStateQueryHandler.Acquisition acquisition;
+    try {
+      acquisition = handler.acquireSession(pointCbor, immutableTip);
+    } catch (RuntimeException failed) {
+      // HC21 F8.6: a past-point acquire reads storage (the UTxO pin, the chain store's headers);
+      // a storage failure there is node-wide, as on the Query path (WS81 item 3). Otherwise the
+      // connection ends, as for any failure handling a message.
+      NodeFatal.failIfNodeWide("local-state-query server (acquire)", failed);
+      throw failed;
+    }
     if (acquisition.outcome() == LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
       // HC21: the session is bound before MsgAcquired goes out, so it answers exactly the state the
       // acquire resolved (NET3-2 bound it afterwards, so a block adopted in between moved it).

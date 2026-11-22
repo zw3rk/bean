@@ -562,6 +562,13 @@ public final class LedgerState implements RewardAccountView {
   /** HC21: the live past-point pins; every one is consulted on rollback and on eviction. */
   private final List<Pin> pins = new ArrayList<>();
 
+  /**
+   * HC21 F6: the entries of the merged prior overlays the pins' views read (each built from the
+   * priors above its base, {@link Pin#combined}), beyond the journal itself. Written under the
+   * writer monitor, read lock-free by a metrics gauge ({@link #pinOverlayEntries}).
+   */
+  private volatile long pinOverlayEntries;
+
   /** HC21: rollbacks that undid at least one frame; a pin view cache revalidates on change. */
   private long rollbacks;
 
@@ -5879,7 +5886,63 @@ public final class LedgerState implements RewardAccountView {
     if (point != null && history.isEmpty() && current == null) {
       journalAnchor = point;
       journalAnchorKnown = true;
+      publishPastPointAnchor();
     }
+  }
+
+  /**
+   * HC21 R3-1: the length of the past-point window ({@code k}) whose anchor {@link
+   * #pastPointAnchorSlot} publishes; {@code 0}, the default, publishes nothing.
+   */
+  private int pastPointWindow;
+
+  /** HC21 R3-1: the slot of the window's anchor, or {@link Long#MAX_VALUE} when none. */
+  private volatile long pastPointAnchorSlot = Long.MAX_VALUE;
+
+  /**
+   * HC21 R3-1: publish, after every commit, rollback and seed, the slot of the anchor of the
+   * past-point window of length {@code k} (the {@code (k+1)}-th newest of {@link #retainedPoints}),
+   * for a reader that must not take the writer monitor ({@link #pastPointAnchorSlot}). The caller
+   * holds the writer monitor.
+   */
+  public void publishPastPointWindow(int k) {
+    if (k <= 0) {
+      throw new IllegalArgumentException("k must be positive: " + k);
+    }
+    pastPointWindow = k;
+    publishPastPointAnchor();
+  }
+
+  /**
+   * HC21 R3-1: the slot of the past-point window's anchor ({@link #publishPastPointWindow}), {@link
+   * Long#MAX_VALUE} while there is none (nothing retained, typed priors off, or no window). A
+   * volatile read.
+   */
+  public long pastPointAnchorSlot() {
+    return pastPointAnchorSlot;
+  }
+
+  private void publishPastPointAnchor() {
+    int k = pastPointWindow;
+    if (k <= 0) {
+      return;
+    }
+    long slot = Long.MAX_VALUE;
+    if (typedPriors) {
+      if (history.size() > k) {
+        java.util.Iterator<BlockUndo> it = history.descendingIterator();
+        BlockUndo b = it.next();
+        for (int i = 0; i < k; i++) {
+          b = it.next();
+        }
+        slot = b.point.slot();
+      } else if (journalAnchorKnown) {
+        slot = journalAnchor.slot();
+      } else if (!history.isEmpty()) {
+        slot = history.peekFirst().point.slot();
+      }
+    }
+    pastPointAnchorSlot = slot;
   }
 
   /**
@@ -5920,6 +5983,7 @@ public final class LedgerState implements RewardAccountView {
       current.dropPriors();
     }
     typedPriors = false;
+    publishPastPointAnchor();
   }
 
   /** HC21: whether frames record typed priors. */
@@ -5976,11 +6040,20 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     pin.closed = true;
+    pin.release();
   }
 
   /** HC21: the number of live pins. */
   public int pinCount() {
     return pins.size();
+  }
+
+  /**
+   * HC21 F6: the keyed entries the merged prior overlays of the live pins' views copied (on top of
+   * the journal's own priors and {@link Pin#heldEntries}). A lock-free read, for a gauge.
+   */
+  public long pinOverlayEntries() {
+    return pinOverlayEntries;
   }
 
   /**
@@ -6018,10 +6091,14 @@ public final class LedgerState implements RewardAccountView {
     private final List<Layer> evicted = new ArrayList<>();
     private boolean closed;
 
-    private JournalOverlay cache;
-    private BlockUndo cacheTop;
-    private int cacheTopNotes;
-    private long cacheRollbacks = -1;
+    /** The merged overlay this pin builds for itself while it holds values of its own. */
+    private final OverlayCache own = new OverlayCache();
+
+    /**
+     * F6: the overlay shared with every pin at the same base that holds nothing of its own ({@code
+     * fwd} empty: they read the same state), or {@code null}.
+     */
+    private SharedOverlay shared;
 
     private Pin(LedgerState owner, LedgerPoint point) {
       this.owner = owner;
@@ -6090,12 +6167,136 @@ public final class LedgerState implements RewardAccountView {
       if (base.slot() > target.slot()) {
         base = target;
       }
-      cache = null;
+      dropCache();
     }
 
-    /** {@code fwd ⊕ evicted ⊕ retained frames above base}, revalidated against the journal. */
+    /** Forget this pin's own merged overlay (rebuilt on the next view) and uncount it. */
+    private void dropCache() {
+      own.drop(owner);
+    }
+
+    /** The pin was released: forget its own overlay and stop using the shared one. */
+    private void release() {
+      dropCache();
+      leaveShared();
+    }
+
+    private void leaveShared() {
+      SharedOverlay s = shared;
+      if (s != null) {
+        shared = null;
+        if (--s.users == 0) {
+          s.cache.drop(owner);
+          owner.sharedOverlays.remove(s.base);
+        }
+      }
+    }
+
+    /**
+     * {@code fwd ⊕ evicted ⊕ retained frames above base}, revalidated against the journal. F6:
+     * while {@code fwd} is empty the view depends on the base alone (every pin at a base saw the
+     * same evictions: a frame above the base can leave the journal only after the base stopped
+     * being pinnable), so the pins at one base share one overlay.
+     */
     private JournalOverlay combined() {
-      if (cache != null && cacheRollbacks == owner.rollbacks) {
+      if (fwd.isEmpty()) {
+        if (shared != null && !(shared.base.equals(base) && shared.sameEvictions(this))) {
+          leaveShared(); // an empty-capture rollback moved the base
+        }
+        if (shared == null) {
+          SharedOverlay s =
+              owner.sharedOverlays.computeIfAbsent(base, b -> new SharedOverlay(b, this));
+          if (s.sameEvictions(this)) {
+            dropCache();
+            shared = s;
+            shared.users++;
+          } else if (s.users == 0) {
+            owner.sharedOverlays.remove(base); // R3-3: created for a pin it does not fit
+          }
+        }
+        if (shared != null) {
+          return shared.cache.get(this);
+        }
+      }
+      leaveShared();
+      return own.get(this);
+    }
+  }
+
+  /** HC21 F6: the merged overlays shared by the pins at one base (see {@link Pin#combined}). */
+  private final Map<LedgerPoint, SharedOverlay> sharedOverlays = new HashMap<>();
+
+  /**
+   * HC21 F6: one base's shared merged overlay and how many pins read it. R3-3: the overlay is built
+   * from a user's evicted layers, so a pin shares it only while its own evicted layers are the same
+   * frames' (by identity): two pins rebased onto one base by a rollback deeper than the journal
+   * carry different evictions, and the second keeps its own overlay. The evictions since the
+   * overlay was created are appended here as they are to every pin ({@link #commitBlock}).
+   */
+  private static final class SharedOverlay {
+    final LedgerPoint base;
+    final OverlayCache cache = new OverlayCache();
+    final List<Map<JField, Map<Object, Object>>> evicted = new ArrayList<>();
+    int users;
+
+    SharedOverlay(LedgerPoint base, Pin first) {
+      this.base = base;
+      for (Layer l : first.evicted) {
+        evicted.add(l.keyed);
+      }
+    }
+
+    void evict(BlockUndo frame) {
+      if (frame.point.slot() > base.slot()) {
+        evicted.add(frame.priors);
+      }
+    }
+
+    boolean sameEvictions(Pin pin) {
+      if (pin.evicted.size() != evicted.size()) {
+        return false;
+      }
+      for (int i = 0; i < evicted.size(); i++) {
+        if (pin.evicted.get(i).keyed != evicted.get(i)) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+
+  /**
+   * HC21: a pin's merged prior overlay ({@code fwd ⊕ evicted ⊕ retained frames above base}) and
+   * what it was built against, extended in place while only new frames were appended. Counted into
+   * {@link #pinOverlayEntries}. Under the writer monitor.
+   */
+  private static final class OverlayCache {
+    private JournalOverlay cache;
+    private BlockUndo top;
+    private int topNotes;
+    private long rollbacks = -1;
+
+    /** The cache's entries as last counted into {@link LedgerState#pinOverlayEntries}. */
+    private long counted;
+
+    void drop(LedgerState owner) {
+      cache = null;
+      recount(owner);
+    }
+
+    /** Bring {@link LedgerState#pinOverlayEntries} in line with this cache. */
+    private void recount(LedgerState owner) {
+      long now = cache == null ? 0 : cache.copiedEntries();
+      if (now != counted) {
+        owner.pinOverlayEntries += now - counted;
+        counted = now;
+      }
+    }
+
+    /** The overlay for {@code pin}'s base, {@code fwd} and evicted layers. */
+    JournalOverlay get(Pin pin) {
+      LedgerState owner = pin.owner;
+      if (cache != null && rollbacks == owner.rollbacks) {
         // Frames appended since the cache was built (and the cached top frame again if it gained
         // notes since: merging a frame twice is idempotent). They have the lowest precedence.
         List<BlockUndo> newer = new ArrayList<>();
@@ -6103,54 +6304,57 @@ public final class LedgerState implements RewardAccountView {
         for (java.util.Iterator<BlockUndo> it = owner.history.descendingIterator();
             it.hasNext(); ) {
           BlockUndo b = it.next();
-          if (cacheTop != null && b == cacheTop) {
+          if (top != null && b == top) {
             found = true;
-            if (b.notes != cacheTopNotes) {
+            if (b.notes != topNotes) {
               newer.add(b);
             }
             break;
           }
-          if (!above(b)) {
-            found = cacheTop == null; // reached the base: complete only if nothing was cached
+          if (!pin.above(b)) {
+            found = top == null; // reached the base: complete only if nothing was cached
             break;
           }
           newer.add(b);
         }
-        if (!found && cacheTop == null) {
+        if (!found && top == null) {
           found = true; // every retained frame is above the base and none was cached
         }
         if (found) {
           for (int i = newer.size() - 1; i >= 0; i--) {
             cache.mergeUnder(newer.get(i).priors, newer.get(i).wholes);
           }
-          retop();
+          retop(pin);
+          recount(owner);
           return cache;
         }
       }
       JournalOverlay c = new JournalOverlay();
-      c.mergeUnder(fwd);
-      for (Layer l : evicted) {
+      c.mergeUnder(pin.fwd);
+      for (Layer l : pin.evicted) {
         c.mergeUnder(l.keyed, l.whole);
       }
       for (BlockUndo b : owner.history) {
-        if (above(b)) {
+        if (pin.above(b)) {
           c.mergeUnder(b.priors, b.wholes);
         }
       }
       cache = c;
-      cacheRollbacks = owner.rollbacks;
-      retop();
+      rollbacks = owner.rollbacks;
+      retop(pin);
+      recount(owner);
       return cache;
     }
 
-    private void retop() {
-      BlockUndo top = owner.history.isEmpty() ? null : owner.history.peekLast();
-      if (top != null && !above(top)) {
-        top = null;
+    private void retop(Pin pin) {
+      LedgerState owner = pin.owner;
+      BlockUndo t = owner.history.isEmpty() ? null : owner.history.peekLast();
+      if (t != null && !pin.above(t)) {
+        t = null;
       }
-      if (top != null) {
-        cacheTop = top;
-        cacheTopNotes = top.notes;
+      if (t != null) {
+        top = t;
+        topNotes = t.notes;
       }
     }
   }
@@ -6508,12 +6712,16 @@ public final class LedgerState implements RewardAccountView {
         for (Pin pin : pins) {
           pin.evict(evicted);
         }
+        for (SharedOverlay shared : sharedOverlays.values()) {
+          shared.evict(evicted);
+        }
         journalAnchor = evicted.point;
         journalAnchorKnown = true;
       }
       LedgerPoint committed = current.point;
       LedgerPoint committedParent = current.parent;
       current = null;
+      publishPastPointAnchor();
       if (pinSelfCheck) {
         selfCheckAfterCommit(committed, committedParent);
       }
@@ -6534,12 +6742,14 @@ public final class LedgerState implements RewardAccountView {
       current = null;
     }
     boolean undone = false;
+    BlockUndo oldestUndone = null;
     while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
       BlockUndo frame = history.peekLast();
       for (Pin pin : pins) {
         pin.beforeUndo(frame, point);
       }
-      undo(history.removeLast());
+      oldestUndone = history.removeLast();
+      undo(oldestUndone);
       undone = true;
     }
     if (undone) {
@@ -6547,13 +6757,21 @@ public final class LedgerState implements RewardAccountView {
       for (Pin pin : pins) {
         pin.afterRollback(point);
       }
+      for (SharedOverlay shared : sharedOverlays.values()) {
+        shared.cache.drop(this); // stale: rebuilt by its next view
+      }
       if (history.isEmpty()) {
-        journalAnchor = point;
+        // F8.4: every frame is undone, so the state is at the oldest undone frame's parent. That is
+        // the target unless the target lay below the journal (deeper than k), where naming the
+        // target would label a state the journal is not at.
+        LedgerPoint at = oldestUndone.parent;
+        journalAnchor = at != null && at != SELF_CHECK_ANCHOR ? at : point; // unknown: as before
         journalAnchorKnown = true;
       }
       if (pinSelfCheck) {
         selfCheckAfterRollback(point);
       }
+      publishPastPointAnchor();
     }
     oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
   }

@@ -147,6 +147,16 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private final int maxVolatileBlocks;
 
   /**
+   * HC21 F3 / R3-1: the slot of the past-point window's anchor, which a settle never passes, so the
+   * anchor keeps its handle; {@code null} (the default, past points off) leaves the settle bounded
+   * by the durable tip alone, as before HC21. See {@link #retainPastPointWindow}.
+   */
+  private LongSupplier pastPointAnchorSlot;
+
+  /** HC21 Origin: the point this sink was built at (the snapshot point, or genesis). */
+  private final LedgerPoint basePoint;
+
+  /**
    * The window size at which the apply path next tries a fold. Raised past {@link
    * #maxVolatileBlocks} when a try could not fold (the durable tip lags), so the window is not
    * rescanned on every block.
@@ -185,6 +195,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     this.durableTip = durableTip;
     this.maxVolatileBlocks = durableTip == null ? Integer.MAX_VALUE : 2 * maxHistory;
     this.nextBoundCheckAt = maxVolatileBlocks;
+    this.basePoint = basePoint;
     this.currentPoint = basePoint;
     this.settledPoint = basePoint;
     this.settledHandle = forks.selected();
@@ -478,6 +489,11 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       return;
     }
     long bound = Math.min(currentPoint.slot(), durableSlot);
+    LongSupplier anchor = pastPointAnchorSlot;
+    if (anchor != null) {
+      // HC21 F3 / R3-1: never past the window's anchor, whatever the chain store's durable tip.
+      bound = Math.min(bound, anchor.getAsLong());
+    }
     LedgerPoint target = highestVolatileAtOrBelow(bound);
     if (target == null || target.slot() <= snapshotUtxo.highestFlushedSlot()) {
       return; // nothing new to durably settle at or below the chain store's durable tip
@@ -502,6 +518,27 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     // compact (checkpoint slot == highestFlushedSlot, so the reload consistency guard holds).
     snapshotUtxo.checkpointResume(target, false);
     publish();
+  }
+
+  /**
+   * HC21 F3: with LocalStateQuery past points served or shadowed, keep the window's anchor pinnable
+   * through every settle. The resolver's window is the ledger's newest {@code k + 1} points, its
+   * anchor the oldest; the settle ({@link #persistUpTo}) is bounded by the chain store's durable
+   * tip (its tip minus k), and the chain store leads the sinks during every adoption (the block is
+   * stored first) and by many blocks in catch-up, so that bound alone can fold past the anchor and
+   * drop its handle. From now on a settle also stops at {@code anchorSlot}, the ledger's published
+   * anchor (a lock-free read, {@code LedgerState#pastPointAnchorSlot}).
+   *
+   * <p>R3-1: the bound is the anchor's slot, not a count of points. Whenever the chain store does
+   * not lead the ledger (quiet, and at shutdown) the anchor is the durable tip itself, so the UTxO
+   * frontier lands on the chain store's settled tip, the point the settled ledger and η checkpoints
+   * key to, and a TRUST restart validates. A block the ledger never commits (rejected after the
+   * UTxO applied it) does not move the anchor. Call once, at wiring, before following.
+   *
+   * @param anchorSlot the window's anchor slot ({@link Long#MAX_VALUE} for none)
+   */
+  public synchronized void retainPastPointWindow(LongSupplier anchorSlot) {
+    pastPointAnchorSlot = java.util.Objects.requireNonNull(anchorSlot, "anchorSlot");
   }
 
   /**
@@ -579,11 +616,34 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     if (snapshotUtxo == null) {
       return Optional.empty();
     }
+    if (LedgerPoint.ORIGIN.equals(point)) {
+      // HC21 Origin: the genesis UTxO, while nothing has settled since genesis. The pin is
+      // registered at Origin's slot (-1), so every settled write (slot >= 0) is logged into it.
+      return genesisBase() ? snapshotUtxo.pin(point, settledHandle) : Optional.empty();
+    }
     Optional<LedgerHandle> exact = handleAt(point);
     if (exact.isEmpty()) {
       return Optional.empty();
     }
     return snapshotUtxo.pin(point, exact.get());
+  }
+
+  /**
+   * HC21 Origin: whether this sink started at genesis ({@code FullNodeMain.GENESIS_POINT}, a
+   * from-genesis boot) and has settled nothing since, so its settled handle is the genesis UTxO.
+   */
+  private boolean genesisBase() {
+    return FullNodeMain.GENESIS_POINT.equals(basePoint)
+        && basePoint.equals(settledPoint)
+        && settledHandle != null;
+  }
+
+  /**
+   * HC21 Origin: whether the UTxO is the genesis UTxO with nothing applied yet: a from-genesis boot
+   * before its first block, where Origin is the past-point window's anchor.
+   */
+  public synchronized boolean atGenesis() {
+    return genesisBase() && basePoint.equals(currentPoint);
   }
 
   @Override

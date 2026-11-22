@@ -2095,6 +2095,43 @@ public final class LedgerStateTracker
     return ledgerState.pinCount();
   }
 
+  /**
+   * HC21 Origin: on a from-genesis boot, name {@link LedgerPoint#ORIGIN} as the journal's anchor
+   * (the state before the first block is the genesis state), so a past-point acquire of Origin
+   * resolves while it is the window's anchor. Ignored once a block is journaled or an anchor is
+   * known.
+   *
+   * @return whether the anchor is now Origin
+   */
+  public synchronized boolean seedOriginAnchor() {
+    if (!ledgerState.retainedPoints().isEmpty() || appliedPointLockFree().isPresent()) {
+      return ledgerState.retainedPoints().equals(java.util.List.of(LedgerPoint.ORIGIN));
+    }
+    ledgerState.seedJournalAnchor(LedgerPoint.ORIGIN);
+    return ledgerState.retainedPoints().equals(java.util.List.of(LedgerPoint.ORIGIN));
+  }
+
+  /**
+   * HC21 R3-1: publish the anchor slot of the past-point window of length {@code k}; see {@link
+   * LedgerState#publishPastPointWindow}.
+   */
+  public synchronized void publishPastPointWindow(int k) {
+    ledgerState.publishPastPointWindow(k);
+  }
+
+  /** HC21 R3-1: the past-point window's anchor slot, without the monitor (a volatile read). */
+  public long pastPointAnchorSlotLockFree() {
+    return ledgerState.pastPointAnchorSlot();
+  }
+
+  /**
+   * HC21 F6: the entries the pins' merged prior overlays copied, read without the monitor (a
+   * volatile, for a metrics gauge); see {@link LedgerState#pinOverlayEntries}.
+   */
+  public long pinOverlayEntriesLockFree() {
+    return ledgerState.pinOverlayEntries();
+  }
+
   /** HC21: pin the ledger state at a retained point; see {@link LedgerState#pinAt}. */
   public synchronized Optional<com.zw3rk.bean.ledger.conway.LedgerState.Pin> pinAt(
       LedgerPoint point) {

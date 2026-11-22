@@ -667,6 +667,7 @@ public final class PastPointOracleMain {
     /** Acquire a session at {@code p} and hold it with {@code r} as what it must answer. */
     private Held acquire(
         LocalStateQueryDispatcher pinned, long index, LedgerPoint p, boolean sticky, Recorded r) {
+      int pinsBefore = ledger.pinCountLockFree();
       LocalStateQueryHandler.Acquisition a =
           pinned.acquireSession(
               new CborWriter()
@@ -677,6 +678,12 @@ public final class PastPointOracleMain {
               false);
       if (a.outcome() != LocalStateQueryHandler.AcquireOutcome.ACQUIRED) {
         throw new IllegalStateException("could not acquire " + p + ": " + a.outcome());
+      }
+      if (ledger.pinCountLockFree() <= pinsBefore) {
+        // F4: a target the UTxO cannot pin is answered by the tip-only path, which holds no pin;
+        // comparing it would compare the live state with itself.
+        throw new IllegalStateException(
+            "the acquire of " + p + " took the tip-only fallback, not a past-point session");
       }
       Held h = new Held(index, p, sticky, a);
       h.queries.addAll(r.queries());

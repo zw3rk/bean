@@ -1498,10 +1498,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
+   * HC21 F8.3 / R3-2: how many times a pinned scan runs before it fails with {@link
+   * UtxoPinScanContendedException}. A fold that logs new priors while a scan runs makes the scan
+   * run again; under a steady fold (catch-up) that could go on for as long as blocks settled. No
+   * attempt holds folds off (R3-2: a held fold stalls block adoption for one whole scan); between
+   * attempts the scan backs off ({@link #PIN_SCAN_BACKOFF_MS} doubling), so a fold cadence slower
+   * than the scan lets a later attempt through.
+   */
+  static final int PIN_SCAN_ATTEMPTS = 4;
+
+  /** HC21 R3-2: the first back-off between pinned scan attempts, doubled after each. */
+  static final long PIN_SCAN_BACKOFF_MS = 25;
+
+  /**
    * {@code GetUTxOByAddress} at a pin: one lone scan (never coalesced with the live head's scans,
    * whose layers differ) over the settled store corrected by the pin's net, under the same
-   * single-flight gate and the same per-request byte accounting as a live scan. Retried when the
-   * pin's undo log grew during the scan, so a fold racing the scan is never served.
+   * single-flight gate and the same per-request byte accounting as a live scan. Re-run when the
+   * pin's undo log grew during the scan, so a fold racing the scan is never served; after {@link
+   * #PIN_SCAN_ATTEMPTS} such runs it fails ({@link UtxoPinScanContendedException}).
    */
   byte[] byAddressAt(
       SettledUtxoPin pin,
@@ -1514,93 +1528,141 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       return encodeUtxoMap(Map.of());
     }
     AddressOwners owners = AddressOwners.of(List.of(wanted));
-    while (true) {
+    for (int attempt = 1; attempt <= PIN_SCAN_ATTEMPTS; attempt++) {
       if (clientOpen != null && !clientOpen.getAsBoolean()) {
         throw new ByAddressBatcher.QueryAbandonedException(
             "GetUTxOByAddress at a pinned point dropped: the client went away");
       }
       pin.checkUsable();
-      long version = pin.logVersion();
-      ByAddressShare share = new ByAddressShare(0, maxBytes);
-      utxoScanSingleFlight.acquireUninterruptibly();
-      try {
-        Map<UtxoKey, UtxoLookup> net = pin.scanNet();
-        // For a pin the test hook runs after the net is built: the window a racing fold lands in.
-        Runnable hook = byAddressScanHookForTest;
-        if (hook != null) {
-          hook.run();
-        }
-        ByAddressShare[] shares = {share};
-        try {
-          scanByAddressInto(net, owners, shares, new Remaining(shares, maxBytes));
-        } catch (AllOverBudget everyShareRetired) {
-          // the one share is retired; the rest of the scan cannot change its answer
-        }
-      } catch (RuntimeException scanFailed) {
-        pin.checkUsable();
-        throw scanFailed;
-      } finally {
-        utxoScanSingleFlight.release();
+      byte[] answer = byAddressAttempt(pin, owners, maxBytes);
+      if (answer != null) {
+        return answer;
       }
-      if (pin.logVersion() != version) {
-        continue; // a fold logged new priors mid-scan: the scan may have seen its writes
-      }
-      pin.checkUsable();
-      if (share.over) {
-        throw overLimit(maxBytes);
-      }
-      if (share.failure != null) {
-        throw share.failure;
-      }
-      byte[] encoded = encodeUtxoMap(share.result);
-      if (encoded.length > maxBytes) {
-        throw overLimit(maxBytes);
-      }
-      return encoded;
+      backOff(attempt);
     }
+    throw contended("GetUTxOByAddress", pin);
+  }
+
+  /** R3-2: wait before the next pinned scan attempt (none after the last). */
+  private static void backOff(int attempt) {
+    if (attempt >= PIN_SCAN_ATTEMPTS) {
+      return;
+    }
+    try {
+      Thread.sleep(PIN_SCAN_BACKOFF_MS << (attempt - 1));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new ByAddressBatcher.QueryAbandonedException("a pinned scan was interrupted");
+    }
+  }
+
+  private static UtxoPinScanContendedException contended(String query, SettledUtxoPin pin) {
+    return new UtxoPinScanContendedException(
+        query
+            + " at the pinned point "
+            + pin.point()
+            + ": a settle logged into the pin during each of "
+            + PIN_SCAN_ATTEMPTS
+            + " attempts; ask again");
+  }
+
+  /**
+   * One pinned by-address scan; {@code null} when a fold logged new priors while it ran (the scan
+   * may have seen its writes).
+   */
+  private byte[] byAddressAttempt(SettledUtxoPin pin, AddressOwners owners, int maxBytes) {
+    long version = pin.logVersion();
+    ByAddressShare share = new ByAddressShare(0, maxBytes);
+    utxoScanSingleFlight.acquireUninterruptibly();
+    try {
+      Map<UtxoKey, UtxoLookup> net = pin.scanNet();
+      // For a pin the test hook runs after the net is built: the window a racing fold lands in.
+      Runnable hook = byAddressScanHookForTest;
+      if (hook != null) {
+        hook.run();
+      }
+      ByAddressShare[] shares = {share};
+      try {
+        scanByAddressInto(net, owners, shares, new Remaining(shares, maxBytes));
+      } catch (AllOverBudget everyShareRetired) {
+        // the one share is retired; the rest of the scan cannot change its answer
+      }
+    } catch (RuntimeException scanFailed) {
+      pin.checkUsable();
+      throw scanFailed;
+    } finally {
+      utxoScanSingleFlight.release();
+    }
+    if (pin.logVersion() != version) {
+      return null; // a fold logged new priors mid-scan: the scan may have seen its writes
+    }
+    pin.checkUsable();
+    if (share.over) {
+      throw overLimit(maxBytes);
+    }
+    if (share.failure != null) {
+      throw share.failure;
+    }
+    byte[] encoded = encodeUtxoMap(share.result);
+    if (encoded.length > maxBytes) {
+      throw overLimit(maxBytes);
+    }
+    return encoded;
   }
 
   /**
    * {@code GetUTxOWhole} at a pin: the {@link #wholeCbor} stream over the settled store corrected
-   * by the pin's net; retried when the pin's undo log grew during the scan. {@code null} without a
-   * base store, as {@link #wholeCbor}.
+   * by the pin's net; re-run when the pin's undo log grew during the scan, and failed ({@link
+   * UtxoPinScanContendedException}) after {@link #PIN_SCAN_ATTEMPTS}. {@code null} without a base
+   * store, as {@link #wholeCbor}.
    */
   byte[] wholeCborAt(SettledUtxoPin pin, int maxBytes) {
     pin.checkUsable();
     if (base == null) {
       return null;
     }
-    while (true) {
-      long version = pin.logVersion();
-      byte[] scanned;
-      try {
-        scanned =
-            wholeCborScan(
-                maxBytes,
-                () -> {
-                  Map<UtxoKey, UtxoLookup> net = pin.scanNet();
-                  Runnable hook = wholeScanHookForTest;
-                  if (hook != null) {
-                    hook.run(); // the window a racing fold lands in
-                  }
-                  return net;
-                });
-      } catch (UtxoQueryLimitExceededException overBudget) {
-        if (pin.logVersion() != version) {
-          continue; // the overrun may itself be torn - re-scan rather than fail
-        }
-        pin.checkUsable();
-        throw overBudget;
-      } catch (RuntimeException scanFailed) {
-        pin.checkUsable();
-        throw scanFailed;
-      }
-      if (pin.logVersion() == version) {
-        pin.checkUsable();
+    for (int attempt = 1; attempt <= PIN_SCAN_ATTEMPTS; attempt++) {
+      byte[] scanned = wholeAttempt(pin, maxBytes);
+      if (scanned != null) {
         return scanned;
       }
       pin.checkUsable();
+      backOff(attempt);
     }
+    throw contended("GetUTxOWhole", pin);
+  }
+
+  /** One pinned whole-UTxO scan; {@code null} to re-run (see {@link #byAddressAttempt}). */
+  private byte[] wholeAttempt(SettledUtxoPin pin, int maxBytes) {
+    long version = pin.logVersion();
+    byte[] scanned;
+    try {
+      scanned =
+          wholeCborScan(
+              maxBytes,
+              () -> {
+                Map<UtxoKey, UtxoLookup> net = pin.scanNet();
+                Runnable hook = wholeScanHookForTest;
+                if (hook != null) {
+                  hook.run(); // the window a racing fold lands in
+                }
+                return net;
+              });
+    } catch (UtxoQueryLimitExceededException overBudget) {
+      if (pin.logVersion() != version) {
+        return null; // the overrun may itself be torn - re-scan rather than fail
+      }
+      pin.checkUsable();
+      throw overBudget;
+    } catch (RuntimeException scanFailed) {
+      pin.checkUsable();
+      throw scanFailed;
+    }
+    if (pin.logVersion() != version) {
+      return null;
+    }
+    pin.checkUsable();
+    return scanned;
   }
 
   // ------------------------------------------------------- block application

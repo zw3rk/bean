@@ -99,6 +99,31 @@ final class JournalOverlay {
     return n;
   }
 
+  /** HC21 F6: whether this layer determines nothing (no keyed entry, no whole field). */
+  boolean isEmpty() {
+    if (!whole.isEmpty()) {
+      return false;
+    }
+    for (Map<Object, Object> m : keyed.values()) {
+      if (!m.isEmpty()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * HC21 F6: the keyed entries only, i.e. what {@link #mergeUnder} copied into this layer's own
+   * maps (a whole-field entry references the frame's map, it is not copied).
+   */
+  long copiedEntries() {
+    long n = 0;
+    for (Map<Object, Object> m : keyed.values()) {
+      n += m.size();
+    }
+    return n;
+  }
+
   /**
    * The value of scalar {@code s} at the view's point: {@code liveValue} unless this layer holds
    * one ({@code null} for {@link #ABSENT}).

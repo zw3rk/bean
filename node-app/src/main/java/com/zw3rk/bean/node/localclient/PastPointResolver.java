@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
@@ -50,6 +51,17 @@ import java.util.function.Supplier;
  * anchor; neither fails. A {@code SpecificPoint} acquires when it equals a window point (hash
  * exact); otherwise {@code PointTooOld} when its slot is below the anchor's, else {@code
  * PointNotOnChain} (V2.hs:627-633). Origin ({@code []}) acquires only when the anchor is Origin.
+ *
+ * <p><b>Lost window points (F4, owner decision 2026-11-21: the tip fallback).</b> The UTxO can be
+ * unable to pin a window point: after a REALIGN restart the LSM runs are ahead of the chain and a
+ * pin below the flushed frontier is refused; after an inexact rollback or realign no exact handle
+ * exists. Such a target is not a failure of the node: when it is the ledger tip ({@code
+ * VolatileTip}; {@code ImmutableTip} while the anchor is the tip; a {@code SpecificPoint} at the
+ * tip) the acquire falls back to the tip-only path ({@link Fallback}), which answers as with past
+ * points off; any other lost point is refused {@code PointTooOld} — it is older than what can be
+ * served now — and so is {@code ImmutableTip} while the anchor is lost below the tip (upstream
+ * never fails it; bean cannot serve it then). An empty window (nothing retained yet) falls back
+ * likewise. Once the points are pinnable again the full path is back.
  *
  * <p><b>Atomicity.</b> Resolution and capture run under the adoption ordering lock, so the ledger,
  * governance and UTxO are all at the point. A component that cannot provide a window point fails
@@ -86,10 +98,32 @@ public final class PastPointResolver {
   public record Capture(
       Tip tip, Era era, NodeQueryState state, byte[] protocolParameters, Runnable release) {}
 
-  /** The resolution: a capture, or the acquire failure. */
-  public record Result(AcquireOutcome outcome, Capture capture) {
+  /**
+   * Answer the acquire through the tip-only path, with these arguments to it ({@code pointCbor}
+   * {@code null} = {@code VolatileTip}). {@code target} names the requested target, for metrics:
+   * {@code volatile_tip}, {@code immutable_tip} or {@code specific_point}.
+   */
+  public record Fallback(String target, byte[] pointCbor, boolean immutableTip) {}
+
+  /**
+   * The resolution: a capture, the acquire failure, or a fallback to the tip-only path. {@code
+   * lost} marks a failure for a window point the UTxO could not pin (F4).
+   */
+  public record Result(AcquireOutcome outcome, Capture capture, Fallback fallback, boolean lost) {
     static Result failed(AcquireOutcome outcome) {
-      return new Result(outcome, null);
+      return new Result(outcome, null, null, false);
+    }
+
+    static Result acquired(Capture capture) {
+      return new Result(AcquireOutcome.ACQUIRED, capture, null, false);
+    }
+
+    static Result fallback(Fallback fallback) {
+      return new Result(null, null, fallback, false);
+    }
+
+    static Result lostPoint() {
+      return new Result(AcquireOutcome.POINT_TOO_OLD, null, null, true);
     }
   }
 
@@ -103,6 +137,12 @@ public final class PastPointResolver {
   private final AdoptionOrdering ordering;
   private final int k;
   private final java.util.function.BooleanSupplier serving;
+
+  /**
+   * HC21 Origin: the live era, for a session at Origin before any block (no header to read it
+   * from: the genesis state is in the era the node is in at genesis); {@code null} when unbound.
+   */
+  private volatile java.util.function.Supplier<Era> liveEra;
 
   /**
    * @param ledger the live ledger tracker (its journal defines the window)
@@ -142,6 +182,11 @@ public final class PastPointResolver {
     this.serving = java.util.Objects.requireNonNull(serving, "serving");
   }
 
+  /** HC21 Origin: bind the live era ({@link #liveEra}); the dispatcher's current-era source. */
+  public void bindLiveEra(java.util.function.Supplier<Era> era) {
+    this.liveEra = era;
+  }
+
   /** Whether past-point acquires are served now ({@code false}: the dispatcher only shadows). */
   public boolean serving() {
     return serving.getAsBoolean();
@@ -178,9 +223,12 @@ public final class PastPointResolver {
   }
 
   private Result resolveAndCapture(byte[] pointCbor, boolean immutableTip) {
+    String kind =
+        immutableTip ? "immutable_tip" : pointCbor == null ? "volatile_tip" : "specific_point";
     List<LedgerPoint> window = window();
     if (window.isEmpty()) {
-      throw new IllegalStateException("no ledger state is retained yet");
+      // Nothing retained yet: the tip-only path answers, as with past points off.
+      return Result.fallback(new Fallback(kind, pointCbor, immutableTip));
     }
     LedgerPoint anchor = window.get(0);
     LedgerPoint target;
@@ -191,9 +239,17 @@ public final class PastPointResolver {
     } else {
       Optional<LedgerPoint> requested = decode(pointCbor);
       if (requested.isEmpty()) {
-        // Origin: upstream compares Origin < At slot, so it is too old unless the anchor is Origin;
-        // bean's journal anchor is always a block point, never Origin.
-        return Result.failed(AcquireOutcome.POINT_TOO_OLD);
+        // Origin. Upstream (ouroboros-consensus 0ce94ef21,
+        // Storage/LedgerDB/V2/LedgerSeq.hs:508-512)
+        // `rollback pt` answers the anchor when pt is the anchor's tip, and a from-genesis
+        // LedgerDB starts as an empty sequence anchored at the genesis state, whose tip is Origin
+        // (V2.hs:86-89, initFromGenesis); otherwise Origin < At slot makes it PointTooOld
+        // (V2.hs:626-633). So Origin acquires exactly while it is the window's anchor (the first
+        // k blocks of a from-genesis sync).
+        if (!anchor.equals(LedgerPoint.ORIGIN)) {
+          return Result.failed(AcquireOutcome.POINT_TOO_OLD);
+        }
+        requested = Optional.of(LedgerPoint.ORIGIN);
       }
       LedgerPoint p = requested.get();
       if (!window.contains(p)) {
@@ -204,11 +260,41 @@ public final class PastPointResolver {
       }
       target = p;
     }
-    return new Result(AcquireOutcome.ACQUIRED, capture(target, window));
+    Optional<Capture> captured = capture(target, window);
+    if (captured.isPresent()) {
+      return Result.acquired(captured.get());
+    }
+    // F4: the UTxO lost the target. The tip goes the tip-only path; anything older is refused.
+    LedgerPoint tip = window.get(window.size() - 1);
+    if (target.equals(tip)) {
+      byte[] at =
+          pointCbor == null && !immutableTip
+              ? null
+              : LedgerPoint.ORIGIN.equals(tip)
+                  ? new CborWriter().writeArrayHeader(0).toByteArray()
+                  : new CborWriter()
+                      .writeArrayHeader(2)
+                      .writeUInt(tip.slot())
+                      .writeBytes(tip.hash())
+                      .toByteArray();
+      return Result.fallback(new Fallback(kind, at, false));
+    }
+    return Result.lostPoint();
   }
 
-  private Capture capture(LedgerPoint p, List<LedgerPoint> window) {
+  /**
+   * Capture everything a session at {@code p} reads; empty when the UTxO cannot pin {@code p} (a
+   * lost window point, F4: nothing else is taken then). A ledger or governance gap at a window
+   * point is a defect, and fails closed.
+   */
+  private Optional<Capture> capture(LedgerPoint p, List<LedgerPoint> window) {
+    Optional<PinnedUtxo> utxoPin = utxo.pin(p);
+    if (utxoPin.isEmpty()) {
+      return Optional.empty();
+    }
+    PinnedUtxo pinnedUtxo = utxoPin.get();
     List<Runnable> releases = new ArrayList<>();
+    releases.add(pinnedUtxo.release());
     Runnable releaseAll =
         () -> {
           for (int i = releases.size() - 1; i >= 0; i--) {
@@ -228,12 +314,15 @@ public final class PastPointResolver {
               : governance
                   .pointState(p)
                   .orElseThrow(() -> new IllegalStateException("no governance retained at " + p));
-      PinnedUtxo pinnedUtxo =
-          utxo.pin(p).orElseThrow(() -> new IllegalStateException("no UTxO retained at " + p));
-      releases.add(pinnedUtxo.release());
-      Tip tip = new Tip(new Point(p.slot(), p.hash()), blockNo(p, window));
+      // Origin's tip is the genesis point with block number 0, as upstream's TipGenesis.
+      Tip tip =
+          LedgerPoint.ORIGIN.equals(p)
+              ? new Tip(Point.ORIGIN, 0)
+              : new Tip(new Point(p.slot(), p.hash()), blockNo(p, window));
       OptionalLong epoch =
-          live instanceof SnapshotNodeQueryState sqs ? sqs.epochOfSlot(p.slot()) : OptionalLong.empty();
+          live instanceof SnapshotNodeQueryState sqs
+              ? sqs.epochOfSlot(Math.max(0, p.slot()))
+              : OptionalLong.empty();
       byte[] pparams =
           epoch.isPresent()
               ? live.protocolParametersInEpoch(epoch.getAsLong())
@@ -252,20 +341,49 @@ public final class PastPointResolver {
       if (at == null) {
         throw new IllegalStateException("this query state cannot answer at a past point");
       }
-      return new Capture(tip, era(p, window), at, pparams, once(releaseAll));
+      return Optional.of(new Capture(tip, era(p, window, pparams), at, pparams, once(releaseAll)));
     } catch (RuntimeException e) {
       releaseAll.run();
       throw e;
     }
   }
 
-  /** The era of {@code p}'s block: its header's, else the nearest newer window block's. */
-  private Era era(LedgerPoint p, List<LedgerPoint> window) {
+  /**
+   * The era of {@code p}'s block: its header's; without one (the snapshot's own block on a boot
+   * that does not hold it), the era of the protocol version in force at {@code p} (F8.5: the
+   * nearest newer block is the next era at an era boundary); without parameters either, the nearest
+   * newer window block's.
+   */
+  private Era era(LedgerPoint p, List<LedgerPoint> window, byte[] pparams) {
+    Optional<Era> own = LedgerPoint.ORIGIN.equals(p) ? Optional.empty() : eraAt.apply(p);
+    if (own.isPresent()) {
+      return own.get();
+    }
+    if (pparams != null) {
+      try {
+        Optional<Era> byVersion =
+            Era.forProtocolMajor(
+                Math.toIntExact(
+                    com.zw3rk.bean.ledger.conway.Enact.protocolVersionOf(pparams).major()));
+        if (byVersion.isPresent()) {
+          return byVersion.get();
+        }
+      } catch (RuntimeException unreadable) {
+        // fall back to the newer blocks below
+      }
+    }
     for (int i = window.indexOf(p); i < window.size(); i++) {
+      if (LedgerPoint.ORIGIN.equals(window.get(i))) {
+        continue; // no block, no header
+      }
       Optional<Era> e = eraAt.apply(window.get(i));
       if (e.isPresent()) {
         return e.get();
       }
+    }
+    java.util.function.Supplier<Era> era = liveEra;
+    if (LedgerPoint.ORIGIN.equals(p) && era != null) {
+      return era.get(); // Origin with no block after it yet: the node's own era at genesis
     }
     throw new IllegalStateException("no era for " + p);
   }

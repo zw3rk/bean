@@ -19,13 +19,12 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeQueryState;
 import com.zw3rk.bean.node.localclient.PastPointMetrics;
 import com.zw3rk.bean.node.localclient.PastPointResolver;
-import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
-import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.function.Supplier;
 
@@ -58,6 +57,7 @@ final class PastPointWiring {
     PastPointMetrics.register(
         serving ? "serving" : shadow ? "shadow" : "off",
         ledger == null ? () -> 0 : ledger::pinCountLockFree,
+        ledger == null ? () -> 0L : ledger::pinOverlayEntriesLockFree,
         ledger == null ? () -> false : ledger::recordsTypedPriors,
         utxo == null ? () -> 0L : () -> utxo.pinCount(),
         utxo == null ? () -> 0L : utxo::pinLogEntries,
@@ -121,6 +121,26 @@ final class PastPointWiring {
             ordering,
             securityParamK,
             () -> serving);
+    // F3: the window's anchor must keep its UTxO handle through every settle. R3-1: the settle
+    // stops at the anchor's slot, which is the chain store's durable tip whenever the chain store
+    // does not lead the ledger (quiet, and at shutdown), so the settled checkpoints still key to
+    // the UTxO frontier.
+    // HC21 Origin: on a from-genesis boot before its first block (the UTxO is the genesis UTxO
+    // and nothing is folded), the window's anchor is Origin, as upstream's LedgerDB starts
+    // anchored at the genesis state (ouroboros-consensus 0ce94ef21 V2.hs:86-89): name Origin as
+    // the ledger journal's and the governance point states' anchor, so ImmutableTip and
+    // SpecificPoint [] acquire the genesis state for the first k blocks.
+    if (utxo.atGenesis() && ledger.seedOriginAnchor()) {
+      if (governance != null) {
+        governance.seedPointStateAnchor(com.zw3rk.bean.ledger.conway.LedgerPoint.ORIGIN);
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "lsq: from genesis — Origin is the past-point window's anchor for the first k blocks");
+    }
+    ledger.publishPastPointWindow(securityParamK);
+    utxo.retainPastPointWindow(ledger::pastPointAnchorSlotLockFree);
+    resolver.bindLiveEra(queries::currentEra);
     queries.bindPastPoints(resolver);
     LOG.log(
         System.Logger.Level.INFO,

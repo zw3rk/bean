@@ -170,6 +170,45 @@ final class MultiForkUtxoSinkPinTest {
   }
 
   /**
+   * HC21 F8.1, the realign twin of {@link
+   * #anOrphanedPinAnswersItsPointAfterTheCompetingBranchSettlesPastIt}: the sink is cut back to F
+   * by {@code realignTo} (a resume or recovery) instead of {@code rollbackTo}, and the competing
+   * branch settles past P. The realign must lower the pins' thresholds as the rollback does
+   * (without it B's settled writes at or below P's slot were taken for P's own).
+   */
+  @Test
+  void anOrphanedPinAnswersItsPointAfterARealignAndTheCompetingBranchSettlesPastIt(
+      @TempDir Path dir) throws Exception {
+    int k = 8;
+    Model main = new Model(11);
+    List<Block> prefix = main.blocks(1, 15, 0, Set.of(BASE_A));
+    Model branchB = main.fork(12);
+    List<Block> branchA = main.blocks(16, 25, 1, Set.of(BASE_B));
+    List<Block> competing = branchB.blocksReplaying(16, 45, 2, branchA, Set.of(BASE_B));
+    Queries q = Queries.over(main, branchB);
+    try (Stack s = new Stack(dir, k, null)) {
+      s.applyAll(prefix);
+      s.sink.persistUpTo(105);
+      s.applyAll(branchA);
+      LedgerPoint f = prefix.get(14).point();
+      LedgerPoint p = branchA.get(9).point();
+      Answers atP = q.answers(s.lsm);
+      UtxoPin pin = s.sink.pin(p).orElseThrow();
+      assertTrue(s.sink.realignTo(f), "fixture: the realign ran");
+      for (int i = 0; i < competing.size(); i += 5) {
+        s.applyAll(competing.subList(i, i + 5));
+        s.sink.persistUpTo(competing.get(i + 4).point().slot() - k);
+        q.assertAnswers(atP, pin, "competing block " + (16 + i + 4));
+      }
+      assertTrue(s.lsm.highestFlushedSlot() > p.slot(), "B settled past P's slot");
+      assertTrue(s.sink.pin(p).isEmpty(), "P is off the chain: a fresh pin is refused");
+      assertTrue(pin.logEntries() > 0);
+      pin.close();
+      assertEquals(0, s.sink.pinCount());
+    }
+  }
+
+  /**
    * Nested: P on branch A is orphaned by a rollback to F1, Q on branch B is pinned, then a deeper
    * rollback to F2 &lt; F1 orphans both, and branch C settles past everything. Both pins stay
    * exact.
