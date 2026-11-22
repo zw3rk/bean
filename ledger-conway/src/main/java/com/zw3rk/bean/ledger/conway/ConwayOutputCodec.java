@@ -593,10 +593,11 @@ final class ConwayOutputCodec {
   static final String BABBAGE_AT_V7_PROPERTY = "cardano.bean.ledger.babbageOutputsAtV7";
 
   /**
-   * Off until the count-first scan of real Babbage history (mainnet, PreProd, Preview) finds no
-   * output the version-7 reading refuses and the lenient one admits.
+   * On: the count-first scan of real Babbage history found no output the version-7 reading refuses
+   * and the lenient one admits (mainnet chunks 3347-6188, PreProd 163-3184, Preview 59-12920).
+   * {@code false} restores the lenient reading.
    */
-  static final boolean BABBAGE_AT_V7_DEFAULT = false;
+  static final boolean BABBAGE_AT_V7_DEFAULT = true;
 
   /**
    * The decoder version a pre-Conway output's address is judged at when its era is not Babbage or

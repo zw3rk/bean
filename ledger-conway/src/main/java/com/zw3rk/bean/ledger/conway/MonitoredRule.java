@@ -81,8 +81,9 @@ public enum MonitoredRule {
    * shape check: unused header bits, trailing bytes from protocol version 7, and the bounded
    * 32/16/16-bit pointer from version 9 ({@link Addresses#outputAddressViolation}). An address both
    * checks refuse is rejected as before; only the tightening is monitored. Since F4 the output
-   * decoder refuses the version-9 tightenings of a Conway or Dijkstra output itself, so on a
-   * decoded block this counts only what a pre-Conway output's era adds.
+   * decoder refuses the version-9 tightenings of a Conway or Dijkstra output itself, and a Babbage
+   * block decoded by its era arm has its trailing bytes refused at version 7, so on a decoded
+   * block this counts only what a Babbage output read without its era adds.
    */
   OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce"),
 

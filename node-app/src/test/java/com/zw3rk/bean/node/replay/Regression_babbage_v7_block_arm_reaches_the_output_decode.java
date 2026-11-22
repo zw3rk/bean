@@ -42,7 +42,7 @@ import org.junit.jupiter.api.Test;
  * upstream's {@code ProtVerLow BabbageEra}, cardano-ledger {@code a8202cd7f3} {@code
  * Internal/Definition/Era.hs:124}); under {@code cardano.bean.ledger.babbageOutputsAtV7} a Babbage
  * output address with bytes after it fails the decode, as {@code fromCborRigorousBothAddr True}
- * does ({@code Address.hs:459-469, :672-673}).
+ * does ({@code Address.hs:459-476, :672-673} at {@code a8202cd7f3}).
  *
  * <p>The fixture is a real Preview Babbage block (era arm 6). The tampered copy appends one byte to
  * its first Shelley output address: only that byte-string head changes, so the block still frames

@@ -44,7 +44,7 @@ import org.junit.jupiter.api.Test;
  * Internal/Definition/Era.hs:124}; {@code 226b002d5} {@code :123}; ouroboros-consensus {@code
  * 0ce94ef21} {@code Shelley/Ledger/Block.hs:322-329}). Its outputs are {@code decodeBabbageTxOut
  * fromCborBothAddr} ({@code Babbage/TxOut.hs:512-513}), which at 7 or 8 is {@code
- * fromCborRigorousBothAddr True} ({@code Address.hs:459-469}): the whole address must be consumed
+ * fromCborRigorousBothAddr True} ({@code Address.hs:459-476}): the whole address must be consumed
  * ({@code decodeAddrStateLenientT _ False}, {@code ensureBufIsConsumed}, {@code :672-673}) while
  * the pointer stays unbounded ({@code decodePtrLenient}). Below 7 ({@code
  * fromCborBackwardsBothAddr}, {@code :495-503}) trailing bytes are dropped. bean read every
@@ -334,10 +334,15 @@ final class Regression_babbage_output_address_decodes_at_version_7 {
         () -> {
           for (byte[] address : trailingBytes()) {
             for (byte[] body : outputForms(address)) {
-              assertThrows(
-                  TxFieldRefused.class,
-                  () -> ConwayTx.decodeBodies(MemorySegment.ofArray(bodies(body)), true, BABBAGE),
-                  hex(address));
+              TxFieldRefused refused =
+                  assertThrows(
+                      TxFieldRefused.class,
+                      () ->
+                          ConwayTx.decodeBodies(MemorySegment.ofArray(bodies(body)), true, BABBAGE),
+                      hex(address));
+              assertTrue(
+                  refused.getMessage().contains("trailing bytes after Shelley address"),
+                  refused.getMessage());
             }
           }
         });
@@ -362,6 +367,9 @@ final class Regression_babbage_output_address_decodes_at_version_7 {
                     hex(address));
             assertTrue(
                 rejected.reason().startsWith("not a Babbage transaction"),
+                hex(address) + ": " + rejected.reason());
+            assertTrue(
+                rejected.reason().contains("trailing bytes after Shelley address"),
                 hex(address) + ": " + rejected.reason());
             assertEquals(0, mempool.size());
           }
@@ -461,6 +469,22 @@ final class Regression_babbage_output_address_decodes_at_version_7 {
             }
           }
           assertDoesNotThrow(() -> ConwayBlockBody.decode(tampered, true, BABBAGE));
+          return null;
+        });
+  }
+
+  /** (-) The version-7 reading is the default: with no property set a Babbage block refuses it. */
+  @Test
+  void theVersion7ReadingIsTheDefault() {
+    withSwitch(
+        null,
+        () -> {
+          for (byte[] address : trailingBytes()) {
+            assertThrows(
+                TxFieldRefused.class,
+                () -> ConwayBlockBody.decode(block(body(mapOutput(address))), true, BABBAGE),
+                hex(address));
+          }
           return null;
         });
   }
