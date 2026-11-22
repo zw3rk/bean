@@ -45,6 +45,7 @@ import java.util.concurrent.Semaphore;
  *   --ctx-certificates &lt;file&gt; extra CardanoTransactions certificate hashes, one per line
  *   --kinds cdb,csd,msd,ctx   default all
  *   --threads N               concurrent epochs (default 8)
+ *   --verify-every N          run bean's STM verifier on every N-th certificate (default 1 = all)
  *   --out &lt;file.tsv&gt;         one row per certificate (required)
  * </pre>
  *
@@ -89,6 +90,7 @@ public final class MithrilBacktestMain {
         case "--ctx-certificates" -> ctxCerts = Path.of(args[++i]);
         case "--kinds" -> kinds = List.of(args[++i].split(","));
         case "--threads" -> threads = Integer.parseInt(args[++i]);
+        case "--verify-every" -> MithrilBacktest.verifyEvery = Integer.parseInt(args[++i]);
         case "--out" -> out = Path.of(args[++i]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }

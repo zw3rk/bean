@@ -91,11 +91,24 @@ final class MithrilBacktest {
 
   // ------------------------------------------------------------------------------ verify
 
-  /** Bean's verifier on one certificate: OK, FAIL, or ERROR(reason). */
+  /**
+   * Verify every n-th certificate only (the CLI's {@code --verify-every}; 1 = all). The STM check
+   * costs about two seconds per mainnet certificate (k = 1944 signatures), which put a full mainnet
+   * run past two hours; the entity comparison stays on every certificate. Set once before a run.
+   */
+  static volatile int verifyEvery = 1;
+
+  private static final java.util.concurrent.atomic.AtomicLong VERIFY_SEQ =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Bean's verifier on one certificate: OK, FAIL(check), ERROR(reason), or NOT_SAMPLED. */
   static String verify(MithrilCertificate cert) {
     try {
       if (cert.isGenesis()) {
         return "SKIP_GENESIS";
+      }
+      if (verifyEvery > 1 && VERIFY_SEQ.incrementAndGet() % verifyEvery != 0) {
+        return "NOT_SAMPLED";
       }
       if (MithrilCertificateChain.verifyStandard(cert)) {
         return "OK";
