@@ -90,7 +90,7 @@ final class Regression_t3_rewards_before_babbage_read_the_registrations_at_the_p
                 delegation(DELEGATOR, POOL));
     chain.block(0L, 10L, null, setup);
     chain.block(1L, 10L, null);
-    chain.block(2L, 10L, POOL);
+    chain.block(2L, 14L, POOL); // a block made: not an overlay slot under the fixture's d
     return chain;
   }
 

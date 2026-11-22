@@ -108,8 +108,9 @@ final class Regression_t4_shelley_pays_a_credential_one_reward {
     }
     chain.block(0L, 10L, null, setup.toArray(byte[][]::new));
     chain.block(1L, 10L, null);
-    chain.block(2L, 10L, LOW);
-    chain.block(2L, 20L, HIGH);
+    // Blocks made: slots that are not overlay slots under the fixture's d.
+    chain.block(2L, 14L, LOW);
+    chain.block(2L, 24L, HIGH);
     chain.block(3L, PULSER_WAITS_THROUGH + 1L, null);
     return new Folded(chain, chain.block(4L, 10L, null).boundaries().getFirst());
   }
