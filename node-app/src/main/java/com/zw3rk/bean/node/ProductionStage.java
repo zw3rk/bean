@@ -71,6 +71,16 @@ final class ProductionStage {
   private ProductionStage() {}
 
   /**
+   * rc-2026w47 (ouroboros-consensus #2534): relay a peer's vote only while its announcing RB is
+   * among the newest 8 blocks of our chain ({@code LeiosVotable.LEIOS_VOTE_WINDOW}), and only
+   * once. Without it a vote the bounded dedup gate had forgotten was relayed again, which fed the
+   * vote storm. The tally still sees every vote (rc-2026w46 counts any point).
+   */
+  static void relayVotesInWindow(LeiosRelayStore store, ChainDb chainDb) {
+    store.setVotable(com.zw3rk.bean.node.leios.LeiosChainVoteWindow.of(chainDb));
+  }
+
+  /**
    * w44 egress: hand the demo store's first-held closures to the egress credit (inert unless a
    * scheduled egress policy is installed). Package-visible for the wiring regression.
    */
@@ -382,6 +392,7 @@ final class ProductionStage {
       localServices.demoObserverDrain().set(() -> leiosProducer.drainDemoObserver(10_000));
     }
     if (demoLeiosStore != null) {
+      relayVotesInWindow(demoLeiosStore, chainDb);
       // LF4 (rc-2026w41): an rc-2026w41 subscriber is offered an EB only while its slot is at least
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
       // lock-free read and never ahead of the live one, so it errs towards offering. A w36

@@ -518,7 +518,12 @@ public final class LeiosRelayStore implements LeiosServable {
     private final Runnable delivery;
     private final CompletableFuture<NotificationNode> next = new CompletableFuture<>();
 
-    /** Backlog weight: 1, or one per vote in a vote batch. */
+    /**
+     * Backlog weight: 1, or one per vote in a vote batch. A delivery-only node (no notification: a
+     * peer batch with nothing to relay, see {@link #putVotes(List, OwnVoteDelivery)}) weighs the
+     * batch its delivery retains, so a stalled subscriber pinning a storm of them is still dropped
+     * at {@link #maxSubscriberLag}.
+     */
     private final long weight;
 
     /** For an announcement, the point it announces; {@code null} for every other notification. */
@@ -532,11 +537,24 @@ public final class LeiosRelayStore implements LeiosServable {
     }
 
     private NotificationNode(DemoLeiosNotify notification, Runnable delivery, DemoPoint announced) {
+      this(
+          notification,
+          delivery,
+          announced,
+          notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1);
+    }
+
+    private NotificationNode(
+        DemoLeiosNotify notification, Runnable delivery, DemoPoint announced, long weight) {
       this.notification = notification;
       this.delivery = delivery;
       this.announced = announced;
-      this.weight =
-          notification instanceof DemoLeiosNotify.Votes v ? Math.max(1, v.votes().size()) : 1;
+      this.weight = weight;
+    }
+
+    /** A node the local observer delivers and no subscriber is served; weighs {@code votes}. */
+    static NotificationNode deliveryOnly(Runnable delivery, int votes) {
+      return new NotificationNode(null, delivery, null, Math.max(1, votes));
     }
   }
 
@@ -912,6 +930,45 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
+   * rc-2026w47 relay window ({@link LeiosVotable}); {@code null} (the default) relays every peer
+   * deposit, as before it existed. Volatile: set once at wiring, read by every publisher.
+   */
+  private volatile LeiosVoteRelayFilter voteRelay;
+
+  /**
+   * Relay a PEER's vote downstream only while {@code votable} calls its point votable, and only
+   * once while it is (rc-2026w47, ouroboros-consensus #2534). {@code null} restores pass-through.
+   *
+   * <p>Only relaying is gated. The {@linkplain #setVoteObserver vote observer} still receives every
+   * deposited vote in log order, so the local tally counts what rc-2026w46 counts; a vote that is
+   * not relayed costs no signature work here. This node's own votes ({@link #publishOwnVotes}) are
+   * not filtered (the {@code own != null} bypass in {@link #putVotes(List, OwnVoteDelivery)} and
+   * {@link #publishOwnVotes} is the guarantee; today they are also cast only on the selected tip,
+   * which is votable).
+   */
+  public void setVotable(LeiosVotable votable) {
+    this.voteRelay = votable == null ? null : new LeiosVoteRelayFilter(votable);
+  }
+
+  /** Peer votes not relayed because their point was outside the window (tests/ops). */
+  public long votesNotVotable() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.notVotable();
+  }
+
+  /** Peer votes not relayed because the signature lacks w47's compressed shape (tests/ops). */
+  public long votesRelayMalformed() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.malformed();
+  }
+
+  /** Peer votes not relayed because they were already relayed while votable (tests/ops). */
+  public long votesRelayDuplicates() {
+    LeiosVoteRelayFilter f = voteRelay;
+    return f == null ? 0L : f.duplicates();
+  }
+
+  /**
    * The ordered local handling of a vote batch by the node that PUBLISHED it — everything the
    * originator must do at the batch's publication position rather than at cast time.
    *
@@ -982,10 +1039,18 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
-    publishVotes(
-        new DemoLeiosNotify.Votes(votes),
-        own == null ? notifyObserver : () -> own.deliver(notifyObserver),
-        false);
+    Runnable delivery = own == null ? notifyObserver : () -> own.deliver(notifyObserver);
+    // rc-2026w47: a peer's vote goes downstream only while its point is votable, once. Decided
+    // here, before any lock: the predicate may take the ChainDb monitor on a tip change.
+    LeiosVoteRelayFilter relay = own == null ? voteRelay : null;
+    List<DemoLeiosNotify.Vote> relayed = relay == null ? votes : relay.relayable(votes);
+    if (relayed == votes || !relayed.isEmpty()) {
+      publishVotes(new DemoLeiosNotify.Votes(relayed), delivery, false);
+    } else {
+      // Nothing to relay, but the observer still takes the batch at its place in the log, so the
+      // tally keeps the one published order. No seed entry: there is nothing to serve.
+      appendNode(NotificationNode.deliveryOnly(delivery, votes.size()));
+    }
     driveDelivery();
   }
 
@@ -1329,12 +1394,14 @@ public final class LeiosRelayStore implements LeiosServable {
   public String egressStatus() {
     long opened = subscriptionsOpened.get();
     long closed = subscriptionsClosed.get();
+    LeiosVoteRelayFilter relay = voteRelay;
     return "vote-egress: subs-open="
         + (opened - closed)
         + " opened="
         + opened
         + " votes-served="
-        + votesServed.get();
+        + votesServed.get()
+        + (relay == null ? "" : " " + relay.status());
   }
 
   /** Votes actually delivered to a downstream subscriber (tests/ops). */
@@ -1992,6 +2059,9 @@ public final class LeiosRelayStore implements LeiosServable {
      */
     private DemoLeiosNotify present(NotificationNode node) {
       DemoLeiosNotify notification = node.notification;
+      if (notification == null) {
+        return null; // a delivery-only node: the local observer's, nothing to serve
+      }
       if (wire == WireGeneration.W36) {
         return notification instanceof DemoLeiosNotify.BlockAnnouncement ? null : notification;
       }
