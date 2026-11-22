@@ -181,6 +181,8 @@ public final class FromGenesisSync {
   }
 
   private final AdaptivePeerPool<Peer> pool;
+  // Default off: -Dcardano.bean.sync.unitTimers=<file> times every unit fetch and every store wait.
+  private final SyncUnitTimers timers = SyncUnitTimers.fromProperty();
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
   private final SyncStore store;
@@ -591,6 +593,7 @@ public final class FromGenesisSync {
                   () -> {
                     long lastStored = store.storedBlocks();
                     long lastT = System.nanoTime();
+                    int ticks = 0;
                     while (!stop.get()) {
                       try {
                         Thread.sleep(5_000);
@@ -625,6 +628,9 @@ public final class FromGenesisSync {
                               // 1.
                               inFlightCap - inFlight.availablePermits(),
                               inFlightCap));
+                      if (timers.enabled() && ++ticks % 12 == 0) {
+                        LOG.log(System.Logger.Level.INFO, timers.summary());
+                      }
                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
                       StringBuilder top = new StringBuilder();
                       for (Peer p : scoreboard.fastest(3)) {
@@ -725,6 +731,8 @@ public final class FromGenesisSync {
         while (true) {
           List<byte[]> batch = new ArrayList<>();
           int units = 0;
+          long[] waitByCause = new long[SyncUnitTimers.Cause.values().length];
+          long waitTick = System.nanoTime();
           synchronized (lock) {
             while (!ready.containsKey(nextSeq)
                 && failure.get() == null
@@ -780,6 +788,18 @@ public final class FromGenesisSync {
               // Mempool.awaitChange, 6ca149ab4; RCA
               // lode/reports/2026-07-18-197-wedge-birth-rca.md).
               lock.wait(1000);
+              if (timers.enabled()) {
+                long now = System.nanoTime();
+                SyncUnitTimers.Cause cause =
+                    SyncUnitTimers.causeOf(
+                        assigned.containsKey(nextSeq), timers.fetching(nextSeq), ready.size());
+                waitByCause[cause.ordinal()] += now - waitTick;
+                timers.storeWait(cause, now - waitTick);
+                waitTick = now;
+              }
+            }
+            if (timers.enabled()) {
+              timers.waitEnded(nextSeq, waitByCause, ready.size() - 1);
             }
             if (failure.get() != null) {
               break;
@@ -795,7 +815,9 @@ public final class FromGenesisSync {
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
             storedSeq[0] = stored; // advance the watermark so stale hedge duplicates are dropped
           }
+          long busyFrom = System.nanoTime();
           store.applyAndStore(batch);
+          timers.storeBusy(System.nanoTime() - busyFrom);
           inFlight.release(units);
           nextSeq += units;
           lastProgressNanos = System.nanoTime(); // progress — reset the wedge-diagnostic timer
@@ -940,8 +962,10 @@ public final class FromGenesisSync {
           current = null;
           continue; // don't fetch a stale hedge duplicate
         }
+        long t0 = System.nanoTime();
+        String timedPeer = peer.host() + ":" + peer.port();
+        timers.fetchStart(current.seq(), timedPeer);
         try {
-          long t0 = System.nanoTime();
           // A-HIGH-06: bounded. The BlockFetch receive is untimed and this sync's own KeepAlive
           // prober keeps the bearer's bytes flowing, so a peer that answers KeepAlive but stops
           // serving blocks used to hold this slot forever — permanently costing the sync one of its
@@ -984,6 +1008,7 @@ public final class FromGenesisSync {
             bytes += b.length;
             bare.add(unwrap(b));
           }
+          timers.fetchEnd(current.seq(), timedPeer, elapsed, raw.size(), bytes, "ok");
           // A-HIGH-07: bind the served run to the points we asked for (endpoints; the store's
           // fail-closed chain-link check covers the interior), so a peer cannot substitute a
           // same-length run off a fork into the permanent store.
@@ -1044,6 +1069,16 @@ public final class FromGenesisSync {
           // it as in-flight rather than lost.
           scoreboard.recordFailure(peer);
           if (current != null) {
+            String m = String.valueOf(connErr.getMessage());
+            timers.fetchEnd(
+                current.seq(),
+                timedPeer,
+                System.nanoTime() - t0,
+                0,
+                0,
+                m.contains("short block-fetch")
+                    ? "short"
+                    : m.contains("deadline") || m.contains("overran") ? "deadline" : "error");
             while (!stop.get() && !unitQueue.offer(current, 200, TimeUnit.MILLISECONDS)) {
               // retry
             }
