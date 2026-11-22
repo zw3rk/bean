@@ -6143,15 +6143,23 @@ public final class LedgerState implements RewardAccountView {
      */
     private JournalOverlay combined() {
       if (fwd.isEmpty()) {
-        if (shared != null && !shared.base.equals(base)) {
+        if (shared != null && !(shared.base.equals(base) && shared.sameEvictions(this))) {
           leaveShared(); // an empty-capture rollback moved the base
         }
         if (shared == null) {
-          dropCache();
-          shared = owner.sharedOverlays.computeIfAbsent(base, SharedOverlay::new);
-          shared.users++;
+          SharedOverlay s =
+              owner.sharedOverlays.computeIfAbsent(base, b -> new SharedOverlay(b, this));
+          if (s.sameEvictions(this)) {
+            dropCache();
+            shared = s;
+            shared.users++;
+          } else if (s.users == 0) {
+            owner.sharedOverlays.remove(base); // R3-3: created for a pin it does not fit
+          }
         }
-        return shared.cache.get(this);
+        if (shared != null) {
+          return shared.cache.get(this);
+        }
       }
       leaveShared();
       return own.get(this);
@@ -6161,14 +6169,42 @@ public final class LedgerState implements RewardAccountView {
   /** HC21 F6: the merged overlays shared by the pins at one base (see {@link Pin#combined}). */
   private final Map<LedgerPoint, SharedOverlay> sharedOverlays = new HashMap<>();
 
-  /** HC21 F6: one base's shared merged overlay and how many pins read it. */
+  /**
+   * HC21 F6: one base's shared merged overlay and how many pins read it. R3-3: the overlay is built
+   * from a user's evicted layers, so a pin shares it only while its own evicted layers are the same
+   * frames' (by identity): two pins rebased onto one base by a rollback deeper than the journal
+   * carry different evictions, and the second keeps its own overlay. The evictions since the
+   * overlay was created are appended here as they are to every pin ({@link #commitBlock}).
+   */
   private static final class SharedOverlay {
     final LedgerPoint base;
     final OverlayCache cache = new OverlayCache();
+    final List<Map<JField, Map<Object, Object>>> evicted = new ArrayList<>();
     int users;
 
-    SharedOverlay(LedgerPoint base) {
+    SharedOverlay(LedgerPoint base, Pin first) {
       this.base = base;
+      for (Layer l : first.evicted) {
+        evicted.add(l.keyed);
+      }
+    }
+
+    void evict(BlockUndo frame) {
+      if (frame.point.slot() > base.slot()) {
+        evicted.add(frame.priors);
+      }
+    }
+
+    boolean sameEvictions(Pin pin) {
+      if (pin.evicted.size() != evicted.size()) {
+        return false;
+      }
+      for (int i = 0; i < evicted.size(); i++) {
+        if (pin.evicted.get(i).keyed != evicted.get(i)) {
+          return false;
+        }
+      }
+      return true;
     }
   }
 
@@ -6618,6 +6654,9 @@ public final class LedgerState implements RewardAccountView {
         BlockUndo evicted = history.removeFirst();
         for (Pin pin : pins) {
           pin.evict(evicted);
+        }
+        for (SharedOverlay shared : sharedOverlays.values()) {
+          shared.evict(evicted);
         }
         journalAnchor = evicted.point;
         journalAnchorKnown = true;
