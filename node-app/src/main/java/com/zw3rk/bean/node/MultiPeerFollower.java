@@ -1113,6 +1113,23 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.liveValidatorSeed = source == null ? Optional::empty : source;
   }
 
+  /** H1: seals the settled nonce checkpointer at shutdown; empty until wired. */
+  private volatile Supplier<Optional<StoredBlock>> nonceCheckpointSeal = Optional::empty;
+
+  /** H1: wire the settled nonce checkpointer's shutdown seal ({@code null} unwires). */
+  public void setNonceCheckpointSeal(Supplier<Optional<StoredBlock>> seal) {
+    this.nonceCheckpointSeal = seal == null ? Optional::empty : seal;
+  }
+
+  /**
+   * H1: seal the settled nonce checkpoint at the settled tip (no later η write) and return the
+   * block it names, or empty. Called once by the shutdown hook ({@code
+   * ShutdownCheckpointAlignment}).
+   */
+  public Optional<StoredBlock> sealNonceCheckpoint() {
+    return nonceCheckpointSeal.get();
+  }
+
   /**
    * RT2: the slot history retention must not prune below: the slot of the seed a new peer is folded
    * from. {@code ImmutableDb.pruneBelow} keeps every segment whose last block is at or above the

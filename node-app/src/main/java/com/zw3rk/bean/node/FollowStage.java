@@ -162,6 +162,18 @@ final class FollowStage {
     localServices
         .followSeedFloor()
         .set(!peers.isEmpty() ? followSeedFloor(followerRef) : () -> Long.MAX_VALUE);
+    // H1: the shutdown seals the multi-peer follower's settled nonce checkpointer.
+    if (!peers.isEmpty()) {
+      localServices
+          .nonceCheckpointSeal()
+          .set(
+              () -> {
+                MultiPeerFollower follower = followerRef.get();
+                return follower == null
+                    ? java.util.Optional.empty()
+                    : follower.sealNonceCheckpoint();
+              });
+    }
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
       // write its handoff checkpoint at the chain tip, which is k blocks above the settled tip. A

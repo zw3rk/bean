@@ -84,6 +84,9 @@ final class SettledNonceCheckpointer {
    */
   private volatile PraosNonceCheckpoint latest;
 
+  /** H1: set by {@link #sealAtSettledTip}; from then on {@link #advance} writes nothing. */
+  private boolean sealed;
+
   /**
    * P4a — from-genesis mode: there is NO seed point below the earliest stored block, so the
    * contiguity guard has nothing to check against until the first block is folded. Set only by
@@ -169,6 +172,9 @@ final class SettledNonceCheckpointer {
    * back to the snapshot seed under the seed-gap guard).
    */
   synchronized void advance(ChainDb chainDb) {
+    if (sealed) {
+      return; // H1: the shutdown alignment named the final checkpoint; nothing may move it
+    }
     try {
       Optional<StoredBlock> settled = chainDb.settledTip();
       if (settled.isEmpty()) {
@@ -272,6 +278,29 @@ final class SettledNonceCheckpointer {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency.
       LOG.log(System.Logger.Level.WARNING, "[nonce-checkpoint] advance skipped: " + best);
     }
+  }
+
+  /**
+   * H1: fold to the settled tip, write the checkpoint there, and stop writing for the rest of the
+   * process. Returns the stored block the η file now names, or empty when the file does not name
+   * the cursor (nothing settled yet, or a gap). The shutdown hook then persists the UTxO overlay
+   * and the settled ledger checkpoint at this same block, so a TRUST restart finds all three at one
+   * point ({@code LedgerCheckpointResume.validate} predicates 1 and 3). Without the seal the nonce
+   * thread kept rewriting η at a newer settled tip, and a clean stop left the three apart.
+   */
+  synchronized Optional<StoredBlock> sealAtSettledTip(ChainDb chainDb) {
+    advance(chainDb);
+    sealed = true;
+    if (cursorBlockNo == Long.MIN_VALUE) {
+      return Optional.empty();
+    }
+    Optional<PraosNonceCheckpoint> onDisk = PraosNonceCheckpoint.readFrom(checkpointFile);
+    if (onDisk.isEmpty()
+        || onDisk.get().slot() != cursorSlot
+        || !Arrays.equals(onDisk.get().hash(), cursorHash)) {
+      return Optional.empty();
+    }
+    return chainDb.get(cursorHash);
   }
 
   /** The checkpoint {@link #advance} last wrote in this process, if any (RT2). */

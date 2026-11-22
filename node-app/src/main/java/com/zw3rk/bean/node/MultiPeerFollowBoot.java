@@ -1127,6 +1127,11 @@ final class MultiPeerFollowBoot {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // H1: the shutdown hook seals this checkpointer and aligns the overlay and ledger checkpoints
+    // with the block it names (ShutdownCheckpointAlignment).
+    if (nonceCheckpointer != null) {
+      follower.setNonceCheckpointSeal(() -> nonceCheckpointer.sealAtSettledTip(chainDb));
+    }
     // RT2: seed every later peer from the newest settled nonce checkpoint this process wrote, built
     // exactly as a restart builds its seed from that file (the checkpoint's η, epoch and op-cert
     // counters; the snapshot's static-stake gate epoch and pool distribution; the same wrappers).

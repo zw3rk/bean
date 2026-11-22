@@ -322,8 +322,22 @@ public final class SettledLedgerCheckpointer {
     return advanceAtShutdown(chainDb, SHUTDOWN_WAIT);
   }
 
+  /**
+   * H1: the final pass, folding no further than the settled block numbered {@code targetBlockNo}
+   * (the block the sealed η checkpoint and the final UTxO-overlay checkpoint name), so the three
+   * files a TRUST restart compares name one point. Writes nothing when the fold cannot stop there
+   * (its cursor is already past it).
+   */
+  public Optional<Long> advanceAtShutdown(ChainDb chainDb, long targetBlockNo) {
+    return advanceAtShutdown(chainDb, SHUTDOWN_WAIT, targetBlockNo);
+  }
+
   /** As {@link #advanceAtShutdown(ChainDb)}, waiting at most {@code maxWait}. */
   Optional<Long> advanceAtShutdown(ChainDb chainDb, Duration maxWait) {
+    return advanceAtShutdown(chainDb, maxWait, Long.MAX_VALUE);
+  }
+
+  private Optional<Long> advanceAtShutdown(ChainDb chainDb, Duration maxWait, long targetBlockNo) {
     boolean owner;
     try {
       owner = passLock.tryLock(maxWait.toNanos(), TimeUnit.NANOSECONDS);
@@ -341,15 +355,24 @@ public final class SettledLedgerCheckpointer {
       return Optional.empty();
     }
     try {
-      return pass(chainDb, Long.MAX_VALUE, Long.MAX_VALUE).writtenSlot();
+      return pass(chainDb, Long.MAX_VALUE, Long.MAX_VALUE, targetBlockNo).writtenSlot();
     } finally {
       passLock.unlock();
     }
   }
 
-  /** One pass; the caller holds {@link #passLock}. */
+  /** One pass to the settled tip; the caller holds {@link #passLock}. */
   private AdvanceResult pass(
       ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned) {
+    return pass(chainDb, maxBlocksScanned, maxImmutableBytesScanned, Long.MAX_VALUE);
+  }
+
+  /**
+   * One pass to the settled tip, or to the settled block numbered {@code targetBlockNo} when that
+   * is lower; the caller holds {@link #passLock}.
+   */
+  private AdvanceResult pass(
+      ChainDb chainDb, long maxBlocksScanned, long maxImmutableBytesScanned, long targetBlockNo) {
     if (maxBlocksScanned < 1 || maxImmutableBytesScanned < 1) {
       throw new IllegalArgumentException("settled scan limits must be positive");
     }
@@ -359,7 +382,17 @@ public final class SettledLedgerCheckpointer {
       if (settled.isEmpty()) {
         return result(Optional.empty(), budget); // nothing settled yet
       }
-      long settledNo = settled.get().blockNo();
+      long settledNo = Math.min(settled.get().blockNo(), targetBlockNo);
+      if (targetBlockNo != Long.MAX_VALUE
+          && cursorBlockNo != Long.MIN_VALUE
+          && cursorBlockNo > targetBlockNo) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[ledger-checkpoint] final settled checkpoint skipped: the fold is already past block "
+                + targetBlockNo
+                + " that the η and UTxO checkpoints name");
+        return result(Optional.empty(), budget);
+      }
       if (cursorBlockNo != Long.MIN_VALUE
           && settledNo <= cursorBlockNo
           && cursorSlot == lastWrittenSlot) {

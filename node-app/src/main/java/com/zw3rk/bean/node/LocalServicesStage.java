@@ -90,7 +90,13 @@ final class LocalServicesStage {
       // RT2: the multi-peer follower's validator-seed floor for history retention, set by
       // FollowStage before the follow starts; read by the pruner on every tick.
       java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
-          followSeedFloor) {}
+          followSeedFloor,
+      // H1: seals the settled nonce checkpoint at shutdown and names its block; set by FollowStage
+      // on a multi-peer node, empty otherwise (ShutdownCheckpointAlignment).
+      java.util.concurrent.atomic.AtomicReference<
+              java.util.function.Supplier<
+                  java.util.Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock>>>
+          nonceCheckpointSeal) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -314,7 +320,8 @@ final class LocalServicesStage {
         snapshotQueryState,
         new java.util.concurrent.atomic.AtomicReference<>(),
         new CertRbFoldProgress(),
-        followSeedFloor);
+        followSeedFloor,
+        new java.util.concurrent.atomic.AtomicReference<>(java.util.Optional::empty));
   }
 
   /**
