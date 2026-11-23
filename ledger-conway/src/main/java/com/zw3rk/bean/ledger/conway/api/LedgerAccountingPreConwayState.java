@@ -411,7 +411,7 @@ final class LedgerAccountingPreConwayState {
    * The decentralisation parameter {@code d} of the parameters in force, from the array's own
    * shape: index 12 of a Shelley, Allegra, Mary or Alonzo array; 0 from Babbage on, where {@code
    * ppDG} is {@code minBound} (cardano-ledger {@code a8202cd7f3} {@code Babbage/PParams.hs}, {@code
-   * Conway/PParams.hs:855}).
+   * Conway/PParams.hs:857}).
    */
   Ratio decentralisation() {
     Shape shape = SHAPES[shapeOrdinal];

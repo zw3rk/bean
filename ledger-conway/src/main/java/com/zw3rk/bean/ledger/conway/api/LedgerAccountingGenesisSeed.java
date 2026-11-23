@@ -177,7 +177,7 @@ final class LedgerAccountingGenesisSeed {
     Map<String, Object> protocol = obj(genesis, "protocolParams");
     // A genesis whose protocol version is Babbage's (7) or later starts in an era without d: from
     // Babbage the parameter is gone and reads as minBound, 0 (cardano-ledger a8202cd7f3
-    // eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:199, Conway/PParams.hs:855), whatever
+    // eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:199, Conway/PParams.hs:857), whatever
     // the Shelley document says. The reward update of its first epochs must not see the genesis d.
     Ratio d =
         longField(obj(protocol, "protocolVersion"), "major") >= 7

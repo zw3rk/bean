@@ -67,6 +67,10 @@ final class RealNetworkGenesisSeedTest {
     // whether it was returned, and the epoch's MIR). Written back as format 3, the four networks'
     // seed= and provider= hashes are the previous ones exactly; mainnet's stash is all 14505
     // genesis outputs, the other three networks have none.
+    // M1: leios-164's Shelley genesis declares protocol major 11 with d = 1, but from Babbage d is
+    // gone (ppDG = minBound: Babbage/PParams.hs:199, Conway/PParams.hs:857, Dijkstra/PParams.hs:606
+    // at cardano-ledger a8202cd7f3), so the seed carries d = 0. Only the two digests move; the
+    // totals above are unchanged. The other three networks declare major 2 or 6 (d still exists).
     // network, alonzo file, networkId, magic, transitionEpoch, beforeEpochSlots,
     // afterEpochSlots, expected
     "mainnet, mainnet, 1, 764824073, 208, 21600, 432000,"
@@ -83,8 +87,8 @@ final class RealNetworkGenesisSeedTest {
         + " provider=ebd920310d201c166e1575411a4023db3004fa77dac76b1910b0a7200d059e7b",
     "leios-164, preview, 0, 164, 0, 21600, 21600,"
         + " reserves=14999999100000000 treasury=0 outputs=2 lovelace=30000000900000000"
-        + " seed=2ff3da4a7ac005ded8bbdbc01ed0e07d54e3d1391a9e3a183784dda6d2579493"
-        + " provider=5570c1ef6bef4bc590a7438889a4596c34b4b32ef889995bc408d6da0353dda0",
+        + " seed=9ac2b1251ba3e45a5bd6a589defb03b988b0bc0f6dfa6a758fd91e194f2512bf"
+        + " provider=99db2f3e7c1799e8c2781089465899cc882c57c4e1665cc18cba337b5e8f4539",
   })
   void theRealGenesisFilesSeedAsBefore(
       String network,
