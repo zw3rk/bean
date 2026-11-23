@@ -59,10 +59,15 @@ final class ShutdownCheckpointAlignment {
     return seal.apply(overlayApplied.get().slot());
   }
 
-  /** The point the UTxO overlay has applied: the multi-fork sink's, else the live overlay's. */
+  /**
+   * The highest point the UTxO overlay can persist at: the multi-fork sink's effective persist
+   * point (the applied point, bounded by the HC21 anchor when past points are on), else the live
+   * overlay's applied point. It is the seal ceiling: a seal above it would name a block the
+   * overlay's final checkpoint cannot reach.
+   */
   static Optional<LedgerPoint> overlayApplied(MultiForkUtxoSink sink, LiveUtxo overlay) {
     if (sink != null) {
-      return sink.appliedPoint();
+      return sink.persistCeilingPoint();
     }
     return overlay == null ? Optional.empty() : Optional.ofNullable(overlay.currentPoint());
   }

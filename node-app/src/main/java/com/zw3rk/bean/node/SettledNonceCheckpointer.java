@@ -172,7 +172,20 @@ final class SettledNonceCheckpointer {
    * back to the snapshot seed under the seed-gap guard).
    */
   synchronized void advance(ChainDb chainDb) {
-    advance(chainDb, Long.MAX_VALUE);
+    advance(chainDb, advanceCeiling.getAsLong());
+  }
+
+  /**
+   * The periodic fold's slot ceiling, read on every {@link #advance(ChainDb)}; no bound by default.
+   * With HC21 past points on, the node bounds it by the UTxO sink's anchor-bounded persist point,
+   * so η never runs past the block the shutdown can seal (an η already past the ceiling cannot be
+   * sealed, and the three shutdown files would then name different blocks).
+   */
+  private volatile java.util.function.LongSupplier advanceCeiling = () -> Long.MAX_VALUE;
+
+  /** Bound the periodic fold; {@code null} removes the bound. */
+  void setAdvanceCeiling(java.util.function.LongSupplier ceiling) {
+    this.advanceCeiling = ceiling == null ? () -> Long.MAX_VALUE : ceiling;
   }
 
   /** As {@link #advance(ChainDb)}, folding no block whose slot is above {@code ceilingSlot}. */

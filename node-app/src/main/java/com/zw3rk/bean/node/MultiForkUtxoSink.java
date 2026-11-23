@@ -404,6 +404,38 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     return Optional.ofNullable(currentPoint);
   }
 
+  /**
+   * The highest point {@link #persistUpTo} can settle to, whatever the chain store's durable tip:
+   * the applied point, bounded by the same HC21 anchor slot. The shutdown seals the η checkpoint
+   * and folds the ledger checkpoint at no block above it, so the three files name the block the
+   * UTxO frontier lands on. With past points off (no anchor bound) it is {@link #appliedPoint()}.
+   * Empty when no volatile or settled point lies at or below the bound.
+   */
+  public synchronized Optional<LedgerPoint> persistCeilingPoint() {
+    LongSupplier anchor = pastPointAnchorSlot;
+    if (anchor == null || currentPoint == null) {
+      return appliedPoint();
+    }
+    long bound = Math.min(currentPoint.slot(), anchor.getAsLong());
+    LedgerPoint target = highestVolatileAtOrBelow(bound);
+    if (target == null && settledPoint != null && settledPoint.slot() <= bound) {
+      target = settledPoint; // everything at or below the bound is already settled
+    }
+    return Optional.ofNullable(target);
+  }
+
+  /**
+   * The slot ceiling for the periodic η fold: {@link Long#MAX_VALUE} (no bound) while past points
+   * are off, so the default path is unchanged; with the HC21 anchor bound on, the slot of {@link
+   * #persistCeilingPoint()}, or {@link Long#MIN_VALUE} when no point lies at or below it.
+   */
+  public synchronized long nonceFoldCeilingSlot() {
+    if (pastPointAnchorSlot == null) {
+      return Long.MAX_VALUE;
+    }
+    return persistCeilingPoint().map(LedgerPoint::slot).orElse(Long.MIN_VALUE);
+  }
+
   @Override
   public synchronized boolean realignTo(LedgerPoint resumePoint) {
     // Mirror SnapshotUtxoLsm#realignTo: rewind the applied point BACKWARD only, so a re-followed

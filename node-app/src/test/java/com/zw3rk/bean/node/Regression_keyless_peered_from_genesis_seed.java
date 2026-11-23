@@ -236,7 +236,8 @@ final class Regression_keyless_peered_from_genesis_seed {
                     null, // ledgerGateRef
                     null, // vrfKeyBinding
                     null, // syncTimers
-                    null), // leiosParamsForEpoch
+                    null, // leiosParamsForEpoch
+                    null), // nonceFoldCeiling
             "a --peers boot with neither snapshot nor genesis must still refuse to dial");
     assertTrue(
         refused.getMessage().contains("--snapshot"),
