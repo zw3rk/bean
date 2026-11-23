@@ -508,6 +508,9 @@ FROZEN\-in\-effect, (i). same reason
 LIVE (tool, once), (iii). the distribution\-bundle self\-check tool, not the live node's own path — no other reader of this key exists
 .SS LEDGER\-CONWAY
 .TP
+\fBcardano.bean.rewards.attribution\fR
+FROZEN, (iii). Default false: fill Result#shares, one entry per credited reward (~1.3 M on mainnet), and let the accounting fold write each pool's leader/member computed vs paid split (pool\-reward\-split.csv) to reconcile per\-pool totals with an indexer. Off allocates nothing. Diagnostic only.
+.TP
 \fBcardano.bean.ledger.pinSelfCheck\fR
 FROZEN, (iii). HC21, default false (tests turn it on): after each journaled block, check that a fresh pin at the block's start point reads exactly that state, and re\-check a bounded set of pins after every commit and rollback; a mismatch throws AssertionError. Test/verification harness only: it records the start state of every journaled block.
 .TP

@@ -64,4 +64,7 @@
 # Raised 169 -> 170 on 2026-11-23: CLI output, not library code: mithril/MithrilBacktestMain (the historical
 # version of the Mithril shadow mode) prints its fatal error line to stderr (1); its report goes through a
 # PrintStream parameter. No library code gained a site.
-170
+# Raised 170 -> 172 on 2026-11-23: CLI output, not library code: replay/GenesisLedgerFoldMain (the mainnet
+# from-genesis accounting fold) prints its fatal error line and its usage line to stderr (2); its progress and
+# boundary read-out go through the fold's own writers. No library code gained a site.
+172
