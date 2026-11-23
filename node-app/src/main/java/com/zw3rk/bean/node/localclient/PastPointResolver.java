@@ -139,8 +139,8 @@ public final class PastPointResolver {
   private final java.util.function.BooleanSupplier serving;
 
   /**
-   * HC21 Origin: the live era, for a session at Origin before any block (no header to read it
-   * from: the genesis state is in the era the node is in at genesis); {@code null} when unbound.
+   * HC21 Origin: the live era, for a session at Origin before any block (no header to read it from:
+   * the genesis state is in the era the node is in at genesis); {@code null} when unbound.
    */
   private volatile java.util.function.Supplier<Era> liveEra;
 
@@ -279,10 +279,12 @@ public final class PastPointResolver {
         requested = Optional.of(LedgerPoint.ORIGIN);
       }
       LedgerPoint p = requested.get();
-      if (ledgerSkippedTheChain
-          && p.slot() == chainTip.point().slotNo()
-          && java.util.Arrays.equals(p.hash(), chainTip.point().hash())) {
-        return Result.fallback(new Fallback(kind, pointCbor, false)); // R4-1: the chain's tip
+      if (ledgerSkippedTheChain && !p.equals(LedgerPoint.ORIGIN)) {
+        // R4-1 / R5-1: the ledger has folded none of the chain store's blocks, so no block point
+        // is in the window. The tip-only path answers, as master: the chain's tip acquires, an
+        // older point is PointTooOld (upstream acquires only the k volatile ones, which bean's
+        // ledger cannot serve here), anything else PointNotOnChain.
+        return Result.fallback(new Fallback(kind, pointCbor, false));
       }
       if (!window.contains(p)) {
         return Result.failed(
@@ -471,7 +473,8 @@ public final class PastPointResolver {
   }
 
   private static Runnable once(Runnable r) {
-    java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+    java.util.concurrent.atomic.AtomicBoolean done =
+        new java.util.concurrent.atomic.AtomicBoolean();
     return () -> {
       if (done.compareAndSet(false, true)) {
         r.run();
