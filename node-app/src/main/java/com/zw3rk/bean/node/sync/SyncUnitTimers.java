@@ -33,8 +33,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <pre>
  *   F unix_ms seq peer latency_ms blocks bytes outcome attempt      one BlockFetch attempt of a unit
- *   S unix_ms seq wait_ms hol_ms fetch_ms queued_ms header_ms holder holder_age_ms attempts ready_later
+ *   S unix_ms seq wait_ms hol_ms fetch_ms queued_ms header_ms holder holder_age_ms attempts ready_later hedge_on
  *                                                                  one store wait of 1 s or more
+ *   H unix_ms seq copy holder_age_ms median_ms holder                 one overdue-hedge copy issued
  * </pre>
  *
  * {@code outcome} is {@code ok}, {@code short}, {@code deadline} or {@code error}. A store wait is
@@ -141,6 +142,28 @@ final class SyncUnitTimers {
             + number);
   }
 
+  /** The store issued overdue-hedge copy {@code copy} of head unit {@code seq}. */
+  void hedged(long seq, int copy, long medianNanos) {
+    if (out == null) {
+      return;
+    }
+    Attempt a = current.get(seq);
+    long now = System.nanoTime();
+    row(
+        "H\t"
+            + System.currentTimeMillis()
+            + "\t"
+            + seq
+            + "\t"
+            + copy
+            + "\t"
+            + (a != null ? (now - a.startNanos()) / 1_000_000 : -1)
+            + "\t"
+            + medianNanos / 1_000_000
+            + "\t"
+            + (a != null ? a.peer() : "-"));
+  }
+
   /** The store waited {@code nanos} for its head unit for this cause (one wake's worth). */
   void storeWait(Cause cause, long nanos) {
     if (out == null) {
@@ -161,7 +184,7 @@ final class SyncUnitTimers {
    * The store's wait for head unit {@code seq} ended; {@code byCause} are this wait's nanos per
    * {@link Cause}. Writes a row for a wait of {@link #EPISODE_ROW_NANOS} or more.
    */
-  void waitEnded(long seq, long[] byCause, int readyLater) {
+  void waitEnded(long seq, long[] byCause, int readyLater, boolean hedgeOn) {
     if (out == null) {
       return;
     }
@@ -197,7 +220,9 @@ final class SyncUnitTimers {
             + "\t"
             + (a != null ? a.number() : 0)
             + "\t"
-            + readyLater);
+            + readyLater
+            + "\t"
+            + (hedgeOn ? 1 : 0));
   }
 
   /**

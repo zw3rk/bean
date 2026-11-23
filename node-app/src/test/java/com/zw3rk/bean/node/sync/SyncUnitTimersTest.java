@@ -58,10 +58,10 @@ final class SyncUnitTimersTest {
     t.fetchStart(7, "b:2");
     long[] wait = new long[Cause.values().length];
     wait[Cause.HOL.ordinal()] = 3_000_000_000L;
-    t.waitEnded(7, wait, 4);
+    t.waitEnded(7, wait, 4, true);
     long[] shortWait = new long[Cause.values().length];
     shortWait[Cause.FETCH.ordinal()] = 10_000_000L;
-    t.waitEnded(8, shortWait, 0); // under a second: no row
+    t.waitEnded(8, shortWait, 0, false); // under a second: no row
     t.fetchEnd(7, "b:2", 900_000_000L, 1000, 12_345, "ok");
 
     List<String> rows = Files.readAllLines(file);
@@ -80,6 +80,7 @@ final class SyncUnitTimersTest {
     assertEquals("b:2", s[8]);
     assertEquals("2", s[10], "the second attempt holds the head");
     assertEquals("4", s[11]);
+    assertEquals("1", s[12], "the overdue hedge was on");
     assertEquals("ok", rows.get(2).split("\t")[7]);
   }
 }

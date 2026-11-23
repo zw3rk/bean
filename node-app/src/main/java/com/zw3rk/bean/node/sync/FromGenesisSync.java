@@ -183,6 +183,8 @@ public final class FromGenesisSync {
   private final AdaptivePeerPool<Peer> pool;
   // Default off: -Dcardano.bean.sync.unitTimers=<file> times every unit fetch and every store wait.
   private final SyncUnitTimers timers = SyncUnitTimers.fromProperty();
+  // The overdue hedge of the head unit (on by default; see OverdueHedge for the properties).
+  private final OverdueHedge overdueHedge = OverdueHedge.fromProperties();
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
   private final SyncStore store;
@@ -324,6 +326,8 @@ public final class FromGenesisSync {
     // already hedged (so each straggler is re-issued at most once). Both guarded by `lock`.
     Map<Long, Unit> assigned = new HashMap<>();
     Set<Long> hedged = new HashSet<>();
+    // Overdue hedge: copies issued per head unit (guarded by `lock`).
+    Map<Long, Integer> overdueCopies = new HashMap<>();
     // Watermark: the next seq the store will apply. A deposit (or poll) of a seq < this is a stale
     // hedge duplicate (the unit was already stored) and is dropped — so a hedge race can never
     // re-add an orphan to the reorder buffer. Guarded by `lock`.
@@ -754,6 +758,17 @@ public final class FromGenesisSync {
                   hedged.add(nextSeq);
                 }
               }
+              // Overdue hedge: the head unit's attempt has run k x the recent median latency.
+              Unit headUnit = assigned.get(nextSeq);
+              if (headUnit != null) {
+                int copies = overdueCopies.getOrDefault(nextSeq, 0);
+                long nowHedge = System.nanoTime();
+                if (overdueHedge.shouldCopy(nextSeq, copies, nowHedge)
+                    && unitQueue.offer(headUnit)) {
+                  overdueCopies.put(nextSeq, copies + 1);
+                  timers.hedged(nextSeq, copies + 1, overdueHedge.median());
+                }
+              }
               // Tail-loss diagnostic (M8-net #31 follow-up): if the store has waited a long time
               // for
               // nextSeq with no progress, dump the pipeline state ONCE — is nextSeq assigned (stuck
@@ -799,7 +814,8 @@ public final class FromGenesisSync {
               }
             }
             if (timers.enabled()) {
-              timers.waitEnded(nextSeq, waitByCause, ready.size() - 1);
+              timers.waitEnded(
+                  nextSeq, waitByCause, ready.size() - 1, overdueHedge.active(System.nanoTime()));
             }
             if (failure.get() != null) {
               break;
@@ -813,6 +829,7 @@ public final class FromGenesisSync {
             }
             long stored = nextSeq + units;
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
+            overdueCopies.keySet().removeIf(s -> s < stored);
             storedSeq[0] = stored; // advance the watermark so stale hedge duplicates are dropped
           }
           long busyFrom = System.nanoTime();
@@ -965,6 +982,7 @@ public final class FromGenesisSync {
         long t0 = System.nanoTime();
         String timedPeer = peer.host() + ":" + peer.port();
         timers.fetchStart(current.seq(), timedPeer);
+        overdueHedge.attemptStarted(current.seq(), t0);
         try {
           // A-HIGH-06: bounded. The BlockFetch receive is untimed and this sync's own KeepAlive
           // prober keeps the bearer's bytes flowing, so a peer that answers KeepAlive but stops
@@ -1009,6 +1027,8 @@ public final class FromGenesisSync {
             bare.add(unwrap(b));
           }
           timers.fetchEnd(current.seq(), timedPeer, elapsed, raw.size(), bytes, "ok");
+          overdueHedge.recordOk(elapsed);
+          overdueHedge.attemptEnded(current.seq(), t0);
           // A-HIGH-07: bind the served run to the points we asked for (endpoints; the store's
           // fail-closed chain-link check covers the interior), so a peer cannot substitute a
           // same-length run off a fork into the permanent store.
@@ -1069,6 +1089,7 @@ public final class FromGenesisSync {
           // it as in-flight rather than lost.
           scoreboard.recordFailure(peer);
           if (current != null) {
+            overdueHedge.attemptEnded(current.seq(), t0);
             String m = String.valueOf(connErr.getMessage());
             timers.fetchEnd(
                 current.seq(),
