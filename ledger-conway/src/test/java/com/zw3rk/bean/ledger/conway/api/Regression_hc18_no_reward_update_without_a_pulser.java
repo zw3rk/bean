@@ -70,8 +70,9 @@ final class Regression_hc18_no_reward_update_without_a_pulser {
             delegation(DELEGATOR, POOL)));
     chain.block(1L, 10L, null);
     chain.block(1L, PULSER_WAITS_THROUGH + 1L, null);
-    chain.block(2L, 10L, POOL, chain.tx(null, 0L)); // a fee the update of epoch 3 consumes
-    chain.block(2L, PULSER_WAITS_THROUGH + 1L, POOL);
+    // The pool's blocks are blocks made: slots that are not overlay slots under the fixture's d.
+    chain.block(2L, 14L, POOL, chain.tx(null, 0L)); // a fee the update of epoch 3 consumes
+    chain.block(2L, PULSER_WAITS_THROUGH + 4L, POOL);
     return chain;
   }
 

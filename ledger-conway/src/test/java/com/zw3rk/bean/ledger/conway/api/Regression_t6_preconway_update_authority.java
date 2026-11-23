@@ -480,7 +480,7 @@ final class Regression_t6_preconway_update_authority {
     reader.readArrayHeader();
     reader.readTextString();
     int versionOffset = Math.toIntExact(reader.position());
-    assertEquals(3, formatOne[versionOffset], "the current format");
+    assertEquals(4, formatOne[versionOffset], "the current format (4: the redeem stash and MIR)");
     formatOne[versionOffset] = 1;
 
     IllegalStateException refusal =

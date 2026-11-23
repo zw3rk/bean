@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.HardForkPParams.AlonzoGenesisParams;
 import com.zw3rk.bean.ledger.conway.HardForkPParams.ConwayGenesisParams;
 import com.zw3rk.bean.ledger.conway.PreConwayUpdateState;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.ParamsUpdate;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.Update;
@@ -39,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Private pre-Conway protocol-parameter update state for the accounting provider.
@@ -53,9 +55,23 @@ import java.util.Objects;
  * and its current delegate signed the transaction. The delegations start as the {@code genDelegs}
  * of the Shelley genesis and follow the chain's genesis-key delegation certificates.
  *
- * <p><b>Checkpoint format 3.</b> Format 1 held no genesis delegations, so a state restored from it
+ * <p><b>Checkpoint format 4.</b> Format 1 held no genesis delegations, so a state restored from it
  * could not judge an update; it is refused, and the fold starts again from genesis. No build wrote
- * a format 2.
+ * a format 2. Format 3 held no redeem (AVVM) stash: a state restored from it knows the stash only
+ * when it is already past the Shelley-to-Allegra translation; before it the stash is unknown and
+ * the translation refuses to guess ({@link #takeRedeemStash}).
+ *
+ * <p><b>The redeem stash.</b> Upstream stashes the Byron redeem-address (AVVM) outputs of the UTxO
+ * at the Byron-to-Shelley translation ({@code stashedAVVMAddresses}, cardano-ledger {@code
+ * a8202cd7f3} {@code eras/shelley/impl/src/Cardano/Ledger/Shelley/API/ByronTranslation.hs:111-118})
+ * and the Shelley-to-Allegra translation removes exactly those outputs from the UTxO and adds their
+ * coin to the reserves ({@code returnRedeemAddrsToReserves}, {@code
+ * Shelley/LedgerState/NewEpochState.hs:126-145}, run over the stash by {@code
+ * eras/allegra/impl/src/Cardano/Ledger/Allegra/Translation.hs:59-72} and ouroboros-consensus {@code
+ * 0ce94ef21} {@code Ouroboros/Consensus/Cardano/CanHardFork.hs:441-495}). This state follows the
+ * live redeem outputs while the fold is in Byron (the genesis AVVM outputs, plus any Byron
+ * transaction output to a redeem address, minus those spent); the provider stops updating it at the
+ * Byron-to-Shelley translation, which freezes it as the stash.
  *
  * <p>The array remains in its current era shape throughout the walk: Shelley 18 slots, Alonzo 25,
  * Babbage 23, and Conway 30. Coins-per-UTxO remain in per-word units through Alonzo and undergo the
@@ -64,12 +80,16 @@ import java.util.Objects;
 final class LedgerAccountingPreConwayState {
 
   private static final String MAGIC = "bean-accounting-pre-conway";
-  private static final int FORMAT_VERSION = 3;
+  private static final int FORMAT_VERSION = 4;
+
+  /** Format 3: as format 4 without the redeem stash and its returned flag. */
+  private static final int FORMAT_WITHOUT_REDEEM_STASH = 3;
 
   /** The format without genesis delegations: refused by {@link #decode}. */
   private static final int FORMAT_WITHOUT_GENESIS_DELEGATIONS = 1;
 
-  private static final int TOP_ARITY = 9;
+  private static final int TOP_ARITY = 12;
+  private static final int TOP_ARITY_WITHOUT_REDEEM_STASH = 9;
   private static final HexFormat HEX = HexFormat.of();
 
   private enum Shape {
@@ -151,6 +171,101 @@ final class LedgerAccountingPreConwayState {
   private int shapeOrdinal;
   private int observedOrdinal;
 
+  /**
+   * The live Byron redeem outputs (immutable, replaced on change), which the Byron-to-Shelley
+   * translation freezes as the stash; empty once the Shelley-to-Allegra translation returned it.
+   * {@code null} when unknown: a state restored from a format-3 checkpoint.
+   */
+  private Set<Transaction.Input> redeemStash;
+
+  /** Whether the Shelley-to-Allegra translation has returned the stash to the reserves. */
+  private boolean redeemReturned;
+
+  /** The epoch's accumulated MIR certificates ({@code dsIRewards}); empty at every boundary. */
+  private InstantaneousRewards instantaneousRewards = InstantaneousRewards.EMPTY;
+
+  /**
+   * Upstream's {@code InstantaneousRewards} (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/CertState.hs}): the per-credential MIR
+   * amounts from each pot and the net pot-to-pot transfers of the epoch. Immutable.
+   */
+  record InstantaneousRewards(
+      Map<com.zw3rk.bean.ledger.conway.Credential, Long> fromReserves,
+      Map<com.zw3rk.bean.ledger.conway.Credential, Long> fromTreasury,
+      long deltaReserves,
+      long deltaTreasury) {
+    static final InstantaneousRewards EMPTY = new InstantaneousRewards(Map.of(), Map.of(), 0L, 0L);
+
+    InstantaneousRewards {
+      fromReserves = Map.copyOf(fromReserves);
+      fromTreasury = Map.copyOf(fromTreasury);
+    }
+
+    boolean isEmpty() {
+      return fromReserves.isEmpty()
+          && fromTreasury.isEmpty()
+          && deltaReserves == 0
+          && deltaTreasury == 0;
+    }
+  }
+
+  /**
+   * Accumulate one MIR certificate the way the DELEG rule does (cardano-ledger {@code a8202cd7f3}
+   * {@code Shelley/Rules/Deleg.hs:374-420}). Below protocol major 5 a certificate's map replaces
+   * the epoch's earlier amounts for the same credentials ({@code Map.union credCoinMap'
+   * instantaneousRewards}, left-biased); from major 5 ({@code hardforkAlonzoAllowMIRTransfer}) the
+   * amounts add ({@code Map.unionWith (<>)}) and a pot-to-pot transfer moves the epoch's deltas.
+   * The chain was validated, so the rule's checks (non-negative totals, funds, the slot window)
+   * hold and are not judged here.
+   */
+  void accumulateMir(
+      com.zw3rk.bean.ledger.conway.StakeDelegationCerts.MirMove mir, int protocolMajor) {
+    InstantaneousRewards ir = instantaneousRewards;
+    if (mir.isCrossPot()) {
+      if (protocolMajor < 5) {
+        throw new IllegalArgumentException(
+            "a MIR pot-to-pot transfer below protocol major 5 (MIRTransferNotCurrentlyAllowed)");
+      }
+      long coin = mir.crossPotCoin().getAsLong();
+      instantaneousRewards =
+          mir.fromReserves()
+              ? new InstantaneousRewards(
+                  ir.fromReserves(),
+                  ir.fromTreasury(),
+                  Math.subtractExact(ir.deltaReserves(), coin),
+                  Math.addExact(ir.deltaTreasury(), coin))
+              : new InstantaneousRewards(
+                  ir.fromReserves(),
+                  ir.fromTreasury(),
+                  Math.addExact(ir.deltaReserves(), coin),
+                  Math.subtractExact(ir.deltaTreasury(), coin));
+      return;
+    }
+    Map<com.zw3rk.bean.ledger.conway.Credential, Long> pot =
+        new java.util.HashMap<>(mir.fromReserves() ? ir.fromReserves() : ir.fromTreasury());
+    for (Map.Entry<com.zw3rk.bean.ledger.conway.Credential, Long> e :
+        mir.rewardDeltas().entrySet()) {
+      if (protocolMajor >= 5) {
+        pot.merge(e.getKey(), e.getValue(), Math::addExact);
+      } else {
+        pot.put(e.getKey(), e.getValue());
+      }
+    }
+    instantaneousRewards =
+        mir.fromReserves()
+            ? new InstantaneousRewards(
+                pot, ir.fromTreasury(), ir.deltaReserves(), ir.deltaTreasury())
+            : new InstantaneousRewards(
+                ir.fromReserves(), pot, ir.deltaReserves(), ir.deltaTreasury());
+  }
+
+  /** The epoch's MIR, handed to the boundary's MIR rule and cleared (either outcome clears it). */
+  InstantaneousRewards takeInstantaneousRewards() {
+    InstantaneousRewards ir = instantaneousRewards;
+    instantaneousRewards = InstantaneousRewards.EMPTY;
+    return ir;
+  }
+
   private LedgerAccountingPreConwayState(
       PreConwayUpdateState updateState,
       byte[] shelleyArray,
@@ -164,6 +279,8 @@ final class LedgerAccountingPreConwayState {
     this.epochSchedule = Objects.requireNonNull(epochSchedule, "epochSchedule");
     this.shapeOrdinal = Shape.SHELLEY.ordinal();
     this.observedOrdinal = Shape.SHELLEY.ordinal();
+    this.redeemStash = Set.of();
+    this.redeemReturned = false;
   }
 
   private LedgerAccountingPreConwayState(
@@ -173,7 +290,11 @@ final class LedgerAccountingPreConwayState {
       int observedOrdinal,
       AlonzoGenesisParams alonzoParams,
       ConwayGenesisParams conwayParams,
-      EpochSchedule epochSchedule) {
+      EpochSchedule epochSchedule,
+      Set<Transaction.Input> redeemStash,
+      boolean redeemReturned) {
+    this.redeemStash = redeemStash == null ? null : Set.copyOf(redeemStash);
+    this.redeemReturned = redeemReturned;
     this.updateState = Objects.requireNonNull(updateState, "updateState");
     this.array = array.clone();
     this.shapeOrdinal = shapeOrdinal;
@@ -181,6 +302,28 @@ final class LedgerAccountingPreConwayState {
     this.alonzoParams = Objects.requireNonNull(alonzoParams, "alonzoParams");
     this.conwayParams = Objects.requireNonNull(conwayParams, "conwayParams");
     this.epochSchedule = Objects.requireNonNull(epochSchedule, "epochSchedule");
+  }
+
+  /** As the full seed, with no genesis redeem outputs (a genesis without AVVM entries). */
+  static LedgerAccountingPreConwayState seed(
+      byte[] shelleyArray,
+      long securityParam,
+      Ratio activeSlotCoeff,
+      long updateQuorum,
+      GenesisDelegations genesisDelegations,
+      AlonzoGenesisParams alonzoParams,
+      ConwayGenesisParams conwayParams,
+      EpochSchedule epochSchedule) {
+    return seed(
+        shelleyArray,
+        securityParam,
+        activeSlotCoeff,
+        updateQuorum,
+        genesisDelegations,
+        alonzoParams,
+        conwayParams,
+        epochSchedule,
+        Set.of());
   }
 
   static LedgerAccountingPreConwayState seed(
@@ -191,12 +334,113 @@ final class LedgerAccountingPreConwayState {
       GenesisDelegations genesisDelegations,
       AlonzoGenesisParams alonzoParams,
       ConwayGenesisParams conwayParams,
-      EpochSchedule epochSchedule) {
+      EpochSchedule epochSchedule,
+      Set<Transaction.Input> genesisRedeemOutputs) {
     PreConwayUpdateState state =
         PreConwayUpdateState.initial(
             securityParam, activeSlotCoeff, updateQuorum, genesisDelegations);
-    return new LedgerAccountingPreConwayState(
-        state, shelleyArray, alonzoParams, conwayParams, epochSchedule);
+    LedgerAccountingPreConwayState seeded =
+        new LedgerAccountingPreConwayState(
+            state, shelleyArray, alonzoParams, conwayParams, epochSchedule);
+    seeded.redeemStash = Set.copyOf(genesisRedeemOutputs);
+    return seeded;
+  }
+
+  /**
+   * Follow one Byron transaction's effect on the live redeem outputs: its spent inputs leave them
+   * and its outputs {@code redeemOutputs} (those to a redeem address) join them. Only the
+   * provider's Byron fold calls this; after the Byron-to-Shelley translation the set is the frozen
+   * stash.
+   */
+  void followByronRedeemOutputs(
+      List<Transaction.Input> spent, List<Transaction.Input> redeemOutputs) {
+    if (redeemStash == null || redeemReturned) {
+      return;
+    }
+    boolean touches = !redeemOutputs.isEmpty();
+    for (Transaction.Input input : spent) {
+      if (redeemStash.contains(input)) {
+        touches = true;
+        break;
+      }
+    }
+    if (!touches) {
+      return;
+    }
+    java.util.HashSet<Transaction.Input> next = new java.util.HashSet<>(redeemStash);
+    spent.forEach(next::remove);
+    next.addAll(redeemOutputs);
+    redeemStash = Set.copyOf(next);
+  }
+
+  /**
+   * The Shelley-to-Allegra translation's half of {@code returnRedeemAddrsToReserves}: hand the
+   * stash to the caller (who removes the outputs and credits their coin to the reserves) and mark
+   * it returned. A second call returns nothing.
+   *
+   * @throws IllegalStateException when the stash is unknown (a format-3 checkpoint restored before
+   *     the translation): the reserves would silently miss its coin
+   */
+  Set<Transaction.Input> takeRedeemStash() {
+    if (redeemReturned) {
+      return Set.of();
+    }
+    if (redeemStash == null) {
+      throw new IllegalStateException(
+          "the Shelley-to-Allegra translation returns the Byron redeem (AVVM) stash to the"
+              + " reserves, but this state was restored from a checkpoint (pre-Conway format 3)"
+              + " that does not hold it: fold again from genesis");
+    }
+    Set<Transaction.Input> stash = redeemStash;
+    redeemStash = Set.of();
+    redeemReturned = true;
+    return stash;
+  }
+
+  /** The first slot of {@code epoch} under the network's epoch schedule. */
+  long firstSlotOf(long epoch) {
+    EpochSchedule e = epochSchedule;
+    return epoch < e.transitionEpoch()
+        ? Math.multiplyExact(epoch, e.beforeEpochSlots())
+        : Math.addExact(
+            e.transitionSlot(),
+            Math.multiplyExact(epoch - e.transitionEpoch(), e.afterEpochSlots()));
+  }
+
+  /**
+   * The decentralisation parameter {@code d} of the parameters in force, from the array's own
+   * shape: index 12 of a Shelley, Allegra, Mary or Alonzo array; 0 from Babbage on, where {@code
+   * ppDG} is {@code minBound} (cardano-ledger {@code a8202cd7f3} {@code Babbage/PParams.hs}, {@code
+   * Conway/PParams.hs:855}).
+   */
+  Ratio decentralisation() {
+    Shape shape = SHAPES[shapeOrdinal];
+    // The array follows the blocks' era one translation per boundary; a fold that has already seen
+    // a Babbage-or-later block is in an era without d even while its array still lags behind.
+    if (shape == Shape.BABBAGE
+        || shape == Shape.CONWAY
+        || observedOrdinal >= Shape.BABBAGE.ordinal()) {
+      return Ratio.ZERO;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(array));
+    reader.readArrayHeader();
+    for (int i = 0; i < 12; i++) {
+      reader.skipValue();
+    }
+    // A UnitInterval: #6.30([numerator, denominator]).
+    long tag = reader.readTag();
+    if (tag != 30) {
+      throw new IllegalStateException("decentralisation parameter must carry tag 30, found " + tag);
+    }
+    requireArray(reader, 2, "decentralisation parameter");
+    long numerator = reader.readUInt();
+    long denominator = reader.readUInt();
+    return Ratio.of(numerator, denominator);
+  }
+
+  /** The live redeem outputs or frozen stash; empty once returned; {@code null} when unknown. */
+  Set<Transaction.Input> redeemStash() {
+    return redeemStash;
   }
 
   void observeBlockEra(int protoMajor) {
@@ -277,7 +521,7 @@ final class LedgerAccountingPreConwayState {
       Map<Integer, byte[]> present = new LinkedHashMap<>();
       tally.winner().orElseThrow().fields().forEach((key, value) -> present.put(key, value.raw()));
       PreConwayUpdateResult applied = Enact.applyPreConwayUpdateInShape(array, present);
-      array = applied.pparamsArray();
+      array = withShapeOnlySlots(applied.pparamsArray(), present);
       winnerApplied = true;
     }
 
@@ -290,6 +534,44 @@ final class LedgerAccountingPreConwayState {
     return new BoundaryResult(winnerApplied, hardForkApplied, arrayIsConway());
   }
 
+  /**
+   * The update keys {@code Enact.applyPreConwayUpdateInShape} leaves out of the array, written to
+   * their slots: {@code d} (key 12, slot 12) and {@code extraEntropy} (key 13, slot 13) of a
+   * Shelley, Allegra, Mary or Alonzo array, and {@code minUTxOValue} (key 15, slot 16) of a
+   * Shelley-shape array. They are parameters of those eras (cardano-ledger {@code a8202cd7f3}
+   * {@code Shelley/PParams.hs}, {@code Alonzo/PParams.hs}, the {@code EncCBOR} field order), and
+   * {@code d} decides the reward update and the overlay schedule: without it the fold kept the
+   * genesis {@code d = 1} for ever.
+   */
+  private byte[] withShapeOnlySlots(byte[] updated, Map<Integer, byte[]> present) {
+    Shape shape = SHAPES[shapeOrdinal];
+    if (shape == Shape.BABBAGE || shape == Shape.CONWAY) {
+      return updated;
+    }
+    Map<Integer, byte[]> slots = new LinkedHashMap<>();
+    if (present.containsKey(12)) {
+      slots.put(12, present.get(12));
+    }
+    if (present.containsKey(13)) {
+      slots.put(13, present.get(13));
+    }
+    if (shape != Shape.ALONZO && present.containsKey(15)) {
+      slots.put(16, present.get(15));
+    }
+    if (slots.isEmpty()) {
+      return updated;
+    }
+    CborReader reader = new CborReader(MemorySegment.ofArray(updated));
+    long count = requireArrayNonNegative(reader, "pre-Conway parameter array");
+    CborWriter writer = new CborWriter(updated.length + 16).writeArrayHeader(count);
+    for (int index = 0; index < count; index++) {
+      byte[] item = CborSegments.bytes(reader.readRawItem());
+      writer.writeEncoded(slots.getOrDefault(index, item));
+    }
+    requireConsumed(reader);
+    return writer.toByteArray();
+  }
+
   byte[] currentArray() {
     return array.clone();
   }
@@ -299,10 +581,23 @@ final class LedgerAccountingPreConwayState {
   }
 
   record Snapshot(
-      PreConwayUpdateState updateState, byte[] array, int shapeOrdinal, int observedOrdinal) {}
+      PreConwayUpdateState updateState,
+      byte[] array,
+      int shapeOrdinal,
+      int observedOrdinal,
+      Set<Transaction.Input> redeemStash,
+      boolean redeemReturned,
+      InstantaneousRewards instantaneousRewards) {}
 
   Snapshot snapshot() {
-    return new Snapshot(updateState, array, shapeOrdinal, observedOrdinal);
+    return new Snapshot(
+        updateState,
+        array,
+        shapeOrdinal,
+        observedOrdinal,
+        redeemStash,
+        redeemReturned,
+        instantaneousRewards);
   }
 
   void restore(Snapshot snapshot) {
@@ -310,6 +605,9 @@ final class LedgerAccountingPreConwayState {
     this.array = snapshot.array();
     this.shapeOrdinal = snapshot.shapeOrdinal();
     this.observedOrdinal = snapshot.observedOrdinal();
+    this.redeemStash = snapshot.redeemStash();
+    this.redeemReturned = snapshot.redeemReturned();
+    this.instantaneousRewards = snapshot.instantaneousRewards();
   }
 
   /**
@@ -335,7 +633,102 @@ final class LedgerAccountingPreConwayState {
     writeAlonzoParams(writer, alonzoParams);
     writeConwayParams(writer, conwayParams);
     writeEpochSchedule(writer, epochSchedule);
+    writeRedeemStash(writer, redeemStash);
+    writer.writeBool(redeemReturned);
+    writeInstantaneousRewards(writer, instantaneousRewards);
     return writer.toByteArray();
+  }
+
+  /** The stash as a list of {@code [txId, index]} in input order, or {@code null} when unknown. */
+  private static void writeRedeemStash(CborWriter writer, Set<Transaction.Input> stash) {
+    if (stash == null) {
+      writer.writeNull();
+      return;
+    }
+    List<Transaction.Input> ordered = new ArrayList<>(stash);
+    ordered.sort(null);
+    writer.writeArrayHeader(ordered.size());
+    for (Transaction.Input input : ordered) {
+      writer.writeArrayHeader(2).writeBytes(input.txId()).writeUInt(input.index());
+    }
+  }
+
+  private static void writeInstantaneousRewards(CborWriter writer, InstantaneousRewards ir) {
+    writer.writeArrayHeader(4);
+    writeCredentialCoins(writer, ir.fromReserves());
+    writeCredentialCoins(writer, ir.fromTreasury());
+    writeSigned(writer, ir.deltaReserves());
+    writeSigned(writer, ir.deltaTreasury());
+  }
+
+  private static void writeSigned(CborWriter writer, long value) {
+    writer.writeInt(value);
+  }
+
+  private static long readSigned(CborReader reader) {
+    return reader.readInt();
+  }
+
+  private static void writeCredentialCoins(
+      CborWriter writer, Map<com.zw3rk.bean.ledger.conway.Credential, Long> coins) {
+    List<Map.Entry<com.zw3rk.bean.ledger.conway.Credential, Long>> entries =
+        new ArrayList<>(coins.entrySet());
+    entries.sort(
+        (a, b) -> {
+          int c = Boolean.compare(a.getKey().isScript(), b.getKey().isScript());
+          return c != 0 ? c : Arrays.compareUnsigned(a.getKey().hash(), b.getKey().hash());
+        });
+    writer.writeArrayHeader(entries.size());
+    for (Map.Entry<com.zw3rk.bean.ledger.conway.Credential, Long> e : entries) {
+      writer.writeArrayHeader(3).writeBool(e.getKey().isScript()).writeBytes(e.getKey().hash());
+      writeSigned(writer, e.getValue());
+    }
+  }
+
+  private static Map<com.zw3rk.bean.ledger.conway.Credential, Long> readCredentialCoins(
+      CborReader reader) {
+    long count = requireArrayNonNegative(reader, "instantaneous rewards");
+    Map<com.zw3rk.bean.ledger.conway.Credential, Long> out = new LinkedHashMap<>();
+    for (long i = 0; i < count; i++) {
+      requireArray(reader, 3, "instantaneous reward entry");
+      boolean script = reader.readBool();
+      byte[] hash = readBytes(reader);
+      com.zw3rk.bean.ledger.conway.Credential c =
+          script
+              ? com.zw3rk.bean.ledger.conway.Credential.scriptHash(hash)
+              : com.zw3rk.bean.ledger.conway.Credential.keyHash(hash);
+      if (out.put(c, readSigned(reader)) != null) {
+        throw new IllegalStateException("duplicate instantaneous reward credential");
+      }
+    }
+    return out;
+  }
+
+  private static InstantaneousRewards readInstantaneousRewards(CborReader reader) {
+    requireArray(reader, 4, "instantaneous rewards");
+    return new InstantaneousRewards(
+        readCredentialCoins(reader),
+        readCredentialCoins(reader),
+        readSigned(reader),
+        readSigned(reader));
+  }
+
+  private static Set<Transaction.Input> readRedeemStash(CborReader reader) {
+    if (reader.peekMajorType() == 7) {
+      reader.readNull();
+      return null;
+    }
+    long count = requireArrayNonNegative(reader, "redeem stash");
+    java.util.HashSet<Transaction.Input> stash = new java.util.HashSet<>();
+    for (long i = 0; i < count; i++) {
+      requireArray(reader, 2, "redeem stash entry");
+      Transaction.Input input =
+          new Transaction.Input(readBytes(reader), requireNonNegative(reader.readUInt(), "index"));
+      if (!stash.add(input)) {
+        throw new IllegalStateException("duplicate redeem stash entry " + input);
+      }
+    }
+    return Set.copyOf(stash);
   }
 
   /**
@@ -345,7 +738,7 @@ final class LedgerAccountingPreConwayState {
   static LedgerAccountingPreConwayState decode(byte[] bytes) {
     Objects.requireNonNull(bytes, "bytes");
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    requireArray(reader, TOP_ARITY, "pre-Conway accounting state");
+    long arity = requireArrayNonNegative(reader, "pre-Conway accounting state");
     String magic = reader.readTextString();
     if (!MAGIC.equals(magic)) {
       throw new IllegalStateException("unsupported pre-Conway accounting state magic: " + magic);
@@ -358,9 +751,14 @@ final class LedgerAccountingPreConwayState {
               + " holds no genesis delegations and cannot judge a protocol-parameter update;"
               + " refusing it: fold again from genesis");
     }
-    if (version != FORMAT_VERSION) {
+    if (version != FORMAT_VERSION && version != FORMAT_WITHOUT_REDEEM_STASH) {
       throw new IllegalStateException(
           "unsupported pre-Conway accounting state version: " + version);
+    }
+    long expectedArity = version == FORMAT_VERSION ? TOP_ARITY : TOP_ARITY_WITHOUT_REDEEM_STASH;
+    if (arity != expectedArity) {
+      throw new IllegalStateException(
+          "pre-Conway accounting state expected " + expectedArity + " entries but found " + arity);
     }
 
     PreConwayUpdateState updateState = readUpdateState(reader);
@@ -370,6 +768,21 @@ final class LedgerAccountingPreConwayState {
     AlonzoGenesisParams alonzoParams = readAlonzoParams(reader);
     ConwayGenesisParams conwayParams = readConwayParams(reader);
     EpochSchedule epochSchedule = readEpochSchedule(reader);
+    Set<Transaction.Input> redeemStash = null;
+    boolean redeemReturned = false;
+    InstantaneousRewards instantaneousRewards = InstantaneousRewards.EMPTY;
+    if (version == FORMAT_VERSION) {
+      redeemStash = readRedeemStash(reader);
+      redeemReturned = reader.readBool();
+      if (redeemReturned && (redeemStash == null || !redeemStash.isEmpty())) {
+        throw new IllegalStateException("a returned redeem stash must be empty");
+      }
+      instantaneousRewards = readInstantaneousRewards(reader);
+    } else if (shapeOrdinal > Shape.SHELLEY.ordinal()) {
+      // Format 3 past the Shelley-to-Allegra translation: the stash has been returned.
+      redeemStash = Set.of();
+      redeemReturned = true;
+    }
     requireConsumed(reader);
     validateState(array, shapeOrdinal, observedOrdinal);
 
@@ -381,8 +794,13 @@ final class LedgerAccountingPreConwayState {
             observedOrdinal,
             alonzoParams,
             conwayParams,
-            epochSchedule);
-    if (!Arrays.equals(bytes, decoded.encode())) {
+            epochSchedule,
+            redeemStash,
+            redeemReturned);
+    decoded.instantaneousRewards = instantaneousRewards;
+    // Canonical: a format-4 state re-encodes to its own bytes; a format-3 one is accepted as the
+    // older layout (its re-encoding is format 4).
+    if (version == FORMAT_VERSION && !Arrays.equals(bytes, decoded.encode())) {
       throw new IllegalStateException("non-canonical pre-Conway accounting state CBOR");
     }
     return decoded;

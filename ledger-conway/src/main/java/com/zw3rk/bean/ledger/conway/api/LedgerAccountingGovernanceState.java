@@ -947,7 +947,10 @@ final class LedgerAccountingGovernanceState {
     if (install) {
       Objects.requireNonNull(outcome.pparams(), "candidate protocol");
     }
-    return new Boundary(next, outcome.pparams(), outcome.enactedIds(), outcome.expiredIds());
+    // Every action removed at this boundary (enacted, expired, and the siblings and descendants
+    // they take down), the set whose deposits return: what Koios/db-sync call "dropped".
+    return new Boundary(
+        next, outcome.pparams(), outcome.enactedIds(), outcome.expiredIds(), List.copyOf(removed));
   }
 
   Optional<CommitteeView> committee() {
@@ -2207,13 +2210,24 @@ final class LedgerAccountingGovernanceState {
       LedgerAccountingGovernanceState state,
       byte[] candidateProtocol,
       List<GovActionId> enacted,
-      List<GovActionId> expired) {
+      List<GovActionId> expired,
+      List<GovActionId> removed) {
 
     Boundary {
       Objects.requireNonNull(state, "state");
       candidateProtocol = Objects.requireNonNull(candidateProtocol, "candidateProtocol").clone();
       enacted = List.copyOf(enacted);
       expired = List.copyOf(expired);
+      removed = List.copyOf(removed);
+    }
+
+    /** Without a removal set (nothing was removed). */
+    Boundary(
+        LedgerAccountingGovernanceState state,
+        byte[] candidateProtocol,
+        List<GovActionId> enacted,
+        List<GovActionId> expired) {
+      this(state, candidateProtocol, enacted, expired, List.of());
     }
 
     @Override

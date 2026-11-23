@@ -28,10 +28,11 @@ import java.util.Optional;
  *
  * <p>The shared genesis of {@link LedgerAccountingGenesisSeedCodecTest} (no Byron prefix, epochs of
  * 86 400 slots, {@code activeSlotsCoeff} 0.05, {@code d = 1}, {@code rho} 0.003, {@code tau} 0.2)
- * with two changes: {@code securityParam} 10, so the reward pulser of each epoch starts after its
+ * with four changes: {@code securityParam} 10, so the reward pulser of each epoch starts after its
  * slot {@code ceiling (4 * 10 / 0.05) = 800} (upstream's {@code randomnessStabilisationWindow}),
- * and the protocol version the chain is folded at. Every block names that protocol version, and its
- * transactions are Shelley bodies: legacy outputs and a certificate list.
+ * the protocol version the chain is folded at, {@code d = 4/5} ({@link #DECENTRALISATION}), and a
+ * Byron genesis whose redeem (AVVM) entry holds nothing. Every block names that protocol version,
+ * and its transactions are Shelley bodies: legacy outputs and a certificate list.
  */
 final class PreBabbageRewardChain {
 
@@ -41,6 +42,22 @@ final class PreBabbageRewardChain {
   static final long PULSER_WAITS_THROUGH = 800L;
 
   static final long FEE = 200_000L;
+
+  /**
+   * The fixture's {@code decentralisationParam}, 4/5. A block in an overlay slot is not a block
+   * made ({@code incrBlocks}, cardano-ledger {@code a8202cd7f3} {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/BlockBody/Internal.hs:303-312}), and at {@code d =
+   * 1} every slot is one ({@code isOverlaySlot}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/Slot.hs:125-130}), so no pool block counts and no
+   * pool is rewarded ({@code mkPoolRewardInfo}, {@code Shelley/Rewards.hs:355}). At {@code d >=
+   * 0.8} the update's efficiency {@code eta} is 1 ({@code
+   * Shelley/LedgerState/PulsingReward.hs:126-138}) and every pool's apparent performance is 1
+   * ({@code mkApparentPerformance}, {@code Shelley/Rewards.hs:92-95}): the amounts are those {@code
+   * d = 1} would give if its blocks counted. Under 4/5, slot {@code s} of an epoch is not an
+   * overlay slot exactly when {@code s} is 4 modulo 5 ({@link #isOverlaySlot}); a pool's block is
+   * folded only there.
+   */
+  static final String DECENTRALISATION = "0.8";
 
   private final LedgerAccountingProvider.ChainIdentity identity;
   private final int major;
@@ -60,13 +77,23 @@ final class PreBabbageRewardChain {
             shelley,
             "\"protocolVersion\": { \"major\": 2, \"minor\": 0 }",
             "\"protocolVersion\": { \"major\": " + major + ", \"minor\": 0 }");
+    shelley =
+        replaceOnce(
+            shelley,
+            "\"decentralisationParam\": 1,",
+            "\"decentralisationParam\": " + DECENTRALISATION + ",");
+    // No redeem (AVVM) coin: a fold whose genesis is Allegra or later returns the Byron redeem
+    // outputs to the reserves at its Shelley-to-Allegra translation (returnRedeemAddrsToReserves,
+    // cardano-ledger a8202cd7f3 Shelley/LedgerState/NewEpochState.hs:126-145), so with the shared
+    // 500-lovelace entry the folds at major 2 and 3 would start from different reserves.
+    String byron =
+        replaceOnce(
+            shared.byronJson(),
+            "\"-0BJDi-gauylk4LptQTgjMeo7kY9lTCbZv12vwOSTZk=\": \"500\"",
+            "\"-0BJDi-gauylk4LptQTgjMeo7kY9lTCbZv12vwOSTZk=\": \"0\"");
     LedgerAccountingProvider.GenesisInputs inputs =
         new LedgerAccountingProvider.GenesisInputs(
-            shared.byronJson(),
-            shelley,
-            shared.alonzoJson(),
-            shared.conwayJson(),
-            shared.epochSchedule());
+            byron, shelley, shared.alonzoJson(), shared.conwayJson(), shared.epochSchedule());
     this.identity = LedgerAccountingProvider.ChainIdentity.fromGenesis("preview", 0, 2L, inputs);
     this.major = major;
     this.provider =
@@ -101,6 +128,22 @@ final class PreBabbageRewardChain {
    */
   LedgerAccountingProvider.ApplyResult block(
       long epoch, long slotInEpoch, byte[] issuer, byte[]... bodies) {
+    return blockAt(major, epoch, slotInEpoch, issuer, bodies);
+  }
+
+  /**
+   * As {@link #block}, for a block of protocol major {@code protocolMajor}: a chain whose blocks
+   * step through the eras from a genesis of a later major, as a fold from genesis crosses them.
+   */
+  LedgerAccountingProvider.ApplyResult blockAt(
+      int protocolMajor, long epoch, long slotInEpoch, byte[] issuer, byte[]... bodies) {
+    if (issuer != null && isOverlaySlot(slotInEpoch)) {
+      throw new IllegalArgumentException(
+          "slot "
+              + slotInEpoch
+              + " is an overlay slot under d = 4/5: a pool block there counts for"
+              + " nothing; fold it at a slot that is 4 modulo 5");
+    }
     byte[] hash = new byte[32];
     Arrays.fill(hash, (byte) 0x40);
     hash[0] = (byte) (nextBlockNo >>> 8);
@@ -121,13 +164,21 @@ final class PreBabbageRewardChain {
                 Optional.ofNullable(tip),
                 point,
                 epoch,
-                major,
+                protocolMajor,
                 0,
                 issuer,
                 transactions));
     nextBlockNo++;
     tip = point;
     return applied;
+  }
+
+  /**
+   * {@code isOverlaySlot} under {@code d = 4/5}: {@code ceiling (s * 4/5) < ceiling ((s + 1) *
+   * 4/5)}, true unless {@code s} is 4 modulo 5.
+   */
+  static boolean isOverlaySlot(long slotInEpoch) {
+    return Math.ceilDiv(slotInEpoch * 4L, 5L) < Math.ceilDiv((slotInEpoch + 1L) * 4L, 5L);
   }
 
   /** The account of {@code credential} in the fold. */

@@ -45,6 +45,8 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -77,6 +79,8 @@ import java.util.Set;
  */
 public final class LedgerAccountingProvider {
 
+  private static final System.Logger LOG =
+      System.getLogger(LedgerAccountingProvider.class.getName());
   private static final int LEGACY_CHECKPOINT_PAYLOAD_ARITY = 17;
   private static final int CHECKPOINT_PAYLOAD_ARITY = 21;
   private static final HexFormat HEX = HexFormat.of();
@@ -127,6 +131,15 @@ public final class LedgerAccountingProvider {
    * major 7; {@code null} for a fold seeded in Conway, whose updates follow the later rules.
    */
   private LedgerAccountingRewardPulser rewardPulser;
+
+  /**
+   * The state right after the most recent epoch boundary this provider crossed ({@link
+   * #lastBoundaryState}). A diagnostic read-out: not journalled, not checkpointed.
+   */
+  private BoundaryState lastBoundaryState;
+
+  /** See {@link #setBoundaryReadout}. */
+  private boolean boundaryReadout = true;
 
   private LedgerAccountingProvider(
       ChainIdentity identity,
@@ -433,18 +446,52 @@ public final class LedgerAccountingProvider {
     return restoreCheckpoint(expectedIdentity, checkpoint, false);
   }
 
+  /**
+   * As {@link #restore(ChainIdentity, byte[])}, from a checkpoint file ({@link #checkpointTo}, or
+   * {@link #checkpoint()}'s bytes written to a file). The file is mapped, not read into one
+   * array, so a checkpoint larger than a Java array (2 GiB; a mainnet fold from genesis passes it in
+   * the Alonzo era) restores; the same checks apply.
+   */
+  public static LedgerAccountingProvider restore(ChainIdentity expectedIdentity, Path checkpoint)
+      throws IOException {
+    Objects.requireNonNull(checkpoint, "checkpoint");
+    try (java.nio.channels.FileChannel channel =
+            java.nio.channels.FileChannel.open(checkpoint, java.nio.file.StandardOpenOption.READ);
+        java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+      MemorySegment mapped =
+          channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0, channel.size(), arena);
+      LedgerAccountingCheckpointCodec.SegmentDecoded decoded =
+          LedgerAccountingCheckpointCodec.unwrap(mapped);
+      return restoreCheckpoint(expectedIdentity, decoded.version(), decoded.payload(), false);
+    }
+  }
+
   private static LedgerAccountingProvider restoreCheckpoint(
       ChainIdentity expectedIdentity, byte[] checkpoint, boolean allowLegacyV2) {
     Objects.requireNonNull(expectedIdentity, "expectedIdentity");
     LedgerAccountingCheckpointCodec.Decoded decodedCheckpoint =
         LedgerAccountingCheckpointCodec.unwrap(Objects.requireNonNull(checkpoint, "checkpoint"));
+    return restoreCheckpoint(
+        expectedIdentity,
+        decodedCheckpoint.version(),
+        MemorySegment.ofArray(decodedCheckpoint.payload()),
+        allowLegacyV2);
+  }
+
+  private static LedgerAccountingProvider restoreCheckpoint(
+      ChainIdentity expectedIdentity,
+      int checkpointVersion,
+      MemorySegment payload,
+      boolean allowLegacyV2) {
+    Objects.requireNonNull(expectedIdentity, "expectedIdentity");
+    record Version(int version) {}
+    Version decodedCheckpoint = new Version(checkpointVersion);
     if (decodedCheckpoint.version() == 2 && !allowLegacyV2) {
       throw new IllegalArgumentException(
           "provider checkpoint v2 requires convertProviderV2 with exact supplemental state");
     }
-    byte[] payload = decodedCheckpoint.payload();
 
-    CborReader r = reader(payload);
+    CborReader r = new CborReader(payload);
     requireArray(
         r,
         decodedCheckpoint.version() == 2
@@ -709,7 +756,19 @@ public final class LedgerAccountingProvider {
     Frontier appliedFrontier = Frontier.at(block.point(), block.blockNo());
     List<DecodedEffects> everyTransaction = new ArrayList<>(closure);
     everyTransaction.addAll(transactions);
-    LocalUndo before = snapshotLocal(appliedFrontier, everyTransaction);
+    boolean redeemStashReturnedInTick = false;
+    List<LedgerGovernanceProjection.ActionId> boundaryRemovedActions = new ArrayList<>();
+    Map<String, long[]> boundaryPoolSplit = new HashMap<>();
+    boolean returnsRedeemStash =
+        preConwayState != null
+            && blockEra != null
+            && eraOrder(era) <= eraOrder("SHELLEY")
+            && eraOrder(blockEra) >= eraOrder("ALLEGRA");
+    Set<Transaction.Input> stashTouched =
+        returnsRedeemStash && preConwayState.redeemStash() != null
+            ? preConwayState.redeemStash()
+            : Set.of();
+    LocalUndo before = snapshotLocal(appliedFrontier, everyTransaction, stashTouched);
     ledger.beginBlock(new LedgerPoint(block.point().slot(), block.point().hash()));
     try {
       if (preConwayState != null && block.protocolMajor() >= 0) {
@@ -759,12 +818,28 @@ public final class LedgerAccountingProvider {
             "BYRON".equals(era)
                 ? null
                 : rewardUpdate(completedEpoch, tip == null ? Long.MIN_VALUE : tip.slot());
+        if (rewards != null && boundaryReadout) {
+          // RewardsCalculator.ATTRIBUTION_PROPERTY: split each pool's update into what is paid at
+          // this boundary (a registered credential) and what applyRUpd sends to the treasury.
+          // Registration does not change inside the tick, so this is the application's view.
+          for (RewardsCalculator.Share share : rewards.shares()) {
+            long[] split = boundaryPoolSplit.computeIfAbsent(share.poolId(), k -> new long[4]);
+            int at = share.leader() ? 0 : 2;
+            split[at] += share.amount();
+            if (ledger.isRegistered(share.credential())) {
+              split[at + 1] += share.amount();
+            }
+          }
+        }
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
           rewards
               .poolRewards()
               .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
         }
+        // The pre-Conway MIR rule of this boundary (none once the fold is in Conway; the
+        // Babbage-to-Conway translation drops the epoch's MIR, Conway/Translation.hs).
+        Runnable mirRule = null;
         if (preConwayState != null && !preConwayState.arrayIsConway()) {
           LedgerAccountingPreConwayState.BoundaryResult preConwayBoundary =
               preConwayState.atEpochBoundary(completedEpoch);
@@ -774,6 +849,35 @@ public final class LedgerAccountingProvider {
             ledger.seedPoolDeposit(
                 SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
             seedLedgerKeyDeposit();
+            // The reward constants (rho, tau, a0, nOpt) and the decentralisation parameter of the
+            // parameters just adopted are in force from the epoch entered: the update rewarding it
+            // reads them as its prevPParams (Shelley/LedgerState/PulsingReward.hs:120).
+            LOG.log(
+                System.Logger.Level.INFO,
+                "[accounting] boundary into "
+                    + (completedEpoch + 1)
+                    + ": pre-Conway parameters "
+                    + (preConwayBoundary.winnerApplied() ? "updated" : "")
+                    + (preConwayBoundary.hardForkApplied() ? " translated" : "")
+                    + ", protocol major "
+                    + protocolMajorOf(rawProtocol)
+                    + ", d "
+                    + preConwayState.decentralisation());
+            ledger.stageRewardParamsWithDecentralisation(
+                completedEpoch + 1,
+                SnapshotLoader.rewardParamsFromArray(rawProtocol)
+                    .withDecentralisation(preConwayState.decentralisation()));
+          }
+          LedgerAccountingPreConwayState.InstantaneousRewards ir =
+              preConwayState.takeInstantaneousRewards();
+          if (!preConwayBoundary.conwayReached() && !ir.isEmpty()) {
+            mirRule =
+                () ->
+                    ledger.applyInstantaneousRewards(
+                        ir.fromReserves(),
+                        ir.fromTreasury(),
+                        ir.deltaReserves(),
+                        ir.deltaTreasury());
           }
           if (preConwayBoundary.conwayReached()) {
             // LED13-2: Conway stops resolving pointer-address stake (SnapShots.hs:649).
@@ -804,7 +908,27 @@ public final class LedgerAccountingProvider {
           ledger.tickEpoch(
               rewards, dijkstraPlan.withdrawalsByCredential(), dijkstraPlan.removedIds(), true);
         } else {
-          ledger.tickEpoch(rewards, Map.of(), List.of(), dijkstraEpochRule);
+          // The Shelley-to-Allegra translation runs before the first Allegra NEWEPOCH (the
+          // hard-fork combinator translates the state, then ticks it in the new era), so the MIR
+          // rule of that boundary sees the returned coin in the reserves. After applyRUpd and
+          // before MIR: the reward update's deltas commute with the return, and the update was
+          // computed from the reserves before it, as the pulser was.
+          Runnable afterRewardUpdate = mirRule;
+          if (returnsRedeemStash
+              && !"BYRON".equals(era)
+              && completedEpoch + 1 == block.epoch()
+              && !redeemStashReturnedInTick) {
+            Runnable mir = mirRule;
+            redeemStashReturnedInTick = true;
+            afterRewardUpdate =
+                () -> {
+                  returnRedeemStashToReserves();
+                  if (mir != null) {
+                    mir.run();
+                  }
+                };
+          }
+          ledger.tickEpoch(rewards, Map.of(), List.of(), dijkstraEpochRule, afterRewardUpdate);
         }
         transferPendingTreasuryDonation();
         if (completedMajor >= 0) {
@@ -892,6 +1016,9 @@ public final class LedgerAccountingProvider {
               governanceBoundary.expired().stream()
                   .map(LedgerAccountingProvider::neutralActionId)
                   .toList();
+          governanceBoundary.removed().stream()
+              .map(LedgerAccountingProvider::neutralActionId)
+              .forEach(boundaryRemovedActions::add);
           installed = true;
         }
         boundaryResults.add(
@@ -908,6 +1035,14 @@ public final class LedgerAccountingProvider {
       if ("BYRON".equals(era) && blockEra != null && !"BYRON".equals(blockEra)) {
         absorbByronFees();
       }
+      if (returnsRedeemStash && !redeemStashReturnedInTick) {
+        // A fold that enters Allegra (or later) straight from Byron: after the Byron fees.
+        returnRedeemStashToReserves();
+      }
+      if (!boundaryResults.isEmpty() && boundaryReadout) {
+        lastBoundaryState =
+            captureBoundaryState(block, boundaryResults, boundaryRemovedActions, boundaryPoolSplit);
+      }
       if (preConwayState != null) {
         // The tick to this block's slot: a genesis re-delegation whose slot has come signs from
         // here on (adoptGenesisDelegs, after NEWEPOCH; Shelley/Rules/Tick.hs:178-179 at
@@ -923,7 +1058,7 @@ public final class LedgerAccountingProvider {
           && rewardPulser.startsBefore(ledger.currentEpoch(), block.point().slot())) {
         rewardPulser = rewardPulser.started(ledger.registeredStakeCredentials());
       }
-      if (block.issuerPoolId() != null) {
+      if (block.issuerPoolId() != null && !isOverlaySlot(block)) {
         ledger.recordBlock(HEX.formatHex(block.issuerPoolId()));
       }
       foldTransactions(block, transactions, closure.size(), withdrawals, transactionViews);
@@ -965,6 +1100,9 @@ public final class LedgerAccountingProvider {
       Point tip,
       long currentEpoch,
       String currentEra) {
+    if (isAfterDroppedGenesisEbb(block, blockEra, currentBlockNo, tip, currentEra)) {
+      return true;
+    }
     return currentBlockNo >= 0
         && currentBlockNo <= Long.MAX_VALUE - 2
         && tip != null
@@ -975,6 +1113,25 @@ public final class LedgerAccountingProvider {
         && currentEpoch >= 0
         && currentEpoch < Long.MAX_VALUE
         && block.epoch() == currentEpoch + 1;
+  }
+
+  /**
+   * The first block of a chain that starts with a Byron genesis EBB: the EBB is block number 0, so
+   * the first main block, the first one the projection decoder delivers, is block number 1 (an EBB
+   * has the block number of its predecessor and the block after it one more, ouroboros-consensus
+   * {@code 0ce94ef21} {@code
+   * ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Block/EBB.hs}; mainnet's first
+   * main block, slot 0, is block 1). Only at origin, only Byron, only block 1 of epoch 0.
+   */
+  private static boolean isAfterDroppedGenesisEbb(
+      Block block, String blockEra, long currentBlockNo, Point tip, String currentEra) {
+    return currentBlockNo == -1L
+        && tip == null
+        && "BYRON".equals(currentEra)
+        && "BYRON".equals(blockEra)
+        && (block.protocolMajor() == 0 || block.protocolMajor() == 1)
+        && block.blockNo() == 1L
+        && block.epoch() == 0L;
   }
 
   /**
@@ -1033,6 +1190,41 @@ public final class LedgerAccountingProvider {
    * The checksum is not an authenticity boundary.
    */
   public byte[] checkpoint() {
+    List<byte[]> sections = checkpointSections();
+    long total = 0L;
+    for (byte[] section : sections) {
+      total += section.length;
+    }
+    if (total > Integer.MAX_VALUE - 256) {
+      throw new IllegalStateException(
+          "the checkpoint ("
+              + total
+              + " bytes) exceeds a Java array: write it with checkpointTo(Path)");
+    }
+    byte[] payloadBytes = new byte[(int) total];
+    int at = 0;
+    for (byte[] section : sections) {
+      System.arraycopy(section, 0, payloadBytes, at, section.length);
+      at += section.length;
+    }
+    return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
+  }
+
+  /**
+   * Write the checkpoint of {@link #checkpoint()} to {@code file}, byte for byte the same, without
+   * building it as one array: its payload is written section by section (the ledger state, the
+   * per-credential stake, the per-output stake index, the live output coins, each well under 2
+   * GiB), so a checkpoint past the size of a Java array can be written. {@link #restore(
+   * ChainIdentity, Path)} reads it back.
+   */
+  public void checkpointTo(Path file) throws IOException {
+    Objects.requireNonNull(file, "file");
+    LedgerAccountingCheckpointCodec.writeTo(file, checkpointSections());
+  }
+
+  /** The checkpoint payload, as the consecutive sections of its CBOR array. */
+  private List<byte[]> checkpointSections() {
+    List<byte[]> sections = new ArrayList<>();
     CborWriter payload = new CborWriter();
     payload.writeArrayHeader(CHECKPOINT_PAYLOAD_ARITY);
     LedgerAccountingProviderCheckpointCodec.writeIdentity(payload, identity);
@@ -1046,14 +1238,22 @@ public final class LedgerAccountingProvider {
     payload.writeBool(protocolComplete);
     LedgerAccountingProviderCheckpointCodec.writeRelation(payload, relation);
     payload.writeBytes(LedgerStateCheckpointCodec.encode(ledger.snapshot()));
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeCredentialLongMap(
         payload, ledger.incrementalStakeByCredential());
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeLiveIndex(
         payload,
         ledger.incrementalStakeIndex(),
         ledger.incrementalStakeByPointer(),
         ledger.incrementalStakePointerIndex());
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     LedgerAccountingProviderCheckpointCodec.writeInputLongMap(payload, liveOutputCoins);
+    sections.add(payload.toByteArray());
+    payload = new CborWriter();
     payload.writeUInt(pendingTreasuryDonation);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, lastBlockFingerprint);
     payload.writeBytes(governanceState.encode());
@@ -1070,7 +1270,7 @@ public final class LedgerAccountingProvider {
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(payload, genesisSeedCheckpoint);
     LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
         payload, rewardPulser == null ? null : rewardPulser.encode());
-    byte[] payloadBytes = payload.toByteArray();
+    sections.add(payload.toByteArray());
     LedgerAccountingCheckpointCodec.validateFrontier(frontier, lastBlockFingerprint);
     if (compareFrontierPosition(rollbackFloor, frontier) > 0) {
       throw new IllegalStateException("provider rollback floor is after its frontier");
@@ -1081,7 +1281,7 @@ public final class LedgerAccountingProvider {
         ledger.incrementalStakeByPointer(),
         ledger.incrementalStakePointerIndex(),
         liveOutputCoins);
-    return LedgerAccountingCheckpointCodec.wrap(payloadBytes);
+    return sections;
   }
 
   /** Current immutable provider state and provenance. */
@@ -1308,6 +1508,280 @@ public final class LedgerAccountingProvider {
    * Shelley epoch is empty ({@code esSnapshots = emptySnapShots}, {@code :149}). Not journaled by
    * the ledger: {@code LocalUndo} carries the prior pots and the prior snapshot.
    */
+  /**
+   * The Shelley-to-Allegra translation's {@code returnRedeemAddrsToReserves} over the stash the
+   * Byron-to-Shelley translation took (cardano-ledger {@code a8202cd7f3} {@code
+   * Shelley/LedgerState/NewEpochState.hs:126-145}, {@code Allegra/Translation.hs:59-72};
+   * ouroboros-consensus {@code 0ce94ef21} {@code Cardano/CanHardFork.hs:441-495}): each stashed
+   * output leaves the UTxO and its coin joins the reserves. Run when the fold enters Allegra (or a
+   * later era) from Shelley or Byron, after the boundary's tick; the order does not change a pot,
+   * as the tick only adds the reward update's deltas.
+   */
+  private void returnRedeemStashToReserves() {
+    Set<Transaction.Input> stash = preConwayState.takeRedeemStash();
+    long returned = 0L;
+    for (Transaction.Input input : stash) {
+      Long coin = liveOutputCoins.remove(input);
+      if (coin == null) {
+        // Shelley cannot spend a redeem output (its witness is not a bootstrap witness), so a
+        // stashed output is always still live here; a missing one is a fold divergence.
+        throw new IllegalStateException(
+            "redeem stash output " + input + " is not in the UTxO at the Allegra translation");
+      }
+      returned = Math.addExact(returned, coin);
+    }
+    Pots pots =
+        ledger
+            .pots()
+            .orElseThrow(
+                () -> new IllegalStateException("cannot return the redeem stash without pots"));
+    ledger.restorePots(
+        new Pots(pots.treasury(), Math.addExact(pots.reserves(), returned), pots.fees()),
+        ledger.rewardFeeSnapshot());
+    LOG.log(
+        System.Logger.Level.INFO,
+        "[accounting] Allegra translation: returned "
+            + stash.size()
+            + " redeem (AVVM) output(s), "
+            + returned
+            + " lovelace, to the reserves");
+  }
+
+  private BoundaryState captureBoundaryState(
+      Block block,
+      List<BoundaryResult> boundaries,
+      List<LedgerGovernanceProjection.ActionId> removedActions,
+      Map<String, long[]> poolSplit) {
+    long utxoLovelace = 0L;
+    for (long coin : liveOutputCoins.values()) {
+      utxoLovelace = Math.addExact(utxoLovelace, coin);
+    }
+    long stakeDeposits = 0L;
+    for (long deposit : ledger.stakeDeposits().values()) {
+      stakeDeposits = Math.addExact(stakeDeposits, deposit);
+    }
+    long bootstrapStakeDeposits = 0L;
+    for (long deposit : ledger.bootstrapStakeDeposits().values()) {
+      bootstrapStakeDeposits = Math.addExact(bootstrapStakeDeposits, deposit);
+    }
+    long poolDeposits = 0L;
+    for (String pool : ledger.registeredPoolIds()) {
+      poolDeposits = Math.addExact(poolDeposits, ledger.poolDepositOf(pool));
+    }
+    long drepDeposits = 0L;
+    for (long deposit : ledger.drepDeposits().values()) {
+      drepDeposits = Math.addExact(drepDeposits, deposit);
+    }
+    long proposalDeposits = 0L;
+    for (long deposit : ledger.proposalDepositsByReturnCredential().values()) {
+      proposalDeposits = Math.addExact(proposalDeposits, deposit);
+    }
+    Map<String, Long> mark = Map.of();
+    long markTotal = 0L;
+    long setTotal = 0L;
+    long goTotal = 0L;
+    Optional<com.zw3rk.bean.ledger.conway.StakeSnapshots> snapshots = ledger.stakeSnapshots();
+    if (snapshots.isPresent()) {
+      mark = Map.copyOf(snapshots.orElseThrow().mark().stakeByPool());
+      for (long stake : mark.values()) {
+        markTotal = Math.addExact(markTotal, stake);
+      }
+      for (long stake : snapshots.orElseThrow().set().stakeByPool().values()) {
+        setTotal = Math.addExact(setTotal, stake);
+      }
+      for (long stake : snapshots.orElseThrow().go().stakeByPool().values()) {
+        goTotal = Math.addExact(goTotal, stake);
+      }
+    }
+    Pots pots = ledger.pots().orElse(new Pots(0L, 0L, 0L));
+    return new BoundaryState(
+        ledger.currentEpoch(),
+        block.point().slot(),
+        new PotsView(pots.treasury(), pots.reserves(), pots.fees()),
+        ledger.rewardFeeSnapshot(),
+        stakeDeposits,
+        bootstrapStakeDeposits,
+        poolDeposits,
+        drepDeposits,
+        proposalDeposits,
+        ledger.rewardBalanceTotal(),
+        ledger.registeredStakeCredentials().size(),
+        utxoLovelace,
+        liveOutputCoins.size(),
+        ledger.registeredPoolCount(),
+        mark,
+        markTotal,
+        setTotal,
+        goTotal,
+        protocolMajorOrMinusOne(),
+        preConwayState == null ? "0" : preConwayState.decentralisation().toString(),
+        List.copyOf(boundaries),
+        List.copyOf(removedActions),
+        splitView(poolSplit));
+  }
+
+  private static Map<String, List<Long>> splitView(Map<String, long[]> poolSplit) {
+    Map<String, List<Long>> out = new java.util.TreeMap<>();
+    poolSplit.forEach((pool, v) -> out.put(pool, List.of(v[0], v[1], v[2], v[3])));
+    return out;
+  }
+
+  /**
+   * Whether {@link #lastBoundaryState} is captured (on by default). The read-out walks every live
+   * output and copies the mark snapshot at each boundary (seconds on mainnet, once per epoch); a
+   * consumer that never reads it may turn it off. Not checkpointed: a restored provider starts on.
+   */
+  public void setBoundaryReadout(boolean on) {
+    this.boundaryReadout = on;
+  }
+
+  private int protocolMajorOrMinusOne() {
+    return rawProtocol == null ? -1 : protocolMajorOf(rawProtocol);
+  }
+
+  /**
+   * The state right after the most recent epoch boundary this provider crossed, before the block
+   * that crossed it folded its transactions: the pots, deposits, reward balances, UTxO and stake
+   * snapshots the chain's epoch-boundary state holds. Empty before the first boundary and after a
+   * restore, and always empty while {@link #setBoundaryReadout} has the read-out off. A
+   * diagnostic read-out for comparing the fold with chain truth at every boundary; not journalled
+   * (a rollback across a boundary leaves the read-out of the rolled-back boundary).
+   */
+  public Optional<BoundaryState> lastBoundaryState() {
+    return Optional.ofNullable(lastBoundaryState);
+  }
+
+  /** The fold's divergence counters ({@link LedgerState#withdrawalMismatches}). */
+  public Diagnostics diagnostics() {
+    return new Diagnostics(
+        ledger.withdrawalMismatches(),
+        ledger.withdrawalMismatchDelta(),
+        ledger.withdrawalOverdrawals());
+  }
+
+  /**
+   * The reward balance of every credential that holds one (credential to lovelace), as a fresh
+   * sorted copy. Costs a full copy of the reward map: for occasional dumps, not per block.
+   */
+  public Map<LedgerStateEventProjection.Credential, Long> rewardBalances() {
+    Map<LedgerStateEventProjection.Credential, Long> out = new LinkedHashMap<>();
+    ledger.rewardBalancesView().entrySet().stream()
+        .sorted(Map.Entry.comparingByKey(CREDENTIAL_ORDER))
+        .forEach(entry -> out.put(neutralCredential(entry.getKey()), entry.getValue()));
+    return out;
+  }
+
+  /**
+   * A full read-out of the ledger's accounting state, for comparison with a dump of a stock node's
+   * ledger snapshot at the same point: every registered credential with its reward balance and
+   * delegated pool, each stake snapshot (mark, set, go) per credential, the pots, the frozen fee
+   * snapshot and the blocks made. Costs a full copy of the ledger's maps: for a handful of points,
+   * not per block. Credential keys are {@code k:<hex>} / {@code s:<hex>}; pools lower-case hex.
+   */
+  public LedgerDump dump() {
+    LedgerState.Snapshot snap = ledger.snapshot();
+    Map<String, Long> balances = new java.util.TreeMap<>();
+    Map<String, String> pools = new java.util.TreeMap<>();
+    for (Credential c : snap.registeredStake()) {
+      String key = credentialKey(c);
+      balances.put(key, snap.rewardBalances().getOrDefault(c, 0L));
+      byte[] pool = snap.delegations().get(c);
+      pools.put(key, pool == null ? "-" : HEX.formatHex(pool));
+    }
+    List<Map<String, Long>> stakes = new ArrayList<>();
+    List<Map<String, String>> stakePools = new ArrayList<>();
+    snap.snapshots()
+        .ifPresent(
+            s -> {
+              for (com.zw3rk.bean.ledger.conway.StakeSnapshot one :
+                  List.of(s.mark(), s.set(), s.go())) {
+                Map<String, Long> stake = new java.util.TreeMap<>();
+                Map<String, String> pool = new java.util.TreeMap<>();
+                one.delegations()
+                    .forEach(
+                        (c, p) -> {
+                          String key = credentialKey(c);
+                          stake.put(key, one.stake().getOrDefault(c, 0L));
+                          pool.put(key, HEX.formatHex(p));
+                        });
+                stakes.add(stake);
+                stakePools.add(pool);
+              }
+            });
+    Pots pots = ledger.pots().orElse(new Pots(0L, 0L, 0L));
+    return new LedgerDump(
+        ledger.currentEpoch(),
+        new PotsView(pots.treasury(), pots.reserves(), pots.fees()),
+        ledger.rewardFeeSnapshot(),
+        balances,
+        pools,
+        stakes,
+        stakePools,
+        Map.copyOf(snap.blocksPrevEpoch()),
+        Map.copyOf(snap.blocksThisEpoch()),
+        ledger.registeredPoolCount());
+  }
+
+  private static String credentialKey(Credential c) {
+    return (c.isScript() ? "s:" : "k:") + HEX.formatHex(c.hash());
+  }
+
+  /** See {@link #dump()}. {@code stakes}/{@code stakePools}: mark, set, go (empty if unseeded). */
+  public record LedgerDump(
+      long epoch,
+      PotsView pots,
+      long rewardFeeSnapshot,
+      Map<String, Long> rewardBalances,
+      Map<String, String> delegatedPool,
+      List<Map<String, Long>> stakes,
+      List<Map<String, String>> stakePools,
+      Map<String, Long> blocksPrevEpoch,
+      Map<String, Long> blocksThisEpoch,
+      int registeredPools) {}
+
+  /** Divergence counters of a fold over a validated chain: all zero when the fold is exact. */
+  public record Diagnostics(
+      long withdrawalMismatches, long withdrawalMismatchDelta, long withdrawalOverdrawals) {}
+
+  /**
+   * See {@link #lastBoundaryState()}. Pool ids are lower-case hex. {@code crossingSlot} is the slot
+   * of the block that crossed the boundary. {@code poolRewardSplit}: per pool {@code [leader
+   * computed, leader paid, member computed, member paid]} of the reward update applied at the
+   * boundary, filled only under {@link RewardsCalculator#ATTRIBUTION_PROPERTY}; "paid" is the part
+   * credited to a registered credential, the rest goes to the treasury.
+   */
+  public record BoundaryState(
+      long enteredEpoch,
+      long crossingSlot,
+      PotsView pots,
+      long rewardFeeSnapshot,
+      long stakeDeposits,
+      long bootstrapStakeDeposits,
+      long poolDeposits,
+      long drepDeposits,
+      long proposalDeposits,
+      long rewardBalances,
+      int registeredCredentials,
+      long utxoLovelace,
+      int utxoOutputs,
+      int registeredPools,
+      Map<String, Long> markStakeByPool,
+      long markTotal,
+      long setTotal,
+      long goTotal,
+      int protocolMajor,
+      String decentralisation,
+      List<BoundaryResult> boundaries,
+      List<LedgerGovernanceProjection.ActionId> removedActionIds,
+      Map<String, List<Long>> poolRewardSplit) {
+    public BoundaryState {
+      poolRewardSplit = Map.copyOf(poolRewardSplit);
+      markStakeByPool = Map.copyOf(markStakeByPool);
+      boundaries = List.copyOf(boundaries);
+      removedActionIds = List.copyOf(removedActionIds);
+    }
+  }
+
   private void absorbByronFees() {
     Optional<Pots> held = ledger.pots();
     if (held.isEmpty()) {
@@ -1374,6 +1848,69 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  /**
+   * Whether the block's slot is an overlay slot of its epoch under the {@code d} in force: such a
+   * block (produced by a genesis delegate) is not a block made ({@code incrBlocks (isOverlaySlot
+   * firstSlotNo (pp ^. ppDG) slot)}, cardano-ledger {@code a8202cd7f3} {@code
+   * Shelley/BlockBody/Internal.hs:303-312}, {@code Shelley/Rules/Bbody.hs:249}; {@code
+   * isOverlaySlot firstSlotNo dval slot = step s < step (s + 1)} with {@code step x = ceiling (x *
+   * d)} and {@code s = slot - firstSlotNo}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+   * Slot.hs:125-130}). From Babbage {@code d} is 0 and no slot is an overlay slot.
+   */
+  private boolean isOverlaySlot(Block block) {
+    if (preConwayState == null || preConwayState.arrayIsConway()) {
+      return false;
+    }
+    // Only the TPraos eras have an overlay schedule: a Babbage-or-later block is never in an
+    // overlay slot, even while the fold's array still lags in an older shape (a genesis that
+    // starts at a later protocol version translates one era per boundary).
+    String blockEra = eraForProtocol(block.protocolMajor());
+    if (blockEra == null || eraOrder(blockEra) > eraOrder("ALONZO")) {
+      return false;
+    }
+    com.zw3rk.bean.ledger.conway.Ratio d = preConwayState.decentralisation();
+    if (d.numerator().signum() == 0) {
+      return false;
+    }
+    long first = preConwayState.firstSlotOf(block.epoch());
+    BigInteger s = BigInteger.valueOf(block.point().slot() - first);
+    return ceilingTimes(s, d).compareTo(ceilingTimes(s.add(BigInteger.ONE), d)) < 0;
+  }
+
+  /** {@code ceiling (x * d)} for a non-negative {@code x} and a non-negative ratio {@code d}. */
+  private static BigInteger ceilingTimes(BigInteger x, com.zw3rk.bean.ledger.conway.Ratio d) {
+    BigInteger[] qr = x.multiply(d.numerator()).divideAndRemainder(d.denominator());
+    return qr[1].signum() == 0 ? qr[0] : qr[0].add(BigInteger.ONE);
+  }
+
+  /** The certificates without their MIR, which the pre-Conway fold defers to the boundary. */
+  private static TxStakeCerts withoutMir(TxStakeCerts certs) {
+    return new TxStakeCerts(
+        certs.poolDelegations(),
+        certs.stakeRegistrations(),
+        certs.stakeDeregistrations(),
+        certs.poolRegistrations(),
+        certs.poolRetirements(),
+        certs.registrationDeposits(),
+        List.of(),
+        certs.ordered().stream()
+            .filter(c -> !(c instanceof com.zw3rk.bean.ledger.conway.StakeDelegationCerts.MirMove))
+            .toList(),
+        certs.drepCerts(),
+        certs.delegatorChanges());
+  }
+
+  /** Byron: the live redeem outputs the Byron-to-Shelley translation will stash. */
+  private void followByronRedeemOutputs(Transaction transaction) {
+    List<Transaction.Input> redeemOutputs = new ArrayList<>();
+    for (int index = 0; index < transaction.outputs().size(); index++) {
+      if (LedgerAccountingGenesisSeed.isRedeemAddress(transaction.outputs().get(index).address())) {
+        redeemOutputs.add(new Transaction.Input(transaction.txId(), index));
+      }
+    }
+    preConwayState.followByronRedeemOutputs(transaction.inputs(), redeemOutputs);
+  }
+
   private void foldInvalidCollateral(Transaction transaction) {
     transaction.collateral().inputs().forEach(liveOutputCoins::remove);
     Transaction.Output returned = transaction.collateral().returnOutput();
@@ -1418,8 +1955,23 @@ public final class LedgerAccountingProvider {
         // Shelley/Rules/Utxo.hs:602, updateUTxOStateNoFees).
         ledger.accrueFees(effects.feeBearing() ? transaction.fee() : 0L);
         foldValidOutputs(transaction);
+        if (preConwayState != null && "BYRON".equals(eraForProtocol(block.protocolMajor()))) {
+          followByronRedeemOutputs(transaction);
+        }
         pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
         TxStakeCerts certificates = effects.stakeCertificates();
+        if (!certificates.mirMoves().isEmpty()
+            && preConwayState != null
+            && !preConwayState.arrayIsConway()) {
+          // MIR accumulates in the epoch's instantaneous rewards (DELEG) and moves the pots and
+          // credits the accounts only at the boundary (the MIR rule): never at the transaction.
+          int major = protocolMajorOf(rawProtocol);
+          for (com.zw3rk.bean.ledger.conway.StakeDelegationCerts.MirMove mir :
+              certificates.mirMoves()) {
+            preConwayState.accumulateMir(mir, major);
+          }
+          certificates = withoutMir(certificates);
+        }
         if (certificates.hasLedgerEffect()) {
           ledger.applyStakeCerts(certificates, block.point().slot(), txIxBase + txIx);
         }
@@ -1511,8 +2063,11 @@ public final class LedgerAccountingProvider {
     }
   }
 
-  private LocalUndo snapshotLocal(Frontier appliedFrontier, List<DecodedEffects> transactions) {
-    Set<Transaction.Input> touched = new LinkedHashSet<>();
+  private LocalUndo snapshotLocal(
+      Frontier appliedFrontier,
+      List<DecodedEffects> transactions,
+      Set<Transaction.Input> boundaryTouched) {
+    Set<Transaction.Input> touched = new LinkedHashSet<>(boundaryTouched);
     for (DecodedEffects effects : transactions) {
       Transaction transaction = effects.transaction();
       if (effects.valid()) {
@@ -1650,6 +2205,11 @@ public final class LedgerAccountingProvider {
   private List<DecodedEffects> decodeTransactions(
       Block block, List<BlockTransaction> arms, List<byte[]> witnessSets) {
     List<DecodedEffects> decoded = new ArrayList<>(arms.size());
+    // A Byron transaction may spend an output of an earlier transaction of the same block: the
+    // inputs resolve against the UTxO as the block's earlier transactions leave it (Byron UTXO is
+    // a fold over the block's transactions in order), not against the UTxO before the block.
+    Map<Transaction.Input, Long> byronCreated = new HashMap<>();
+    Set<Transaction.Input> byronSpent = new java.util.HashSet<>();
     for (int index = 0; index < arms.size(); index++) {
       BlockTransaction input = arms.get(index);
       if (input instanceof BodyTransaction body) {
@@ -1712,12 +2272,22 @@ public final class LedgerAccountingProvider {
           if (!unique.add(ref)) {
             throw new IllegalArgumentException("Byron transaction contains duplicate input " + ref);
           }
-          Long coin = liveOutputCoins.get(ref);
+          Long coin =
+              byronSpent.contains(ref)
+                  ? null
+                  : byronCreated.containsKey(ref)
+                      ? byronCreated.get(ref)
+                      : liveOutputCoins.get(ref);
           if (coin == null) {
             throw new IllegalArgumentException(
                 "Byron transaction consumes missing live output " + ref);
           }
           inputCoin = Math.addExact(inputCoin, coin);
+        }
+        byronSpent.addAll(unique);
+        for (int out = 0; out < outputs.size(); out++) {
+          byronCreated.put(
+              new Transaction.Input(byron.transactionId(), out), outputs.get(out).value().coin());
         }
         long outputCoin = 0L;
         for (Transaction.Output output : outputs) {
