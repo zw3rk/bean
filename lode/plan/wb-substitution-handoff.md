@@ -450,3 +450,44 @@ with the rebuilt dist. Hardening item closed.
   11.2.2 reference without owner sign-off.
 - Full evidence: `bean-agent-work/claude/wb-bench-1123/` (`toolchain.md`,
   `haskell-ci-test/BLOCKER.md`, `bean-ci-test/PREP.md`, interim `REPORT.md`).
+
+## Pilot result, 2026-11-23 (bean ci-test run, Q1 traces ready, locli pending)
+
+Two keyed bean producers (ci-test: magic 42, 1s slots, epoch 600) booted
+through `scripts/cardano-node-compat/cardano-node.sh` under supervisord
+(ports 14111/14112, per-node `BEAN_LOCLI_TRACE` file sinks, A1 gate
+`ENFORCE` — installReport line `multi-peer branch ledger gate: ENFORCE (A1,
+the default since C5)` on both nodes), drove tx-generator 2.17
+(`json_highlevel`, 9000 tx @ 15 tps, `TXG_EXIT=0`, `ssTxSent=9000`,
+`ssFailures=[]`), and converged: 27 forge events, 26 canonical blocks 0–25
+visible in both traces, one orphan (competing block-1s: node0 slot 58 vs
+node1 slot 120; node1 `SwitchedToAFork` onto node0's fork), every observer
+first-sighting `ChainSync.Client.DownloadedHeader` (27/27). Traces
+(`bean-ci-test/run/traces/node{0,1}.jsonl`, ~3.3 MB each), generator log,
+configs, and tails in `bean-ci-test/`; pending only the `locli`
+BlockProp pass (no realized binary — see the note above).
+
+Run-recipe fixes (all in the shim/config layer, no node change):
+
+- Conway-born config must OMIT `TestDijkstraHardForkAtEpoch`: with all seven
+  fork epochs at 0 the shim reads the chain as Dijkstra-born and exits 2
+  against a major-10 (Conway) shelley genesis. Workbench `nodes.nix`
+  likewise omits it for the Conway era.
+- tx-generator `json_highlevel` reads the node config and hard-errors
+  (`AesonException ... LastKnownBlockVersion-Alt not found`) without the
+  legacy `-Alt` key — add `"LastKnownBlockVersion-Alt": 0` next to the
+  workbench fork schedule. Flat config that worked: `era: Conway`,
+  both producers as `targetNodes`, `localNodeSocketPath` = node-0 socket,
+  `sigKey` = `utxo-keys/utxo1/utxo.skey`, ci-test generator block verbatim.
+- Pool keys: stage only `kes.skey`, `vrf.skey`, `opcert.cert` per pool dir.
+  `cold.vkey`/`vrf.vkey` are optional (derived from the opcert / the vrf
+  secret and cross-checked when present — `PoolKeys.loadOrDerive`), so the
+  old cold-key envelope→raw conversion step is unnecessary.
+- `cardano-cli` 11.2.2.0 `query tip` fails against bean N2C
+  (`DeserialiseFailure ... expected list len or indef`) — a CLI-side decode
+  mismatch, not a bean outage: tx-generator phase 1 (N2C funds + pparams)
+  and N2N submission both succeed. Do not use `query tip` as the readiness
+  probe for a bean cluster.
+- macOS unix-socket limit: keep the supervisord socket path short
+  (e.g. `/tmp/bcs/supervisor.sock`); the 100-char run-dir node sockets are
+  fine, the >104-char supervisor socket is refused.
