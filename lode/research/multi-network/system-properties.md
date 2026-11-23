@@ -94,6 +94,7 @@ column records this audit's call, not an unappealable ruling.
 
 | Property | Site | Freeze | Cat | Note |
 |---|---|---|---|---|
+| `cardano.bean.rewards.attribution` | `RewardsCalculator.java` (`ATTRIBUTION_PROPERTY`, `ATTRIBUTION`) | FROZEN | (iii) | Default false: fill `Result#shares`, one entry per credited reward (~1.3 M on mainnet), and let the accounting fold write each pool's leader/member computed vs paid split (`pool-reward-split.csv`) to reconcile per-pool totals with an indexer. Off allocates nothing. Diagnostic only. |
 | `cardano.bean.ledger.pinSelfCheck` | `LedgerState.java` (`pinSelfCheck`, static volatile) | FROZEN | (iii) | HC21, default false (tests turn it on): after each journaled block, check that a fresh pin at the block's start point reads exactly that state, and re-check a bounded set of pins after every commit and rollback; a mismatch throws `AssertionError`. Test/verification harness only: it records the start state of every journaled block. |
 | `cardano.bean.phase2.capture` | `Phase2Validator.java:461` | LIVE | (iii) | dev capture-directory dump |
 | `cardano.bean.mempool.trace` | `Mempool.java:95`, `MempoolTxMonitor.java:45`, `MempoolTxProvider.java:66` (3 independent FROZEN copies) | FROZEN ×3 | (iii) | on by default (`"true"`); worth noting 3 copies of one flag exist rather than a shared constant |
