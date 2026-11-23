@@ -181,4 +181,31 @@ final class LedgerStakeQueries {
     }
     return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
   }
+
+  /**
+   * The deprecated {@code GetStakeDistribution} (tag 5) rows: the same pools and circulation as
+   * {@link #stakeDistribution}, encoded with the consensus-copy {@code PoolDistr} codec (bare map,
+   * 2-field values, no total — {@link StakingQueryCodec#encodeLegacyPoolDistr}). {@code null} under
+   * the same conditions; the dispatcher then emits the empty legacy form (the bare empty map).
+   */
+  static byte[] stakeDistributionLegacy(LedgerState ls, long maxLovelaceSupply) {
+    if (ls == null) {
+      return null;
+    }
+    var circulationOpt = ls.circulation(maxLovelaceSupply);
+    if (circulationOpt.isEmpty()) {
+      return null;
+    }
+    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
+    if (distr.isEmpty()) {
+      return null;
+    }
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.size());
+    for (LedgerState.TotalStakePool p : distr) {
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
+    }
+    return StakingQueryCodec.encodeLegacyPoolDistr(pools, circulationOpt.get());
+  }
 }

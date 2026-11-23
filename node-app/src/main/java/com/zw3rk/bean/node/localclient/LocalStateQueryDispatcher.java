@@ -531,6 +531,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] stakeDistributionLegacyCbor() {
+      return live.stakeDistributionLegacyCbor();
+    }
+
+    @Override
     public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
       return live.voteDelegateesCbor(stakeCredSetCbor);
     }
@@ -817,12 +822,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
           // fields at version >= 12, including 80 for SNothing) is not served.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
-          // GetStakeDistribution (tag 5, deprecated alias of GetStakeDistribution2) — older
-          // cardano-cli versions (10.x) send this for `query stake-distribution`. Upstream
-          // (0ce94ef21 Shelley/Ledger/Query.hs:419-420, :950) decodes (1, 5) and answers it
-          // identically to GetStakeDistribution2, so bean does the same: the pre-Dijkstra
-          // 3-field form (dijkstra=false), which is also what those clients decode.
-          case 5 -> poolDistrOrEmpty(state.stakeDistributionCbor(false));
+          // GetStakeDistribution (tag 5, deprecated) — older cardano-cli versions (10.x) send
+          // this for `query stake-distribution`. Upstream (0ce94ef21 Shelley/Ledger/Query.hs:
+          // 164-165, :950) decodes (1, 5) as GetStakeDistribution, whose result type is the
+          // consensus-copy PoolDistr — a BARE map poolId → [stake, vrf], no trailing total
+          // (Shelley/Ledger/Types.hs:27-38) — while GetStakeDistribution2's result is the ledger
+          // SL.PoolDistr 2-list. NOT identical shapes: verified against a stock cardano-node
+          // 11.0.1 oracle (bare `a3 ...` map, accepted by cli 10.x where the `82 ...` 2-list
+          // is rejected). See StakingQueryCodec#encodeLegacyPoolDistr.
+          case 5 -> legacyPoolDistrOrEmpty(state.stakeDistributionLegacyCbor());
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
           // result is map<credential, DRep> (the vote delegatee per stake cred). A populated reply
@@ -1089,6 +1097,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   private static byte[] poolDistrOrEmpty(byte[] distr) {
     // Unsynced / no distribution: the 9df9f98c empty PoolDistr, total NonZero 1, not Coin 0.
     return distr != null ? distr : StakingQueryCodec.encodePoolDistr(java.util.List.of(), 1);
+  }
+
+  /**
+   * The deprecated {@code GetStakeDistribution} (tag 5) empty form: the consensus-copy {@code
+   * PoolDistr} is a bare map, so empty is just {@code {}} ({@code a0}) — there is no trailing
+   * total to default (cf. {@link #poolDistrOrEmpty}).
+   */
+  private static byte[] legacyPoolDistrOrEmpty(byte[] distr) {
+    return distr != null ? distr : StakingQueryCodec.encodeLegacyPoolDistr(java.util.List.of(), 1);
   }
 
   /**

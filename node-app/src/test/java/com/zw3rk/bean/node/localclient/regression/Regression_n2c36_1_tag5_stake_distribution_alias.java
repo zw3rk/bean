@@ -25,18 +25,22 @@ import com.zw3rk.bean.node.localclient.NodeQueryState;
 import org.junit.jupiter.api.Test;
 
 /**
- * N2C36-1: {@code GetStakeDistribution} (tag 5, the deprecated alias of {@code
+ * N2C36-1: {@code GetStakeDistribution} (tag 5, the deprecated predecessor of {@code
  * GetStakeDistribution2} tag 37) must be answered, not tear down the connection.
  *
- * <p>Grounding: cardano-cli 10.11.1.0 {@code query stake-distribution} sends
- * {@code QueryIfCurrent} tag 5 ({@code [0, [0, [6, [5]]]]}); bean's file-backed dispatcher threw
- * {@code UnsupportedOperationException} ("Conway query tag 5 needs a loaded ledger (not yet
- * served)") and the server closed the mux, so the cli saw {@code BearerClosed}. Upstream decodes
- * {@code (1, 5)} as {@code GetStakeDistribution} and answers it identically to {@code
- * GetStakeDistribution2} (ouroboros-consensus {@code 0ce94ef21} {@code Shelley/Ledger/Query.hs:419-420,
- * :950}), hence bean maps tag 5 onto the same {@code poolDistrOrEmpty} handler (pre-Dijkstra
- * 3-field form). cardano-cli 11.2.2.0 sends tag 37, which was already served; its remaining
- * end-to-end stall is client-side (see the cli11 report) and untouched by this change.
+ * <p>Grounding: cardano-cli 10.11.1.0 {@code query stake-distribution} sends {@code QueryIfCurrent}
+ * tag 5 ({@code [0, [0, [6, [5]]]]}); bean's file-backed dispatcher threw {@code
+ * UnsupportedOperationException} ("Conway query tag 5 needs a loaded ledger (not yet served)")
+ * and the server closed the mux, so the cli saw {@code BearerClosed}. Upstream decodes {@code (1,
+ * 5)} as {@code GetStakeDistribution} (ouroboros-consensus {@code 0ce94ef21} {@code
+ * Shelley/Ledger/Query.hs:164-165, :950}).
+ *
+ * <p>The tag-5 <em>shape</em> is covered by {@code Regression_n2c37_1_tag5_legacy_pool_distr_shape}:
+ * the result type is the consensus-copy {@code PoolDistr} (a bare map, no trailing total), NOT the
+ * tag-37 ledger 2-list — the fba3b0601 "identical shapes" assumption was disproven by a stock
+ * cardano-node 11.0.1 oracle and corrected. This test keeps the wiring: tag 5 is served (empty
+ * legacy form when unsynced), tag 37 keeps the new form, and a Dijkstra-era tag 5 stays an in-band
+ * era mismatch.
  */
 final class Regression_n2c36_1_tag5_stake_distribution_alias {
 
@@ -54,23 +58,26 @@ final class Regression_n2c36_1_tag5_stake_distribution_alias {
         2L, NodeQueryState.GENESIS, () -> Era.CONWAY, null, null, null, null, null);
   }
 
-  /** The empty {@code PoolDistr} with the current-era success envelope: {@code [1, [{}, 1]]}. */
-  private static final byte[] EMPTY_POOL_DISTR = hex("81 82 a0 01");
+  /** The empty legacy {@code PoolDistr} (bare empty map) with the success envelope: {@code [1, {}]}. */
+  private static final byte[] EMPTY_LEGACY_POOL_DISTR = hex("81 a0");
+
+  /** The empty tag-37 {@code PoolDistr} 2-list with the success envelope: {@code [1, [{}, 1]]}. */
+  private static final byte[] EMPTY_NEW_POOL_DISTR = hex("81 82 a0 01");
 
   @Test
-  void tag5AnswersEmptyPoolDistr() {
+  void tag5AnswersEmptyLegacyPoolDistr() {
     assertArrayEquals(
-        EMPTY_POOL_DISTR,
+        EMPTY_LEGACY_POOL_DISTR,
         dispatcher().answer(hex("82 00 82 00 82 06 81 05")),
-        "tag 5 (deprecated GetStakeDistribution) answers the empty PoolDistr");
+        "tag 5 (deprecated GetStakeDistribution) answers the empty legacy PoolDistr");
   }
 
   @Test
-  void tag37AnswersIdentically() {
+  void tag37KeepsNewForm() {
     assertArrayEquals(
-        EMPTY_POOL_DISTR,
+        EMPTY_NEW_POOL_DISTR,
         dispatcher().answer(hex("82 00 82 00 82 06 81 18 25")),
-        "tag 37 (GetStakeDistribution2) answers byte-identically to tag 5");
+        "tag 37 (GetStakeDistribution2) still answers the ledger 2-list form");
   }
 
   @Test

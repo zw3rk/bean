@@ -680,6 +680,62 @@ final class StakingQueryCodec {
     return a;
   }
 
+  /**
+   * The <em>deprecated</em> {@code GetStakeDistribution} (tag 5) result: the ouroboros-consensus
+   * <em>copy</em> {@code PoolDistr} ({@code ouroboros-consensus-cardano/src/shelley/Ouroboros/
+   * Consensus/Shelley/Ledger/Types.hs:27-38} at the {@code 0ce94ef21} pin), i.e. a BARE map
+   * {@code poolId → [individualPoolStake, individualPoolStakeVrf]} with NO trailing total — a
+   * different result type (and codec) from {@code GetStakeDistribution2} (tag 37), whose result is
+   * the ledger {@code SL.PoolDistr} 2-list {@code [map, pdTotalActiveStake]} ({@link
+   * #encodePoolDistr}).
+   *
+   * <pre>
+   *   -- The consensus copy's own encoder (Types.hs:35-38), NOT the ledger PoolDistr codec:
+   *   instance Crypto c =&gt; EncCBOR (PoolDistr c) where
+   *     encCBOR (PoolDistr m) = encodeMap encodeKeyHash encodeIndividualPoolStake m
+   *       where encodeIndividualPoolStake (IndividualPoolStake stake vrf) =
+   *               encodeListLen 2 &#60;&gt; encCBOR stake &#60;&gt; encCBOR vrf
+   * </pre>
+   *
+   * <p>The query association ({@code Shelley/Ledger/Query.hs:164-165} vs {@code :366-367})
+   * confirms the split: {@code GetStakeDistribution :: ... (PoolDistr (ProtoCrypto proto))} (the
+   * copy) versus {@code GetStakeDistribution2 :: ... SL.PoolDistr} (the ledger type). Verified
+   * against a stock cardano-node 11.0.1 oracle: its tag-5 reply inner bytes are {@code a3 ...}
+   * (bare map, 2-field values), which cardano-cli 10.11.1.0 parses while it rejects the tag-37
+   * {@code 82 ...} shape with {@code DeserialiseFailure 3 "expected map len or indef"} (see
+   * {@code Regression_n2c37_1_tag5_legacy_pool_distr_shape}).
+   *
+   * <p>Same row semantics as {@link #encodePoolDistr(List, long)}: keys in unsigned-lexicographic
+   * ({@code Ord}) order, each relative stake {@code activeStake / circulation} reduced to lowest
+   * terms (the Haskell {@code Rational} normal form; {@code 0} stake is {@code 0 % 1}). The BLS
+   * key plays no role here (the copy predates it). The map header follows the same
+   * definite-≤-23/indefinite convention as {@code encodeMap}.
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
+   */
+  static byte[] encodeLegacyPoolDistr(List<IndividualPoolStake> pools, long circulation) {
+    List<IndividualPoolStake> sorted = new ArrayList<>(pools);
+    sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
+    CborWriter w = new CborWriter((int) Math.min(1 << 20, 8L + (long) sorted.size() * 96L));
+    writeMapHeader(w, sorted.size());
+    for (IndividualPoolStake p : sorted) {
+      long num = p.activeStake();
+      long den = circulation;
+      if (num == 0) {
+        den = 1; // 0 % anything normalises to 0 % 1
+      } else {
+        long g = gcd(num, den);
+        num /= g;
+        den /= g;
+      }
+      w.writeBytes(p.poolId()).writeArrayHeader(2);
+      w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
+      w.writeBytes(p.vrf());
+    }
+    finishVarLen(w, sorted.size());
+    return w.toByteArray();
+  }
+
   // ---- I5: GetFilteredVoteDelegatees (tag 28) + GetProposals (tag 31)
   // --------------------------
 

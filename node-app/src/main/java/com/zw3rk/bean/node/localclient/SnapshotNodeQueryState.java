@@ -765,6 +765,17 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return gate.read(ls -> LedgerStakeQueries.stakeDistribution(ls, supply, dijkstra));
   }
 
+  @Override
+  public byte[] stakeDistributionLegacyCbor() {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → bare empty map
+    }
+    // Same single-hold rationale as above: rows and circulation from one fold position.
+    long supply = maxLovelaceSupply;
+    return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
+  }
+
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------
 
   @Override
