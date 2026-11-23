@@ -761,7 +761,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
       // other arity is a malformed envelope, not a query with extra items to skip.
       switch (tag) {
-        case 0, 1, 3, 7, 11, 16, 37 -> {
+        case 0, 1, 3, 5, 7, 11, 16, 37 -> {
           requireLen(innerLen, 1, "Conway query tag " + tag);
           arg = null;
         }
@@ -817,6 +817,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
           // fields at version >= 12, including 80 for SNothing) is not served.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
+          // GetStakeDistribution (tag 5, deprecated alias of GetStakeDistribution2) — older
+          // cardano-cli versions (10.x) send this for `query stake-distribution`. Upstream
+          // (0ce94ef21 Shelley/Ledger/Query.hs:419-420, :950) decodes (1, 5) and answers it
+          // identically to GetStakeDistribution2, so bean does the same: the pre-Dijkstra
+          // 3-field form (dijkstra=false), which is also what those clients decode.
+          case 5 -> poolDistrOrEmpty(state.stakeDistributionCbor(false));
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
           // result is map<credential, DRep> (the vote delegatee per stake cred). A populated reply
