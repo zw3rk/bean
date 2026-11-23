@@ -682,22 +682,20 @@ final class StakingQueryCodec {
 
   /**
    * The <em>deprecated</em> {@code GetStakeDistribution} (tag 5) result: the ouroboros-consensus
-   * <em>copy</em> {@code PoolDistr} ({@code ouroboros-consensus-cardano/src/shelley/Ouroboros/
-   * Consensus/Shelley/Ledger/Types.hs:27-38} at the {@code 0ce94ef21} pin), i.e. a BARE map
-   * {@code poolId → [individualPoolStake, individualPoolStakeVrf]} with NO trailing total — a
-   * different result type (and codec) from {@code GetStakeDistribution2} (tag 37), whose result is
-   * the ledger {@code SL.PoolDistr} 2-list {@code [map, pdTotalActiveStake]} ({@link
-   * #encodePoolDistr}).
+   * <em>copy</em> {@code PoolDistr} (the pre-ledger-#4324 copy at {@code ouroboros-consensus-
+   * cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Query/Types.hs} at the {@code 0ce94ef21}
+   * pin), i.e. a BARE map {@code poolId → [individualPoolStake, individualPoolStakeVrf]} with NO
+   * trailing total — a different result type (and codec) from {@code GetStakeDistribution2} (tag
+   * 37), whose result is the ledger {@code SL.PoolDistr} 2-list {@code [map, pdTotalActiveStake]}
+   * ({@link #encodePoolDistr}).
    *
-   * <pre>
-   *   -- The consensus copy's own encoder (Types.hs:35-38), NOT the ledger PoolDistr codec:
-   *   instance Crypto c =&gt; EncCBOR (PoolDistr c) where
-   *     encCBOR (PoolDistr m) = encodeMap encodeKeyHash encodeIndividualPoolStake m
-   *       where encodeIndividualPoolStake (IndividualPoolStake stake vrf) =
-   *               encodeListLen 2 &#60;&gt; encCBOR stake &#60;&gt; encCBOR vrf
-   * </pre>
+   * <p>Upstream shape ({@code Query/Types.hs}): {@code IndividualPoolStake} is the 2-field record
+   * ({@code individualPoolStake :: Rational}, {@code individualPoolStakeVrf}) at {@code :32-37}
+   * with {@code encodeListLen 2 <> encCBOR stake <> encCBOR vrf} at {@code :46-52}, and {@code
+   * PoolDistr} is the newtype over the bare {@code Map} at {@code :63-67} (encoding derived, so
+   * just the map).
    *
-   * <p>The query association ({@code Shelley/Ledger/Query.hs:164-165} vs {@code :366-367})
+   * <p>The query association ({@code Shelley/Ledger/Query.hs:164-165} vs {@code :365-366})
    * confirms the split: {@code GetStakeDistribution :: ... (PoolDistr (ProtoCrypto proto))} (the
    * copy) versus {@code GetStakeDistribution2 :: ... SL.PoolDistr} (the ledger type). Verified
    * against a stock cardano-node 11.0.1 oracle: its tag-5 reply inner bytes are {@code a3 ...}

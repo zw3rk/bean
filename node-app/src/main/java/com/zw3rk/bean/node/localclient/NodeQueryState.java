@@ -227,9 +227,9 @@ public interface NodeQueryState {
   /**
    * The deprecated {@code GetStakeDistribution} (tag 5) result: the consensus-copy {@code PoolDistr}
    * — a <em>bare</em> {@code map<poolId, [individualPoolStake, individualPoolStakeVrf]>} with no
-   * trailing total (ouroboros-consensus {@code 0ce94ef21} {@code Shelley/Ledger/Types.hs:27-38},
-   * served for {@code GetStakeDistribution :: ... (PoolDistr (ProtoCrypto proto))} at {@code
-   * Shelley/Ledger/Query.hs:164-165}). {@code null} answers the empty legacy form (the bare empty
+   * trailing total (ouroboros-consensus {@code 0ce94ef21} {@code Shelley/Ledger/Query/Types.hs:
+   * 32-37, :46-52, :63-67}, served for {@code GetStakeDistribution :: ... (PoolDistr
+   * (ProtoCrypto proto))} at {@code Shelley/Ledger/Query.hs:164-165}). {@code null} answers the empty legacy form (the bare empty
    * map). The default is {@code null} (a stub / unsynced node answers empty); ledger-backed states
    * override this alongside {@link #stakeDistributionCbor()}.
    */

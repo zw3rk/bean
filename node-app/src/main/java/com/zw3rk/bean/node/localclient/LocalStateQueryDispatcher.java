@@ -826,10 +826,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // this for `query stake-distribution`. Upstream (0ce94ef21 Shelley/Ledger/Query.hs:
           // 164-165, :950) decodes (1, 5) as GetStakeDistribution, whose result type is the
           // consensus-copy PoolDistr — a BARE map poolId → [stake, vrf], no trailing total
-          // (Shelley/Ledger/Types.hs:27-38) — while GetStakeDistribution2's result is the ledger
-          // SL.PoolDistr 2-list. NOT identical shapes: verified against a stock cardano-node
-          // 11.0.1 oracle (bare `a3 ...` map, accepted by cli 10.x where the `82 ...` 2-list
-          // is rejected). See StakingQueryCodec#encodeLegacyPoolDistr.
+          // (Shelley/Ledger/Query/Types.hs:32-37, :46-52, :63-67) — while GetStakeDistribution2's
+          // result is the ledger SL.PoolDistr 2-list (:365-366). NOT identical shapes: verified
+          // against a stock cardano-node 11.0.1 oracle (bare `a3 ...` map, accepted by cli 10.x
+          // where the `82 ...` 2-list is rejected). See StakingQueryCodec#encodeLegacyPoolDistr.
           case 5 -> legacyPoolDistrOrEmpty(state.stakeDistributionLegacyCbor());
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The

@@ -34,11 +34,11 @@ import org.junit.jupiter.api.Test;
  * {@code PoolDistr} codec — a bare map of pool-id to 2-field {@code [#6.30([num, den]), vrf32]},
  * no trailing total — because {@code GetStakeDistribution}'s result type is the copy ({@code
  * PoolDistr (ProtoCrypto proto)}, ouroboros-consensus {@code 0ce94ef21} {@code
- * Shelley/Ledger/Query.hs:164-165}), encoded by the copy's own {@code encodePoolDistr} ({@code
- * .../Types.hs:35-38}: {@code encodeMap} of {@code encodeIndividualPoolStake}, which writes only
- * the ratio and the VRF key). {@code GetStakeDistribution2}'s result type is the ledger {@code
- * SL.PoolDistr} ({@code :366-367}) with the 2-list + total codec. Same query number family,
- * different result types, different bytes — the alias was wrong.
+ * Shelley/Ledger/Query.hs:164-165}): the 2-field record at {@code Query/Types.hs:32-37} with
+ * {@code encodeListLen 2} at {@code :46-52}, and the bare-map newtype at {@code :63-67}.
+ * {@code GetStakeDistribution2}'s result type is the ledger {@code SL.PoolDistr} ({@code
+ * :365-366}) with the 2-list + total codec. Same query number family, different result types,
+ * different bytes — the alias was wrong.
  *
  * <p>The {@link #STOCK_MAP} golden is the stock node's verbatim inner result map (259 bytes:
  * {@code a3} + three 86-byte entries, keys in unsigned-lexicographic order, shared denominator
