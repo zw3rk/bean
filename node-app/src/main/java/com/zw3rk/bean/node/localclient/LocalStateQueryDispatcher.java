@@ -1335,8 +1335,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * CompactGenesis} shape as the {@code GenesisConfigConstants} table above (including the nested
    * 17-field Shelley {@code sgProtocolParams} and the sorted {@code genDelegs} map), with every
    * genesis-carried constant taken from the file: the {@code systemStart} instant, the network
-   * magic/id, the exact {@code activeSlotsCoeff} (tag-30 {@code [num, den]}), {@code
-   * securityParam}, {@code epochLength}, {@code slotsPerKESPeriod}, {@code maxKESEvolutions}, the
+   * magic/id, the exact {@code activeSlotsCoeff} (bare {@code [num, den]}, no tag 30 — same
+   * rule as {@link #genesisConfig}), {@code securityParam}, {@code epochLength}, {@code
+   * slotsPerKESPeriod}, {@code maxKESEvolutions}, the
    * slot length in microseconds, {@code updateQuorum}, {@code maxLovelaceSupply}, the genesis-time
    * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
    * staking} stay empty, exactly as the table answers.
@@ -1348,7 +1349,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeEncoded(systemStartBytes(genesis.systemStartEpochMillis()));
     w.writeUInt(genesis.networkMagic());
     w.writeUInt("Mainnet".equalsIgnoreCase(genesis.networkId()) ? 1 : 0);
-    writeRatio(w, genesis.activeSlotCoeffRatio());
+    // activeSlotsCoeff is a bare [num, den] pair — Shelley's own ToCBOR pins the whole genesis
+    // encoding to shelleyProtVer (natVersion@2), below the natVersion@9 threshold where the
+    // generic EncCBOR Rational would emit tag 30 (see #genesisConfig). a0/rho/tau/d stay tagged:
+    // those are BoundedRatio newtypes with their own always-tagged encoder.
+    Ratio f = genesis.activeSlotCoeffRatio();
+    w.writeArrayHeader(2).writeInteger(f.numerator()).writeInteger(f.denominator());
     w.writeUInt(genesis.securityParam());
     w.writeUInt(genesis.epochLength());
     w.writeUInt(genesis.slotsPerKesPeriod());
