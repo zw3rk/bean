@@ -1374,6 +1374,74 @@ that is not answered by then ends with the connection and the client must retry.
 `-Dcardano.bean.n2c.parkUntilLedgerMs` (default 1800000), after which the query gets the answer it got
 before this change; in practice the 300 s idle close comes first.
 
+## History retention (`--history-retention`, `--immutable-chunk`)
+
+By default a node keeps the whole settled chain (archival). `--history-retention WINDOW` bounds the
+block store: settled blocks older than the window are deleted, so the store stays near a constant
+size on a long run (ADR-0020). The node, the follow-only `Main` and `fromGenesisSync` take both
+flags.
+
+```
+cardano-bean --network preview --snapshot <dir>/ledger/<slot> --db-dir <db> ... \
+  --history-retention 2d --immutable-chunk 6h
+```
+
+**Retention turns on TRUST ledger checkpoints.** A snapshot node can prune only when a restart
+resumes at the settled ledger checkpoint instead of folding the ledger again from the Mithril
+snapshot over the stored blocks. So any `--history-retention` other than `none` (`off`, `0`) sets
+`-Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true` at boot and logs
+`📦 history retention: turning on TRUST ledger checkpoints …`. If the operator set either property,
+the node keeps that setting and logs `📦 history retention: keeping the operator's ledger-checkpoint
+settings …`; with TRUST off it keeps every block above the snapshot and logs `⚠ history retention:
+every restart folds the ledger from the snapshot, …`. An archival node (no flag, the default) is
+unchanged.
+
+**When pruning starts.** The checkpoint a TRUST restart resumes from must carry the pulser sidecar,
+which a node has once it has crossed an epoch boundary while running (preview: up to a day after a
+fresh Mithril boot). Until then nothing above the snapshot is pruned.
+
+**Clean stops.** The shutdown writes the η checkpoint, the UTxO overlay and the ledger checkpoint
+at one settled block, so a SIGTERM restart resumes. A crash (SIGKILL, OOM) can leave them apart;
+then see "A store that no longer reaches its fold point" below.
+
+| Flag | Values | Default |
+|---|---|---|
+| `--history-retention` | `<n>slots`, `<n>h`, `<n>d`, `<n>mo` (30 days), `<n>epochs`; `none`, `off` or `0` | archival |
+| `--immutable-chunk` | `<n>mb`, `<n>gb` (bytes); `<n>slots`, `<n>h`, `<n>d`, `<n>epochs` (span) | `512MB`, also broken at each epoch boundary |
+
+- **What is kept.** The window counts back from the settled tip, the newest block that is `k`
+  blocks deep, not from the network tip. The node always keeps the `k` volatile blocks above the
+  settled tip (the rollback window). It never deletes at or above the point the next restart
+  folds the ledger from (the snapshot, or the last settled ledger checkpoint with TRUST
+  checkpoints), nor the settled nonce checkpoint that new peers' header validators start from. Hours, days and months are converted to slots with the
+  network's slot length; epochs use the genesis epoch length.
+- **Chunks.** The store is a directory of segment files (`<db>/immutable/seg-NNNNNNNN.dat`). The
+  pruner deletes whole segments whose last block is below the horizon, so the kept span is the
+  window plus up to one chunk. Smaller chunks prune in smaller steps. The chunk flag only sizes
+  new segments; segments written before a change keep their size. On preview and preprod the
+  default chunk is one epoch (the 512 MB budget is not reached), so a window of `1d` keeps one to
+  two days there.
+- **When.** The pruner runs at start and then every 5 minutes, also while the node catches up. It
+  logs `📦 history retention: keep ~N slots; …` at start and `🧹 pruned N settled block(s) below
+  slot S` for each deletion. A Leios node deletes the EB transaction sidecar on the same horizon.
+- **Serving.** A pruned node is not archival. ChainSync answers `IntersectNotFound` for a point
+  below its oldest kept block and for an origin-only request, BlockFetch answers `NoBlocks` for a
+  range that starts there, and N2C clients see the same. Peers and clients whose points fall inside
+  the kept span are served as before. A peer that starts from an older Mithril snapshot point needs
+  another, archival, peer.
+- **No snapshot, no pruning.** A node started without `--snapshot` replays its ledger from block 0
+  at every boot, so it keeps the whole chain whatever the window. It logs
+  `⚠ history retention: --history-retention has no effect on a node started without --snapshot`.
+- **A store that no longer reaches its fold point.** If a restart cannot resume at a ledger
+  checkpoint (TRUST off, or the checkpoint is refused) and the blocks above the snapshot were
+  pruned, the boot stops with `the ledger folds from slot S at this boot, but the oldest retained
+  block (slot T) does not extend the fold base …`. Move the `--db-dir` aside and boot from a fresh
+  snapshot.
+- **Changing the window.** A restart with a shorter window deletes the extra history at the first
+  tick. A longer window does not bring deleted blocks back; the store refills as the chain grows.
+- **Disk.** Only the block store is bounded. The UTxO base, the LSM overlay and the checkpoints under
+  `--db-dir` scale with the ledger, not with history.
+
 ## Raw-base generations (`-Dcardano.bean.snapshot.generations.keep`)
 
 Each rebuild of the raw UTxO base publishes a new `generations/<id>` directory (multi-GB `utxo.dat`).

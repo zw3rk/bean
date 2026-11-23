@@ -161,7 +161,9 @@ public final class NodeFlags {
           of(STORAGE, "--history-retention", "WINDOW", "archival (keep everything)",
               "Bound the on-disk block store by deleting settled segments older than WINDOW:"
                   + " months, days, hours, epochs or slots (for example 6months), or none. The"
-                  + " window is relative to the frontier and rounded up to a chunk boundary."),
+                  + " window is relative to the frontier and rounded up to a chunk boundary. Any"
+                  + " value but none turns on TRUST ledger checkpoints"
+                  + " (cardano.bean.ledger.checkpoint and .trust) unless they are set."),
           of(STORAGE, "--immutable-chunk", "SIZE", "512MB, also broken at epoch boundaries",
               "The block-store segment size: 512MB, 1GB, 1epoch, Nslots or Nh."),
           // PRODUCER

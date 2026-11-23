@@ -1090,6 +1090,104 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.maxBlockBodySizeForSlot = source == null ? slot -> maxBlockBodySize.getAsLong() : source;
   }
 
+  /**
+   * RT2: a point and a factory of per-peer validators whose state is the Praos state at that point.
+   * The boot seed is {@code (fallbackStart, validatorFactory)}; a live seed is the settled nonce
+   * checkpoint the node last wrote, a stored settled block.
+   */
+  record ValidatorSeed(Point point, Supplier<PeerHeaderValidator> factory) {}
+
+  /**
+   * RT2: the live seed source, empty until wired. Without it every new peer's validator is folded
+   * from the boot seed over the stored chain, so history retention could not prune past the boot
+   * seed: once it did, the fold had no start and every peer that connected was banned (#78 SEED
+   * GAP), and the node stopped following.
+   */
+  private volatile Supplier<Optional<ValidatorSeed>> liveValidatorSeed = Optional::empty;
+
+  /**
+   * RT2: seed new peers from {@code source} (the latest settled nonce checkpoint) when their anchor
+   * is at or above it, as a restart would; older anchors keep the boot seed. {@code null} unwires.
+   */
+  public void setLiveValidatorSeed(Supplier<Optional<ValidatorSeed>> source) {
+    this.liveValidatorSeed = source == null ? Optional::empty : source;
+  }
+
+  /** H1: seals the settled nonce checkpointer at shutdown; empty until wired. */
+  private volatile java.util.function.LongFunction<Optional<StoredBlock>> nonceCheckpointSeal =
+      ceiling -> Optional.empty();
+
+  /** H1: wire the settled nonce checkpointer's shutdown seal ({@code null} unwires). */
+  public void setNonceCheckpointSeal(java.util.function.LongFunction<Optional<StoredBlock>> seal) {
+    this.nonceCheckpointSeal = seal == null ? ceiling -> Optional.empty() : seal;
+  }
+
+  /**
+   * H1: seal the settled nonce checkpoint at the settled tip, but at no block above {@code
+   * ceilingSlot} (no later η write), and return the block it names, or empty. Called once by the
+   * shutdown hook ({@code ShutdownCheckpointAlignment}).
+   */
+  public Optional<StoredBlock> sealNonceCheckpoint(long ceilingSlot) {
+    return nonceCheckpointSeal.apply(ceilingSlot);
+  }
+
+  /**
+   * RT2: the slot history retention must not prune below: the slot of the seed a new peer is folded
+   * from. {@code ImmutableDb.pruneBelow} keeps every segment whose last block is at or above the
+   * horizon, so capping the horizon here keeps the seed block (a live seed) or the boot seed's
+   * successor (an unstored snapshot point). {@code 0} without a seed (nothing may be pruned).
+   */
+  public long validatorSeedFloorSlot() {
+    Optional<ValidatorSeed> live = usableLiveSeed();
+    if (live.isPresent()) {
+      return live.get().point().slotNo();
+    }
+    return fallbackStart == null || fallbackStart.isOrigin() ? 0L : fallbackStart.slotNo();
+  }
+
+  /** The live seed when it names a block this store holds. */
+  private Optional<ValidatorSeed> usableLiveSeed() {
+    Optional<ValidatorSeed> live;
+    try {
+      live = liveValidatorSeed.get();
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "[multipeer] live validator seed unavailable: " + e);
+      return Optional.empty();
+    }
+    return live.filter(s -> s.point() != null && chainDb.get(s.point().hash()).isPresent());
+  }
+
+  /**
+   * RT2: the seed to fold a new peer's validator from up to {@code anchorHash}: the live seed when
+   * the anchor is that block or a stored block at or above it, else the boot seed. Package-visible
+   * for tests.
+   */
+  ValidatorSeed seedFor(byte[] anchorHash) {
+    return seedFor(anchorHash, usableLiveSeed());
+  }
+
+  /**
+   * As {@link #seedFor(byte[])} with the live seed read once by the caller, so the seed a peer was
+   * offered is the seed it is folded from even if the checkpointer advances meanwhile.
+   */
+  private ValidatorSeed seedFor(byte[] anchorHash, Optional<ValidatorSeed> live) {
+    ValidatorSeed boot = new ValidatorSeed(fallbackStart, validatorFactory);
+    if (live.isEmpty() || anchorHash.length == 0) {
+      return boot;
+    }
+    ValidatorSeed seed = live.get();
+    if (Arrays.equals(anchorHash, seed.point().hash())) {
+      return seed;
+    }
+    Optional<StoredBlock> anchor = chainDb.get(anchorHash);
+    Optional<StoredBlock> seedBlock = chainDb.get(seed.point().hash());
+    return anchor.isPresent()
+            && seedBlock.isPresent()
+            && anchor.get().blockNo() >= seedBlock.get().blockNo()
+        ? seed
+        : boot;
+  }
+
   // D-BSIZE: the per-block body-size judge (BlockValidator::judgeBlockBodySize). No-op until wired,
   // so tests and unwired paths are unchanged.
   private volatile BiConsumer<BlockView, Point> blockBodySizeJudge = (view, point) -> {};
@@ -4399,6 +4497,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // ordinary, seedable intersection. Last means lowest priority — findIntersect takes the first
     // offered point the peer holds — so #110's real-tip lead is untouched, and a peer that shares
     // something more recent still anchors there.
+    // RT2: the live seed too (a stored settled block), in slot order among our points: the peer
+    // answers with the first offered point it holds, so a peer whose best common ancestor is just
+    // below an offered point but at or above the seed anchors at the seed and is seeded from it,
+    // not from an older point the (possibly pruned) boot seed would have to be folded to.
+    Optional<ValidatorSeed> liveSeed = usableLiveSeed();
+    if (liveSeed.isPresent() && !intersectPoints.contains(liveSeed.get().point())) {
+      insertBySlotDescending(intersectPoints, liveSeed.get().point());
+    }
     if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
       intersectPoints.add(fallbackStart);
     }
@@ -4456,12 +4562,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       return null;
     }
     byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
-    PeerHeaderValidator validator = validatorFactory.get();
+    // RT2: the live seed (the latest settled nonce checkpoint) when the anchor is at or above it.
+    ValidatorSeed seed = seedFor(anchor, liveSeed);
+    PeerHeaderValidator validator = seed.factory().get();
     // Fail-loud (incident #52, gap 2): seed the validator up to the anchor. A non-empty anchor that
     // is neither the fallback-start nor a real stored block cannot be fast-forwarded to — adopting
     // off it would follow a mis-seeded validator on a non-descending chain. Defence-in-depth behind
     // the offered-points gate above (which the empty anchor / fallback-start bootstrap passes).
-    if (!fastForwardToAnchor(validator, anchor)) {
+    if (!fastForwardToAnchor(validator, chainDb, seed.point(), anchor)) {
       registry.ban(peer);
       LOG.log(
           System.Logger.Level.WARNING,
@@ -4528,6 +4636,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return new PeerState(fragment, validator);
   }
 
+  /**
+   * RT2: insert {@code point} into {@code points} (newest first) before the first point with a
+   * lower slot, or at the end. Package-visible for tests.
+   */
+  static void insertBySlotDescending(List<Point> points, Point point) {
+    int at = 0;
+    while (at < points.size() && points.get(at).slotNo() >= point.slotNo()) {
+      at++;
+    }
+    points.add(at, point);
+  }
+
   /** The empty (origin) anchor: the chain's start, which the store positions as block -1. */
   private static boolean isOriginAnchor(byte[] anchor) {
     return anchor.length == 0;
@@ -4546,17 +4666,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
    * adopting off it would mis-seed against a chain that does not descend from ours — the caller
    * must reject the fragment and ban the peer rather than silently follow a mis-seeded validator.
-   * Costs one walk of the settled chain per peer connect; a shared tip-nonce cache is the future
-   * optimisation.
-   */
-  private boolean fastForwardToAnchor(PeerHeaderValidator validator, byte[] anchorHash) {
-    return fastForwardToAnchor(validator, chainDb, fallbackStart, anchorHash);
-  }
-
-  /**
-   * The body of {@link #fastForwardToAnchor(PeerHeaderValidator, byte[])} with its inputs explicit,
-   * so the settled catch-up stage seeds its validating validator over a stored chain with this very
-   * code (review R7) instead of a copy of it.
+   * Costs one walk of the stored chain from the seed per peer connect.
+   *
+   * <p>{@code fallbackStart} is the seed point: the boot seed, or the live seed of {@link #seedFor}
+   * (RT2). The settled catch-up stage seeds its validating validator over a stored chain with this
+   * very code (review R7) instead of a copy of it.
    */
   static boolean fastForwardToAnchor(
       PeerHeaderValidator validator, ChainDb chainDb, Point fallbackStart, byte[] anchorHash) {

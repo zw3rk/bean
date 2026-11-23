@@ -158,7 +158,7 @@ Default: db/NETWORK.
 A Conway ledger snapshot state file. It supplies real protocol parameters over node\-to\-client and seeds the header validators, the UTxO and the producer's eta and sigma. Public networks verify the Mithril certificate chain first; see \-\-insecure\-snapshot.
 .TP
 \fB\-\-history\-retention\fR \fIWINDOW\fR
-Bound the on\-disk block store by deleting settled segments older than WINDOW: months, days, hours, epochs or slots (for example 6months), or none. The window is relative to the frontier and rounded up to a chunk boundary.
+Bound the on\-disk block store by deleting settled segments older than WINDOW: months, days, hours, epochs or slots (for example 6months), or none. The window is relative to the frontier and rounded up to a chunk boundary. Any value but none turns on TRUST ledger checkpoints (cardano.bean.ledger.checkpoint and .trust) unless they are set.
 .br
 Default: archival (keep everything).
 .TP
@@ -890,10 +890,10 @@ INSTANCE, (ii). NDC fix5 (L2): default true. A point in an epoch whose RATIFY bo
 .SS NODE\-DIAGNOSTICS
 .TP
 \fBcardano.bean.ledger.checkpoint\fR
-LIVE, (iii). diagnostics\-package feature, opt\-in
+LIVE, (iii). Settled ledger checkpoints (VERIFY mode alone). Off by default; a non\-archival \-\-history\-retention sets it to true at boot unless the operator set this or .trust (HistoryRetention.implyLedgerCheckpoints, owner 2026\-11\-22)
 .TP
 \fBcardano.bean.ledger.checkpoint.trust\fR
-LIVE, (iii). "
+LIVE, (iii). With the switch above, TRUST: a restart resumes σ, governance, η and the UTxO overlay at the checkpoint. Implied with the switch by a non\-archival \-\-history\-retention, as above
 .TP
 \fBcardano.bean.mithril.verify.maxMetadataBytes\fR
 LIVE, (i). Z\-MITHRILOOM / IF\-MITH\-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate\-chain files read during Mithril snapshot download and verification

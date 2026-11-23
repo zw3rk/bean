@@ -1127,6 +1127,63 @@ final class MultiPeerFollowBoot {
     if (followerRef != null) {
       followerRef.set(follower);
     }
+    // H1: the shutdown hook seals this checkpointer and aligns the overlay and ledger checkpoints
+    // with the block it names (ShutdownCheckpointAlignment).
+    if (nonceCheckpointer != null) {
+      follower.setNonceCheckpointSeal(
+          ceiling -> nonceCheckpointer.sealAtSettledTip(chainDb, ceiling));
+    }
+    // RT2: seed every later peer from the newest settled nonce checkpoint this process wrote, built
+    // exactly as a restart builds its seed from that file (the checkpoint's η, epoch and op-cert
+    // counters; the snapshot's static-stake gate epoch and pool distribution; the same wrappers).
+    // History retention then prunes below the boot seed without banning the peers that connect
+    // afterwards; the pruner's floor is this seed (MultiPeerFollower#validatorSeedFloorSlot).
+    if (snapshotStateBytes != null && nonceCheckpointer != null) {
+      final java.util.concurrent.atomic.AtomicReference<MultiPeerFollower.ValidatorSeed> liveSeed =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      follower.setLiveValidatorSeed(
+          () -> {
+            Optional<PraosNonceCheckpoint> ck =
+                nonceCheckpointer
+                    .latestCheckpoint()
+                    .filter(c -> checkpointStateMatchesPoint(epochs, c));
+            if (ck.isEmpty()) {
+              return Optional.empty();
+            }
+            PraosNonceCheckpoint c = ck.get();
+            MultiPeerFollower.ValidatorSeed cached = liveSeed.get();
+            if (cached != null && java.util.Arrays.equals(cached.point().hash(), c.hash())) {
+              return Optional.of(cached);
+            }
+            java.util.function.Supplier<PeerHeaderValidator> fromCheckpoint =
+                withCompleteOcertBaseline(
+                    withPerSlotHeaderBound(
+                        validatorFactory(
+                            c.nonces(),
+                            c.epoch(),
+                            new HashMap<>(c.opcertCounters()),
+                            leadershipGateEpoch,
+                            poolDistr,
+                            epochs,
+                            praos,
+                            liveDistribution,
+                            snapshotQueryStateForOcert,
+                            chainQueryStateForOcert,
+                            vrfKeyBinding,
+                            leiosParamsForEpoch),
+                        branchBlockValidator));
+            MultiPeerFollower.ValidatorSeed fresh =
+                new MultiPeerFollower.ValidatorSeed(
+                    Point.at(c.slot(), c.hash()),
+                    () -> {
+                      PeerHeaderValidator v = fromCheckpoint.get();
+                      v.setWallClockSlot(followWallClockSlot);
+                      return v;
+                    });
+            liveSeed.set(fresh);
+            return Optional.of(fresh);
+          });
+    }
     // A1: install the ledger gate on every reorg executor this follower builds. Default posture is
     // ENFORCE since C5 (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): a branch is judged
     // before it is adopted, and a branch that fails phase-1 is refused. Monitor (explicit opt-in)

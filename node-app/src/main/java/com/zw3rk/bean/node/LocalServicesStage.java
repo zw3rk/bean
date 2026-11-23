@@ -86,7 +86,17 @@ final class LocalServicesStage {
       java.util.concurrent.atomic.AtomicReference<Runnable> demoObserverDrain,
       // rc-2026w44: how far the certified-EB fold has got, written by FoldSinkStage's UTxO fold
       // and read by the N2C LocalChainSync CertRB source (N2cCertRbClosures).
-      CertRbFoldProgress certRbFoldProgress) {}
+      CertRbFoldProgress certRbFoldProgress,
+      // RT2: the multi-peer follower's validator-seed floor for history retention, set by
+      // FollowStage before the follow starts; read by the pruner on every tick.
+      java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+          followSeedFloor,
+      // H1: seals the settled nonce checkpoint at shutdown and names its block; set by FollowStage
+      // on a multi-peer node, empty otherwise (ShutdownCheckpointAlignment).
+      java.util.concurrent.atomic.AtomicReference<
+              java.util.function.LongFunction<
+                  java.util.Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock>>>
+          nonceCheckpointSeal) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -214,20 +224,48 @@ final class LocalServicesStage {
     // ledger state to rebuild (no overlay), pin the prune floor at 0L so HistoryRetention retains
     // the genesis prefix the replay needs instead of pruning it away.
     final boolean replaysFromGenesis = snapshotStateBytes == null && overlayForPrune != null;
+    // RT2: a multi-peer follow folds every new peer's validator from its seed over the stored
+    // chain, so the pruner must not go below that seed either. Until FollowStage wires the
+    // follower's floor, a multi-peer node prunes nothing; a node without one is not limited.
+    final java.util.concurrent.atomic.AtomicReference<java.util.function.LongSupplier>
+        followSeedFloor =
+            new java.util.concurrent.atomic.AtomicReference<>(
+                initialFollowSeedFloor(
+                    !bootConfig.peers().isEmpty() || bootConfig.ledgerPeerTarget() > 0));
+    // RT3: and not below the point the NEXT boot folds the ledger from. A snapshot node with a
+    // ledger tracker fresh-folds from the snapshot at every restart (#157) unless TRUST ledger
+    // checkpoints let it resume at the last settled ledger checkpoint.
+    final com.zw3rk.bean.ledger.conway.LedgerPoint snapshotBase = bootStorage.basePoint();
+    final boolean trustCheckpoints =
+        bootStorage.ledgerCheckpointMode()
+            == com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume.Mode.TRUST;
     final java.util.function.LongSupplier foldFrontierSlot =
         () -> {
           if (replaysFromGenesis) {
             return 0L;
           }
-          return pruneCheckpointFloor(overlayForPrune);
+          long floor =
+              Math.min(pruneCheckpointFloor(overlayForPrune), followSeedFloor.get().getAsLong());
+          return Math.min(
+              floor,
+              restartFoldFloor(
+                  snapshotStateBytes != null,
+                  snapshotBase,
+                  trustCheckpoints,
+                  lastLedgerCheckpointSlot(ledgerCheckpointerRef.get())));
         };
-    HistoryRetention.startPruner(
+    final com.zw3rk.bean.storage.RetentionPolicy retention =
         HistoryRetention.policy(
             cfg.historyRetention(),
             target,
             shelleyGenesis
                 .map(g -> java.util.OptionalLong.of(g.epochLength()))
-                .orElse(java.util.OptionalLong.empty())),
+                .orElse(java.util.OptionalLong.empty()));
+    HistoryRetention.warnIfInert(retention, replaysFromGenesis);
+    HistoryRetention.warnIfSnapshotBound(
+        retention, snapshotStateBytes != null && !replaysFromGenesis, trustCheckpoints);
+    HistoryRetention.startPruner(
+        retention,
         chainDb,
         // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net), so
         // a non-archival node drops certified and uncertified EB history with the blocks.
@@ -281,7 +319,46 @@ final class LocalServicesStage {
         committeeStatus,
         snapshotQueryState,
         new java.util.concurrent.atomic.AtomicReference<>(),
-        new CertRbFoldProgress());
+        new CertRbFoldProgress(),
+        followSeedFloor,
+        new java.util.concurrent.atomic.AtomicReference<>(ceiling -> java.util.Optional.empty()));
+  }
+
+  /**
+   * RT3: the slot the next boot folds the ledger from, below which nothing may be pruned. A
+   * snapshot node with a ledger tracker ({@code trackerActive}) fresh-folds from {@code
+   * snapshotBase} unless TRUST ledger checkpoints are on and the one on disk is resumable (it
+   * carries the pulser sidecar, which exists once the node has crossed an epoch boundary), in which
+   * case it resumes at that checkpoint. A node without a tracker is not limited here.
+   * Package-visible for tests.
+   */
+  static long restartFoldFloor(
+      boolean trackerActive,
+      com.zw3rk.bean.ledger.conway.LedgerPoint snapshotBase,
+      boolean trustCheckpoints,
+      java.util.OptionalLong lastLedgerCheckpointSlot) {
+    if (!trackerActive || snapshotBase == null) {
+      return Long.MAX_VALUE;
+    }
+    if (trustCheckpoints && lastLedgerCheckpointSlot.isPresent()) {
+      return Math.max(snapshotBase.slot(), lastLedgerCheckpointSlot.getAsLong());
+    }
+    return snapshotBase.slot();
+  }
+
+  /** The slot of the settled ledger checkpoint on disk a TRUST restart can resume from, if any. */
+  private static java.util.OptionalLong lastLedgerCheckpointSlot(
+      SettledLedgerCheckpointer checkpointer) {
+    return checkpointer == null ? java.util.OptionalLong.empty() : checkpointer.resumableSlot();
+  }
+
+  /**
+   * RT2: the pruner's follow-seed floor before the follower exists: {@code 0} (prune nothing) on a
+   * multi-peer node, whose follower will fold new peers from a seed the store must still hold;
+   * unlimited otherwise. Package-visible for tests.
+   */
+  static java.util.function.LongSupplier initialFollowSeedFloor(boolean multiPeer) {
+    return multiPeer ? () -> 0L : () -> Long.MAX_VALUE;
   }
 
   /** Starts the uncertified-EB collector thread; {@link HistoryRetention#startEbTxCollector}. */

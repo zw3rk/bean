@@ -35,6 +35,7 @@ import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -217,6 +218,14 @@ final class ServeStage {
     // without the signer leaves it null and the step is a no-op.
     final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // H1: the settled block the shutdown seals the η checkpoint at (ShutdownCheckpointAlignment).
+    final java.util.concurrent.atomic.AtomicReference<
+            com.zw3rk.bean.storage.ImmutableDb.StoredBlock>
+        sealedSettled = new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicReference<
+            java.util.function.LongFunction<
+                java.util.Optional<com.zw3rk.bean.storage.ImmutableDb.StoredBlock>>>
+        nonceSeal = localServices.nonceCheckpointSeal();
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
@@ -253,6 +262,17 @@ final class ServeStage {
                                 }
                               }),
                           new ShutdownStep(
+                              "seal settled nonce checkpoint",
+                              () ->
+                                  // H1: η is written here for the last time; the next two steps
+                                  // write the overlay and the ledger checkpoint at this block.
+                                  sealedSettled.set(
+                                      ShutdownCheckpointAlignment.sealNonceCheckpoint(
+                                              nonceSeal.get(),
+                                              ShutdownCheckpointAlignment.overlayApplied(
+                                                  multiForkSinkRef.get(), snapshotUtxo))
+                                          .orElse(null))),
+                          new ShutdownStep(
                               "final UTxO-overlay checkpoint",
                               () -> {
                                 // Option C: bound the shutdown checkpoint to the chain store's
@@ -262,7 +282,9 @@ final class ServeStage {
                                 // here would also realign on the next start. Read the durable tip
                                 // before chainDb.close() below.
                                 long durableSlot =
-                                    chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
+                                    ShutdownCheckpointAlignment.overlayBound(
+                                        chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE),
+                                        Optional.ofNullable(sealedSettled.get()));
                                 MultiForkUtxoSink finalSink = multiForkSinkRef.get();
                                 if (finalSink != null) {
                                   // ADR-0023 A1: fold + checkpoint via the multi-fork sink,
@@ -282,11 +304,11 @@ final class ServeStage {
                                 // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
                                 // X13: waits (bounded) for a periodic pass that is still folding,
                                 // never folds alongside it.
-                                SettledLedgerCheckpointer finalLedgerCk =
-                                    ledgerCheckpointerRef.get();
-                                if (finalLedgerCk != null) {
-                                  finalLedgerCk.advanceAtShutdown(chainDb);
-                                }
+                                // H1: at the sealed block when there is one.
+                                ShutdownCheckpointAlignment.finalLedgerCheckpoint(
+                                    ledgerCheckpointerRef.get(),
+                                    chainDb,
+                                    Optional.ofNullable(sealedSettled.get()));
                               })));
                   // The store-closing steps run next, in storeCloseSteps' order.
                   runIsolatedShutdownSteps(

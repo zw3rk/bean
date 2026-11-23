@@ -560,6 +560,15 @@ Re-verify each against the plan and current code; these date from 10-13.
 - [ask] D13 handoff without a nonce file above the tip (closes the narrowed kill window of FS-W4b; changes FS-W4's
   assertions, so it needs a reviewed test patch).
 - [queue] N2 fix the watcher of `fs-final-real.sh` (it matched a wrong pid). Low; check whether the script is still used.
+- [queue] R1 (after the release; OWNER 2026-11-22 "align writes now, refetch next") refetch for a gapped store. A
+  pruning node (`--history-retention`) that cannot TRUST-resume at boot (a crash, OOM or SIGKILL left the UTxO overlay,
+  the η file and the ledger checkpoint at different points, or the checkpoint has no pulser sidecar) folds the ledger
+  from the Mithril snapshot, but the blocks above the snapshot were pruned. Today `SnapshotBoot.refuseGappedReplay`
+  stops the boot and the operator re-bootstraps from a fresh snapshot. Instead: fetch the missing settled range
+  (snapshot point, oldest kept block) from peers again, through the settled catch-up stage a fresh snapshot boot uses
+  (same majority confirmation of every block), into the store or a scratch store, then fold as usual. Needs peers that
+  still serve that range. A clean SIGTERM is covered by the shutdown alignment (`ShutdownCheckpointAlignment`, H1).
+  Tests: a pruned store whose checkpoint is refused boots and ends at the same UTxO/σ as an unpruned node.
 
 ### Hygiene and low follow-ups
 

@@ -77,6 +77,17 @@ final class SettledNonceCheckpointer {
   private boolean gapReported;
 
   /**
+   * RT2: the checkpoint {@link #advance} last wrote, or {@code null} before the first write. It is
+   * the state a restart would seed its per-peer validators from, so the running follower seeds new
+   * peers from it too ({@link MultiPeerFollower#setLiveValidatorSeed}). That lets history retention
+   * prune below the boot seed without stranding the peers that connect later.
+   */
+  private volatile PraosNonceCheckpoint latest;
+
+  /** H1: set by {@link #sealAtSettledTip}; from then on {@link #advance} writes nothing. */
+  private boolean sealed;
+
+  /**
    * P4a — from-genesis mode: there is NO seed point below the earliest stored block, so the
    * contiguity guard has nothing to check against until the first block is folded. Set only by
    * {@link #fromGenesis}; every snapshot/checkpoint-seeded instance keeps the guard armed from the
@@ -161,6 +172,14 @@ final class SettledNonceCheckpointer {
    * back to the snapshot seed under the seed-gap guard).
    */
   synchronized void advance(ChainDb chainDb) {
+    advance(chainDb, Long.MAX_VALUE);
+  }
+
+  /** As {@link #advance(ChainDb)}, folding no block whose slot is above {@code ceilingSlot}. */
+  private void advance(ChainDb chainDb, long ceilingSlot) {
+    if (sealed) {
+      return; // H1: the shutdown alignment named the final checkpoint; nothing may move it
+    }
     try {
       Optional<StoredBlock> settled = chainDb.settledTip();
       if (settled.isEmpty()) {
@@ -178,7 +197,9 @@ final class SettledNonceCheckpointer {
       boolean cursorStored = chainDb.get(cursorHash).isPresent();
       Optional<StoredBlock> cur = cursorStored ? chainDb.next(cursorHash) : chainDb.next(null);
       boolean advanced = false;
-      while (cur.isPresent() && cur.get().blockNo() <= settledNo) {
+      while (cur.isPresent()
+          && cur.get().blockNo() <= settledNo
+          && cur.get().slotNo() <= ceilingSlot) {
         StoredBlock b = cur.get();
         BlockHeader h = BlockHeader.decode(b.header());
         // Contiguity: every folded block must chain from the cursor. A mismatch at the very first
@@ -250,18 +271,50 @@ final class SettledNonceCheckpointer {
         cur = chainDb.next(b.hash());
       }
       if (advanced) {
-        new PraosNonceCheckpoint(
+        PraosNonceCheckpoint written =
+            new PraosNonceCheckpoint(
                 cursorSlot,
                 cursorHash,
                 folder.currentEpoch(),
                 folder.praosNonces(),
-                folder.opcertCountersSnapshot())
-            .writeTo(checkpointFile);
+                folder.opcertCountersSnapshot());
+        written.writeTo(checkpointFile);
+        latest = written; // RT2: only a checkpoint that reached the file seeds live validators
       }
     } catch (RuntimeException best) {
       // Best-effort: a checkpoint is an optimisation, never a correctness dependency.
       LOG.log(System.Logger.Level.WARNING, "[nonce-checkpoint] advance skipped: " + best);
     }
+  }
+
+  /**
+   * H1: fold to the settled tip, but to no block above {@code ceilingSlot} (the point the UTxO
+   * overlay has applied, so the overlay can be persisted at the same block), write the checkpoint
+   * there, and stop writing for the rest of the process. Returns the stored block the η file now
+   * names, or empty when the file does not name the cursor (nothing settled yet, a gap, or η
+   * already past the ceiling). The shutdown hook then persists the UTxO overlay and the settled
+   * ledger checkpoint at this same block, so a TRUST restart finds all three at one point ({@code
+   * LedgerCheckpointResume.validate} predicates 1 and 3). Without the seal the nonce thread kept
+   * rewriting η at a newer settled tip, and a clean stop left the three apart.
+   */
+  synchronized Optional<StoredBlock> sealAtSettledTip(ChainDb chainDb, long ceilingSlot) {
+    advance(chainDb, ceilingSlot);
+    sealed = true;
+    if (cursorBlockNo == Long.MIN_VALUE || cursorSlot > ceilingSlot) {
+      return Optional.empty(); // nothing folded yet, or η already past what the overlay applied
+    }
+    Optional<PraosNonceCheckpoint> onDisk = PraosNonceCheckpoint.readFrom(checkpointFile);
+    if (onDisk.isEmpty()
+        || onDisk.get().slot() != cursorSlot
+        || !Arrays.equals(onDisk.get().hash(), cursorHash)) {
+      return Optional.empty();
+    }
+    return chainDb.get(cursorHash);
+  }
+
+  /** The checkpoint {@link #advance} last wrote in this process, if any (RT2). */
+  Optional<PraosNonceCheckpoint> latestCheckpoint() {
+    return Optional.ofNullable(latest);
   }
 
   /**

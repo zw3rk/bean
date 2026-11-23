@@ -237,8 +237,8 @@ column records this audit's call, not an unappealable ruling.
 
 | Property | Site | Freeze | Cat | Note |
 |---|---|---|---|---|
-| `cardano.bean.ledger.checkpoint` | `LedgerCheckpointResume.java:100` (`mode()`) | LIVE | (iii) | diagnostics-package feature, opt-in |
-| `cardano.bean.ledger.checkpoint.trust` | same, `mode()` | LIVE | (iii) | " |
+| `cardano.bean.ledger.checkpoint` | `LedgerCheckpointResume.java:103` (`mode()`) | LIVE | (iii) | Settled ledger checkpoints (VERIFY mode alone). Off by default; a non-archival `--history-retention` sets it to `true` at boot unless the operator set this or `.trust` (`HistoryRetention.implyLedgerCheckpoints`, owner 2026-11-22) |
+| `cardano.bean.ledger.checkpoint.trust` | same, `mode()` | LIVE | (iii) | With the switch above, TRUST: a restart resumes σ, governance, η and the UTxO overlay at the checkpoint. Implied with the switch by a non-archival `--history-retention`, as above |
 | `cardano.bean.mithril.verify.maxMetadataBytes` | `BoundedFileReader.java` (`MAX_METADATA_BYTES_PROPERTY`) | LIVE | (i) | Z-MITHRILOOM / IF-MITH-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate-chain files read during Mithril snapshot download and verification |
 
 ## node-diffusion

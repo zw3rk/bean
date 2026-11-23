@@ -157,6 +157,23 @@ final class FollowStage {
             !peers.isEmpty() ? followerRef : null,
             localServices.ledgerGateRef()),
         running::get);
+    // RT2: history retention must keep the seed the multi-peer follower folds new peers from; the
+    // single-peer and peerless paths fold no seed, so they do not limit the pruner.
+    localServices
+        .followSeedFloor()
+        .set(!peers.isEmpty() ? followSeedFloor(followerRef) : () -> Long.MAX_VALUE);
+    // H1: the shutdown seals the multi-peer follower's settled nonce checkpointer.
+    if (!peers.isEmpty()) {
+      localServices
+          .nonceCheckpointSeal()
+          .set(
+              ceiling -> {
+                MultiPeerFollower follower = followerRef.get();
+                return follower == null
+                    ? java.util.Optional.empty()
+                    : follower.sealNonceCheckpoint(ceiling);
+              });
+    }
     if (!peers.isEmpty()) {
       // FS-W4b: the seed of the settled nonce checkpointer is taken HERE, before the stage can
       // write its handoff checkpoint at the chain tip, which is k blocks above the settled tip. A
@@ -545,5 +562,17 @@ final class FollowStage {
       rederive.setReapplyScope(() -> gate.reapply()::close);
     }
     return rederive;
+  }
+
+  /**
+   * RT2: the pruner floor of a multi-peer follow: the slot of the follower's validator seed, or
+   * {@code 0} (prune nothing) until the follower exists. Package-visible for tests.
+   */
+  static java.util.function.LongSupplier followSeedFloor(
+      java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef) {
+    return () -> {
+      MultiPeerFollower follower = followerRef.get();
+      return follower == null ? 0L : follower.validatorSeedFloorSlot();
+    };
   }
 }

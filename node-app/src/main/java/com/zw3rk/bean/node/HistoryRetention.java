@@ -164,6 +164,112 @@ public final class HistoryRetention {
   }
 
   /**
+   * The warning for a retention window that cannot take effect, or empty when it can. A node with
+   * no snapshot replays its CertState and GovernanceState from block 0 at every boot (STO25-1), so
+   * its prune floor is pinned at slot 0 and the pruner never removes a block. Without this warning
+   * the node logged "pruning settled blocks below the horizon" and the store grew without bound.
+   * Package-visible for tests.
+   */
+  static java.util.Optional<String> inertRetentionWarning(
+      RetentionPolicy policy, boolean replaysFromGenesis) {
+    if (policy.archival() || !replaysFromGenesis) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        "⚠ history retention: --history-retention has no effect on a node started without"
+            + " --snapshot. Every boot replays the chain from block 0, so no settled block is"
+            + " pruned and the block store keeps the whole chain. Start from a Mithril snapshot to"
+            + " bound the store.");
+  }
+
+  /** The ledger-checkpoint switch ({@code LedgerCheckpointResume.mode}). */
+  static final String LEDGER_CHECKPOINT = "cardano.bean.ledger.checkpoint";
+
+  /** Its TRUST promotion. */
+  static final String LEDGER_CHECKPOINT_TRUST = "cardano.bean.ledger.checkpoint.trust";
+
+  /**
+   * Owner decision 2026-11-22: a pruning node needs TRUST ledger checkpoints (without them every
+   * restart folds from the snapshot and nothing above it can be pruned, RT3), so a non-archival
+   * {@code --history-retention} turns both properties on, unless the operator set either one.
+   * Returns the boot log line, or empty when nothing was changed (archival, or set explicitly).
+   * Call before the storage stage reads {@code LedgerCheckpointResume.mode()}.
+   */
+  static java.util.Optional<String> implyLedgerCheckpoints(String retentionSpec) {
+    if (archivalSpec(retentionSpec)) {
+      return java.util.Optional.empty();
+    }
+    String on = System.getProperty(LEDGER_CHECKPOINT);
+    String trust = System.getProperty(LEDGER_CHECKPOINT_TRUST);
+    if (on == null && Boolean.parseBoolean(trust)) {
+      // The operator asked for TRUST without the switch it needs: turn the switch on.
+      System.setProperty(LEDGER_CHECKPOINT, "true");
+      return java.util.Optional.of(
+          String.format(
+              "📦 history retention: -D%s=true needs -D%s=true; turning it on",
+              LEDGER_CHECKPOINT_TRUST, LEDGER_CHECKPOINT));
+    }
+    if (on != null || trust != null) {
+      return java.util.Optional.of(
+          String.format(
+              "📦 history retention: keeping the operator's ledger-checkpoint settings (-D%s=%s"
+                  + " -D%s=%s)",
+              LEDGER_CHECKPOINT, on, LEDGER_CHECKPOINT_TRUST, trust));
+    }
+    System.setProperty(LEDGER_CHECKPOINT, "true");
+    System.setProperty(LEDGER_CHECKPOINT_TRUST, "true");
+    return java.util.Optional.of(
+        String.format(
+            "📦 history retention: turning on TRUST ledger checkpoints (-D%s=true -D%s=true), so a"
+                + " restart resumes at the settled ledger checkpoint and the store can be pruned",
+            LEDGER_CHECKPOINT, LEDGER_CHECKPOINT_TRUST));
+  }
+
+  /** Whether {@code spec} keeps the whole chain: omitted, {@code none}, {@code off} or {@code 0}. */
+  static boolean archivalSpec(String spec) {
+    if (spec == null) {
+      return true;
+    }
+    String s = spec.trim().toLowerCase(java.util.Locale.ROOT);
+    return s.equals("none") || s.equals("off") || s.equals("0");
+  }
+
+  /** {@link #implyLedgerCheckpoints}, logged at INFO. */
+  static void implyAndLogLedgerCheckpoints(String retentionSpec) {
+    implyLedgerCheckpoints(retentionSpec).ifPresent(l -> LOG.log(System.Logger.Level.INFO, l));
+  }
+
+  /**
+   * RT3: the warning for a snapshot node whose every restart folds the ledger from the snapshot
+   * (TRUST ledger checkpoints off), so no block above the snapshot can be pruned; empty otherwise.
+   * Package-visible for tests.
+   */
+  static java.util.Optional<String> snapshotBoundWarning(
+      RetentionPolicy policy, boolean snapshotTracker, boolean trustCheckpoints) {
+    if (policy.archival() || !snapshotTracker || trustCheckpoints) {
+      return java.util.Optional.empty();
+    }
+    return java.util.Optional.of(
+        "⚠ history retention: every restart folds the ledger from the snapshot, so no block above"
+            + " the snapshot is pruned and the block store grows with uptime. Run with"
+            + " -Dcardano.bean.ledger.checkpoint=true -Dcardano.bean.ledger.checkpoint.trust=true"
+            + " so a restart resumes at the settled ledger checkpoint and the window applies.");
+  }
+
+  /** Logs {@link #snapshotBoundWarning} at WARNING when it applies. */
+  static void warnIfSnapshotBound(
+      RetentionPolicy policy, boolean snapshotTracker, boolean trustCheckpoints) {
+    snapshotBoundWarning(policy, snapshotTracker, trustCheckpoints)
+        .ifPresent(w -> LOG.log(System.Logger.Level.WARNING, w));
+  }
+
+  /** Logs {@link #inertRetentionWarning} at WARNING when it applies. */
+  static void warnIfInert(RetentionPolicy policy, boolean replaysFromGenesis) {
+    inertRetentionWarning(policy, replaysFromGenesis)
+        .ifPresent(w -> LOG.log(System.Logger.Level.WARNING, w));
+  }
+
+  /**
    * The pruner's frontier: our settled tip slot (ZD57), as documented on {@link #startPruner}. The
    * volatile tip runs up to {@code k} slots ahead of it, so keying the horizon on it retained
    * less settled history than the configured window.
