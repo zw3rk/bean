@@ -1832,6 +1832,34 @@ public final class FullNodeMain {
       Optional<LedgerCheckpointResume.Validated> resume,
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK) {
+    return buildLedgerStateTracker(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        magic,
+        shelleyGenesis,
+        shelleyGenesisJson,
+        resume,
+        genesisGovActionLifetime,
+        undoDepthK,
+        null);
+  }
+
+  /**
+   * As above, with the incremental-stake seed replaced by {@code incrementalStakeSeed} when it is
+   * non-null (CKD: the settled checkpointer's tracker shares the live tracker's entries).
+   */
+  static LedgerStateTracker buildLedgerStateTracker(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      long magic,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String shelleyGenesisJson,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      java.util.OptionalLong genesisGovActionLifetime,
+      int undoDepthK,
+      java.util.function.Consumer<com.zw3rk.bean.ledger.conway.LedgerState> incrementalStakeSeed) {
     // NDC-B15: the undo log must be at least as deep as the governance tracker's history (2160 on
     // every network — on preview where k = 432 a retirement-only branch at depth (432, 2160]
     // otherwise loses its certificate history while governance and UTxO history are retained).
@@ -1871,7 +1899,8 @@ public final class FullNodeMain {
             snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
             MAX_LOVELACE_SUPPLY,
             undoDepthK,
-            genesisK);
+            genesisK,
+            incrementalStakeSeed);
     if (tracker != null && shelleyGenesis.isPresent()) {
       // HC18: the genesis k, not the floored undo depth above — an epoch whose last block lies
       // inside ceiling (4k / f) has no reward update.

@@ -225,6 +225,41 @@ final class LedgerStage {
   }
 
   /**
+   * CKD instrumentation, off unless {@code -Dcardano.bean.ledger.checkpoint.shareStats=true}: every
+   * 10 minutes, one line with both trackers' indexed outputs and how many of the settled tracker's
+   * entries are the live tracker's instances. Diagnostics only; it reads under each tracker's
+   * monitor.
+   */
+  static void startShareStatsLog(LedgerStateTracker live, LedgerStateTracker settled) {
+    if (!Boolean.getBoolean("cardano.bean.ledger.checkpoint.shareStats")) {
+      return;
+    }
+    Thread.ofVirtual()
+        .name("ckd-share-stats")
+        // WS78: node-wide diagnostics: an unhandled failure halts the node.
+        .uncaughtExceptionHandler(com.zw3rk.bean.network.mux.NodeFatal.HANDLER)
+        .start(
+            () -> {
+              while (!Thread.currentThread().isInterrupted()) {
+                try {
+                  Thread.sleep(600_000);
+                  long liveSize = live.ledgerState().incrementalStakeIndexedOutputs();
+                  long[] s = settled.incrementalStakeShareStats(live.ledgerState());
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "📊 CKD: live index %d, settled index %d, shared %d (%.1f%%)",
+                          liveSize, s[0], s[1], s[0] == 0 ? 100.0 : 100.0 * s[1] / s[0]));
+                } catch (InterruptedException e) {
+                  return;
+                } catch (RuntimeException e) {
+                  LOG.log(System.Logger.Level.WARNING, "CKD share stats skipped: " + e);
+                }
+              }
+            });
+  }
+
+  /**
    * WS39: arm the settled checkpointer so its own pair reaches the state the live pair reaches at
    * the same settled point. {@code drepMajor} is the major the live pair is seeded with on this
    * boot ({@link StatefulValidationWiring#drepMajorAtBoot}). Package-visible for the regression.
@@ -764,6 +799,13 @@ final class LedgerStage {
         && ledgerStateTracker != null
         && governanceTracker != null) {
       try {
+        // CKD (owner decision 2026-11-23): the settled tracker's incremental stake is a sharing
+        // copy of the live tracker's, which was seeded from the same UTxO at the same point and has
+        // folded nothing yet; both trackers then hold one set of per-output entries instead of two
+        // (mainnet: 10.5 GB live heap with the checkpoint, 5.0 GB without; rel-mithril heap-b2).
+        // Should the live tracker have folded already, the settled one scans the UTxO as before.
+        final LedgerStateTracker liveSigmaForShare = ledgerStateTracker;
+        final LiveUtxo utxoForSeed = snapshotUtxo;
         LedgerStateTracker settledSigma =
             buildLedgerStateTracker(
                 snapshotStateBytes,
@@ -774,7 +816,17 @@ final class LedgerStage {
                 shelleyGenesisJson,
                 sigmaResume ? ledgerResume : Optional.empty(),
                 genesisGovActionLifetime, // sigma-8b
-                securityParamK); // K-KPARAM
+                securityParamK, // K-KPARAM
+                settledState -> {
+                  if (!liveSigmaForShare.shareIncrementalStakeWith(settledState)) {
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        "↻ #157 settled checkpointer: the live tracker has already folded a"
+                            + " block, so the settled tracker scans the UTxO for its own"
+                            + " incremental stake (no sharing)");
+                    utxoForSeed.forEachLiveOutput(settledState::seedUtxo);
+                  }
+                });
         GovernanceTracker settledGov =
             settledGovernance(
                 sigmaResume ? ledgerResume : Optional.empty(),
@@ -807,6 +859,7 @@ final class LedgerStage {
                           FoldSinkStage.parentAnnouncement(chainDb)));
           settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
+          startShareStatsLog(ledgerStateTracker, settledSigma);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(

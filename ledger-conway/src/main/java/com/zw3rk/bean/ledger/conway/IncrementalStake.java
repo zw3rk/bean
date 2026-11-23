@@ -81,7 +81,7 @@ public final class IncrementalStake {
   private final Map<Credential, Long> byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
-  private final Map<Transaction.Input, StakeRef> index;
+  private Map<Transaction.Input, StakeRef> index;
 
   /**
    * LED13-2: certificate pointer → total controlled lovelace of unspent pointer-address outputs.
@@ -92,6 +92,15 @@ public final class IncrementalStake {
 
   /** LED13-2: pointer-address unspent outputs: output ref → (certificate pointer, coin). */
   private final Map<Transaction.Input, PointerStakeRef> pointerIndex;
+
+  /**
+   * CKD: another tracker's incremental stake whose {@link StakeRef}s this one reuses when it
+   * produces the same output (same credential and coin), so two trackers over one chain do not each
+   * hold their own copy of every credential. {@code null} (the default) creates every entry afresh.
+   * The other index must be safe to read from this thread ({@link #makeIndexConcurrent}). Only
+   * instance identity changes: a reused entry is {@code equals} to the one it replaces.
+   */
+  private volatile IncrementalStake canonical;
 
   /**
    * Record an output entering the UTxO: if its address carries a staking credential, add its coin
@@ -119,8 +128,69 @@ public final class IncrementalStake {
     if (stakeCred == null) {
       return; // no inline staking credential: contributes no stake
     }
-    byCredential.merge(stakeCred, coin, Long::sum);
-    index.put(outRef, new StakeRef(stakeCred, coin));
+    StakeRef entry = canonicalEntry(outRef, stakeCred, coin);
+    byCredential.merge(entry.credential(), coin, Long::sum);
+    index.put(outRef, entry);
+  }
+
+  /**
+   * CKD: the {@link #canonical} tracker's entry for {@code outRef} when it is the same contribution,
+   * else a new one. Any lookup failure falls back to a new entry, so this never changes a value.
+   */
+  private StakeRef canonicalEntry(Transaction.Input outRef, Credential stakeCred, long coin) {
+    IncrementalStake other = canonical;
+    if (other != null) {
+      try {
+        StakeRef shared = other.index.get(outRef);
+        if (shared != null && shared.coin() == coin && shared.credential().equals(stakeCred)) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to an entry of our own.
+      }
+    }
+    return new StakeRef(stakeCred, coin);
+  }
+
+  /**
+   * CKD: replace the per-output indexes with concurrent maps holding the same entries, so another
+   * tracker may read them ({@link #shareFrom}, {@link #internAgainst}) while this one folds. Only
+   * the map implementation changes; every key and value is kept. Neither map ever stores a null
+   * value ({@link #setIndex} removes for null).
+   */
+  public void makeIndexConcurrent() {
+    if (!(index instanceof java.util.concurrent.ConcurrentHashMap)) {
+      index = new java.util.concurrent.ConcurrentHashMap<>(index);
+    }
+  }
+
+  /**
+   * CKD: become a copy of {@code other}'s incremental stake that shares its keys and values — the
+   * same contents a re-derivation from the same UTxO gives, without a second copy of every output
+   * reference, credential and contribution. Call only when both describe the same point (the
+   * settled checkpointer's tracker at boot, seeded from the same UTxO as the live one).
+   */
+  public void shareFrom(IncrementalStake other) {
+    restore(other.byCredential, other.index, other.byPointer, other.pointerIndex);
+  }
+
+  /** CKD: reuse {@code other}'s entries when this produces the same output; see {@link #canonical}. */
+  public void internAgainst(IncrementalStake other) {
+    this.canonical = other;
+  }
+
+  /**
+   * CKD instrumentation: how many of this index's entries are the same instance as {@code other}'s
+   * entry for that output. O(index size); diagnostics only.
+   */
+  public long sharedEntriesWith(IncrementalStake other) {
+    long shared = 0;
+    for (Map.Entry<Transaction.Input, StakeRef> e : index.entrySet()) {
+      if (other.index.get(e.getKey()) == e.getValue()) {
+        shared++;
+      }
+    }
+    return shared;
   }
 
   /**
