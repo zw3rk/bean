@@ -61,4 +61,7 @@
 # Raised 167 -> 169 on 2026-11-18: CLI output, not library code: localclient/NodeTipQueryMain is the
 # distribution's `cardano-bean query-tip`; it prints its one N2C_TIP result line (stdout) and its usage
 # line (stderr), which scripts and the walkthrough notebooks read.
-169
+# Raised 169 -> 170 on 2026-11-23: CLI output, not library code: mithril/MithrilBacktestMain (the historical
+# version of the Mithril shadow mode) prints its fatal error line to stderr (1); its report goes through a
+# PrintStream parameter. No library code gained a site.
+170
