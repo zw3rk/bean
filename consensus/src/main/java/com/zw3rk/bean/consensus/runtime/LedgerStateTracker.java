@@ -2003,6 +2003,37 @@ public final class LedgerStateTracker
     return ledgerState;
   }
 
+  /**
+   * CKD (owner decision 2026-11-23): let the settled checkpointer's tracker share this tracker's
+   * per-output stake entries. Makes the index readable from another thread, seeds {@code settled}
+   * as a sharing copy (call before either tracker folds a block, both at the same seed point), and
+   * has {@code settled} reuse this tracker's entries for the outputs it produces later. Returns
+   * {@code false}, sharing nothing, once this tracker has folded a block: its stake is then no
+   * longer the seed point's, and the caller must seed {@code settled} from the UTxO itself.
+   */
+  public synchronized boolean shareIncrementalStakeWith(LedgerState settled) {
+    if (currentPoint != null) {
+      return false;
+    }
+    ledgerState.makeIncrementalStakeIndexConcurrent();
+    settled.shareIncrementalStakeFrom(ledgerState);
+    settled.internIncrementalStakeAgainst(ledgerState);
+    return true;
+  }
+
+  /**
+   * CKD instrumentation ({@code -Dcardano.bean.ledger.checkpoint.shareStats=true}): {@code
+   * [indexed outputs, entries shared with the live tracker]} of this (the settled) tracker. Under
+   * this tracker's monitor; the live index it reads is concurrent ({@link
+   * #shareIncrementalStakeWith}). O(index size).
+   */
+  public synchronized long[] incrementalStakeShareStats(LedgerState live) {
+    return new long[] {
+      ledgerState.incrementalStakeIndexedOutputs(),
+      ledgerState.incrementalStakeEntriesSharedWith(live)
+    };
+  }
+
   /** WS11: stake credentials in {@code drep}'s {@code drepDelegs}. Empty is unknown or none. */
   public synchronized java.util.Set<com.zw3rk.bean.ledger.conway.Credential> drepDelegatorsOf(
       com.zw3rk.bean.ledger.conway.Credential drep) {

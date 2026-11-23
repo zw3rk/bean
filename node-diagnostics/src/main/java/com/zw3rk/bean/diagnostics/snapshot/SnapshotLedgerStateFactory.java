@@ -162,6 +162,41 @@ public final class SnapshotLedgerStateFactory {
       long snapshotMaxLovelaceSupply,
       int undoDepthK,
       int genesisSecurityParamK) {
+    return build(
+        snapshotStateBytes,
+        snapshotUtxo,
+        network,
+        snapshotNetworkSupported,
+        genesis,
+        resume,
+        snapshotSlotCoeffInverse,
+        snapshotMaxLovelaceSupply,
+        undoDepthK,
+        genesisSecurityParamK,
+        null);
+  }
+
+  /**
+   * As above, with the incremental-stake seed replaced by {@code incrementalStakeSeed} when it is
+   * non-null (CKD: the settled checkpointer's tracker shares the live tracker's entries instead of
+   * scanning the UTxO again). {@code null} scans {@code snapshotUtxo}, as before.
+   */
+  public static LedgerStateTracker build(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      String network,
+      boolean snapshotNetworkSupported,
+      Optional<GenesisBootstrap> genesis,
+      Optional<LedgerCheckpointResume.Validated> resume,
+      long snapshotSlotCoeffInverse,
+      long snapshotMaxLovelaceSupply,
+      int undoDepthK,
+      int genesisSecurityParamK,
+      java.util.function.Consumer<LedgerState> incrementalStakeSeed) {
+    final java.util.function.Consumer<LedgerState> utxoSeed =
+        incrementalStakeSeed != null
+            ? incrementalStakeSeed
+            : state -> snapshotUtxo.forEachLiveOutput(state::seedUtxo);
     if (resume.isPresent()
         && snapshotStateBytes != null
         && snapshotUtxo != null
@@ -169,8 +204,7 @@ public final class SnapshotLedgerStateFactory {
       try {
         EpochSchedule epochs = EpochSchedule.forNetwork(network);
         LedgerState ls =
-            LedgerCheckpointResume.restoreLedgerState(
-                resume.get(), state -> snapshotUtxo.forEachLiveOutput(state::seedUtxo));
+            LedgerCheckpointResume.restoreLedgerState(resume.get(), utxoSeed);
         System.out.printf(
             "↻ #157 TRUST resume: ledger-state tracker restored from the checkpoint at slot %d"
                 + " (epoch %d) — incremental stake re-derived from the resumed overlay%n",
@@ -344,7 +378,7 @@ public final class SnapshotLedgerStateFactory {
             System.Logger.Level.WARNING,
             "gov-action deposit returns unavailable (σ may undercount proposers): " + e);
       }
-      snapshotUtxo.forEachLiveOutput(ls::seedUtxo);
+      utxoSeed.accept(ls);
       // HC21: the snapshot point is the state before the first journaled block. Only past-point
       // reads use it, so a snapshot whose header-state tip cannot be read seeds no anchor (the
       // anchor's past-point acquire is then refused) instead of disabling the tracker.

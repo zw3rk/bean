@@ -2417,6 +2417,42 @@ public final class LedgerState implements RewardAccountView {
     stake.produce(outRef, address, coin);
   }
 
+  /**
+   * CKD (owner decision 2026-11-23): seed the incremental stake as a copy of {@code other}'s that
+   * shares its entries, instead of re-deriving it from the UTxO. Equal to that re-derivation when
+   * {@code other} was seeded from the same UTxO at the same point and has folded nothing since: the
+   * settled checkpointer's tracker at boot. On mainnet this saves a second copy of 9.5 M output
+   * references, credentials and contributions (rel-mithril heap-b2: 10.5 GB live with the
+   * checkpoint against 5.0 GB without).
+   */
+  public void shareIncrementalStakeFrom(LedgerState other) {
+    stake.shareFrom(other.stake);
+  }
+
+  /** CKD: let other trackers read this one's per-output stake index while it folds. */
+  public void makeIncrementalStakeIndexConcurrent() {
+    stake.makeIndexConcurrent();
+  }
+
+  /**
+   * CKD: reuse {@code other}'s per-output stake entries when this state produces the same output,
+   * so the sharing {@link #shareIncrementalStakeFrom} sets up survives the outputs created after
+   * boot. {@code other}'s index must be concurrent ({@link #makeIncrementalStakeIndexConcurrent}).
+   */
+  public void internIncrementalStakeAgainst(LedgerState other) {
+    stake.internAgainst(other.stake);
+  }
+
+  /** CKD instrumentation: entries of this per-output stake index shared with {@code other}'s. */
+  public long incrementalStakeEntriesSharedWith(LedgerState other) {
+    return stake.sharedEntriesWith(other.stake);
+  }
+
+  /** CKD instrumentation: the number of indexed stake-bearing outputs. */
+  public int incrementalStakeIndexedOutputs() {
+    return stake.indexedOutputCount();
+  }
+
   /** The UTxO-controlled lovelace of {@code stakeCredential} (the reward half is added in 1c). */
   public long utxoStakeOf(Credential stakeCredential) {
     return stake.stakeOf(stakeCredential);
