@@ -531,6 +531,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] stakeDistributionLegacyCbor() {
+      return live.stakeDistributionLegacyCbor();
+    }
+
+    @Override
     public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
       return live.voteDelegateesCbor(stakeCredSetCbor);
     }
@@ -761,7 +766,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       // N2C27-1: no-arg queries are exactly [tag], one-arg queries exactly [tag, arg] — any
       // other arity is a malformed envelope, not a query with extra items to skip.
       switch (tag) {
-        case 0, 1, 3, 7, 11, 16, 37 -> {
+        case 0, 1, 3, 5, 7, 11, 16, 37 -> {
           requireLen(innerLen, 1, "Conway query tag " + tag);
           arg = null;
         }
@@ -817,6 +822,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
           // fields at version >= 12, including 80 for SNothing) is not served.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
+          // GetStakeDistribution (tag 5, deprecated) — older cardano-cli versions (10.x) send
+          // this for `query stake-distribution`. Upstream (0ce94ef21 Shelley/Ledger/Query.hs:
+          // 164-165, :950) decodes (1, 5) as GetStakeDistribution, whose result type is the
+          // consensus-copy PoolDistr — a BARE map poolId → [stake, vrf], no trailing total
+          // (Shelley/Ledger/Query/Types.hs:32-37, :46-52, :63-67) — while GetStakeDistribution2's
+          // result is the ledger SL.PoolDistr 2-list (:365-366). NOT identical shapes: verified
+          // against a stock cardano-node 11.0.1 oracle (bare `a3 ...` map, accepted by cli 10.x
+          // where the `82 ...` 2-list is rejected). See StakingQueryCodec#encodeLegacyPoolDistr.
+          case 5 -> legacyPoolDistrOrEmpty(state.stakeDistributionLegacyCbor());
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
           // result is map<credential, DRep> (the vote delegatee per stake cred). A populated reply
@@ -1086,6 +1100,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * The deprecated {@code GetStakeDistribution} (tag 5) empty form: the consensus-copy {@code
+   * PoolDistr} is a bare map, so empty is just {@code {}} ({@code a0}) — there is no trailing
+   * total to default (cf. {@link #poolDistrOrEmpty}).
+   */
+  private static byte[] legacyPoolDistrOrEmpty(byte[] distr) {
+    return distr != null ? distr : StakingQueryCodec.encodeLegacyPoolDistr(java.util.List.of(), 1);
+  }
+
+  /**
    * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A populated reply
    * comes from the query source; a {@code null} source answers the <b>empty map</b> {@code {}} as
    * the missing-source fallback — "none of the queried credentials delegates their vote", correct
@@ -1335,8 +1358,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * CompactGenesis} shape as the {@code GenesisConfigConstants} table above (including the nested
    * 17-field Shelley {@code sgProtocolParams} and the sorted {@code genDelegs} map), with every
    * genesis-carried constant taken from the file: the {@code systemStart} instant, the network
-   * magic/id, the exact {@code activeSlotsCoeff} (tag-30 {@code [num, den]}), {@code
-   * securityParam}, {@code epochLength}, {@code slotsPerKESPeriod}, {@code maxKESEvolutions}, the
+   * magic/id, the exact {@code activeSlotsCoeff} (bare {@code [num, den]}, no tag 30 — same
+   * rule as {@link #genesisConfig}), {@code securityParam}, {@code epochLength}, {@code
+   * slotsPerKESPeriod}, {@code maxKESEvolutions}, the
    * slot length in microseconds, {@code updateQuorum}, {@code maxLovelaceSupply}, the genesis-time
    * Shelley pparams, and the file's federated genesis delegates. {@code initialFunds}/{@code
    * staking} stay empty, exactly as the table answers.
@@ -1348,7 +1372,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeEncoded(systemStartBytes(genesis.systemStartEpochMillis()));
     w.writeUInt(genesis.networkMagic());
     w.writeUInt("Mainnet".equalsIgnoreCase(genesis.networkId()) ? 1 : 0);
-    writeRatio(w, genesis.activeSlotCoeffRatio());
+    // activeSlotsCoeff is a bare [num, den] pair — Shelley's own ToCBOR pins the whole genesis
+    // encoding to shelleyProtVer (natVersion@2), below the natVersion@9 threshold where the
+    // generic EncCBOR Rational would emit tag 30 (see #genesisConfig). a0/rho/tau/d stay tagged:
+    // those are BoundedRatio newtypes with their own always-tagged encoder.
+    Ratio f = genesis.activeSlotCoeffRatio();
+    w.writeArrayHeader(2).writeInteger(f.numerator()).writeInteger(f.denominator());
     w.writeUInt(genesis.securityParam());
     w.writeUInt(genesis.epochLength());
     w.writeUInt(genesis.slotsPerKesPeriod());

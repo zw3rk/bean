@@ -107,8 +107,7 @@ final class Regression_n2c14_1_genesis_config_uses_loaded_shelley_genesis {
 
     assertEquals(164L, r.readUInt()); // sgNetworkMagic from the file
     assertEquals(0, r.readUInt(), "Testnet networkId");
-    assertEquals(30, r.readTag()); // activeSlotsCoeff 1/10, tag 30 [num, den]
-    assertEquals(2, r.readArrayHeader());
+    assertEquals(2, r.readArrayHeader(), "activeSlotsCoeff 1/10, bare [num, den] — no tag 30");
     assertEquals(1, r.readUInt());
     assertEquals(10, r.readUInt());
     assertEquals(108, r.readUInt()); // securityParam

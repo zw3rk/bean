@@ -238,6 +238,16 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   @Override
+  public byte[] stakeDistributionLegacyCbor() {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → bare empty map
+    }
+    long supply = maxLovelaceSupply;
+    return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
+  }
+
+  @Override
   public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {
