@@ -106,7 +106,7 @@ final class LocliTraceEmitterTest {
     emitter.emit(TraceEvents.txInboundProcessed(peer, 4L, 1L));
     emitter.emit(TraceEvents.mempoolAddedTx(TXID, 42L, 10240L));
     emitter.emit(TraceEvents.mempoolRemoveTxs(List.of(TXID, PREV_HASH), 40L, 9000L));
-    emitter.emit(TraceEvents.mempoolRejectedTx(TXID, 41L, 9500L));
+    emitter.emit(TraceEvents.mempoolRejectedTx(TXID, "mempool at capacity", 41L, 9500L));
     emitter.emit(TraceEvents.forgeNodeIsLeader(123456L));
     emitter.emit(TraceEvents.forgeNodeNotLeader(123456L));
     emitter.emit(TraceEvents.forgeLedgerState(123456L));
@@ -287,6 +287,21 @@ final class LocliTraceEmitterTest {
     assertTrue(
         falling.contains("\"addBlock\":\"" + HASH + "@123456\""),
         "twin announces the same header, got: " + falling);
+  }
+
+  /**
+   * A3: a reject carries the verdict reason as {@code err} and the transaction as a {@code
+   * {txid}} object like {@code AddedTx} — the shape the Phase A reject diagnosis tallies.
+   */
+  @Test
+  void rejectedTxCarriesReasonAndTxidObject() throws Exception {
+    String rejected = lineFor(readGolden(), "\"ns\":\"Mempool.RejectedTx\"");
+    assertTrue(
+        rejected.contains("\"err\":\"mempool at capacity\""),
+        "rejection reason rides along, got: " + rejected);
+    assertTrue(
+        rejected.contains("\"tx\":{\"txid\":\"" + TXID + "\"}"),
+        "tx is a txid object like AddedTx, got: " + rejected);
   }
 
   /** The single golden line whose envelope carries the given {@code "ns"} marker. */

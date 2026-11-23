@@ -83,9 +83,9 @@ import java.util.concurrent.TimeUnit;
  * observation becomes {@code Mempool.RemoveTxs} ({@code txs} stays a list of hex strings; this
  * seam does not invent a tx object). A rollback re-admit becomes one {@code Mempool.AddedTx} per
  * tx actually stored, each carrying the post-batch {@code numTxs} — an addition, not {@code
- * RemoveTxs}. {@code AddedTx.tx} stays {@code {"txid": hex}}; {@code RejectedTx.tx} stays a bare
- * string. With the trace off the listener stays at {@link Mempool.MempoolCountTrace#NOOP} and
- * allocates nothing.
+ * RemoveTxs}. {@code AddedTx.tx} stays {@code {"txid": hex}}; {@code RejectedTx} carries {@code
+ * tx} as {@code {"txid": hex}} plus the verdict reason as {@code err}. With the trace off the
+ * listener stays at {@link Mempool.MempoolCountTrace#NOOP} and allocates nothing.
  */
 public final class LocliTraceHookup {
 
@@ -116,9 +116,10 @@ public final class LocliTraceHookup {
   /**
    * Translates {@link Mempool.MempoolCountTrace} into locli lines through {@link
    * #emit(java.util.function.Supplier)}, so a trace-off holder never builds the hex list.
-   * {@code AddedTx.tx} stays {@code {"txid"}}; {@code RejectedTx.tx} stays a bare string;
-   * {@code RemoveTxs.txs} stays {@code List<String>} hex. Re-admit is {@code AddedTx}, not
-   * {@code RemoveTxs}. One {@code AddedTx} per stored tx, all with the post-batch {@code numTxs}.
+   * {@code AddedTx.tx} stays {@code {"txid"}}; {@code RejectedTx} carries {@code {"txid"}} plus
+   * {@code err}; {@code RemoveTxs.txs} stays {@code List<String>} hex. Re-admit is {@code
+   * AddedTx}, not {@code RemoveTxs}. One {@code AddedTx} per stored tx, all with the post-batch
+   * {@code numTxs}.
    */
   private static final Mempool.MempoolCountTrace COUNT_TRACE =
       new Mempool.MempoolCountTrace() {
@@ -375,10 +376,10 @@ public final class LocliTraceHookup {
 
   /**
    * The trace half of the admit-seam observer: every verdict becomes one {@code Mempool.*} line
-   * ({@code TraceMempoolAddedTx} on accept, {@code TraceMempoolRejectedTx} otherwise — the
-   * condensed {@code tx} object and {@code err} details are DDetailed-only and omitted, exactly
-   * as a DNormal upstream node omits them). Never throws: the mempool already ignores observer
-   * failures, but the trace must not depend on that.
+   * ({@code TraceMempoolAddedTx} on accept, {@code TraceMempoolRejectedTx} otherwise —
+   * {@code RejectedTx} carries the verdict's reason as {@code err} and {@code tx} as {@code
+   * {txid}}, so the Phase A reject diagnosis can tally reasons). Never throws: the mempool
+   * already ignores observer failures, but the trace must not depend on that.
    */
   private static TxObserver traceObserver(LocliTraceEmitter emitter, Mempool mempool) {
     java.util.HexFormat hex = java.util.HexFormat.of();
@@ -390,7 +391,7 @@ public final class LocliTraceHookup {
         if (obs.verdict() == TxObserver.Verdict.ACCEPTED) {
           emitter.emit(TraceEvents.mempoolAddedTx(txid, numTxs, bytes));
         } else {
-          emitter.emit(TraceEvents.mempoolRejectedTx(txid, numTxs, bytes));
+          emitter.emit(TraceEvents.mempoolRejectedTx(txid, obs.reason(), numTxs, bytes));
         }
       } catch (RuntimeException e) {
         LOG.log(System.Logger.Level.WARNING, "locli trace observer failed: " + e);

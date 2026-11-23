@@ -34,9 +34,11 @@ import java.util.TreeMap;
  * are convention-derived, not report-read, and are marked ASSUMED below.
  *
  * <p>Only DNormal fields are rendered: DDetailed-only extras ({@code txIds}, {@code deltaq},
- * {@code err}/{@code errdetails}, the condensed {@code tx} object, the {@code headers} list and
+ * {@code errdetails}, the condensed {@code tx} object, the {@code headers} list and
  * tip-block hashes on {@code AddedToCurrentChain}) are omitted, exactly as a DNormal upstream
- * node would omit them.
+ * node would omit them. The one exception is {@code Mempool.RejectedTx.err}: the mempool's
+ * rejection reason rides along because the Phase A reject diagnosis tallies it (upstream
+ * likewise renders its {@code err} there).
  */
 public final class TraceEvents {
 
@@ -562,16 +564,21 @@ public final class TraceEvents {
   }
 
   /**
-   * {@code Mempool.RejectedTx}: {@code {tx, mempoolSize}} at DNormal (ASSUMED {@code tx} is the
-   * bare txid text; {@code err}/{@code errdetails} are DDetailed-only and omitted).
+   * {@code Mempool.RejectedTx}: {@code {tx, err, mempoolSize}}. {@code tx} is {@code {txid}}
+   * like {@code AddedTx}; {@code err} carries the mempool's rejection reason text (the
+   * human-readable verdict reason — bean's analogue of the upstream tracer's {@code err}).
+   * Upstream renders the full {@code ApplyTxErr} here; bean has only the reason string, which
+   * is what the Phase A diagnosis needs. locli's {@code Mempool.RejectedTx} interpreter ignores
+   * the body either way.
    */
-  public static TraceEvent mempoolRejectedTx(String txid, long numTxs, long bytes) {
+  public static TraceEvent mempoolRejectedTx(String txid, String reason, long numTxs, long bytes) {
     return event(
         "Mempool.RejectedTx",
         data(
+            "err", reason,
             "kind", "TraceMempoolRejectedTx",
             "mempoolSize", mempoolSize(numTxs, bytes),
-            "tx", txid));
+            "tx", Map.of("txid", txid)));
   }
 
   /**

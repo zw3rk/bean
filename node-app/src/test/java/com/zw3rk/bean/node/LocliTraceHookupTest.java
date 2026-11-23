@@ -86,6 +86,10 @@ final class LocliTraceHookupTest {
     assertTrue(
         line.contains("\"kind\":\"TraceMempoolRejectedTx\""), "kind is set, got: " + line);
     assertTrue(line.contains("\"mempoolSize\""), "pool size rides along, got: " + line);
+    assertTrue(line.contains("\"err\":"), "rejection reason rides as err, got: " + line);
+    assertTrue(
+        line.contains("\"tx\":{\"txid\":"),
+        "tx is a txid object like AddedTx, got: " + line);
   }
 
   /**
