@@ -435,3 +435,18 @@ Suites: `NetworkTargetTest` 12/0, `Regression_...` 10/0,
 `PeerlessBootHarnessTest` 2/0, `:node-diffusion:test` green, `selftest.sh`
 57/0, `wb-boot-contract-test.sh` PASSED; live probe refuses again (exit 1)
 with the rebuilt dist. Hardening item closed.
+
+## Pilot note, 2026-11-23 (wb-bench-1123 fanout, interim)
+
+- Profile for the locli pilot is `ci-test` (2 producers; `fast-solo` rejected —
+  one node yields no observer CDF, which is what Q1 needs).
+- `locli` 3.0 at cardano-node HEAD had no realized binary (only `.drv`s); a
+  12-min `nix build .#locli` produced nothing. Build locli first (tee the log,
+  longer timeout) before any `*-autonix` reference run.
+- `make ci-test-autonix` needs a ~2 h window on this box: 45 min died inside
+  `workbench-shell` instantiation (`plan-to-nix` fetch + `db.sqlite is busy`
+  under parallel nix contention). Do not run heavy nix builds in sibling legs
+  at the same time. Do NOT substitute the stale 11.1.0 store binaries for the
+  11.2.2 reference without owner sign-off.
+- Full evidence: `bean-agent-work/claude/wb-bench-1123/` (`toolchain.md`,
+  `haskell-ci-test/BLOCKER.md`, `bean-ci-test/PREP.md`, interim `REPORT.md`).
