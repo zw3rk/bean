@@ -324,7 +324,12 @@ final class FollowStage {
           localServices.ledgerGateRef(),
           bootConfig.vrfKeyBinding(),
           bootConfig.syncTimers(),
-          bootConfig.leiosParamsForEpoch());
+          bootConfig.leiosParamsForEpoch(),
+          // Seal ceiling: η is never folded past the block the shutdown can persist the UTxO at.
+          () -> {
+            MultiForkUtxoSink sink = localServices.multiForkSinkRef().get();
+            return sink == null ? Long.MAX_VALUE : sink.nonceFoldCeilingSlot();
+          });
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());

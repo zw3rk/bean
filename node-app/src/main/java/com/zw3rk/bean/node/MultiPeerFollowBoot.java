@@ -730,7 +730,10 @@ final class MultiPeerFollowBoot {
       com.zw3rk.bean.node.sync.SyncTimers syncTimers,
       // LF4: the genesis-derived Leios schedule. Null under the W41 header rules refuses this
       // follow before any peer is dialled (W42-DEV-2). UP_TO_W36 does not judge those checks.
-      LongFunction<LeiosParams> leiosParamsForEpoch) {
+      LongFunction<LeiosParams> leiosParamsForEpoch,
+      // Seal ceiling: the periodic η fold's slot bound (the UTxO sink's anchor-bounded persist
+      // point with HC21 past points on); null for no bound.
+      java.util.function.LongSupplier nonceFoldCeiling) {
     requireLeiosScheduleWhenW41HeadersAreJudged(leiosParamsForEpoch);
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the from-genesis nonce fold + live distribution (built by the ledger
@@ -892,6 +895,7 @@ final class MultiPeerFollowBoot {
       validatorFactory = withCompleteOcertBaseline(validatorFactory); // HC11: snapshot seed only
     }
     if (nonceCheckpointer != null) {
+      nonceCheckpointer.setAdvanceCeiling(nonceFoldCeiling);
       Thread.ofVirtual()
           .name("nonce-checkpoint")
           // WS78: node-wide (a checkpointer): an unhandled failure halts.
