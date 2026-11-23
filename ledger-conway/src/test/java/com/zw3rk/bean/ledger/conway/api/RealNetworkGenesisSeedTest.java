@@ -63,24 +63,32 @@ final class RealNetworkGenesisSeedTest {
     // fold from genesis), whose ledger checkpoint is format 15 (SEC-B-3: the pointer-stake table
     // and its flag — every seed here is pre-Conway, so the flag is set and the checkpoint writes
     // v15 even with an empty table); a format bump moves them while the totals stay.
+    // G3/G6: the pre-Conway state inside both checkpoints is format 4 (the Byron redeem stash,
+    // whether it was returned, and the epoch's MIR). Written back as format 3, the four networks'
+    // seed= and provider= hashes are the previous ones exactly; mainnet's stash is all 14505
+    // genesis outputs, the other three networks have none.
+    // M1: leios-164's Shelley genesis declares protocol major 11 with d = 1, but from Babbage d is
+    // gone (ppDG = minBound: Babbage/PParams.hs:199, Conway/PParams.hs:857, Dijkstra/PParams.hs:606
+    // at cardano-ledger a8202cd7f3), so the seed carries d = 0. Only the two digests move; the
+    // totals above are unchanged. The other three networks declare major 2 or 6 (d still exists).
     // network, alonzo file, networkId, magic, transitionEpoch, beforeEpochSlots,
     // afterEpochSlots, expected
     "mainnet, mainnet, 1, 764824073, 208, 21600, 432000,"
         + " reserves=13887515255000000 treasury=0 outputs=14505 lovelace=31112484745000000"
-        + " seed=fa13bf11af17078bb8fc0610af6dc019e32f6ba77cc31d8869181ab3d367b0ba"
-        + " provider=d208bfdbdb5e9ecb69059fc80d18d3884fe52aa25f6cd06bf69226c3530c4059",
+        + " seed=7e40f44891d28a31365322a749c4ebefe80c32a74eb057e04d9dc7b1fb14a578"
+        + " provider=1d676160b8142f794cd80f0adc843e337b63cf924bfe37a45c34ed899594c284",
     "preprod, preprod, 0, 1, 4, 21600, 432000,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
-        + " seed=769f79395d918f90005387a7debfa5196816e5af171415b82c536dc75380fe33"
-        + " provider=e8c711ca8f1c90c90453e06bc965dab4f1b69068d03573e3cf211e788b8f2062",
+        + " seed=2d5f682fbcafc8e0a7a1ce6958e6310ca88b267b421029a554143a6d9297ff9b"
+        + " provider=66c36898f357744c13fd411012969b35629ce8c3b7eea69467a90a941f34320e",
     "preview, preview, 0, 2, 0, 86400, 86400,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
-        + " seed=ac444c30314b0c861654dc6391932ac5700b1fc40990dad0abd0325c69858678"
-        + " provider=34d72d8dd570859a0ac56f8c76fd9d66409ad5261bdf5d5f836921d7f023b7f2",
+        + " seed=33274d7740c264be0bc199567f613870d3c04948ed910f3b2513c5348df761b1"
+        + " provider=ebd920310d201c166e1575411a4023db3004fa77dac76b1910b0a7200d059e7b",
     "leios-164, preview, 0, 164, 0, 21600, 21600,"
         + " reserves=14999999100000000 treasury=0 outputs=2 lovelace=30000000900000000"
-        + " seed=3a739b2d1dea6e2c1c7b5b78822e30d4ca93fa2719d1fb7ef64cab7266cc1d3b"
-        + " provider=d72cda85044ad841a3f3d3629f15a052d06ef95005cbc2c727562cc6a0d13ff2",
+        + " seed=9ac2b1251ba3e45a5bd6a589defb03b988b0bc0f6dfa6a758fd91e194f2512bf"
+        + " provider=99db2f3e7c1799e8c2781089465899cc882c57c4e1665cc18cba337b5e8f4539",
   })
   void theRealGenesisFilesSeedAsBefore(
       String network,

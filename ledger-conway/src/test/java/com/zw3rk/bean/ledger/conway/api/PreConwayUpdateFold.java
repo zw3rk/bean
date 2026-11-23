@@ -227,6 +227,20 @@ final class PreConwayUpdateFold {
   }
 
   /**
+   * A transaction whose {@code update} has every one of {@code proposers} propose {@code fields}
+   * (each update key, in ascending order, with its encoded value) for {@code targetEpoch}.
+   */
+  Tx update(long targetEpoch, java.util.SortedMap<Integer, byte[]> fields, String... proposers) {
+    CborWriter update = new CborWriter().writeArrayHeader(2).writeMapHeader(proposers.length);
+    for (String proposer : proposers) {
+      update.writeBytes(HEX.parseHex(proposer)).writeMapHeader(fields.size());
+      fields.forEach((key, value) -> update.writeUInt(key).writeEncoded(value));
+    }
+    update.writeUInt(targetEpoch);
+    return spend(null, update.toByteArray());
+  }
+
+  /**
    * A transaction with one {@code genesis_key_delegation = (5, genesis key, delegate, vrf)}
    * certificate.
    */

@@ -70,6 +70,16 @@ final class Regression_t3_rewards_before_babbage_read_the_registrations_at_the_p
   private static final Credential REWARD_ACCOUNT = key(0x13);
   private static final long STAKE = 1_000_000_000_000L;
 
+  /**
+   * Epochs 0 to 2, with {@code R} registered in epoch 0 when {@code rewardAccountAtGenesis}. From
+   * protocol major 7 the pool makes many blocks: d is 0 there (Babbage removed it, {@code ppDG =
+   * minBound}), so one block's efficiency (eta = 1/4320) leaves its pot below the pool cost and no
+   * member reward is computed — upstream pays dust too (cardano-ledger {@code a8202cd7f3} {@code
+   * Shelley/LedgerState/PulsingReward.hs:126-138}). A live Babbage epoch holds thousands of blocks;
+   * the extra blocks only scale the update, and every assertion below is unchanged.
+   */
+  private static final int POST_BABBAGE_POOL_BLOCKS = 2000;
+
   /** Epochs 0 to 2, with {@code R} registered in epoch 0 when {@code rewardAccountAtGenesis}. */
   private static PreBabbageRewardChain throughEpoch2(int major, boolean rewardAccountAtGenesis) {
     PreBabbageRewardChain chain = new PreBabbageRewardChain(major);
@@ -90,7 +100,14 @@ final class Regression_t3_rewards_before_babbage_read_the_registrations_at_the_p
                 delegation(DELEGATOR, POOL));
     chain.block(0L, 10L, null, setup);
     chain.block(1L, 10L, null);
-    chain.block(2L, 10L, POOL);
+    chain.block(2L, 14L, POOL); // a block made: not an overlay slot under the fixture's d
+    if (major >= 7) {
+      // Slots 4 modulo 5 stay non-overlay under the fixture's d = 4/5; every slot counts at
+      // major 7 and later (GL8: a Babbage-or-later block is never in an overlay slot).
+      for (int i = 0; i < POST_BABBAGE_POOL_BLOCKS - 1; i++) {
+        chain.block(2L, 809L + 5L * i, POOL, chain.tx(null, 0L));
+      }
+    }
     return chain;
   }
 

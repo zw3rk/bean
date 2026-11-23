@@ -54,7 +54,16 @@ final class Regression_hc18_no_reward_update_without_a_pulser {
   private static final Credential REWARD_ACCOUNT = key(0x13);
   private static final long STAKE = 1_000_000_000_000L;
 
-  /** Epochs 0 to 2; epoch 2 holds the pool's blocks, a fee, and a block after its window. */
+  /**
+   * Epochs 0 to 2; epoch 2 holds the pool's blocks, a fee, and a block after its window. From
+   * protocol major 7 the pool makes many blocks: d is 0 there (Babbage removed it, {@code ppDG =
+   * minBound}), so one block's efficiency (eta = 1/4320) leaves its pot below the pool cost and the
+   * delegator unpaid — upstream pays dust too (cardano-ledger {@code a8202cd7f3} {@code
+   * Shelley/LedgerState/PulsingReward.hs:126-138}). A live Babbage epoch holds thousands of blocks;
+   * the extra blocks only scale the update, and every assertion below is unchanged.
+   */
+  private static final int POST_BABBAGE_POOL_BLOCKS = 2000;
+
   private static PreBabbageRewardChain throughEpoch2(int major) {
     PreBabbageRewardChain chain = new PreBabbageRewardChain(major);
     chain.block(
@@ -70,8 +79,16 @@ final class Regression_hc18_no_reward_update_without_a_pulser {
             delegation(DELEGATOR, POOL)));
     chain.block(1L, 10L, null);
     chain.block(1L, PULSER_WAITS_THROUGH + 1L, null);
-    chain.block(2L, 10L, POOL, chain.tx(null, 0L)); // a fee the update of epoch 3 consumes
-    chain.block(2L, PULSER_WAITS_THROUGH + 1L, POOL);
+    // The pool's blocks are blocks made: slots that are not overlay slots under the fixture's d.
+    chain.block(2L, 14L, POOL, chain.tx(null, 0L)); // a fee the update of epoch 3 consumes
+    chain.block(2L, PULSER_WAITS_THROUGH + 4L, POOL);
+    if (major >= 7) {
+      // Slots 4 modulo 5 stay non-overlay under the fixture's d = 4/5; every slot counts at
+      // major 7 and later (GL8: a Babbage-or-later block is never in an overlay slot).
+      for (int i = 0; i < POST_BABBAGE_POOL_BLOCKS - 2; i++) {
+        chain.block(2L, 809L + 5L * i, POOL, chain.tx(null, 0L));
+      }
+    }
     return chain;
   }
 
