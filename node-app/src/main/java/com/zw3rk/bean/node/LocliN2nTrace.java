@@ -62,7 +62,14 @@ public final class LocliN2nTrace {
     };
   }
 
-  private static void announce(Point header, boolean blockingRead, Supplier<Tip> tipSupplier) {
+  /**
+   * One served header: the rising edge with {@code risingEdge: true} (what locli counts as the
+   * announce) immediately followed by its falling-edge twin without the key — exactly the pair
+   * the upstream node traces per update. Both lines are built inside the supplier, so a disabled
+   * trace neither reads the tip nor encodes a hash.
+   */
+  private static void announce(
+      Point header, boolean blockingRead, Supplier<Tip> tipSupplier, String peerLabel) {
     LocliTraceHookup.emit(
         () -> {
           Tip tip = tipSupplier.get();
@@ -71,7 +78,19 @@ public final class LocliN2nTrace {
               blockingRead,
               tip.point().slotNo(),
               tipBlock(tip),
-              tip.blockNo());
+              tip.blockNo(),
+              TraceEvents.peer(peerLabel));
+        });
+    LocliTraceHookup.emit(
+        () -> {
+          Tip tip = tipSupplier.get();
+          return TraceEvents.serverHeaderFallingEdge(
+              addBlock(header),
+              blockingRead,
+              tip.point().slotNo(),
+              tipBlock(tip),
+              tip.blockNo(),
+              TraceEvents.peer(peerLabel));
         });
   }
 

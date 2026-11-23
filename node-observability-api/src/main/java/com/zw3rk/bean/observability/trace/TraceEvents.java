@@ -446,19 +446,53 @@ public final class TraceEvents {
   }
 
   /**
-   * N2N {@code ChainSync.ServerHeader.Update}. {@code addBlock} is {@code <64 hex>@<slot>}.
-   * {@code blockingRead} is true only for a header taken from {@code awaitNextHeader} after
-   * {@code AwaitReply}. {@code tip} is the slot/block/blockNo object. {@code risingEdge} is
-   * omitted: a false value is dropped by locli, and an absent value is kept.
+   * N2N {@code ChainSync.ServerHeader.Update}, rising edge. {@code addBlock} is {@code <64
+   * hex>@<slot>}. {@code blockingRead} is true only for a header taken from {@code
+   * awaitNextHeader} after {@code AwaitReply}. {@code tip} is the slot/block/blockNo object.
+   * {@code risingEdge: true} is what locli's interpreter requires for the announce ({@code
+   * bench/locli/src/Cardano/Unlog/LogObject.hs}: anything else is {@code LAFallingEdge}); the
+   * falling-edge twin omits the key (see {@link #serverHeaderFallingEdge}). {@code peer} is
+   * {@code {"connectionId": ...}} like every other N2N event (locli ignores it here, but the
+   * upstream node always carries it).
    */
   public static TraceEvent serverHeaderUpdate(
-      String addBlock, boolean blockingRead, long tipSlot, String tipBlock, long tipBlockNo) {
+      String addBlock,
+      boolean blockingRead,
+      long tipSlot,
+      String tipBlock,
+      long tipBlockNo,
+      Map<String, Object> peer) {
     return event(
         "ChainSync.ServerHeader.Update",
         data(
             "addBlock", addBlock,
             "blockingRead", blockingRead,
             "kind", "ChainSyncServer.Update",
+            "peer", peer,
+            "risingEdge", true,
+            "tip", tipKeys(tipSlot, tipBlock, tipBlockNo)));
+  }
+
+  /**
+   * The falling-edge twin of {@link #serverHeaderUpdate}: the same update without {@code
+   * risingEdge}, exactly as the upstream node traces each update twice (rising edge at Info, the
+   * twin without the key at Debug). locli maps this to {@code LAFallingEdge} and ignores it, but
+   * the twin keeps bean's shape identical to the reference trace.
+   */
+  public static TraceEvent serverHeaderFallingEdge(
+      String addBlock,
+      boolean blockingRead,
+      long tipSlot,
+      String tipBlock,
+      long tipBlockNo,
+      Map<String, Object> peer) {
+    return event(
+        "ChainSync.ServerHeader.Update",
+        data(
+            "addBlock", addBlock,
+            "blockingRead", blockingRead,
+            "kind", "ChainSyncServer.Update",
+            "peer", peer,
             "tip", tipKeys(tipSlot, tipBlock, tipBlockNo)));
   }
 

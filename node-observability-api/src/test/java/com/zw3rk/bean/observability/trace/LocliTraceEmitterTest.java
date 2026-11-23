@@ -93,6 +93,11 @@ final class LocliTraceEmitterTest {
     emitter.emit(TraceEvents.completedBlockFetch(peer, PREV_HASH, 870L, 0.234));
     emitter.emit(TraceEvents.blockFetchServerSendBlock(peer, PREV_HASH));
     emitter.emit(
+        TraceEvents.serverHeaderUpdate(HASH + "@123456", true, 123456L, PREV_HASH, 9875L, peer));
+    emitter.emit(
+        TraceEvents.serverHeaderFallingEdge(
+            HASH + "@123456", true, 123456L, PREV_HASH, 9875L, peer));
+    emitter.emit(
         TraceEvents.addedToCurrentChain(
             HASH + "@123456",
             TraceEvents.praosTiebreakerView(
@@ -249,6 +254,39 @@ final class LocliTraceEmitterTest {
     assertTrue(
         !golden.contains("delegMapSize"),
         "no delegMapSize anywhere: no upstream event carries it and locli never reads it");
+  }
+
+  /**
+   * A1: the ServerHeader announce carries {@code risingEdge: true} on the rising edge (the only
+   * shape locli's {@code ChainSync.ServerHeader.Update} interpreter counts as an announce —
+   * anything else is {@code LAFallingEdge}), {@code addBlock} and the {@code peer}, with a
+   * falling-edge twin without the key right behind it, exactly like the upstream node.
+   */
+  @Test
+  void serverHeaderAnnounceCarriesRisingEdgePeerAndFallingTwin() throws Exception {
+    String golden = readGolden();
+
+    List<String> updates =
+        golden
+            .lines()
+            .filter(line -> line.contains("\"ns\":\"ChainSync.ServerHeader.Update\""))
+            .toList();
+    assertEquals(2, updates.size(), "rising edge plus falling-edge twin, got: " + updates);
+
+    String rising = updates.get(0);
+    assertTrue(rising.contains("\"risingEdge\":true"), "rising edge is marked, got: " + rising);
+    assertTrue(
+        rising.contains("\"addBlock\":\"" + HASH + "@123456\""),
+        "announce carries the served header, got: " + rising);
+    assertTrue(
+        rising.contains("\"connectionId\":\"127.0.0.1:3001 10.0.0.2:4002\""),
+        "announce carries the peer, got: " + rising);
+
+    String falling = updates.get(1);
+    assertTrue(!falling.contains("risingEdge"), "twin omits the key, got: " + falling);
+    assertTrue(
+        falling.contains("\"addBlock\":\"" + HASH + "@123456\""),
+        "twin announces the same header, got: " + falling);
   }
 
   /** The single golden line whose envelope carries the given {@code "ns"} marker. */
