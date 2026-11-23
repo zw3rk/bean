@@ -13,15 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Draft: Linux x86_64 portable natives as a Nix flake package.
+# Linux x86_64 portable natives as a Nix flake package
+# (packages.x86_64-linux.portable-natives, wired in flake.nix).
 #
-# Intended wiring (not done here; flake.nix is outside this track's disjoint
-# file set — see docs/linux-x86_64-natives.md):
-#
-#   packages.x86_64-linux.portable-natives =
-#     pkgs.callPackage ./nix/linux-x86_64-portable-natives.nix { pins = ...; };
-#
-# where `pins` carries the component/version/url/sha256 rows of
+# `pins` carries the component/version/url/sha256 rows of
 # config/natives/native-sources.tsv (hex sha256, as listed there).
 # The derivations mirror scripts/build-portable-natives.sh
 # --platform linux-x86_64 exactly: same pinned sources, same configure
@@ -72,6 +67,11 @@ let
       nativeBuildInputs = [ autoreconfHook perl ];
       configureFlags = configureFlags;
       CFLAGS = "-O2";
+      # The gate forbids any /nix/store byte string, and patchelf
+      # --remove-rpath leaves the dead .dynstr bytes behind, so suppress
+      # the wrapper-generated RPATH at link time instead. The libraries
+      # link only the system libc, so no RUNPATH is needed at runtime.
+      NIX_DONT_SET_RPATH = 1;
       preConfigure = ''
         # Fail closed on an unoptimised (-O0) build: correct but up to an order
         # of magnitude slower (see build-portable-natives.sh).
@@ -98,6 +98,10 @@ let
     pname = "bean-blst-linux";
     version = pins.blst.version;
     src = fetchurl { url = pins.blst.url; sha256 = pins.blst.sha256; };
+    # Same link-time RPATH suppression as the autotools leaves above: the
+    # gate forbids any /nix/store byte string, and patchelf leaves dead
+    # .dynstr bytes behind.
+    NIX_DONT_SET_RPATH = 1;
     dontConfigure = true;
     buildPhase = ''
       CC=gcc ./build.sh -shared -D__BLST_PORTABLE__
@@ -129,15 +133,19 @@ stdenv.mkDerivation {
         cp -L "$candidate" "$out/lib-native/$(basename "$candidate")"
       done
     done
-    for so in libsodium.so libsecp256k1.so libblst.so; do
-      test -f "$out/lib-native/$so" || { echo "missing $so" >&2; exit 1; }
+    # Store copies are read-only; patchelf and strip rewrite in place.
+    chmod -R u+w "$out/lib-native"
+    for so in "$out/lib-native"/lib*.so*; do
       # Strip the Nix RUNPATH (/nix/store/...); the libraries need only the
       # system glibc after this (measured maxima: 2.33 / 2.4 / 2.4).
-      patchelf --remove-rpath "$out/lib-native/$so"
-      test -z "$(patchelf --print-rpath "$out/lib-native/$so")" \
+      patchelf --remove-rpath "$so"
+      test -z "$(patchelf --print-rpath "$so")" \
         || { echo "RPATH survived on $so" >&2; exit 1; }
-      strip --strip-debug "$out/lib-native/$so"
-      chmod 0555 "$out/lib-native/$so"
+      strip --strip-debug "$so"
+      chmod 0555 "$so"
+    done
+    for so in libsodium.so libsecp256k1.so libblst.so; do
+      test -f "$out/lib-native/$so" || { echo "missing $so" >&2; exit 1; }
     done
     {
       echo "platform=linux-x86_64"

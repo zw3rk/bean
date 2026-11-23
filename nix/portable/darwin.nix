@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# DRAFT (not wired into flake.nix): packages.aarch64-darwin.portable-natives.
+# packages.aarch64-darwin.portable-natives (wired in flake.nix).
 #
 # Builds the three node native libraries (libsodium-vrf, libsecp256k1, blst)
 # the way scripts/build-portable-natives.sh --platform darwin-aarch64 does --
@@ -21,15 +21,13 @@
 # flags, same -mmacosx-version-min=11.0, same @rpath install names -- and
 # emits the same natives.properties metadata, so the stager can copy the
 # provenance and SBOM fields unchanged.
-#
-# Wiring (one line in flake.nix, darwin only, left for the owner to apply):
-#   packages.aarch64-darwin.portable-natives =
-#     pkgs.callPackage ./nix/portable/darwin.nix { };
 {
   lib,
   stdenv,
   fetchurl,
-  autoreconfHook,
+  autoconf,
+  automake,
+  libtool,
   perl,
 }:
 
@@ -39,7 +37,7 @@ let
     libsodium = {
       version = "1.0.18";
       url = "https://github.com/input-output-hk/libsodium/archive/dbb48cce5429cb6585c9034f002568964f1ce567.tar.gz";
-      sha256 = "e4f29ae3c16037e484bb69e3fa6b5565c42adf497f8f88e61ff8d9486ab863e";
+      sha256 = "e4f29ae3c16037e484bb69e3fa22a5565c42adf497f8f88e61ff8d9486ab863e";
     };
     libsecp256k1 = {
       version = "0.3.2";
@@ -75,8 +73,13 @@ stdenv.mkDerivation {
   ];
   sourceRoot = ".";
 
+  # The subdirectories run ./autogen.sh themselves in buildPhase (there is
+  # no top-level configure.ac), so this takes the autoconf programs directly
+  # instead of autoreconfHook, whose own phase would fail at the top level.
   nativeBuildInputs = [
-    autoreconfHook
+    autoconf
+    automake
+    libtool
     perl
   ];
 
@@ -88,8 +91,10 @@ stdenv.mkDerivation {
   NIX_CFLAGS_COMPILE = cflags;
 
   buildPhase = ''
+    # unpackPhase already extracted the three archives (srcs) into the
+    # source root; just rename the versioned top directories and build.
     runHook preBuild
-    tar xzf libsodium.tar.gz && mv libsodium-* sodium && (
+    mv libsodium-* sodium && (
       cd sodium
       ./autogen.sh
       ./configure --prefix=$out/libsodium --disable-dependency-tracking --enable-static
@@ -98,7 +103,7 @@ stdenv.mkDerivation {
       make check
       make install
     )
-    tar xzf libsecp256k1.tar.gz && mv secp256k1-* secp && (
+    mv secp256k1-* secp && (
       cd secp
       ./autogen.sh
       ./configure --prefix=$out/secp256k1 --disable-dependency-tracking \
@@ -108,7 +113,7 @@ stdenv.mkDerivation {
       make check
       make install
     )
-    tar xzf blst.tar.gz && mv blst-* blst && (
+    mv blst-* blst && (
       cd blst
       CC=$CC ./build.sh -shared -D__BLST_PORTABLE__ -mmacosx-version-min=${minos}
     )
@@ -130,6 +135,8 @@ stdenv.mkDerivation {
     chmod 0555 $out/lib-native/*
     {
       echo "platform=darwin-aarch64"
+      echo "build_host=Nix aarch64-darwin (nix stdenv)"
+      echo "cc=clang ${cflags} (nix stdenv, aarch64-darwin)"
       echo "macosx_deployment_target=${minos}"
       echo "native.blst.version=${sources.blst.version}"
       echo "native.blst.source=${sources.blst.url}"

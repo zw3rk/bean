@@ -13,15 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Draft: Windows x86_64 portable natives as a Nix flake package.
+# Windows x86_64 portable natives as a Nix flake package
+# (packages.x86_64-linux.portable-natives-windows-x86_64, wired in
+# flake.nix via pkgsCross.mingwW64 — see docs/windows-mingw-natives.md).
 #
-# Intended wiring (not done here; flake.nix is outside this track's disjoint
-# file set — see docs/windows-mingw-natives.md):
-#
-#   packages.x86_64-mingwW64.portable-natives =
-#     pkgs.pkgsCross.mingwW64.callPackage ./nix/windows-mingw-natives.nix { pins = ...; };
-#
-# where `pins` carries the component/version/url/sha256 rows of
+# `pins` carries the component/version/url/sha256 rows of
 # config/natives/native-sources.tsv (hex sha256, as listed there).
 # The derivations mirror scripts/build-portable-natives.sh
 # --platform windows-x86_64 exactly: same pinned sources, same configure
@@ -124,6 +120,7 @@ stdenv.mkDerivation {
     done
     {
       echo "platform=windows-x86_64"
+      echo "build_host=Nix x86_64-linux cross (nix pkgsCross.mingwW64)"
       echo "cc=${stripHost}gcc (nix pkgsCross.mingwW64)"
       echo "native.blst.version=${pins.blst.version}"
       echo "native.blst.source=${pins.blst.url}"
@@ -143,7 +140,9 @@ stdenv.mkDerivation {
 
   meta = with lib; {
     description = "Portable Windows x86_64 native crypto DLLs (libsodium-vrf, blst, libsecp256k1)";
-    platforms = [ "x86_64-w64-mingw32" ];
+    # Built on x86_64-linux for the MinGW host platform (stdenv hostPlatform
+    # is x86_64-windows under pkgsCross.mingwW64).
+    platforms = platforms.windows;
     license = licenses.asl20;
   };
 }
