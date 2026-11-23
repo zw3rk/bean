@@ -898,6 +898,9 @@ LIVE, (iii). Settled ledger checkpoints (VERIFY mode alone). Off by default; a n
 \fBcardano.bean.ledger.checkpoint.trust\fR
 LIVE, (iii). With the switch above, TRUST: a restart resumes σ, governance, η and the UTxO overlay at the checkpoint. Implied with the switch by a non\-archival \-\-history\-retention, as above
 .TP
+\fBcardano.bean.ledger.checkpoint.shareStats\fR
+FROZEN, (iii). CKD instrumentation, default off: every 10 minutes, one line with both trackers' indexed outputs and how many of the settled tracker's entries are the live tracker's instances (measures the checkpointer dedupe; diagnostics only)
+.TP
 \fBcardano.bean.mithril.verify.maxMetadataBytes\fR
 LIVE, (i). Z\-MITHRILOOM / IF\-MITH\-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate\-chain files read during Mithril snapshot download and verification
 .SS NODE\-DIFFUSION
