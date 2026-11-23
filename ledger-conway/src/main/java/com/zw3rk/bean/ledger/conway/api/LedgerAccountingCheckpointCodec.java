@@ -146,8 +146,14 @@ final class LedgerAccountingCheckpointCodec {
       throw new IllegalStateException("SHA-256 unavailable", impossible);
     }
     java.nio.file.Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-    try (java.io.OutputStream out =
-        new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(tmp), 1 << 20)) {
+    try (java.nio.channels.FileChannel channel =
+            java.nio.channels.FileChannel.open(
+                tmp,
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.TRUNCATE_EXISTING,
+                java.nio.file.StandardOpenOption.WRITE);
+        java.io.OutputStream out =
+            new java.io.BufferedOutputStream(java.nio.channels.Channels.newOutputStream(channel), 1 << 20)) {
       out.write(
           new CborWriter(64)
               .writeArrayHeader(WRAPPER_ARITY)
@@ -160,6 +166,11 @@ final class LedgerAccountingCheckpointCodec {
         out.write(section);
       }
       out.write(new CborWriter(40).writeBytes(digest.digest()).toByteArray());
+      out.flush();
+      channel.force(true); // on disk before the move makes it the checkpoint
+    } catch (java.io.IOException | RuntimeException failure) {
+      java.nio.file.Files.deleteIfExists(tmp);
+      throw failure;
     }
     java.nio.file.Files.move(
         tmp,

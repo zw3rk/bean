@@ -138,6 +138,9 @@ public final class LedgerAccountingProvider {
    */
   private BoundaryState lastBoundaryState;
 
+  /** See {@link #setBoundaryReadout}. */
+  private boolean boundaryReadout = true;
+
   private LedgerAccountingProvider(
       ChainIdentity identity,
       String era,
@@ -755,6 +758,7 @@ public final class LedgerAccountingProvider {
     everyTransaction.addAll(transactions);
     boolean redeemStashReturnedInTick = false;
     List<LedgerGovernanceProjection.ActionId> boundaryRemovedActions = new ArrayList<>();
+    Map<String, long[]> boundaryPoolSplit = new HashMap<>();
     boolean returnsRedeemStash =
         preConwayState != null
             && blockEra != null
@@ -814,6 +818,19 @@ public final class LedgerAccountingProvider {
             "BYRON".equals(era)
                 ? null
                 : rewardUpdate(completedEpoch, tip == null ? Long.MIN_VALUE : tip.slot());
+        if (rewards != null && boundaryReadout) {
+          // RewardsCalculator.ATTRIBUTION_PROPERTY: split each pool's update into what is paid at
+          // this boundary (a registered credential) and what applyRUpd sends to the treasury.
+          // Registration does not change inside the tick, so this is the application's view.
+          for (RewardsCalculator.Share share : rewards.shares()) {
+            long[] split = boundaryPoolSplit.computeIfAbsent(share.poolId(), k -> new long[4]);
+            int at = share.leader() ? 0 : 2;
+            split[at] += share.amount();
+            if (ledger.isRegistered(share.credential())) {
+              split[at + 1] += share.amount();
+            }
+          }
+        }
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
           rewards
@@ -1022,8 +1039,9 @@ public final class LedgerAccountingProvider {
         // A fold that enters Allegra (or later) straight from Byron: after the Byron fees.
         returnRedeemStashToReserves();
       }
-      if (!boundaryResults.isEmpty()) {
-        lastBoundaryState = captureBoundaryState(block, boundaryResults, boundaryRemovedActions);
+      if (!boundaryResults.isEmpty() && boundaryReadout) {
+        lastBoundaryState =
+            captureBoundaryState(block, boundaryResults, boundaryRemovedActions, boundaryPoolSplit);
       }
       if (preConwayState != null) {
         // The tick to this block's slot: a genesis re-delegation whose slot has come signs from
@@ -1532,7 +1550,8 @@ public final class LedgerAccountingProvider {
   private BoundaryState captureBoundaryState(
       Block block,
       List<BoundaryResult> boundaries,
-      List<LedgerGovernanceProjection.ActionId> removedActions) {
+      List<LedgerGovernanceProjection.ActionId> removedActions,
+      Map<String, long[]> poolSplit) {
     long utxoLovelace = 0L;
     for (long coin : liveOutputCoins.values()) {
       utxoLovelace = Math.addExact(utxoLovelace, coin);
@@ -1597,7 +1616,23 @@ public final class LedgerAccountingProvider {
         protocolMajorOrMinusOne(),
         preConwayState == null ? "0" : preConwayState.decentralisation().toString(),
         List.copyOf(boundaries),
-        List.copyOf(removedActions));
+        List.copyOf(removedActions),
+        splitView(poolSplit));
+  }
+
+  private static Map<String, List<Long>> splitView(Map<String, long[]> poolSplit) {
+    Map<String, List<Long>> out = new java.util.TreeMap<>();
+    poolSplit.forEach((pool, v) -> out.put(pool, List.of(v[0], v[1], v[2], v[3])));
+    return out;
+  }
+
+  /**
+   * Whether {@link #lastBoundaryState} is captured (on by default). The read-out walks every live
+   * output and copies the mark snapshot at each boundary (seconds on mainnet, once per epoch); a
+   * consumer that never reads it may turn it off. Not checkpointed: a restored provider starts on.
+   */
+  public void setBoundaryReadout(boolean on) {
+    this.boundaryReadout = on;
   }
 
   private int protocolMajorOrMinusOne() {
@@ -1608,8 +1643,9 @@ public final class LedgerAccountingProvider {
    * The state right after the most recent epoch boundary this provider crossed, before the block
    * that crossed it folded its transactions: the pots, deposits, reward balances, UTxO and stake
    * snapshots the chain's epoch-boundary state holds. Empty before the first boundary and after a
-   * restore. A diagnostic read-out for comparing the fold with chain truth at every boundary; not
-   * journalled (a rollback across a boundary leaves the read-out of the rolled-back boundary).
+   * restore, and always empty while {@link #setBoundaryReadout} has the read-out off. A
+   * diagnostic read-out for comparing the fold with chain truth at every boundary; not journalled
+   * (a rollback across a boundary leaves the read-out of the rolled-back boundary).
    */
   public Optional<BoundaryState> lastBoundaryState() {
     return Optional.ofNullable(lastBoundaryState);
@@ -1707,10 +1743,16 @@ public final class LedgerAccountingProvider {
   public record Diagnostics(
       long withdrawalMismatches, long withdrawalMismatchDelta, long withdrawalOverdrawals) {}
 
-  /** See {@link #lastBoundaryState()}. Pool ids are lower-case hex. */
+  /**
+   * See {@link #lastBoundaryState()}. Pool ids are lower-case hex. {@code crossingSlot} is the slot
+   * of the block that crossed the boundary. {@code poolRewardSplit}: per pool {@code [leader
+   * computed, leader paid, member computed, member paid]} of the reward update applied at the
+   * boundary, filled only under {@link RewardsCalculator#ATTRIBUTION_PROPERTY}; "paid" is the part
+   * credited to a registered credential, the rest goes to the treasury.
+   */
   public record BoundaryState(
       long enteredEpoch,
-      long firstSlot,
+      long crossingSlot,
       PotsView pots,
       long rewardFeeSnapshot,
       long stakeDeposits,
@@ -1730,8 +1772,10 @@ public final class LedgerAccountingProvider {
       int protocolMajor,
       String decentralisation,
       List<BoundaryResult> boundaries,
-      List<LedgerGovernanceProjection.ActionId> removedActionIds) {
+      List<LedgerGovernanceProjection.ActionId> removedActionIds,
+      Map<String, List<Long>> poolRewardSplit) {
     public BoundaryState {
+      poolRewardSplit = Map.copyOf(poolRewardSplit);
       markStakeByPool = Map.copyOf(markStakeByPool);
       boundaries = List.copyOf(boundaries);
       removedActionIds = List.copyOf(removedActionIds);

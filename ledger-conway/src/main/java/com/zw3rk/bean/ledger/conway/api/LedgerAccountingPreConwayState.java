@@ -415,7 +415,11 @@ final class LedgerAccountingPreConwayState {
    */
   Ratio decentralisation() {
     Shape shape = SHAPES[shapeOrdinal];
-    if (shape == Shape.BABBAGE || shape == Shape.CONWAY) {
+    // The array follows the blocks' era one translation per boundary; a fold that has already seen
+    // a Babbage-or-later block is in an era without d even while its array still lags behind.
+    if (shape == Shape.BABBAGE
+        || shape == Shape.CONWAY
+        || observedOrdinal >= Shape.BABBAGE.ordinal()) {
       return Ratio.ZERO;
     }
     CborReader reader = new CborReader(MemorySegment.ofArray(array));

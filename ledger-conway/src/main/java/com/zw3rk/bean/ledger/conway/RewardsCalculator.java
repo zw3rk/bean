@@ -18,10 +18,12 @@ package com.zw3rk.bean.ledger.conway;
 
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -60,7 +62,19 @@ public final class RewardsCalculator {
       long deltaTreasury,
       long deltaReserves,
       long feesConsumed,
-      Map<String, Long> poolRewards) {
+      Map<String, Long> poolRewards,
+      List<Share> shares) {
+
+    /** Without the per-share attribution ({@link #ATTRIBUTION_PROPERTY} off). */
+    public Result(
+        Map<Credential, Long> rewards,
+        long deltaTreasury,
+        long deltaReserves,
+        long feesConsumed,
+        Map<String, Long> poolRewards) {
+      this(rewards, deltaTreasury, deltaReserves, feesConsumed, poolRewards, List.of());
+    }
+
     public long effectiveRewards() {
       return rewards.values().stream().mapToLong(Long::longValue).sum();
     }
@@ -74,6 +88,22 @@ public final class RewardsCalculator {
    * cardano-ledger-conway-1.22.1.0} {@code :154-155}).
    */
   public static final int FORGO_PREFILTER_MAJOR = 7;
+
+  /**
+   * One reward the update credits, attributed to the pool it is earned from: what {@link
+   * Result#poolRewards} sums per pool. A diagnostic for reconciling the per-pool split with an
+   * indexer's leader/member totals, which count only the rewards paid at the boundary.
+   */
+  public record Share(String poolId, Credential credential, boolean leader, long amount) {}
+
+  /**
+   * Default-off diagnostic: {@code -Dcardano.bean.rewards.attribution=true} fills {@link
+   * Result#shares} (one entry per credited reward, ~1.3 M on mainnet). Off, the list is empty and
+   * the calculation allocates nothing for it. Read once.
+   */
+  public static final String ATTRIBUTION_PROPERTY = "cardano.bean.rewards.attribution";
+
+  private static final boolean ATTRIBUTION = Boolean.getBoolean(ATTRIBUTION_PROPERTY);
 
   /**
    * The first protocol major that pays every reward a credential earns. Below it a credential is
@@ -262,6 +292,7 @@ public final class RewardsCalculator {
     // leader loop keys by pool; the member loop resolves each delegator's pool), so no delegation
     // graph needs to be retained.
     Map<String, Long> poolRewards = new HashMap<>(pools.size() * 2);
+    List<Share> shares = ATTRIBUTION ? new ArrayList<>() : null;
     // The per-pool member state, computed once per block-producing pool instead of once per
     // delegator below: memberRewardFromRate(rate, stake) == memberRewardExact(pot, ...) exactly.
     // The pot itself is kept as an exact BigInteger intermediate: on a well-formed ledger pots are
@@ -337,6 +368,9 @@ public final class RewardsCalculator {
           }
           rewards.merge(pp.rewardAccount(), leader, Long::sum);
           poolRewards.merge(poolId, leader, Long::sum); // task #76: attribute the leader share
+          if (shares != null) {
+            shares.add(new Share(poolId, pp.rewardAccount(), true, leader));
+          }
         }
       }
 
@@ -372,6 +406,9 @@ public final class RewardsCalculator {
           }
           rewards.merge(cred, member, Long::sum);
           poolRewards.merge(poolId, member, Long::sum); // task #76: attribute the member share
+          if (shares != null) {
+            shares.add(new Share(poolId, cred, false, member));
+          }
         }
       }
     } // !blocksByPool.isEmpty(): no block rewards to credit
@@ -380,6 +417,11 @@ public final class RewardsCalculator {
       for (Map.Entry<Credential, Kept> e : kept.entrySet()) {
         rewards.put(e.getKey(), e.getValue().amount());
         poolRewards.merge(e.getValue().poolId(), e.getValue().amount(), Long::sum);
+        if (shares != null) {
+          shares.add(
+              new Share(
+                  e.getValue().poolId(), e.getKey(), e.getValue().leader(), e.getValue().amount()));
+        }
       }
     }
 
@@ -406,7 +448,13 @@ public final class RewardsCalculator {
     // `incentives` term is NOT optional.
     long totalRewardsPaid = sum(rewards.values());
     long deltaReserves = incentives + totalRewardsPaid - availableRewards;
-    return new Result(rewards, treasuryTax, deltaReserves, feePot, poolRewards);
+    return new Result(
+        rewards,
+        treasuryTax,
+        deltaReserves,
+        feePot,
+        poolRewards,
+        shares == null ? List.of() : List.copyOf(shares));
   }
 
   /**

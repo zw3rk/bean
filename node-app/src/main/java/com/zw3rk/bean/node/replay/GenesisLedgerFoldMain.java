@@ -353,6 +353,13 @@ public final class GenesisLedgerFoldMain {
 
     private void checkLinkage(Decoded d) {
       if (tip == null) {
+        // The first block of a fold from genesis follows the genesis EBB, which the fold skips:
+        // its parent must be that EBB (a missing block 0 or a wrong EBB is refused here).
+        if (resumeSlot < 0 && (lastEbbHash == null || !Arrays.equals(d.prevHash, lastEbbHash))) {
+          throw new Refused(
+              "the first block " + d.blockNo + " does not follow the genesis epoch-boundary block",
+              new IllegalStateException("chain linkage"));
+        }
         return;
       }
       if (Arrays.equals(d.prevHash, tip.hash())) {
@@ -400,7 +407,7 @@ public final class GenesisLedgerFoldMain {
                   ",",
                   List.of(
                       Long.toString(epoch),
-                      Long.toString(b.firstSlot()),
+                      Long.toString(b.crossingSlot()),
                       Long.toString(b.pots().treasury()),
                       Long.toString(b.pots().reserves()),
                       Long.toString(b.pots().fees()),
@@ -434,6 +441,22 @@ public final class GenesisLedgerFoldMain {
                       Long.toString(heapMb),
                       b.decentralisation().replace(',', ';')))
               + "\n");
+      for (Map.Entry<String, List<Long>> e : b.poolRewardSplit().entrySet()) {
+        List<Long> v = e.getValue();
+        w.poolRewardSplit.write(
+            epoch
+                + ","
+                + e.getKey()
+                + ","
+                + v.get(0)
+                + ","
+                + v.get(1)
+                + ","
+                + v.get(2)
+                + ","
+                + v.get(3)
+                + "\n");
+      }
       for (Map.Entry<String, Long> e : new TreeMap<>(b.markStakeByPool()).entrySet()) {
         w.poolStake.write(epoch + "," + e.getKey() + "," + e.getValue() + "\n");
       }
@@ -849,13 +872,14 @@ public final class GenesisLedgerFoldMain {
     final BufferedWriter poolRewards;
     final BufferedWriter accounts;
     final BufferedWriter governance;
+    final BufferedWriter poolRewardSplit;
 
     Writers(Path out, boolean append) throws IOException {
       epochs =
           open(
               out.resolve("epochs.csv"),
               append,
-              "epoch,first_slot,treasury,reserves,fees,ss_fee,stake_deposits,"
+              "epoch,crossing_slot,treasury,reserves,fees,ss_fee,stake_deposits,"
                   + "bootstrap_stake_deposits,pool_deposits,drep_deposits,proposal_deposits,"
                   + "reward_balances,registered_creds,utxo_lovelace,utxo_outputs,registered_pools,"
                   + "mark_total,set_total,go_total,protocol_major,reward_update_sum,"
@@ -870,6 +894,11 @@ public final class GenesisLedgerFoldMain {
               append,
               "epoch,credential,reward_applied,reward_balance,utxo_stake,registered");
       governance = open(out.resolve("governance.csv"), append, "epoch,kind,action_id");
+      poolRewardSplit =
+          open(
+              out.resolve("pool-reward-split.csv"),
+              append,
+              "epoch,pool,leader_computed,leader_paid,member_computed,member_paid");
     }
 
     private static BufferedWriter open(Path p, boolean append, String header) throws IOException {
@@ -893,6 +922,7 @@ public final class GenesisLedgerFoldMain {
       poolRewards.flush();
       accounts.flush();
       governance.flush();
+      poolRewardSplit.flush();
     }
 
     @Override
@@ -903,6 +933,7 @@ public final class GenesisLedgerFoldMain {
       poolRewards.close();
       accounts.close();
       governance.close();
+      poolRewardSplit.close();
     }
   }
 

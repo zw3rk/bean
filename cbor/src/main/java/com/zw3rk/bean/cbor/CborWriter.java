@@ -292,15 +292,33 @@ public final class CborWriter {
     len += bytes.length;
   }
 
+  /**
+   * The largest array the JVM allocates: a few header words below {@code Integer.MAX_VALUE}, which
+   * HotSpot refuses with "Requested array size exceeds VM limit" (an {@code OutOfMemoryError}, not
+   * a {@code CborException}).
+   */
+  static final int MAX_BUFFER = Integer.MAX_VALUE - 8;
+
   private void ensure(int n) {
     long required = (long) len + n; // widen so the comparison cannot overflow int
-    if (required > Integer.MAX_VALUE) {
-      throw new CborException("CBOR buffer would exceed " + Integer.MAX_VALUE + " bytes");
-    }
     if (required > buf.length) {
-      int newCap = (int) Math.min(Integer.MAX_VALUE, Math.max(required, (long) buf.length * 2));
-      buf = Arrays.copyOf(buf, newCap);
+      buf = Arrays.copyOf(buf, grownCapacity(buf.length, required));
     }
+  }
+
+  /**
+   * The capacity to grow a buffer of {@code current} bytes to so it holds {@code required}:
+   * double it, but never past {@link #MAX_BUFFER}. Doubling a buffer past 1 GiB used to ask for
+   * {@code Integer.MAX_VALUE} bytes, which the JVM cannot allocate, so a payload between 1 and 2
+   * GiB failed although it fit (a mainnet accounting checkpoint section, GL11).
+   *
+   * @throws CborException when {@code required} exceeds {@link #MAX_BUFFER}
+   */
+  static int grownCapacity(int current, long required) {
+    if (required > MAX_BUFFER) {
+      throw new CborException("CBOR buffer would exceed " + MAX_BUFFER + " bytes");
+    }
+    return (int) Math.min(MAX_BUFFER, Math.max(required, (long) current * 2));
   }
 
   private void put(byte b) {
