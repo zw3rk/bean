@@ -35,7 +35,13 @@ import org.junit.jupiter.api.Timeout;
  * producer's commit callback has stored it. The fetch server waits a bounded grace for a point at or
  * after the newest held EB; an old unknown point is still answered (skipped) at once.
  */
+// SEPARATE_THREAD: MuxChannel.receiveItem() waits uninterruptibly, so the default same-thread
+// timeout (an interrupt) cannot break a stuck read. Every read below is also bounded explicitly.
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 final class DemoLeiosFetchMissGraceTest {
+
+  /** Upper bound for any single wait for a reply; generous against the 50 ms grace. */
+  private static final long REPLY_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(20);
 
   private static byte[] h(int seed) {
     byte[] b = new byte[32];
@@ -65,7 +71,9 @@ final class DemoLeiosFetchMissGraceTest {
       if (concurrently != null) {
         concurrently.run();
       }
-      assertInstanceOf(DemoLeiosFetch.Block.class, DemoLeiosFetch.decode(fetch.receiveItem()));
+      assertInstanceOf(
+          DemoLeiosFetch.Block.class,
+          DemoLeiosFetch.decode(fetch.receiveItem(REPLY_TIMEOUT_NANOS)));
       return System.nanoTime() - t0;
     } finally {
       running.set(false);
@@ -73,7 +81,6 @@ final class DemoLeiosFetchMissGraceTest {
   }
 
   @Test
-  @Timeout(30)
   void aRequestRacingTheCommitIsServed() throws Exception {
     DemoLeiosFetch.Block older = eb(1);
     DemoLeiosFetch.Block fresh = eb(9);
@@ -94,7 +101,9 @@ final class DemoLeiosFetchMissGraceTest {
       Thread.sleep(15);
       store.putEb(freshPoint, fresh);
       DemoLeiosFetch.Block got =
-          assertInstanceOf(DemoLeiosFetch.Block.class, DemoLeiosFetch.decode(fetch.receiveItem()));
+          assertInstanceOf(
+              DemoLeiosFetch.Block.class,
+              DemoLeiosFetch.decode(fetch.receiveItem(REPLY_TIMEOUT_NANOS)));
       assertTrue(java.util.Arrays.equals(fresh.computeEbHash(), got.computeEbHash()));
     } finally {
       running.set(false);
@@ -102,7 +111,6 @@ final class DemoLeiosFetchMissGraceTest {
   }
 
   @Test
-  @Timeout(30)
   void anOldUnknownPointStillGetsTheImmediateSkip() throws Exception {
     DemoLeiosFetch.Block newer = eb(5);
     DemoPoint newerPoint = new DemoPoint(200L, newer.computeEbHash());
@@ -118,7 +126,6 @@ final class DemoLeiosFetchMissGraceTest {
   }
 
   @Test
-  @Timeout(30)
   void aMissAtTheTipWaitsTheBoundAndNoLonger() throws Exception {
     DemoLeiosFetch.Block newer = eb(5);
     DemoPoint newerPoint = new DemoPoint(200L, newer.computeEbHash());
