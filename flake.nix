@@ -52,16 +52,29 @@
             else if system == "aarch64-linux" then
               import ./nix/linux-aarch64-portable-natives.nix { }
             else null;
+          # The pinned distribution release (work-order A1). Absent until the first
+          # scripts/make-bean-dist-tarball.sh run writes nix/bean-release.json; the
+          # devShell below must keep evaluating either way.
+          release =
+            if builtins.pathExists ./nix/bean-release.json then
+              builtins.fromJSON (builtins.readFile ./nix/bean-release.json)
+            else
+              null;
+          distPackages =
+            if release == null || !(release.systems or { } ? ${system}) then
+              { }
+            else
+              import ./nix/bean-packages.nix { inherit pkgs release; lib = nixpkgs.lib; };
         in
         {
-          packages = pkgs.lib.optionalAttrs (portableNatives != null) {
-            portable-natives = portableNatives;
-          } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
-            # The Windows cross build is served from x86_64-linux (see the
-            # release-smoke matrix contract in docs/nix-natives-ci.md).
-            portable-natives-windows-x86_64 =
-              pkgs.pkgsCross.mingwW64.callPackage ./nix/windows-mingw-natives.nix { pins = nativePins; };
-          };
+          packages = (pkgs.lib.optionalAttrs (portableNatives != null) {
+              portable-natives = portableNatives;
+            } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+              # The Windows cross build is served from x86_64-linux (see the
+              # release-smoke matrix contract in docs/nix-natives-ci.md).
+              portable-natives-windows-x86_64 =
+                pkgs.pkgsCross.mingwW64.callPackage ./nix/windows-mingw-natives.nix { pins = nativePins; };
+            }) // distPackages;
 
           devShells.default = pkgs.mkShell {
             name = "zw3rk-cardano-bean-node";

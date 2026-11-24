@@ -1,0 +1,20 @@
+{
+  "systems": {
+    "aarch64-darwin": {
+      "local": "path:/Users/angerman/Projects/iohk/bean-agent-work/claude/wb-bench-1123/round5/dist/bean-0.1.0-cut.515680f5fc47-aarch64-darwin.tar.gz",
+      "sha256": "fddcc53f6b6fbd52f2be2354e3c101556aff46b5deb99317ef91edb79b58fb7b",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.515680f5fc47-aarch64-darwin.tar.gz"
+    },
+    "aarch64-linux": {
+      "local": "path:/Users/angerman/Projects/iohk/bean-agent-work/claude/wb-bench-1123/round5/dist/bean-0.1.0-cut.515680f5fc47-aarch64-linux.tar.gz",
+      "sha256": "be2f5c44aebdb78cdea979ebbdb78b3c0a7babe267c3f3e2ba9ed05110db2b5a",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.515680f5fc47-aarch64-linux.tar.gz"
+    },
+    "x86_64-linux": {
+      "local": "path:/Users/angerman/Projects/iohk/bean-agent-work/claude/wb-bench-1123/round5/dist/bean-0.1.0-cut.515680f5fc47-x86_64-linux.tar.gz",
+      "sha256": "d374aa02a1fc5eb4aced3f6b29dde580b7faaf4916245d9ded8728d297e82c6a",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.515680f5fc47-x86_64-linux.tar.gz"
+    }
+  },
+  "version": "0.1.0-cut.515680f5fc47"
+}
