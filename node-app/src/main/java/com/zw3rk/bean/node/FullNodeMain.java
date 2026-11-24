@@ -453,6 +453,7 @@ public final class FullNodeMain {
       throw new IllegalArgumentException("shutdown step bound must be positive");
     }
     int failed = 0;
+    boolean hookInterrupted = false;
     for (ShutdownStep step : steps) {
       AtomicReference<Throwable> thrown = new AtomicReference<>();
       Thread worker =
@@ -472,7 +473,11 @@ public final class FullNodeMain {
         worker.join(perStepTimeout.toMillis());
         done = !worker.isAlive();
       } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
+        // The hook thread itself was interrupted: the remaining steps must still run
+        // (a set flag would make every later join throw at once), so consume it here
+        // and re-assert it after the loop.
+        hookInterrupted = true;
+        Thread.interrupted();
       }
       if (!done) {
         failed++;
@@ -490,6 +495,9 @@ public final class FullNodeMain {
             System.Logger.Level.WARNING,
             "shutdown step failed (" + step.what() + "): " + thrown.get());
       }
+    }
+    if (hookInterrupted) {
+      Thread.currentThread().interrupt();
     }
     return failed;
   }

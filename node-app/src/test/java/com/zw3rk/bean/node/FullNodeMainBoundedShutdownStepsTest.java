@@ -84,6 +84,35 @@ final class FullNodeMainBoundedShutdownStepsTest {
   }
 
   @Test
+  void anInterruptOfTheHookStillRunsTheRestAndRestoresTheFlag() {
+    // If the hook thread itself is interrupted, the remaining steps must still run
+    // (a set flag would make every later join throw at once); the flag is re-asserted
+    // at the end so the caller's interrupt is not swallowed.
+    StringBuilder order = new StringBuilder();
+    int failed =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(30),
+            () -> {
+              Thread.currentThread().interrupt();
+              try {
+                return FullNodeMain.runBoundedShutdownSteps(
+                    List.of(
+                        new ShutdownStep("one", () -> order.append('1')),
+                        new ShutdownStep("two", () -> order.append('2'))),
+                    Duration.ofSeconds(10));
+              } finally {
+                assertTrue(
+                    Thread.interrupted(), "the runner re-asserts the hook interrupt at the end");
+              }
+            });
+    assertEquals("12", order.toString(), "both steps run despite the hook interrupt");
+    assertEquals(
+        1,
+        failed,
+        "only the interrupted join is counted: the flag is consumed so the next step joins cleanly");
+  }
+
+  @Test
   void anErrorInOneBoundedStepStillRunsTheRest() {
     AtomicBoolean last = new AtomicBoolean();
     int failed =
