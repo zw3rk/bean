@@ -28,18 +28,23 @@
 # published https://bean.zw3rk.com/dist/ tarballs). A per-system "local" entry
 # (path:/abs/tarball or file:///abs/tarball) overrides the URL for testing; the published
 # bytes are deterministic, so uploading the same tarball keeps the pinned sha256 valid.
+# The local file is fetched with builtins.fetchurl, which copies it into the store at
+# evaluation time: unlike pkgs.fetchurl (a sandboxed build step that cannot read outside
+# the sandbox), this also works under a sandboxed nix such as x86_64-linux.
 # Only systems present in bean-release.json get packages.
 { pkgs, lib, release }:
 
 let
   system = pkgs.stdenv.hostPlatform.system;
   spec = release.systems.${system} or (throw "bean release has no entry for system ${system}");
-  distUrl =
+  distSrc =
     if spec ? local && spec.local != null then
-      "file://" + lib.removePrefix "path:" (lib.removePrefix "file://" spec.local)
+      builtins.fetchurl {
+        url = "file://" + lib.removePrefix "path:" (lib.removePrefix "file://" spec.local);
+        sha256 = spec.sha256;
+      }
     else
-      spec.url;
-  distSrc = pkgs.fetchurl { url = distUrl; sha256 = spec.sha256; };
+      pkgs.fetchurl { url = spec.url; sha256 = spec.sha256; };
 
   jdk = pkgs.temurin-bin-25;
   ext = if pkgs.stdenv.isDarwin then "dylib" else "so";

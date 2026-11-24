@@ -17,10 +17,11 @@
 #
 # Build the deterministic flake tarball served at
 #   https://bean.zw3rk.com/flake/bean-<version>.tar.gz
-# containing exactly: flake.nix, flake.lock, nix/bean-release.json,
-# nix/cardano-node-wrapper.sh, plus the vendored cardano-node compatibility shim
-# (nix/compat/) so the published flake's cardano-node package builds without the
-# full worktree.
+# containing exactly: flake.nix, flake.lock, nix/bean-release.json (with every
+# `local` override stripped — `local` belongs only to the worktree copy),
+# nix/bean-packages.nix, nix/cardano-node-wrapper.sh, plus the vendored
+# cardano-node compatibility shim (nix/compat/) so the published flake's
+# cardano-node package builds without the full worktree.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -50,7 +51,8 @@ fail() { printf '✗ %s\n' "$*" >&2; exit 1; }
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd -P)
 
-for f in flake.nix flake.lock nix/bean-release.json nix/cardano-node-wrapper.sh \
+for f in flake.nix flake.lock nix/bean-release.json nix/bean-packages.nix \
+         nix/cardano-node-wrapper.sh \
          scripts/cardano-node-compat/cardano-node.sh \
          scripts/cardano-node-compat/wb-translate-lib.sh; do
   [[ -f "$ROOT/$f" ]] || fail "missing $f"
@@ -65,12 +67,40 @@ trap cleanup EXIT
 STAGE="$WORK/stage"
 mkdir -p "$STAGE/nix/compat"
 cp "$ROOT/flake.nix" "$ROOT/flake.lock" "$STAGE/"
-cp "$ROOT/nix/bean-release.json" "$ROOT/nix/cardano-node-wrapper.sh" "$STAGE/nix/"
-chmod 0444 "$STAGE/nix/cardano-node-wrapper.sh"
+cp "$ROOT/nix/bean-release.json" "$ROOT/nix/bean-packages.nix" \
+  "$ROOT/nix/cardano-node-wrapper.sh" "$STAGE/nix/"
+chmod 0444 "$STAGE/nix/bean-packages.nix" "$STAGE/nix/cardano-node-wrapper.sh"
+# The published flake must never ship laptop `local` overrides: they point at
+# file paths that do not exist on any other machine, and the flake prefers
+# `local` over `url`. Strip every `local` key from the staged copy only — the
+# worktree copy keeps its `local` entries for testing.
+python3 - "$STAGE/nix/bean-release.json" <<'EOF'
+import json, sys
+path = sys.argv[1]
+with open(path) as f:
+    release = json.load(f)
+for spec in release.get("systems", {}).values():
+    spec.pop("local", None)
+with open(path, "w") as f:
+    json.dump(release, f, indent=2, sort_keys=True)
+    f.write("\n")
+EOF
 cp "$ROOT/scripts/cardano-node-compat/cardano-node.sh" \
    "$ROOT/scripts/cardano-node-compat/wb-translate-lib.sh" "$STAGE/nix/compat/"
 chmod 0444 "$STAGE/flake.nix" "$STAGE/flake.lock" "$STAGE/nix/bean-release.json" \
+  "$STAGE/nix/bean-packages.nix" \
   "$STAGE/nix/compat/cardano-node.sh" "$STAGE/nix/compat/wb-translate-lib.sh"
+# Packaging-bug checks (x86_64-linux smoke, round 5): the flake imports
+# ./nix/bean-packages.nix unconditionally, and the published release manifest
+# must carry no `local` key.
+[[ -f "$STAGE/nix/bean-packages.nix" ]] || fail "staged flake lacks nix/bean-packages.nix"
+python3 - "$STAGE/nix/bean-release.json" <<'EOF'
+import json, sys
+release = json.load(open(sys.argv[1]))
+leaked = [s for s, spec in release.get("systems", {}).items() if "local" in spec]
+if leaked:
+    sys.exit("staged bean-release.json still has `local` for: " + ", ".join(sorted(leaked)))
+EOF
 
 TARBALL="$OUTPUT_DIR/bean-$VERSION.tar.gz"
 python3 - "$STAGE" "$TARBALL" "$EPOCH" <<'EOF'
