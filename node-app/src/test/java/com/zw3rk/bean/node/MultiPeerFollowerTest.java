@@ -904,12 +904,103 @@ final class MultiPeerFollowerTest {
     assertArrayEquals(
         tip, offered.get(0).hash(), "#110 preserved: the offer still LEADS with the real tip");
     Point last = offered.get(offered.size() - 1);
+    // F10: while the immutable tip is still genesis, Origin takes the final slot after the
+    // seed — so the seed is second-to-last here, still offered as the seedable last resort.
+    assertTrue(
+        last.isOrigin(), "Origin is offered LAST while the immutable tip is still genesis");
+    Point seedSlot = offered.get(offered.size() - 2);
     assertEquals(
         seed.slotNo(),
-        last.slotNo(),
-        "the seed checkpoint point is offered LAST, so a peer that shares nothing more recent can"
-            + " still intersect at a point we can seed exactly");
-    assertArrayEquals(seed.hash(), last.hash());
+        seedSlot.slotNo(),
+        "the seed checkpoint point is offered just before Origin, so a peer that shares"
+            + " nothing more recent can still intersect at a point we can seed exactly");
+    assertArrayEquals(seed.hash(), seedSlot.hash());
+  }
+
+  /**
+   * F10 (round 6, owner-approved "Offer Origin while young"): a 1-block local chain whose immutable
+   * tip is still genesis meets an empty peer. Upstream's ChainSync client anchors its fragment at
+   * genesis until k blocks are immutable, so genesis must stay selectable: the offer carries
+   * Origin last, the empty peer answers Origin, no ban fires, and the peer's later blocks (built
+   * on our tip, which it adopted from us) are adopted through the genesis-anchored fragment.
+   */
+  @Test
+  @Timeout(10)
+  void youngChainIntersectsAnEmptyPeerAtOriginWithoutBanAndAdoptsItsLaterBlocks(
+      @TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    byte[] b0 = hdr(0, 0, new byte[0], 0x40);
+    assertTrue(db.addBlock(toBlock(b0)), "the genesis block is appended");
+    assertTrue(
+        db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is still genesis");
+    byte[] b1 = hdr(1, 100, hashOf(b0), 0x40);
+    byte[] b2 = hdr(2, 200, hashOf(b1), 0x40);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN, // the empty peer holds nothing but genesis
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, ANY_TIP),
+                new ChainSyncMessage.RollForward(b0, ANY_TIP),
+                new ChainSyncMessage.RollForward(b1, ANY_TIP),
+                new ChainSyncMessage.RollForward(b2, ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    // fallbackStart null = the production cold from-genesis boot (empty store at boot, so the
+    // boot seed point is null and the per-peer validators carry the genesis η₀/epoch seed).
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertTrue(offered.size() > 1, "more than the lone tip is offered while young");
+    assertArrayEquals(
+        hashOf(b0), offered.get(0).hash(), "the offer still LEADS with the real tip");
+    assertTrue(
+        offered.get(offered.size() - 1).isOrigin(),
+        "Origin is offered LAST while the immutable tip is still genesis");
+    assertFalse(
+        f.registry().isBanned("peerA"),
+        "an empty peer intersecting at the offered Origin is not banned");
+    assertEquals(2, db.tip().orElseThrow().blockNo(), "the peer's later blocks are adopted");
+    assertArrayEquals(hashOf(b2), db.tip().orElseThrow().hash());
+  }
+
+  /**
+   * F10 converse: once the immutable tip is past genesis (blocks settled k-deep), Origin leaves
+   * the offer — a peer can no longer anchor at genesis, and the seed point (when not already on
+   * the ladder) is the last resort again.
+   */
+  @Test
+  @Timeout(30)
+  void originIsNotOfferedOnceTheImmutableTipIsPastGenesis(@TempDir java.nio.file.Path dir) {
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 2; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      assertTrue(db.addBlock(toBlock(h)), "block " + n + " appended");
+      prev = hashOf(h);
+    }
+    db.awaitSettled();
+    assertTrue(
+        db.settledTip().isPresent(), "blocks settled k-deep: the immutable tip is past genesis");
+    byte[] tip = db.tip().orElseThrow().hash();
+    // A settled-checkpoint-style seed, as production passes once a checkpoint exists.
+    Point seed = Point.at(100, db.settledTip().orElseThrow().hash());
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.at(200, tip),
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.at(200, tip), ANY_TIP),
+                new ChainSyncMessage.AwaitReply()));
+
+    MultiPeerFollower f = followerFrom(db, true, peer, seed);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    List<Point> offered = peer.intersectOffers.get(0);
+    assertTrue(
+        offered.stream().noneMatch(Point::isOrigin),
+        "Origin is NOT offered once the immutable tip is past genesis");
+    assertFalse(
+        f.registry().isBanned("peerA"), "a same-chain peer is still followed, not banned");
   }
 
   /**

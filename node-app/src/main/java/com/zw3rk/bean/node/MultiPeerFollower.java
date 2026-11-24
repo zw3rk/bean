@@ -4508,6 +4508,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
       intersectPoints.add(fallbackStart);
     }
+    // F10 (round 6, owner-approved "Offer Origin while young"): also offer Point.ORIGIN,
+    // appended LAST (lowest priority — findIntersect takes the first offered point the peer
+    // holds — after the seed), but ONLY while the local immutable tip is still genesis: no
+    // block is k-deep yet, i.e. bean's durable-settled tip (chainDb.settledTip: the newest
+    // immutable block covered by a completed force, empty when no settled block is durable
+    // yet) is empty. Mirror of upstream: the ChainSync client's fragment is anchored at
+    // genesis until k blocks are immutable, so genesis is always selectable then. Once the
+    // immutable tip is past genesis, Origin leaves the offer (the converse regression pins
+    // this). SEC-F-3 is untouched: Origin is now an OFFERED point, so the offered-points
+    // guard below still applies — a peer answering a point we did not offer is still banned,
+    // and IntersectNotFound still bans.
+    if (chainDb.settledTip().isEmpty() && !intersectPoints.contains(Point.ORIGIN)) {
+      intersectPoints.add(Point.ORIGIN);
+    }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
     // SEC-F-3: fail closed on anchor loss. An IntersectNotFound is never an anchor — ban and
     // refuse the fragment (the rollback path below re-opens from origin on reconnect). And the
@@ -4661,7 +4675,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * <p>Returns {@code true} on a valid seed: either a legitimate no-op — the anchor is our chain's
    * start (the empty anchor, or the trusted fallback-start / snapshot point, which is not a stored
    * block) so the seed state is already correct there — or the validator was fast-forwarded through
-   * the settled headers up to a real stored anchor. Returns {@code false} <em>fail-loud</em>
+   * the settled headers up to a real stored anchor. F10 adds one more no-op: the empty anchor is
+   * also accepted while the immutable tip is still genesis (settledTip empty) with a
+   * genesis-compatible seed, so an offered Origin anchors at genesis. Returns {@code false}
+   * <em>fail-loud</em>
    * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
    * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
    * adopting off it would mis-seed against a chain that does not descend from ours — the caller
@@ -4678,7 +4695,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // SEC-F-3: the empty (origin) anchor bootstraps ONLY from an empty store at the seed point —
       // a non-empty store has real checkpoints to anchor on, and seeding it from origin would
       // validate pre-snapshot history the validators were never seeded for.
-      return chainDb.tip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin());
+      // F10 (round 6, owner-approved "Offer Origin while young"): an OFFERED Origin (appended in
+      // openFragment while the immutable tip is still genesis) must anchor AT GENESIS, never at an
+      // invented anchor — so the empty anchor is also accepted while nothing is durable yet
+      // (settledTip empty) provided the validator seed is genesis-compatible (from-genesis cold
+      // boot passes a null seed point, or an origin one; a snapshot-seeded validator still
+      // refuses, exactly as before). The per-peer validator is fresh from the factory here, so
+      // the local volatile blocks are irrelevant: a genesis-seeded validator validates the peer's
+      // chain from block 0, as upstream's genesis-anchored fragment does until k blocks are
+      // immutable. (tip() empty implies settledTip() empty, so the old empty-store cases still
+      // pass through this same condition.)
+      return chainDb.settledTip().isEmpty()
+          && (fallbackStart == null || fallbackStart.isOrigin());
     }
     if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
       return true; // bootstrap from the seed-point anchor: the seed state is already right
