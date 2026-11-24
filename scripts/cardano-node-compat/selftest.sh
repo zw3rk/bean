@@ -43,7 +43,9 @@
 #     magic-only form bean-bwrap.sh emits unseeded, never a self-dial), so a
 #     bare devnet label never boots into NetworkTarget's unknown-network
 #     throw. Genesis pointers resolve relative to the CONFIG FILE dir, and
-#     +RTS spans are consumed + ignored with a warning (bean is JVM).
+#     +RTS spans are consumed (bean is JVM): -N<X> maps to
+#     -XX:ActiveProcessorCount=X, everything else ignored, with exactly one
+#     warning line.
 #
 # Sources:
 #   https://raw.githubusercontent.com/IntersectMBO/cardano-node/master/nix/workbench/service/nodes.nix
@@ -314,11 +316,13 @@ expect_argv "testnet-magic-match" \
   --socket-path node.socket --testnet-magic 42 --bulk-credentials-file "$T/bulk.json"
 
 # 7. +RTS args (real workbench appends rtsArgs AFTER every flag; here the
-# defaults from cardano-node-service.nix) are consumed + IGNORED with a
-# warning (bean runs on the JVM: no GHC runtime) — same peered-producer argv
-# as the other keyed goldens.
+# defaults from cardano-node-service.nix) are consumed: -N2 maps to the JVM
+# -XX:ActiveProcessorCount=2 (an `env BEAN_JAVA_OPTS=...` prefix on the same
+# peered-producer argv as the other keyed goldens); every other flag is
+# IGNORED with exactly one warning line (bean runs on the JVM: no GHC
+# runtime).
 expect_argv "rts-args-ignored" \
-  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
   --config config.json --database-path db --topology topology.json --port 3001 \
   --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
   +RTS -N2 -I0 -A16m -qg1 -qb1 --disable-delayed-os-memory-return -RTS
@@ -326,6 +330,91 @@ if grep -qF "+RTS ... -RTS ignored" "$T/stderr.log"; then
   ok "rts-ignored-warning"
 else
   bad "rts-ignored-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=2" "$T/stderr.log"; then
+  ok "rts-single-warning-line (names the mapped value)"
+else
+  bad "rts-single-warning-line (names the mapped value)" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7b. -N<X> for X != 2 maps the same way (here -N4).
+expect_argv "rts-N4-maps-jvm" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=4 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N4 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=4" "$T/stderr.log"; then
+  ok "rts-N4-warning-single-line"
+else
+  bad "rts-N4-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7c. bare -N means all cores: NO env prefix (same argv as an RTS-free run)
+# and the single warning line says so.
+expect_argv "rts-bare-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "bare -N (all cores" "$T/stderr.log"; then
+  ok "rts-bare-N-warning-single-line"
+else
+  bad "rts-bare-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7d. no -N at all: NO env prefix, and the single warning line says all cores.
+expect_argv "rts-no-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -I0 -A16m -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "no -N given, so all cores" "$T/stderr.log"; then
+  ok "rts-no-N-warning-single-line"
+else
+  bad "rts-no-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7e. the REAL (non-dry-run) path exports BEAN_JAVA_OPTS into the bean
+# process environment: a fake bean echoes it. Also pins that a pre-existing
+# BEAN_JAVA_OPTS is preserved after the mapped flag, and that bare -N sets
+# nothing.
+cat >"$T/fake-bean-env.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_JAVA_OPTS=%s\n' "${BEAN_JAVA_OPTS-}"
+EOF
+chmod +x "$T/fake-bean-env.sh"
+env_rc=0
+env_out="$(BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db" --port 3001 \
+  +RTS -N2 -I0 -RTS 2>"$T/env.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2" ]] \
+  && (( $(grep -cF "+RTS ... -RTS ignored" "$T/env.err") == 1 )); then
+  ok "rts-N2-reaches-bean-env"
+else
+  bad "rts-N2-reaches-bean-env" "exit=$env_rc out=$env_out stderr: $(cat "$T/env.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS=-Xmx1g BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-merge" --port 3001 \
+  +RTS -N3 -RTS 2>"$T/env-merge.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=3 -Xmx1g" ]]; then
+  ok "rts-N3-merges-with-operator-BEAN_JAVA_OPTS"
+else
+  bad "rts-N3-merges-with-operator-BEAN_JAVA_OPTS" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-merge.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS= BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-bare" --port 3001 \
+  +RTS -N -RTS 2>"$T/env-bare.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=" ]] \
+  && grep -qF "bare -N (all cores" "$T/env-bare.err"; then
+  ok "rts-bare-N-sets-no-flag"
+else
+  bad "rts-bare-N-sets-no-flag" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-bare.err")"
 fi
 
 # 8-12. clean rejects (exit 2)

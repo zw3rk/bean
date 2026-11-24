@@ -105,8 +105,12 @@
 #   --shutdown-ipc FD           the wrapper stays in the foreground, watches
 #                               FD for EOF and SIGTERMs bean (the common path
 #                               still execs bean).
-#   +RTS ... -RTS               consumed and IGNORED with a warning (bean runs
-#                               on the JVM; -N/-A tuning has no equivalent).
+#   +RTS ... -RTS               consumed; `-N<X>` maps to JVM
+#                               `-XX:ActiveProcessorCount=X` (prepended to
+#                               BEAN_JAVA_OPTS, which cardano-bean.sh passes to
+#                               java; bare `-N` means all cores and sets no
+#                               flag). Every other RTS flag is IGNORED with
+#                               exactly one warning line on stderr.
 #
 # Environment:
 #   BEAN_BIN               bean launcher (default: cardano-bean; `run-node`
@@ -115,6 +119,8 @@
 #   BEAN_COMPAT_LISTEN     override the --listen port.
 #   BEAN_COMPAT_TIP_POLL_SECONDS  N2C tip poll interval (default 5).
 #   BEAN_COMPAT_DRY_RUN=1  print the bean argv instead of execing (self-test).
+#                          A +RTS -N<X> mapping shows as an `env
+#                          BEAN_JAVA_OPTS=...` prefix on the printed exec line.
 #
 # Usage: cardano-node.sh [run] [cardano-node run flags...] [+RTS ... -RTS]
 set -euo pipefail
@@ -139,13 +145,23 @@ usage() {
 }
 
 # --- GHC RTS: consume +RTS ... -RTS spans (and lone -RTS) before parsing ---
-RTS_SEEN=0; RTS_TOKENS=""
+# `-N<X>` maps to JVM `-XX:ActiveProcessorCount=X`, exported via
+# BEAN_JAVA_OPTS (which cardano-bean.sh passes to java); bare `-N` means all
+# cores, so no flag is set. Every other RTS flag is ignored. Malformed spans
+# (lone -RTS, +RTS without a closing -RTS) are tolerated, never fatal: a
+# missing -RTS consumes the rest of the argv as RTS args. Any RTS input emits
+# exactly ONE warning line (the ignored/mapped summary below).
+RTS_SEEN=0; RTS_TOKENS=""; RTS_NCPU=""; RTS_N_GIVEN=0; RTS_UNTERMINATED=0
 FILTERED_ARGS=()
 IN_RTS=0
 for _tok in "$@"; do
   if (( IN_RTS )); then
     RTS_TOKENS+=" $_tok"
     if [[ "$_tok" == "-RTS" ]]; then IN_RTS=0; fi
+    if [[ "$_tok" == "-N" ]]; then RTS_N_GIVEN=1; RTS_NCPU=""
+    elif [[ "$_tok" =~ ^-N([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 1 )); then
+      RTS_N_GIVEN=1; RTS_NCPU="${BASH_REMATCH[1]}"
+    fi
     continue
   fi
   case "$_tok" in
@@ -154,11 +170,22 @@ for _tok in "$@"; do
     *) FILTERED_ARGS+=("$_tok") ;;
   esac
 done
-if (( IN_RTS )); then
-  warn "+RTS without a closing -RTS: consuming the rest of the argv as RTS args"
-fi
+if (( IN_RTS )); then RTS_UNTERMINATED=1; fi
 if (( RTS_SEEN )); then
-  warn "+RTS ... -RTS ignored (bean runs on the JVM: no GHC runtime; -N/-A thread/GC tuning has no bean equivalent):${RTS_TOKENS}"
+  RTS_NOTE=""
+  if (( RTS_UNTERMINATED )); then
+    RTS_NOTE="+RTS without a closing -RTS: consumed the rest of the argv as RTS args; "
+  fi
+  if (( RTS_N_GIVEN )) && [[ -n "$RTS_NCPU" ]]; then
+    warn "${RTS_NOTE}+RTS ... -RTS ignored except -N${RTS_NCPU}, mapped to BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=${RTS_NCPU} (bean runs on the JVM: no GHC runtime; every other RTS flag has no bean equivalent):${RTS_TOKENS}"
+  elif (( RTS_N_GIVEN )); then
+    warn "${RTS_NOTE}+RTS ... -RTS ignored except bare -N (all cores: no ActiveProcessorCount flag set; bean runs on the JVM: no GHC runtime; every other RTS flag has no bean equivalent):${RTS_TOKENS}"
+  else
+    warn "${RTS_NOTE}+RTS ... -RTS ignored (bean runs on the JVM: no GHC runtime; no -N given, so all cores; -I/-A/-qg/-qb GC tuning has no bean equivalent):${RTS_TOKENS}"
+  fi
+  if [[ -n "$RTS_NCPU" ]]; then
+    export BEAN_JAVA_OPTS="-XX:ActiveProcessorCount=${RTS_NCPU}${BEAN_JAVA_OPTS:+ $BEAN_JAVA_OPTS}"
+  fi
 fi
 set -- "${FILTERED_ARGS[@]:-}"
 
@@ -626,8 +653,15 @@ json.dump(manifest, open(env("WB_MANIFEST_OUT"), "w"), indent=2)
 EOF
 
 # --- dry run (self-test): print, never launch ---
+# A +RTS -N<X> mapping shows as an `env BEAN_JAVA_OPTS=...` prefix: the same
+# variable the real path exports below, so the mapping is pinned in goldens.
 if [[ "${BEAN_COMPAT_DRY_RUN-}" == "1" ]]; then
-  printf 'exec'
+  if [[ -n "$RTS_NCPU" ]]; then
+    printf 'exec env'
+    printf ' %q' "BEAN_JAVA_OPTS=$BEAN_JAVA_OPTS"
+  else
+    printf 'exec'
+  fi
   printf ' %q' "$BEAN_BIN" run-node "${BEAN_ARGS[@]}"
   printf '\n'
   exit 0
