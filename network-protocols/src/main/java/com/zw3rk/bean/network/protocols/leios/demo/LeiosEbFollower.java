@@ -2518,6 +2518,7 @@ public final class LeiosEbFollower {
       if (puller != null) {
         // Vote-ledger accounting: THIS standing on-offer pull completed the closure —
         // the OFFER acquisition path (routed through the puller's single listener).
+        ClosureDeferProbe.noteAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
         puller.listener().closureAcquired(txOffer.point(), LeiosClosurePuller.PATH_OFFER);
       }
     }
