@@ -24,6 +24,7 @@ import com.zw3rk.bean.node.FullNodeMain.ShutdownStep;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 
@@ -38,13 +39,16 @@ import org.junit.jupiter.api.Test;
 final class FullNodeMainBoundedShutdownStepsTest {
 
   @Test
-  void aBlockedCheckpointStepTimesOutButLaterStepsStillRun() {
+  void aBlockedCheckpointStepTimesOutButLaterStepsStillRun() throws Exception {
     // A step parked on a latch stands in for a checkpoint step blocked on the sink/nonce
     // monitor after a full fold. The bounded runner must give up on it within the per-step
     // bound and still run the steps after it — the whole call stays far inside any grace
     // window instead of hanging the hook thread.
     CountDownLatch release = new CountDownLatch(1);
     AtomicBoolean laterRan = new AtomicBoolean();
+    // Round-2 B: the abandoned worker must be interrupted (its flag is the late-write guard's
+    // abandonment signal); the latch below observes it deterministically.
+    CountDownLatch workerInterrupted = new CountDownLatch(1);
     int failed =
         assertTimeoutPreemptively(
             Duration.ofSeconds(30),
@@ -57,6 +61,7 @@ final class FullNodeMainBoundedShutdownStepsTest {
                               try {
                                 release.await();
                               } catch (InterruptedException interrupted) {
+                                workerInterrupted.countDown();
                                 Thread.currentThread().interrupt();
                               }
                             }),
@@ -64,6 +69,9 @@ final class FullNodeMainBoundedShutdownStepsTest {
                     Duration.ofSeconds(2)));
     assertEquals(1, failed, "the timed-out step is counted, not propagated");
     assertTrue(laterRan.get(), "steps after a timed-out step must still run");
+    assertTrue(
+        workerInterrupted.await(10, TimeUnit.SECONDS),
+        "a timed-out worker is interrupted so a late seal abandons its write");
   }
 
   @Test
@@ -85,9 +93,10 @@ final class FullNodeMainBoundedShutdownStepsTest {
 
   @Test
   void anInterruptOfTheHookStillRunsTheRestAndRestoresTheFlag() {
-    // If the hook thread itself is interrupted, the remaining steps must still run
-    // (a set flag would make every later join throw at once); the flag is re-asserted
-    // at the end so the caller's interrupt is not swallowed.
+    // If the hook thread itself is interrupted, the step is re-joined with the remaining budget
+    // instead of abandoned (round-2 B): a running — or already finished — step still runs to
+    // completion, so nothing is counted. The flag is re-asserted at the end so the caller's
+    // interrupt is not swallowed.
     StringBuilder order = new StringBuilder();
     int failed =
         assertTimeoutPreemptively(
@@ -107,9 +116,9 @@ final class FullNodeMainBoundedShutdownStepsTest {
             });
     assertEquals("12", order.toString(), "both steps run despite the hook interrupt");
     assertEquals(
-        1,
+        0,
         failed,
-        "only the interrupted join is counted: the flag is consumed so the next step joins cleanly");
+        "re-joining with the remaining budget finishes both steps: nothing is miscounted as timed out");
   }
 
   @Test

@@ -413,11 +413,24 @@ public final class FullNodeMain {
   static int runIsolatedShutdownSteps(List<ShutdownStep> steps) {
     int failed = 0;
     for (ShutdownStep step : steps) {
+      // Round-2 C: entry/exit with elapsed ms on every unbounded close step. On a mainnet
+      // SIGINT that hangs past the 90 s checkpoint phase, the entry line without its exit names
+      // the stuck close (ChainDb.close's settler close-drain included in its elapsed time).
+      long startNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
       try {
         step.action().run();
       } catch (RuntimeException | Error e) {
         failed++;
         LOG.log(System.Logger.Level.WARNING, "shutdown step failed (" + step.what() + "): " + e);
+      } finally {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "shutdown step done ("
+                + step.what()
+                + ") in "
+                + ((System.nanoTime() - startNanos) / 1_000_000L)
+                + " ms");
       }
     }
     return failed;
@@ -441,9 +454,20 @@ public final class FullNodeMain {
    * (the same guarantee the ledger checkpointer's bounded wait documents). Never use this for the
    * store closes: those are durability, they run unbounded in {@link #runIsolatedShutdownSteps}.
    *
-   * <p>An interrupt does not free a worker parked on an intrinsic-monitor entry, so a timed-out
-   * worker lingers as a daemon until the monitor frees and then finishes its redundant write and
-   * dies; the hook thread itself never blocks, which is what honours SIGINT.
+   * <p>A timed-out worker is interrupted exactly once, and the interrupt flag is its abandonment
+   * signal: an interrupt does not free a worker parked on an intrinsic-monitor entry, so it lingers
+   * as a daemon until the monitor frees. {@link SettledNonceCheckpointer#sealAtSettledTip} reads that
+   * flag and abandons its late η write instead of rewriting the third file after the overlay/ledger
+   * steps already ran past it (round-2 A). The hook thread itself never blocks past one bound, which
+   * is what honours SIGINT.
+   *
+   * <p>Worst case against the 180 s grace (round-2 C): the three checkpoint re-writes (seal,
+   * overlay, ledger) can each take the full 30 s bound — 90 s — while the signer/metrics pre-steps
+   * are non-blocking stop/close calls that return at once in practice (bounded at 30 s each only in
+   * the pathological case). The unbounded store closes follow: they are durability and the admitted
+   * residual risk — a mainnet SIGINT that hangs past 90 s with no {@code shutdown step timed out}
+   * WARN is in the close phase (entry/exit lines from {@link #runIsolatedShutdownSteps} name the
+   * stuck close), not the checkpoint phase.
    *
    * @param perStepTimeout how long one step may run; must be positive.
    * @return the number of steps that failed or timed out (0 on a fully clean run).
@@ -467,17 +491,29 @@ public final class FullNodeMain {
               },
               "shutdown-" + step.what());
       worker.setDaemon(true);
+      long deadlineNanos = System.nanoTime() + perStepTimeout.toNanos();
       worker.start();
       boolean done = false;
-      try {
-        worker.join(perStepTimeout.toMillis());
-        done = !worker.isAlive();
-      } catch (InterruptedException interrupted) {
-        // The hook thread itself was interrupted: the remaining steps must still run
-        // (a set flag would make every later join throw at once), so consume it here
-        // and re-assert it after the loop.
-        hookInterrupted = true;
-        Thread.interrupted();
+      // Round-2 B: an interrupt of the hook thread re-joins with the REMAINING budget instead of
+      // abandoning the step. The old code marked a running — or already finished — step failed on
+      // the first interrupt and left the flag set so every later join threw at once.
+      while (!done) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          break;
+        }
+        try {
+          worker.join(
+              remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
+          done = !worker.isAlive();
+          // join returns when the worker died (done) or the remaining budget elapsed (still
+          // alive: timed out). Either way the join did not throw, so there is nothing to re-join:
+          // leave the loop and count below.
+          break;
+        } catch (InterruptedException interrupted) {
+          hookInterrupted = true;
+          Thread.interrupted(); // clear so the re-join below can block; re-asserted after the loop
+        }
       }
       if (!done) {
         failed++;
