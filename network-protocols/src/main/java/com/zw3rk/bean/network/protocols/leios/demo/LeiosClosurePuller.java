@@ -300,6 +300,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * is live does not double-schedule).
    */
   public void ebOffered(DemoPoint point) {
+    ClosureDeferProbe.noteOffer(point, deferMillis);
     schedule(point, deferMillis);
   }
 
@@ -310,6 +311,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * re-schedule without racing the stand-down.
    */
   public void closureOffered(DemoPoint point) {
+    ClosureDeferProbe.noteTxsOffer(point);
     Entry e = pending.remove(point);
     if (e != null) {
       e.standingTookOver.countDown();
@@ -425,6 +427,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
                 pull, () -> dialer.pull(point, source, IN_WINDOW_REPLY_TIMEOUT_NANOS));
         ClosurePullTimers.finish(pull, pull == null ? null : pull.reportedOr(held));
         if (held) {
+          ClosureDeferProbe.noteAcquired(point, PATH_OFFER_DIRECTED);
           listener.closureAcquired(point, PATH_OFFER_DIRECTED);
         }
       } finally {
@@ -538,6 +541,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
             // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing,
             // and WHETHER it was offer-informed, so the blind fallback's yield is measured rather
             // than assumed (see PATH_OFFERED_PREFIX).
+            ClosureDeferProbe.noteAcquired(point, pathPrefix + rung);
             listener.closureAcquired(point, pathPrefix + rung);
             return;
           }
@@ -551,6 +555,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
             "🌿 closure ladder exhausted for "
                 + point
                 + " — giving up (the targeted CertRB fetch remains as a backstop)");
+        ClosureDeferProbe.noteExhausted(point);
         listener.ladderExhausted(point); // the NO_CLOSURE_LADDER_EXHAUSTED accounting event
       }
     } catch (InterruptedException stopped) {

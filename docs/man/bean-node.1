@@ -1118,6 +1118,9 @@ LIVE, (i). Long ms, default 97000 (DEFAULT_IDLE_TIMEOUT_MILLIS); overrides the K
 \fBcardano.bean.leios.closure.deferMillis\fR
 LIVE (once, boot), (i). Long ms, default LeiosClosurePuller.DEFER_MILLIS (2000): defer\-then\-pull wait of the closure ladder, read when the puller is built (LeiosEbFollower:622). Malformed values keep the default.
 .TP
+\fBcardano.bean.leios.closure.deferProbe\fR
+LIVE (once, first use), (iii). Boolean, default false: one ⏱️ closure\-defer line per bare EB offer (BlockTxsOffer arrival vs defer, winner path, wall\-clock closure latency). Diagnostic only.
+.TP
 \fBcardano.bean.leios.closure.offerExclusive\fR
 LIVE (once, boot), (i). Boolean, default false: once a closure offer exists for an EB, collapse the dial wave to the offering peer (no blind dials). Read once per racingDialer; opt\-in until measured.
 .TP
