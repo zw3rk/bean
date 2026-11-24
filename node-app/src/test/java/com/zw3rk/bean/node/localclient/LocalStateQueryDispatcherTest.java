@@ -661,7 +661,11 @@ final class LocalStateQueryDispatcherTest {
     byte[] out = mainnet.answer(hex("82 00 82 00 82 06 81 0b"));
     CborReader r = new CborReader(MemorySegment.ofArray(out));
     assertEquals(1, r.readArrayHeader()); // current-era success envelope [1, …]
-    assertEquals(15, r.readArrayHeader()); // LegacyShelleyGenesis's 15 fields
+    // 15 fields: at every N2C version this node negotiates (V16..V23) upstream serves the
+    // 15-field codec — LegacyShelleyGenesis below Shelley V13, encodeShelleyGenesisNoExtraConfig
+    // at V13..V15; the 16-field ledger ToCBOR (with sgExtraConfig) starts at Shelley V16
+    // (N2C V24+), beyond this node's handshake ceiling.
+    assertEquals(15, r.readArrayHeader());
 
     // sgSystemStart: the exact bytes GetSystemStart answers for mainnet — real Byron genesis
     // 2017-09-23T21:44:51Z (see systemStartIsMainnetByronGenesisWithTimeOfDay).
