@@ -76,6 +76,25 @@ public final class MempoolTxConsumer implements TxConsumer {
     return Boolean.getBoolean("cardano.bean.mempool.ingest.shedThrough");
   }
 
+  /**
+   * F4 ({@code -Dcardano.bean.mempool.capacityBackpressure}, default off): when armed the mempool
+   * itself waits for space instead of evicting or refusing, so this pre-decode ingest gate must
+   * stand down too — binning a relayed tx here would shed load the mempool was asked to absorb
+   * by waiting. The admission then blocks inside {@link Mempool#admit} until space frees (or the
+   * wait ends by ledger reject, timeout or shutdown), which stalls this peer's TxSubmission2
+   * inbound loop at {@code submitReady}: unacked txids stop advancing, so the loop stops
+   * acknowledging and requesting more txids while the mempool is full — N2N back-pressure with
+   * the V2 scoring/dedupe semantics ({@code hasTx}, the accept/reject verdict) unchanged. Off
+   * is today's behaviour byte for byte.
+   *
+   * <p>Reads the same property the node boot wires into the mempool (see {@code
+   * FullNodeMain#MEMPOOL_CAPACITY_BACKPRESSURE_PROP}), so the gate and the mempool agree without
+   * a cross-module call on the hot path.
+   */
+  public static boolean configuredCapacityBackpressure() {
+    return Boolean.getBoolean("cardano.bean.mempool.capacityBackpressure");
+  }
+
   private final Mempool mempool;
 
   /** Max mempool tx count above which inbound relayed txs are dropped; {@code ≤ 0} disables it. */
@@ -175,7 +194,7 @@ public final class MempoolTxConsumer implements TxConsumer {
     // that is meant to be the cheap pre-decode check queued behind exactly the work it exists to
     // avoid. sizeLockFree() reads the published snapshot instead; it can be one committed mutation
     // stale, which for a shed threshold is immaterial.
-    if (cap > 0 && mempool.sizeLockFree() >= cap) {
+    if (cap > 0 && !configuredCapacityBackpressure() && mempool.sizeLockFree() >= cap) {
       // I7 (2026-08-29 live finding): when the mempool's OWN at-cap policy is armed — I6
       // shed-oldest, built precisely so a full pool keeps churning — this gate used to starve it:
       // it binned every fresh relayed tx BEFORE decode, so the policy never saw one (65,536+

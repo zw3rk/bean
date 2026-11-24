@@ -86,6 +86,9 @@ final class MempoolBoot {
     // with no way back (measured wedged at kept=10000 dropped=0 on magic-164, 2026-08-29). This
     // gives such a pool a way to drain without a restart; a zero-behaviour-change default.
     mempool.setMaxAgeSlots(FullNodeMain.overriddenMempoolMaxAgeSlots());
+    // F4 (capacity back-pressure, opt-in): when armed a full mempool waits for a block drain
+    // instead of evicting or refusing. Default OFF: today's evict/refuse behaviour byte for byte.
+    mempool.setCapacityBackpressure(FullNodeMain.overriddenMempoolCapacityBackpressure());
     // D2 coherence: the INBOUND ingest cap and the mempool's own tx-count cap are separate knobs,
     // and if the ingest cap is the lower of the two then every transaction admitted above it must
     // be local by construction — relayed ingest has already stopped. That is how the 2026-08-29

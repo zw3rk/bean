@@ -356,6 +356,37 @@ public final class FullNodeMain {
     return v;
   }
 
+  /**
+   * F4 system property (opt-in admission back-pressure): when {@code true} a full mempool never
+   * evicts and never refuses for space — an admission that would exceed capacity waits until
+   * space frees (block drain or revalidation removal) and then re-judges. Default OFF
+   * (today's evict/refuse behaviour byte for byte). Wired into the mempool at boot (see {@code
+   * MempoolBoot}); the N2N ingest gate ({@link
+   * com.zw3rk.bean.node.relay.MempoolTxConsumer#configuredCapacityBackpressure()}) and the
+   * N2C submit path both honour it by waiting rather than shedding.
+   */
+  static final String MEMPOOL_CAPACITY_BACKPRESSURE_PROP =
+      "cardano.bean.mempool.capacityBackpressure";
+
+  /**
+   * Resolve the F4 capacity-back-pressure flag, honoring {@link
+   * #MEMPOOL_CAPACITY_BACKPRESSURE_PROP}. Returns {@code false} (today's evict/refuse behaviour,
+   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean.
+   */
+  static boolean overriddenMempoolCapacityBackpressure() {
+    String override = System.getProperty(MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
+    if (override == null || override.isBlank()) {
+      return false;
+    }
+    boolean v = Boolean.parseBoolean(override.trim());
+    if (v) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format("🧪 mempool capacity back-pressure enabled via -D%s", MEMPOOL_CAPACITY_BACKPRESSURE_PROP));
+    }
+    return v;
+  }
+
   /** {@code -Dcardano.bean.leios.vote.validate}: selects the vote-time closure check's mode. */
   static final String VOTE_VALIDATE_PROP = "cardano.bean.leios.vote.validate";
 

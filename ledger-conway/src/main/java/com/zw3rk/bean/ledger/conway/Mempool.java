@@ -39,7 +39,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
 /**
@@ -3903,7 +3906,56 @@ public final class Mempool {
    * otherwise identical. Re-submitting a already-held relayed tx locally upgrades it to
    * local-origin.
    */
+  /**
+   * F4: when {@link #capacityBackpressureArmed} and the pool is full, a valid candidate parks
+   * off-monitor (see {@link #parkForSpace}) instead of evicting or refusing, and is re-judged
+   * from scratch on each wake — by success, ledger reject, the {@link #setBackpressureWaitMillis}
+   * timeout, or {@link #shutdown}. Each attempt runs fully under the monitor and returns either
+   * a final verdict or the internal {@link #NEEDS_SPACE} marker, which never escapes this
+   * method.
+   */
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
+    long deadlineNanos = backpressureDeadlineNanos();
+    for (; ; ) {
+      Result attempt = admitAttempt(standaloneTxCbor, localOrigin);
+      if (attempt != NEEDS_SPACE) {
+        return attempt;
+      }
+      switch (parkForSpace(deadlineNanos)) {
+        case REJUDGE -> {
+          // Re-judge the candidate from scratch under the monitor.
+        }
+        case TIMED_OUT -> {
+          synchronized (this) {
+            return observed(
+                standaloneTxCbor,
+                null,
+                new Rejected(
+                    "mempool full: timed out after "
+                        + backpressureWaitMillis
+                        + " ms waiting for space (capacity back-pressure)"),
+                TxObserver.Verdict.RESOURCE);
+          }
+        }
+        case SHUT_DOWN -> {
+          synchronized (this) {
+            boolean interrupted = Thread.currentThread().isInterrupted();
+            return observed(
+                standaloneTxCbor,
+                null,
+                new Rejected(
+                    interrupted
+                        ? "mempool admission wait interrupted while waiting for space"
+                            + " (capacity back-pressure)"
+                        : "mempool is shutting down: admission wait ended (capacity back-pressure)"),
+                TxObserver.Verdict.RESOURCE);
+          }
+        }
+      }
+    }
+  }
+
+  private Result admitAttempt(byte[] standaloneTxCbor, boolean localOrigin) {
     try {
       // NET-11: one SHA-256 over the raw bytes per admission, shared by the duplicate fast path
       // and the post-validation recording below.
@@ -4221,11 +4273,15 @@ public final class Mempool {
         loweredBudget = false; // drained back within the lowered budget: ordinary rules resume
       } else {
         // w45a: held txs above a recompute-lowered budget stay; admission is refused, not evicting.
-        return observed(
-            standaloneTxCbor,
-            txId,
-            new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
-            TxObserver.Verdict.RESOURCE);
+        if (!capacityBackpressure) {
+          return observed(
+              standaloneTxCbor,
+              txId,
+              new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+              TxObserver.Verdict.RESOURCE);
+        }
+        // F4 armed: fall through — a drain may restore room, and the probe below judges validity
+        // before any wait, so an invalid candidate is still promptly ledger-rejected.
       }
     }
     boolean overCountCap = maxTxCount > 0 && accepted.size() >= maxTxCount;
@@ -4241,6 +4297,33 @@ public final class Mempool {
       AdmissionCostProbe.enter(AdmissionCostProbe.Phase.COMMIT);
       store(tx, txId, localOrigin);
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+    }
+    // F4: when armed the pool never evicts and never refuses for space. A candidate that fits
+    // was admitted above; a candidate that can never fit is still rejected; anything else is
+    // validity-probed first — an invalid candidate is promptly ledger-rejected — and otherwise
+    // reported as NEEDS_SPACE, so the caller parks off-monitor and re-judges from scratch on
+    // each wake. The F5 removal batches below are untouched: while armed no admission evicts,
+    // so they fire only for genuine drains.
+    if (capacityBackpressure) {
+      if (tx.size() > maxBytes) {
+        return observed(
+            standaloneTxCbor,
+            txId,
+            new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+            TxObserver.Verdict.RESOURCE);
+      }
+      if (fullValidation && validationBase != null) {
+        // Probe on a scratch overlay (no eviction, no commit): valid becomes NEEDS_SPACE, any
+        // reject is final. See admitWithEviction.
+        return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor, true);
+      }
+      // Relaxed (witness-only) mode has no overlay to mutate, so the ordinary validation probe
+      // already leaves the pool untouched: invalid is final, valid waits.
+      Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
+      if (rejected.isPresent()) {
+        return rejected.get();
+      }
+      return NEEDS_SPACE;
     }
     // The "pure count-cap" case every CapacityPolicy generation governs: at the tx-count cap with
     // the byte budget still fitting. Byte-budget pressure is the #135 anti-wedge's business and
@@ -4277,7 +4360,7 @@ public final class Mempool {
           }
         }
       }
-      return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
+      return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor, false);
     }
     // Relaxed (witness-only) mode has no UTxO overlay, so a simple validate-then-evict is correct
     // and
@@ -4496,27 +4579,48 @@ public final class Mempool {
    * by evicting an ancestor of the candidate, the candidate fails validation against the survivor
    * overlay and is rejected, leaving the held set intact. Runs under the caller's monitor (invoked
    * only from {@link #admit}).
+   *
+   * <p>F4 probe ({@code probe=true}, only when capacity back-pressure is armed): the same
+   * decision with no eviction and no commit. Survivors are everything held — the verdict must
+   * not depend on an eviction this path will never commit — and step 4 restores the live state
+   * and reports {@link #NEEDS_SPACE} instead of committing. Any reject (can-never-fit, or the
+   * candidate's own invalidity) is final, exactly as the committing path judges it.
    */
-  private Result admitWithEviction(Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx) {
+  private Result admitWithEviction(
+      Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx, boolean probe) {
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.LEGACY_SHED); // WS74-B: default-off probe
     // 1. Choose the survivor suffix: evict the oldest held txs (arrival order) until the rest plus
     //    the candidate fit the byte budget. Computed over locals — nothing is mutated yet.
     List<Tx> held = new ArrayList<>(accepted.values()); // oldest first
-    long survivorBytes = bytes;
-    int firstSurvivor = 0;
-    while (firstSurvivor < held.size() && survivorBytes + tx.size() > maxBytes) {
-      survivorBytes -= held.get(firstSurvivor).size();
-      firstSurvivor++;
+    List<Tx> byteSurvivors;
+    if (probe) {
+      // F4 probe: nothing is evicted, so the candidate is judged against everything held. Only
+      // a candidate that alone exceeds the budget can never fit, whatever drains.
+      if (tx.size() > maxBytes) {
+        return observed(
+            rawTx,
+            txId,
+            new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+            TxObserver.Verdict.RESOURCE);
+      }
+      byteSurvivors = held;
+    } else {
+      long survivorBytes = bytes;
+      int firstSurvivor = 0;
+      while (firstSurvivor < held.size() && survivorBytes + tx.size() > maxBytes) {
+        survivorBytes -= held.get(firstSurvivor).size();
+        firstSurvivor++;
+      }
+      if (survivorBytes + tx.size() > maxBytes) {
+        // Even evicting the whole mempool cannot fit the candidate (it alone exceeds the budget).
+        return observed(
+            rawTx,
+            txId,
+            new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
+            TxObserver.Verdict.RESOURCE);
+      }
+      byteSurvivors = held.subList(firstSurvivor, held.size()); // oldest-first, byte-fit
     }
-    if (survivorBytes + tx.size() > maxBytes) {
-      // Even evicting the whole mempool cannot fit the candidate (it alone exceeds the budget).
-      return observed(
-          rawTx,
-          txId,
-          new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
-          TxObserver.Verdict.RESOURCE);
-    }
-    List<Tx> byteSurvivors = held.subList(firstSurvivor, held.size()); // oldest-first, byte-fit
 
     // 1b. Fix 2 (tx-count shed-cap): if the byte-fit survivor count (plus the candidate) still
     //     exceeds maxTxCount, shed further — under the shed policy: non-local (relayed)
@@ -4526,7 +4630,8 @@ public final class Mempool {
     //     step 2 below by excluding these ids from the replay, and commitEvictionAdmit (step 4)
     //     prunes their metadata alongside any byte-evicted / cascade-dropped survivor.
     Set<String> countVictimIds = Set.of();
-    if (maxTxCount > 0 && byteSurvivors.size() + 1 > maxTxCount) {
+    // F4 probe: no count shed either — the re-judge after a drain sees the smaller pool itself.
+    if (!probe && maxTxCount > 0 && byteSurvivors.size() + 1 > maxTxCount) {
       int needed = (int) (byteSurvivors.size() + 1L - maxTxCount);
       List<String> victims = selectVictims(byteSurvivors, needed);
       if (victims.size() < needed) {
@@ -4606,6 +4711,14 @@ public final class Mempool {
           TxObserver.Verdict.INVALID);
     }
 
+    if (probe) {
+      // F4 probe: the candidate is valid against everything held — restore the live working
+      // state untouched (the scratch carried its delta) and report NEEDS_SPACE. The caller
+      // parks off-monitor and re-judges from scratch on each wake.
+      this.working = savedWorking;
+      this.validator = savedValidator;
+      return NEEDS_SPACE;
+    }
     // 4. Commit atomically: the survivors plus the candidate become the held set, the scratch
     // overlay
     //    (now carrying the candidate's delta) is the working overlay, and byte count + metadata are
@@ -4761,7 +4874,7 @@ public final class Mempool {
     if (!(working instanceof OverlayUtxoMap overlay)) {
       // Cannot happen: every full-mode path installs an OverlayUtxoMap working view. If it ever
       // did, correctness beats the bound — take the legacy decide-then-commit path.
-      return admitWithEviction(tx, txId, localOrigin, rawTx);
+      return admitWithEviction(tx, txId, localOrigin, rawTx, false);
     }
     // 1. Decide the removal set — read-only; null means no shed within bounds => the I5-style
     //    O(1) reject with the pool bit-for-bit unchanged.
@@ -5752,6 +5865,185 @@ public final class Mempool {
    */
   public boolean atCapShedOldestArmed() {
     return capacityPolicy.atCapShed().armed();
+  }
+
+  // ----- F4 (capacity back-pressure) --------------------------------------------------------
+
+  /**
+   * F4 opt-in admission back-pressure ({@code -Dcardano.bean.mempool.capacityBackpressure},
+   * default OFF): when armed a full mempool never evicts and never refuses for space — a valid
+   * candidate that does not fit waits off-monitor until a removal frees room and is then
+   * re-judged from scratch, so a transaction that turned invalid while parked is promptly
+   * ledger-rejected instead of admitted. Default OFF is today's evict/refuse behaviour byte for
+   * byte.
+   *
+   * <p>Never blocks a forge, chain-sync or block-fetch thread: none of those paths calls {@link
+   * #admit} (the forge reads the lock-free snapshot; chain-sync and block-fetch read the chain
+   * store), so only N2N {@code TxSubmission2} ingest and N2C {@code LocalTxSubmission} submit
+   * threads can park here. The N2N ingest gate ({@code
+   * MempoolTxConsumer.configuredCapacityBackpressure}) stands down for the same flag, so a
+   * parked ingest stalls its peer's V2 inbound loop at {@code submitReady}: unacked txids stop
+   * advancing, so no more acks or requests go out while the pool is full — with the
+   * accept/reject scoring and {@code hasTx} dedupe unchanged. N2C has no server-side reply
+   * timeout ({@code LocalTxSubmissionServer} blocks in the handler), so a parked submit
+   * correctly delays {@code MsgAcceptTx}/{@code MsgRejectTx}.
+   *
+   * <p>Virtual-thread-safe by the same argument as {@link MempoolChangeSignal} (#197): the wait
+   * parks on this dedicated {@link ReentrantLock}/{@link Condition} via {@code LockSupport},
+   * never on the mempool monitor (which stays free while parked) and never via {@code
+   * Object.wait}. Lock order is mempool monitor {@code ->} {@code spaceLock}; {@link
+   * #parkForSpace} takes {@code spaceLock} only, so there is no inversion.
+   */
+  private final ReentrantLock spaceLock = new ReentrantLock();
+
+  private final Condition spaceAvailable = spaceLock.newCondition();
+
+  /** F4: whether a full pool waits instead of evicting/refusing. Default OFF. */
+  private volatile boolean capacityBackpressure;
+
+  /**
+   * F4: how long one {@link #admit} waits for space in total, across wakes; {@code <= 0} (the
+   * default) waits until space frees, the candidate fails re-validation, or {@link #shutdown}.
+   * See {@link #setBackpressureWaitMillis}.
+   */
+  private volatile long backpressureWaitMillis;
+
+  /** F4: set by {@link #shutdown}; ends every parked wait with a shutdown reject. */
+  private volatile boolean shut;
+
+  /**
+   * F4: not a verdict. The identity-compared marker a monitor-held attempt returns for a
+   * <em>valid</em> candidate when the pool has no space and back-pressure is armed; {@link #admit}
+   * parks off-monitor and re-judges on each wake. Never escapes {@link #admit} — and as a {@link
+   * Rejected} instance a leak would still read as a refusal, never an accept.
+   */
+  private static final Result NEEDS_SPACE =
+      new Rejected("F4 back-pressure: valid candidate, no space (never returned to a caller)");
+
+  /** F4: how a parked wait ended. */
+  private enum WaitEnd {
+    /** A removal (or policy change) woke the waiter: re-judge the candidate from scratch. */
+    REJUDGE,
+    /** The {@link #backpressureWaitMillis} budget ran out: reject for space. */
+    TIMED_OUT,
+    /** {@link #shutdown} (or an interrupt): reject; the node is going away. */
+    SHUT_DOWN
+  }
+
+  /**
+   * Arm (or disarm) F4 capacity back-pressure: when armed, an admission that would exceed
+   * capacity waits for a block drain instead of evicting held transactions or refusing for
+   * space; a candidate that can never fit is still rejected. Takes effect on the next {@link
+   * #admit} (mirrors {@link #setMaxTxCount}); disarmed (the default) is today's behaviour byte
+   * for byte. Wakes parked waiters so a policy change applies without waiting for the next
+   * removal.
+   */
+  public synchronized void setCapacityBackpressure(boolean armed) {
+    this.capacityBackpressure = armed;
+    signalSpace();
+  }
+
+  /**
+   * Whether F4 capacity back-pressure is armed — a lock-free {@code volatile} read, like {@link
+   * #atCapShedOldestArmed}.
+   */
+  public boolean capacityBackpressureArmed() {
+    return capacityBackpressure;
+  }
+
+  /**
+   * Bound one {@link #admit}'s total wait for space, across wakes; {@code <= 0} (the default)
+   * waits until space frees, the candidate fails re-validation, or {@link #shutdown}. The wait
+   * ends with a {@code RESOURCE} reject naming the timeout, never an eviction.
+   */
+  public synchronized void setBackpressureWaitMillis(long millis) {
+    this.backpressureWaitMillis = Math.max(0, millis);
+  }
+
+  /** This {@link #admit}'s total wait budget — see {@link #setBackpressureWaitMillis}. */
+  public long backpressureWaitMillis() {
+    return backpressureWaitMillis;
+  }
+
+  /**
+   * F4: end every parked admission wait with a shutdown reject. Idempotent; also wakes waiters
+   * parked while the flag was armed and since disarmed.
+   */
+  public void shutdown() {
+    shut = true;
+    signalSpace();
+  }
+
+  /**
+   * F4: wake every parked admit to re-judge. Called after every removal (from the
+   * putAccepted/removeAccepted/clearAccepted funnels, so block-drain confirms, eviction
+   * commits, expiry sweeps and revalidate drops are all covered), on a back-pressure policy
+   * change, and on {@link #shutdown}. The funnels skip it while disarmed — no waiter can exist
+   * then — keeping the default path exactly today's. Runs on the caller's thread; the firing
+   * removal batches (F5's {@link MempoolCountTrace#removed}, locli-visible as {@code
+   * Mempool.RemoveTxs}) are unchanged.
+   */
+  private void signalSpace() {
+    spaceLock.lock();
+    try {
+      spaceAvailable.signalAll();
+    } finally {
+      spaceLock.unlock();
+    }
+  }
+
+  /** F4: this {@link #admit}'s park deadline, or {@code 0} for none — see {@link #shutdown}. */
+  private long backpressureDeadlineNanos() {
+    long waitMillis = backpressureWaitMillis; // single volatile read per admit
+    return waitMillis <= 0 ? 0 : System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+  }
+
+  /**
+   * F4: park the calling admit thread off-monitor until a removal frees room (or the policy
+   * changed, or {@link #shutdown}). Never called holding the monitor — the whole point is the
+   * adopt path's prune/revalidate keeps the monitor while this thread contributes no convoy.
+   * Every wake (signal or spurious) re-judges from scratch in {@link #admit}, so a transaction
+   * that turned invalid while parked is promptly ledger-rejected.
+   *
+   * @param deadlineNanos from {@link #backpressureDeadlineNanos}; {@code 0} waits indefinitely
+   * @return {@link WaitEnd#REJUDGE} when the waiter should re-judge, else why the wait ended
+   */
+  private WaitEnd parkForSpace(long deadlineNanos) {
+    spaceLock.lock();
+    try {
+      if (shut) {
+        return WaitEnd.SHUT_DOWN;
+      }
+      if (deadlineNanos == 0) {
+        while (!shut) {
+          try {
+            spaceAvailable.await(); // signalled by signalSpace; spurious wakes re-judge
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return WaitEnd.SHUT_DOWN;
+          }
+        }
+        return WaitEnd.SHUT_DOWN;
+      }
+      for (; ; ) {
+        if (shut) {
+          return WaitEnd.SHUT_DOWN;
+        }
+        long remaining = deadlineNanos - System.nanoTime();
+        if (remaining <= 0) {
+          return WaitEnd.TIMED_OUT;
+        }
+        try {
+          spaceAvailable.awaitNanos(remaining);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return WaitEnd.SHUT_DOWN;
+        }
+        return WaitEnd.REJUDGE;
+      }
+    } finally {
+      spaceLock.unlock();
+    }
   }
 
   /**
@@ -9738,6 +10030,9 @@ public final class Mempool {
       contentVersion++;
       noteHeldChange();
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
+      if (capacityBackpressure) {
+        signalSpace(); // F4: a parked admit may fit now — it re-judges on wake
+      }
     }
     return removed;
   }
@@ -9763,6 +10058,9 @@ public final class Mempool {
       contentVersion++;
       noteHeldChange();
       publishAppendOnly = false;
+      if (capacityBackpressure) {
+        signalSpace(); // F4: wholesale clear (rebuild/setTip) — waiters re-judge once published
+      }
     }
   }
 
