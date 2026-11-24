@@ -826,25 +826,25 @@ public final class FromGenesisSync {
                 waitTick = now;
               }
             }
-            // The S row stamps this episode's head wait; the eviction below must cover every
-            // unit this drain stores, not just the head, so it runs after the drain count is
-            // known (the ready/window readings stay pre-drain, as before).
-            int readyLater = ready.size() - 1;
-            boolean hedgeNow = overdueHedge.active(System.nanoTime());
-            if (failure.get() == null && ready.containsKey(nextSeq)) {
-              while (units < STORE_DRAIN_UNITS && ready.containsKey(nextSeq + units)) {
-                batch.addAll(ready.remove(nextSeq + units));
-                units++;
-              }
-            }
-            if (timers.enabled()) {
-              timers.waitEnded(nextSeq, units, waitByCause, readyLater, hedgeNow);
-            }
             if (failure.get() != null) {
               break;
             }
             if (!ready.containsKey(nextSeq)) {
               break; // header done and no unit at nextSeq → all consumed
+            }
+            // The S row stamps this episode's head wait; the eviction below must cover every
+            // unit this drain stores, not just the head, so the drain runs before waitEnded
+            // and the break-checks above run before the drain: a partial drain removes the
+            // head from ready, so checking after the drain would mistake progress for
+            // completion, drop the batch and exit the run with nothing stored.
+            int readyLater = ready.size() - 1;
+            boolean hedgeNow = overdueHedge.active(System.nanoTime());
+            while (units < STORE_DRAIN_UNITS && ready.containsKey(nextSeq + units)) {
+              batch.addAll(ready.remove(nextSeq + units));
+              units++;
+            }
+            if (timers.enabled()) {
+              timers.waitEnded(nextSeq, units, waitByCause, readyLater, hedgeNow);
             }
             long stored = nextSeq + units;
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
