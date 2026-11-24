@@ -79,9 +79,10 @@ import java.util.concurrent.TimeUnit;
  * chaining it behind the trace observer, so enabling the trace never drops the reject log.
  *
  * <p>The mempool count listener is installed with the emitter and translated inside {@link
- * #emit(java.util.function.Supplier)}. A removal that is not already followed by an admit
- * observation becomes {@code Mempool.RemoveTxs} ({@code txs} stays a list of hex strings; this
- * seam does not invent a tx object). A rollback re-admit becomes one {@code Mempool.AddedTx} per
+ * #emit(java.util.function.Supplier)}. Every removal batch becomes {@code Mempool.RemoveTxs}
+ * ({@code txs} stays a list of hex strings; this seam does not invent a tx object) — including
+ * a capacity or expiry eviction, which the admitted candidate's own {@code Mempool.AddedTx}
+ * then follows. A rollback re-admit becomes one {@code Mempool.AddedTx} per
  * tx actually stored, each carrying the post-batch {@code numTxs} — an addition, not {@code
  * RemoveTxs}. {@code AddedTx.tx} stays {@code {"txid": hex}}; {@code RejectedTx} carries {@code
  * tx} as {@code {"txid": hex}} plus the verdict reason as {@code err}. With the trace off the

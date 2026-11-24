@@ -2040,8 +2040,10 @@ public final class Mempool {
   private TxObserver observer = TxObserver.NONE;
 
   /**
-   * Count changes the admit observer does not publish. {@link MempoolCountTrace#NOOP} until
-   * installed, so a trace-off mempool allocates no id list on remove or re-admit.
+   * Count changes the admit observer does not publish on its own: removals — including capacity
+   * and expiry evictions, which an admit observation may follow — and re-admits. {@link
+   * MempoolCountTrace#NOOP} until installed, so a trace-off mempool allocates no id list on
+   * remove, evict, or re-admit.
    */
   private MempoolCountTrace countTrace = MempoolCountTrace.NOOP;
 
@@ -3712,11 +3714,14 @@ public final class Mempool {
    * already publish. Pass {@code null} to clear (back to {@link MempoolCountTrace#NOOP}). While
    * the listener is {@link MempoolCountTrace#NOOP}, removal and re-admit allocate no id list.
    *
-   * <p>Not used for a capacity eviction that ends in {@link #observed} with {@link
-   * TxObserver.Verdict#ACCEPTED}: that observation is the post-admit size. A rejection is not a
-   * removal. Re-admits are {@link MempoolCountTrace#readmitted}, not removals. The listener runs
-   * on the caller's thread, under the monitor the mutation already holds; this method adds no
-   * lock.
+   * <p>Every eviction is reported as one {@link MempoolCountTrace#removed} batch — the legacy
+   * byte-cap commit, the relaxed count-shed and byte-cap evictions, both at-cap incremental
+   * sheds, and the prompt expiry sweep (F5: evictions are locli-visible as {@code
+   * Mempool.RemoveTxs}). An eviction followed by an admit still reports: the batch carries the
+   * post-eviction size and the admit observer's {@link TxObserver.Verdict#ACCEPTED} then carries
+   * the post-admit size. A rejection is not a removal. Re-admits are {@link
+   * MempoolCountTrace#readmitted}, not removals. The listener runs on the caller's thread, under
+   * the monitor the mutation already holds; this method adds no lock.
    */
   public synchronized void setCountTrace(MempoolCountTrace trace) {
     this.countTrace = trace == null ? MempoolCountTrace.NOOP : trace;
@@ -4326,6 +4331,10 @@ public final class Mempool {
       if (victims.size() < needed) {
         return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
       }
+      // F5: the shed victims are also reported to the count listener as one removal batch
+      // (locli-visible as Mempool.RemoveTxs), fired below at the post-shed size.
+      boolean traceCounts = countTraceLive();
+      ArrayList<byte[]> shedIds = null;
       for (String victimId : victims) {
         Tx evicted = removeAccepted(victimId);
         // I1: a beyond-reserve local victim clears its origin mark. The removal doubles as the
@@ -4333,11 +4342,17 @@ public final class Mempool {
         boolean wasLocal = localOriginIds.remove(victimId);
         diffusedIds.remove(victimId);
         unstampAdmitted(victimId);
+        if (traceCounts && evicted != null) {
+          shedIds = noteCount(shedIds, evicted);
+        }
         bytes -= evicted.size();
         if (TRACE && (wasLocal || capacityEvictTraces.due())) {
           trace("EVICT txid=" + shortId(victimId) + " (tx-count cap) size→" + accepted.size());
         }
       }
+      // One removal batch for the shed set; the admit observer then reports the candidate's own
+      // AddedTx. A no-op when nothing was shed or untraced.
+      fireRemoved(shedIds);
     }
     // ZD129: the eviction cap can leave the pool over budget; storing then would commit the
     // overflow. Refuse, exactly as admitWithEviction does for the same condition.
@@ -4613,12 +4628,22 @@ public final class Mempool {
     for (Tx survivor : kept) {
       keptIds.add(HEX.formatHex(survivor.transaction().txId()));
     }
-    // Prune metadata for every evicted (held-but-not-kept) transaction and trace it.
+    // Prune metadata for every evicted (held-but-not-kept) transaction and trace it. The evicted
+    // ids are also reported to the count listener as one removal batch (F5: evictions are
+    // locli-visible as Mempool.RemoveTxs), fired after the commit below at the post-admit size.
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> evictedIds = null;
     for (String heldId : List.copyOf(accepted.keySet())) {
       if (!keptIds.contains(heldId)) {
         boolean wasLocal = localOriginIds.remove(heldId); // a local victim always logs
         diffusedIds.remove(heldId);
         unstampAdmitted(heldId);
+        if (traceCounts) {
+          Tx gone = accepted.get(heldId);
+          if (gone != null) {
+            evictedIds = noteCount(evictedIds, gone);
+          }
+        }
         if (TRACE && (wasLocal || capacityEvictTraces.due())) {
           trace("EVICT txid=" + shortId(heldId) + " (capacity pressure, post-validation)");
         }
@@ -4653,6 +4678,9 @@ public final class Mempool {
               + " bytes="
               + bytes);
     }
+    // One removal batch for the evicted set, at the post-admit size; the admit observer then
+    // reports the candidate's own AddedTx. A no-op when nothing was evicted or untraced.
+    fireRemoved(evictedIds);
   }
 
   /**
@@ -4675,13 +4703,23 @@ public final class Mempool {
     if (vetoed.isPresent()) {
       return vetoed.get();
     }
+    // F5: the shed roots are also reported to the count listener as one removal batch
+    // (locli-visible as Mempool.RemoveTxs), fired below at the post-shed size.
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> evictedIds = null;
     for (String idHex : roots) {
       Tx evicted = removeAccepted(idHex);
       localOriginIds.remove(idHex);
       diffusedIds.remove(idHex);
       unstampAdmitted(idHex);
+      if (traceCounts && evicted != null) {
+        evictedIds = noteCount(evictedIds, evicted);
+      }
       bytes -= evicted.size();
     }
+    // One removal batch for the shed set; the admit observer then reports the candidate's own
+    // AddedTx. A no-op when untraced.
+    fireRemoved(evictedIds);
     if (TRACE && atCapEvictTraces.due()) {
       trace("EVICT(at-cap-oldest) evicted=" + roots.size() + " size→" + accepted.size());
     }
@@ -4769,14 +4807,24 @@ public final class Mempool {
     }
     // 4. Commit: drop the removal set through the store funnels (which keep every index exact)
     //    and store the candidate. One summary trace line replaces the legacy per-victim spam.
+    //    F5: the shed set is also reported to the count listener as one removal batch
+    //    (locli-visible as Mempool.RemoveTxs), fired below at the post-shed size.
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.COMMIT);
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> evictedIds = null;
     for (String idHex : removal) {
       Tx evicted = removeAccepted(idHex);
       localOriginIds.remove(idHex);
       diffusedIds.remove(idHex);
       unstampAdmitted(idHex);
+      if (traceCounts && evicted != null) {
+        evictedIds = noteCount(evictedIds, evicted);
+      }
       bytes -= evicted.size();
     }
+    // One removal batch for the shed set; the admit observer then reports the candidate's own
+    // AddedTx. A no-op when untraced.
+    fireRemoved(evictedIds);
     if (TRACE && atCapEvictTraces.due()) {
       trace(
           "EVICT("
@@ -5300,16 +5348,25 @@ public final class Mempool {
       }
       return 0;
     }
+    // F5: the expired set is also reported to the count listener as one removal batch
+    // (locli-visible as Mempool.RemoveTxs). No admit observation follows an expiry sweep.
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> evictedIds = null;
     for (String idHex : removal) {
       Tx evicted = removeAccepted(idHex);
       boolean wasLocal = localOriginIds.remove(idHex);
       diffusedIds.remove(idHex);
       unstampAdmitted(idHex);
+      if (traceCounts && evicted != null) {
+        evictedIds = noteCount(evictedIds, evicted);
+      }
       bytes -= evicted.size();
       if (TRACE && (wasLocal || relayedDropTraces.due())) {
         trace("DROP-ON-EXPIRY txid=" + shortId(idHex) + " slot=" + now);
       }
     }
+    // One removal batch for the expired set, at the post-sweep size. A no-op when untraced.
+    fireRemoved(evictedIds);
     refreshForgeSnapshot(); // T22: publish the shrunk held set to the lock-free forge reader
     expiryEvictions++;
     if (tick) {
@@ -9418,6 +9475,11 @@ public final class Mempool {
    */
   private boolean evictToFit(long incoming) {
     int evicted = 0;
+    // F5: the byte-cap victims are also reported to the count listener as one removal batch
+    // (locli-visible as Mempool.RemoveTxs), fired below at the post-eviction size — including on
+    // the false return, where the victims are already gone and no admit observation follows.
+    boolean traceCounts = countTraceLive();
+    ArrayList<byte[]> evictedIds = null;
     while (bytes + incoming > maxBytes && !accepted.isEmpty() && evicted < MAX_EVICTIONS) {
       // The eldest held tx is the first entry in insertion (arrival) order; remove it by key
       // (O(1)).
@@ -9426,12 +9488,18 @@ public final class Mempool {
       boolean wasLocal = localOriginIds.remove(idHex); // a local victim always logs
       diffusedIds.remove(idHex);
       unstampAdmitted(idHex);
+      if (traceCounts && oldest != null) {
+        evictedIds = noteCount(evictedIds, oldest);
+      }
       bytes -= oldest.size();
       evicted++;
       if (TRACE && (wasLocal || capacityEvictTraces.due())) {
         trace("EVICT txid=" + shortId(idHex) + " (capacity pressure) size→" + accepted.size());
       }
     }
+    // One removal batch for the evicted set; the admit observer then reports the candidate's own
+    // AddedTx. A no-op when nothing was evicted or untraced.
+    fireRemoved(evictedIds);
     return bytes + incoming <= maxBytes;
   }
 
@@ -9658,9 +9726,9 @@ public final class Mempool {
 
   /**
    * Remove the tx with this id; bump the version when one was present. Returns the removed Tx.
-   * Does not notify {@link MempoolCountTrace}: a capacity eviction is followed by an admit
-   * observation that already publishes the post-admit size, and a rebuild reports the net drop
-   * after survivors are stored again.
+   * Fires no {@link MempoolCountTrace} itself: the eviction site that called it collects the
+   * dropped ids and fires one removal batch (an admit-path eviction reports at the post-eviction
+   * size; the legacy commit and a rebuild report after survivors are stored again).
    */
   private Tx removeAccepted(String idHex) {
     heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
@@ -9675,9 +9743,10 @@ public final class Mempool {
   }
 
   /**
-   * Clear the whole store; bump the version when it held anything. Does not notify {@link
-   * MempoolCountTrace}. A rebuild reports the net drop after survivors are restored; a capacity
-   * commit is followed by the admit observer.
+   * Clear the whole store; bump the version when it held anything. Fires no {@link
+   * MempoolCountTrace} itself: the calling site reports the net change (a rebuild reports the
+   * net drop after survivors are restored; the legacy eviction commit fires its evicted batch
+   * after the commit).
    */
   private void clearAccepted() {
     if (!accepted.isEmpty()) {
@@ -9802,10 +9871,12 @@ public final class Mempool {
    * Held-set count changes the admit {@link TxObserver} does not already publish. {@link #NOOP}
    * does nothing. {@code numTxs} and {@code bytes} are the totals after the batch.
    *
-   * <p>{@link #removed} is one batch of txs that left the held set and are not followed by an
-   * admit observation in the same call. {@link #readmitted} is the txs a rollback re-admit
-   * actually stored — an addition, not a removal. A rejection is not a removal. Capacity eviction
-   * is not reported here.
+   * <p>{@link #removed} is one batch of txs that left the held set: an explicit remove, a
+   * revalidate/prune drop, or a capacity or expiry eviction (F5: evictions are locli-visible as
+   * {@code Mempool.RemoveTxs}). An eviction followed by an admit still reports — the batch
+   * carries the post-eviction size, and the admit observer then reports the post-admit size.
+   * {@link #readmitted} is the txs a rollback re-admit actually stored — an addition, not a
+   * removal. A rejection is not a removal.
    */
   public interface MempoolCountTrace {
     MempoolCountTrace NOOP = new MempoolCountTrace() {};
