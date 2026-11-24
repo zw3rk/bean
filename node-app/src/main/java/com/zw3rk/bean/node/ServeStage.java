@@ -84,11 +84,13 @@ final class ServeStage {
    * overlay, fold the settled ledger checkpoint), in the order the hook runs them. Package-visible
    * so the seal-timeout regression test drives the production order instead of a mirror.
    *
-   * <p>{@code sealedSettled} receives the sealed block (or null); {@code sealAttempted} records
-   * whether the seal step attempted a seal at all (a seal function was wired and the overlay had
-   * applied a point). Steps 2–3 skip their re-writes when a seal was attempted but produced no
-   * block — it timed out on the bound or found nothing to seal — so the on-disk bundle stays the
-   * last complete aligned one ({@link ShutdownCheckpointAlignment#skipUnsealedShutdown}).
+   * <p>{@code sealOutcome} receives the seal step's frozen outcome (attempted + sealed block,
+   * or null while the seal worker is still parked). Steps 2–3 read that single ref instead of
+   * re-reading the live seal state twice — a seal completing between step 2's check and step 3's
+   * would otherwise fold σ at the sealed block while the overlay skipped, the exact
+   * three-files-at-three-points shape the skip exists to prevent
+   * ({@link ShutdownCheckpointAlignment#skipUnsealedShutdown},
+   * {@link ShutdownCheckpointAlignment.SealOutcome}).
    */
   static List<ShutdownStep> shutdownAlignmentSteps(
       AtomicReference<LongFunction<Optional<StoredBlock>>> nonceSeal,
@@ -96,8 +98,7 @@ final class ServeStage {
       LiveUtxo snapshotUtxo,
       AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
       ChainDb chainDb,
-      AtomicReference<StoredBlock> sealedSettled,
-      AtomicBoolean sealAttempted) {
+      AtomicReference<ShutdownCheckpointAlignment.SealOutcome> sealOutcome) {
     return List.of(
         new ShutdownStep(
             "seal settled nonce checkpoint",
@@ -109,19 +110,27 @@ final class ServeStage {
               Optional<LedgerPoint> applied =
                   ShutdownCheckpointAlignment.overlayApplied(
                       multiForkSinkRef == null ? null : multiForkSinkRef.get(), snapshotUtxo);
-              if (seal != null && applied.isPresent()) {
-                sealAttempted.set(true);
-              }
-              sealedSettled.set(
-                  ShutdownCheckpointAlignment.sealNonceCheckpoint(seal, applied).orElse(null));
+              boolean attempted = seal != null && applied.isPresent();
+              Optional<StoredBlock> sealed =
+                  ShutdownCheckpointAlignment.sealNonceCheckpoint(seal, applied);
+              // First publication wins; a late duplicate from an abandoned worker is dropped
+              // (it can only repeat the skip — the interrupt guard already stopped its η write).
+              sealOutcome.compareAndSet(
+                  null, new ShutdownCheckpointAlignment.SealOutcome(attempted, sealed));
             }),
         new ShutdownStep(
             "final UTxO-overlay checkpoint",
             () -> {
               // Round-2 A: no sealed block after an attempted seal — the bundle on disk is the
-              // aligned 60 s one; re-writing here would advance the overlay alone.
+              // aligned 60 s one; re-writing here would advance the overlay alone. The decision
+              // is the seal step's frozen outcome (or the timeout case while it is still
+              // parked), read once here and once in step 3 — never re-read live twice.
+              ShutdownCheckpointAlignment.SealOutcome outcome =
+                  sealOutcome.get() != null
+                      ? sealOutcome.get()
+                      : ShutdownCheckpointAlignment.SealOutcome.unsealed();
               if (ShutdownCheckpointAlignment.skipUnsealedShutdown(
-                  sealAttempted.get(), Optional.ofNullable(sealedSettled.get()))) {
+                  outcome.attempted(), outcome.sealed())) {
                 LOG.log(
                     System.Logger.Level.INFO,
                     "skipping final UTxO-overlay checkpoint: the seal produced no block, the"
@@ -136,8 +145,7 @@ final class ServeStage {
               // before chainDb.close() below.
               long durableSlot =
                   ShutdownCheckpointAlignment.overlayBound(
-                      chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE),
-                      Optional.ofNullable(sealedSettled.get()));
+                      chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE), outcome.sealed());
               MultiForkUtxoSink finalSink =
                   multiForkSinkRef == null ? null : multiForkSinkRef.get();
               if (finalSink != null) {
@@ -152,9 +160,14 @@ final class ServeStage {
         new ShutdownStep(
             "final settled ledger checkpoint",
             () -> {
-              // Round-2 A: as above — folding without a sealed block cannot align.
+              // Round-2 A: as above — the same frozen outcome, so step 3 cannot disagree
+              // with step 2 about whether the seal produced a block.
+              ShutdownCheckpointAlignment.SealOutcome outcome =
+                  sealOutcome.get() != null
+                      ? sealOutcome.get()
+                      : ShutdownCheckpointAlignment.SealOutcome.unsealed();
               if (ShutdownCheckpointAlignment.skipUnsealedShutdown(
-                  sealAttempted.get(), Optional.ofNullable(sealedSettled.get()))) {
+                  outcome.attempted(), outcome.sealed())) {
                 LOG.log(
                     System.Logger.Level.INFO,
                     "skipping final settled ledger checkpoint: the seal produced no block, the"
@@ -171,7 +184,7 @@ final class ServeStage {
               ShutdownCheckpointAlignment.finalLedgerCheckpoint(
                   ledgerCheckpointerRef == null ? null : ledgerCheckpointerRef.get(),
                   chainDb,
-                  Optional.ofNullable(sealedSettled.get()));
+                  outcome.sealed());
             }));
   }
 
@@ -350,11 +363,11 @@ final class ServeStage {
     // without the signer leaves it null and the step is a no-op.
     final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
         new java.util.concurrent.atomic.AtomicReference<>();
-    // H1: the settled block the shutdown seals the η checkpoint at (ShutdownCheckpointAlignment).
-    final AtomicReference<StoredBlock> sealedSettled = new AtomicReference<>();
-    // Round-2 A: whether the seal step attempted a seal at all (multi-peer follow with an applied
-    // overlay). Steps 2-3 skip their re-writes when a seal was attempted but produced no block.
-    final AtomicBoolean sealAttempted = new AtomicBoolean(false);
+    // H1 + round-2 A: the seal step's frozen outcome (ShutdownCheckpointAlignment.SealOutcome).
+    // Steps 2-3 read this single ref — never the live seal state twice — so they cannot disagree
+    // about whether the seal produced a block.
+    final AtomicReference<ShutdownCheckpointAlignment.SealOutcome> sealOutcome =
+        new AtomicReference<>();
     final AtomicReference<LongFunction<Optional<StoredBlock>>> nonceSeal =
         localServices.nonceCheckpointSeal();
     Runtime.getRuntime()
@@ -376,12 +389,15 @@ final class ServeStage {
                   // re-write is interrupted and abandoned (every checkpoint file is an atomic
                   // tmp+rename, so the bundle stays the last complete one); the store closes after
                   // it stay unbounded — those are durability and must complete.
-                  // Round-2 C worst case against the 180 s grace: the three checkpoint re-writes
-                  // (seal, overlay, ledger) can each take the full 30 s bound — 90 s. The three
-                  // pre-steps are non-blocking stop/close calls that return at once in practice
-                  // (bounded at 30 s each only in the pathological case). The unbounded store
-                  // closes follow; a SIGINT that hangs past 90 s with no "shutdown step timed
-                  // out" WARN is in the close phase — its entry/exit lines name the stuck close.
+                  // Round-2 C worst case against the 180 s grace: all six bounded steps can
+                  // each take the full 30 s bound — 6 × 30 s = 180 s in the pathological case
+                  // where every step times out, before the unbounded store closes even start.
+                  // In practice the three checkpoint re-writes (seal, overlay, ledger) are the
+                  // ones that can take the full bound (90 s), while the signer/metrics pre-steps
+                  // are non-blocking stop/close calls that return at once — so a SIGINT that
+                  // hangs past 90 s with no "shutdown step timed out" WARN is in the close phase
+                  // (its entry/exit lines name the stuck close), provided the pre-steps returned
+                  // at once as usual.
                   List<ShutdownStep> checkpointSteps = new ArrayList<>();
                   checkpointSteps.add(
                       new ShutdownStep(
@@ -415,8 +431,7 @@ final class ServeStage {
                           snapshotUtxo,
                           ledgerCheckpointerRef,
                           chainDb,
-                          sealedSettled,
-                          sealAttempted));
+                          sealOutcome));
                   runBoundedShutdownSteps(checkpointSteps, FullNodeMain.SHUTDOWN_STEP_TIMEOUT);
                   // The store-closing steps run next, in storeCloseSteps' order.
                   runIsolatedShutdownSteps(

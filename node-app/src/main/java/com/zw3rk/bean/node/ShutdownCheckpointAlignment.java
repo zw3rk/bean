@@ -95,6 +95,20 @@ final class ShutdownCheckpointAlignment {
   }
 
   /**
+   * The seal step's frozen outcome, published once: whether a seal was attempted at all, and the
+   * block it named (empty on timeout / nothing to seal / a throwing seal). Steps 2–3 read this
+   * single ref instead of re-reading the live seal state twice — a seal completing between step
+   * 2's check and step 3's would otherwise fold σ at the sealed block while the overlay skipped,
+   * the exact three-files-at-three-points shape the skip exists to prevent.
+   */
+  record SealOutcome(boolean attempted, Optional<StoredBlock> sealed) {
+    /** The timeout case: the seal worker is still parked, so nothing was sealed. */
+    static SealOutcome unsealed() {
+      return new SealOutcome(true, Optional.empty());
+    }
+  }
+
+  /**
    * Round-2 A: whether steps 2–3 must be skipped because the seal produced no block. A seal was
    * attempted (multi-peer follow with an applied overlay) but {@code sealed} is empty — it timed
    * out on the 30 s bound or found nothing to seal. Persisting the overlay at the durable tip, or

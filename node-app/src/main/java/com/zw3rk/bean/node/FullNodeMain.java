@@ -461,13 +461,15 @@ public final class FullNodeMain {
    * steps already ran past it (round-2 A). The hook thread itself never blocks past one bound, which
    * is what honours SIGINT.
    *
-   * <p>Worst case against the 180 s grace (round-2 C): the three checkpoint re-writes (seal,
-   * overlay, ledger) can each take the full 30 s bound — 90 s — while the signer/metrics pre-steps
-   * are non-blocking stop/close calls that return at once in practice (bounded at 30 s each only in
-   * the pathological case). The unbounded store closes follow: they are durability and the admitted
-   * residual risk — a mainnet SIGINT that hangs past 90 s with no {@code shutdown step timed out}
-   * WARN is in the close phase (entry/exit lines from {@link #runIsolatedShutdownSteps} name the
-   * stuck close), not the checkpoint phase.
+   * <p>Worst case against the 180 s grace (round-2 C): all six bounded steps can each take the
+   * full 30 s bound — 6 × 30 s = 180 s in the pathological case where every step times out, before
+   * the unbounded store closes even start. In practice the three checkpoint re-writes (seal,
+   * overlay, ledger) are the ones that can take the full bound (90 s), while the signer/metrics
+   * pre-steps are non-blocking stop/close calls that return at once. The unbounded store closes
+   * follow: they are durability and the admitted residual risk — a mainnet SIGINT that hangs past
+   * 90 s with no {@code shutdown step timed out} WARN is in the close phase (entry/exit lines from
+   * {@link #runIsolatedShutdownSteps} name the stuck close), not the checkpoint phase, provided the
+   * pre-steps returned at once as usual.
    *
    * @param perStepTimeout how long one step may run; must be positive.
    * @return the number of steps that failed or timed out (0 on a fully clean run).

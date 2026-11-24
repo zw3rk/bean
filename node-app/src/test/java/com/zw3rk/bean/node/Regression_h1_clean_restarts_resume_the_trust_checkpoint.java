@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -57,7 +56,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
@@ -202,15 +200,14 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
 
     /** The production shutdown order (ServeStage's hook steps, through the bounded runner). */
     void shutdown() {
-      AtomicReference<StoredBlock> sealed = new AtomicReference<>();
-      AtomicBoolean attempted = new AtomicBoolean();
+      AtomicReference<ShutdownCheckpointAlignment.SealOutcome> outcome = new AtomicReference<>();
       AtomicReference<LongFunction<Optional<StoredBlock>>> sealRef =
           new AtomicReference<>(ceiling -> nonce.sealAtSettledTip(db, ceiling));
       AtomicReference<MultiForkUtxoSink> sinkRef = new AtomicReference<>(null);
       int failed =
           FullNodeMain.runBoundedShutdownSteps(
               ServeStage.shutdownAlignmentSteps(
-                  sealRef, sinkRef, overlay, new AtomicReference<>(ledger), db, sealed, attempted),
+                  sealRef, sinkRef, overlay, new AtomicReference<>(ledger), db, outcome),
               Duration.ofSeconds(30));
       assertEquals(0, failed, "the production shutdown order seals and aligns cleanly here");
     }
@@ -356,8 +353,7 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
                 }
                 return Optional.empty();
               });
-      AtomicReference<StoredBlock> sealed = new AtomicReference<>();
-      AtomicBoolean attempted = new AtomicBoolean();
+      AtomicReference<ShutdownCheckpointAlignment.SealOutcome> outcome = new AtomicReference<>();
       int failed =
           FullNodeMain.runBoundedShutdownSteps(
               ServeStage.shutdownAlignmentSteps(
@@ -366,16 +362,23 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
                   boot.overlay,
                   new AtomicReference<>(boot.ledger),
                   boot.db,
-                  sealed,
-                  attempted),
+                  outcome),
               Duration.ofSeconds(2));
       assertEquals(1, failed, "the parked seal times out and is counted");
-      assertTrue(attempted.get(), "a seal was attempted");
-      assertNull(sealed.get(), "no block was sealed");
+      // Whatever the abandoned worker has published by now, it names no block: it was either
+      // still parked (null → both steps read the timeout case) or just interrupted (attempted
+      // but empty) — the same frozen skip decision either way, never a torn read.
+      ShutdownCheckpointAlignment.SealOutcome published = outcome.get();
+      assertTrue(
+          published == null || published.sealed().isEmpty(), "no block was sealed");
       // Let the abandoned worker finish so its (lack of) writes is observed, then close.
       releaseSeal.countDown();
       assertTrue(
           sealExited.await(10, TimeUnit.SECONDS), "the abandoned seal worker runs to its end");
+      assertEquals(
+          new ShutdownCheckpointAlignment.SealOutcome(true, Optional.empty()),
+          outcome.get(),
+          "the late worker publishes attempted-but-empty: both steps read the same skip");
       assertEquals(
           etaSlot,
           PraosNonceCheckpoint.readFrom(dirs.eta()).orElseThrow().slot(),
