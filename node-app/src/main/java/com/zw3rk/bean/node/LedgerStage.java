@@ -230,6 +230,69 @@ final class LedgerStage {
    * entries are the live tracker's instances. Diagnostics only; it reads under each tracker's
    * monitor.
    */
+  /**
+   * CKD heap instrumentation, off unless {@code -Dcardano.bean.ledger.checkpoint.heapGauges=true}:
+   * registers the per-structure size gauges for the settled tracker and checkpointer on
+   * {@code /metrics} (live+settled index/credential/gov sizes, checkpointer resumable slot). Every
+   * scrape-time read is O(1); diagnostics only.
+   */
+  static void startHeapGauges(
+      LedgerStateTracker live,
+      LedgerStateTracker settled,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker liveGov,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker settledGov,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer>
+          checkpointerRef) {
+    if (!com.zw3rk.bean.node.localclient.CheckpointHeapGauges.enabled()) {
+      return;
+    }
+    com.zw3rk.bean.node.localclient.CheckpointHeapGauges.register(
+        () -> readHeapSnapshot(live, settled, liveGov, settledGov, checkpointerRef));
+  }
+
+  /**
+   * One scrape-time snapshot of the live and settled pairs plus the checkpointer cursor. Reads
+   * under each tracker's monitor through the same accessors the share-stats log uses; all sizes
+   * are O(1) (map/set sizes, a volatile slot).
+   */
+  static com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot readHeapSnapshot(
+      LedgerStateTracker live,
+      LedgerStateTracker settled,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker liveGov,
+      com.zw3rk.bean.consensus.runtime.GovernanceTracker settledGov,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer>
+          checkpointerRef) {
+    try {
+      com.zw3rk.bean.ledger.conway.LedgerState liveState = live.ledgerState();
+      com.zw3rk.bean.ledger.conway.LedgerState settledState = settled.ledgerState();
+      com.zw3rk.bean.ledger.conway.GovState liveGovState = liveGov.govState();
+      com.zw3rk.bean.ledger.conway.GovState settledGovState = settledGov.govState();
+      com.zw3rk.bean.ledger.conway.VoteDelegationState liveDeleg = liveGov.delegationState();
+      com.zw3rk.bean.ledger.conway.VoteDelegationState settledDeleg = settledGov.delegationState();
+      com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer checkpointer =
+          checkpointerRef == null ? null : checkpointerRef.get();
+      long resumable =
+          checkpointer == null ? -1L : checkpointer.resumableSlot().orElse(-1L);
+      return new com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot(
+          liveState.incrementalStakeIndexedOutputs(),
+          settledState.incrementalStakeIndexedOutputs(),
+          liveState.stakeCredentialCount(),
+          settledState.stakeCredentialCount(),
+          liveGovState.tabledCount(),
+          settledGovState.tabledCount(),
+          liveDeleg.drepDelegs().size(),
+          settledDeleg.drepDelegs().size(),
+          liveDeleg.registeredDReps().size(),
+          settledDeleg.registeredDReps().size(),
+          resumable,
+          checkpointer == null ? 0L : 1L);
+    } catch (RuntimeException e) {
+      return com.zw3rk.bean.node.localclient.CheckpointHeapGauges.Snapshot.empty();
+    }
+  }
+
   static void startShareStatsLog(LedgerStateTracker live, LedgerStateTracker settled) {
     if (!Boolean.getBoolean("cardano.bean.ledger.checkpoint.shareStats")) {
       return;
@@ -860,6 +923,8 @@ final class LedgerStage {
           settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
           startShareStatsLog(ledgerStateTracker, settledSigma);
+          startHeapGauges(
+              ledgerStateTracker, settledSigma, governanceTracker, settledGov, ledgerCheckpointerRef);
           LOG.log(
               System.Logger.Level.INFO,
               String.format(

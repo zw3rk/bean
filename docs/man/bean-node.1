@@ -928,6 +928,9 @@ LIVE, (iii). With the switch above, TRUST: a restart resumes σ, governance, η 
 \fBcardano.bean.ledger.checkpoint.shareStats\fR
 FROZEN, (iii). CKD instrumentation, default off: every 10 minutes, one line with both trackers' indexed outputs and how many of the settled tracker's entries are the live tracker's instances (measures the checkpointer dedupe; diagnostics only)
 .TP
+\fBcardano.bean.ledger.checkpoint.heapGauges\fR
+FROZEN, (iii). CKD instrumentation, default off: per\-structure size gauges for the settled tracker and checkpointer on /metrics (bean_checkpoint_*: live+settled indexed outputs, credentials, tabled proposals, DRep delegations, registered DReps, checkpointer resumable slot; scrape\-safe O(1) reads, diagnostics only)
+.TP
 \fBcardano.bean.mithril.verify.maxMetadataBytes\fR
 LIVE, (i). Z\-MITHRILOOM / IF\-MITH\-2: upper bound (default 64 MiB) on regular metadata/manifest/certificate\-chain files read during Mithril snapshot download and verification
 .SS NODE\-DIFFUSION
