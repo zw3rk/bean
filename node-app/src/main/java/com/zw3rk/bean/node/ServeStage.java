@@ -125,10 +125,9 @@ final class ServeStage {
               // aligned 60 s one; re-writing here would advance the overlay alone. The decision
               // is the seal step's frozen outcome (or the timeout case while it is still
               // parked), read once here and once in step 3 — never re-read live twice.
+              ShutdownCheckpointAlignment.SealOutcome read = sealOutcome.get();
               ShutdownCheckpointAlignment.SealOutcome outcome =
-                  sealOutcome.get() != null
-                      ? sealOutcome.get()
-                      : ShutdownCheckpointAlignment.SealOutcome.unsealed();
+                  read != null ? read : ShutdownCheckpointAlignment.SealOutcome.unsealed();
               if (ShutdownCheckpointAlignment.skipUnsealedShutdown(
                   outcome.attempted(), outcome.sealed())) {
                 LOG.log(

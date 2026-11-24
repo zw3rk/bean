@@ -481,6 +481,10 @@ public final class FullNodeMain {
     int failed = 0;
     boolean hookInterrupted = false;
     for (ShutdownStep step : steps) {
+      // Round-2 C-gap: entry line matching runIsolatedShutdownSteps, so a stuck bounded
+      // step is named by its entry even when its exit never arrives.
+      long stepStartNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
       AtomicReference<Throwable> thrown = new AtomicReference<>();
       Thread worker =
           new Thread(
@@ -533,6 +537,17 @@ public final class FullNodeMain {
             System.Logger.Level.WARNING,
             "shutdown step failed (" + step.what() + "): " + thrown.get());
       }
+      // Round-2 C-gap: exit line with elapsed ms on every bounded step, matching
+      // runIsolatedShutdownSteps. Emitted for success, failure, and timeout alike (a
+      // timeout already logged its WARN above); the entry without its exit names the
+      // step the hook abandoned.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "shutdown step done ("
+              + step.what()
+              + ") in "
+              + ((System.nanoTime() - stepStartNanos) / 1_000_000L)
+              + " ms");
     }
     if (hookInterrupted) {
       Thread.currentThread().interrupt();

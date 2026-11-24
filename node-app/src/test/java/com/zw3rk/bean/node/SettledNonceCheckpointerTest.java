@@ -296,4 +296,76 @@ final class SettledNonceCheckpointerTest {
           "sealed stays set, so nothing moves η afterwards");
     }
   }
+
+  @Test
+  void aSealWorkerInterruptedMidWalkWritesNoEtaAndSealsNothing(@TempDir Path dir) throws Exception {
+    // Interrupt case 1(b): the shutdown runner interrupts the seal worker while it is already
+    // inside the real sealAtSettledTip — mid-walk, not parked on the monitor entry (that is
+    // anAbandonedSealWorkerDoesNotRewriteEtaAfterTheTimeout). The in-progress
+    // PraosNonceCheckpoint.writeTo then fails on its interruptible FileChannel
+    // (ClosedByInterruptException), advance swallows the best-effort failure, and the seal must
+    // abandon: an empty result with no η write, exactly as in the parked-entry case.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      List<byte[]> ns8s = fill(db, BASE_HASH);
+      Path file = dir.resolve("praos-nonce");
+      SettledNonceCheckpointer checkpointer =
+          new SettledNonceCheckpointer(
+              seed(),
+              0L,
+              new HashMap<>(),
+              BASE_HASH,
+              Long.MIN_VALUE,
+              TEN_SLOT_EPOCHS,
+              STABILITY_WINDOW,
+              file);
+      checkpointer.advance(db); // the periodic cadence writes η at the settled tip
+      long settledSlot = db.settledTip().orElseThrow().slotNo();
+      byte[] etaBefore = Files.readAllBytes(file);
+
+      // Settle a long tail so the seal fold is still walking when the interrupt lands. The
+      // interrupt flag persists through the CPU-only fold, so any interrupt that arrives before
+      // writeTo's channel write fails the write; only an interrupt after the whole seal would
+      // seal, which the tail length rules out.
+      byte[] prev = BlockHeader.decode(ns8s.get(ns8s.size() - 1)).headerHash();
+      long slot = SLOTS[SLOTS.length - 1];
+      int tailBlocks = 8_000;
+      for (int i = 0; i < tailBlocks; i++) {
+        slot += 10;
+        byte[] h = hdr(6 + i, slot, prev, (0x30 + i) & 0xFF);
+        BlockHeader decoded = BlockHeader.decode(h);
+        assertTrue(
+            db.addBlock(
+                new ChainDb.Block(
+                    6 + i, slot, decoded.headerHash(), prev, h, new byte[] {0x01})),
+            "block " + (6 + i) + " appended");
+        prev = decoded.headerHash();
+      }
+      db.awaitSettled();
+
+      AtomicReference<Optional<ImmutableDb.StoredBlock>> result = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> result.set(checkpointer.sealAtSettledTip(db, Long.MAX_VALUE)),
+              "test-mid-walk-seal");
+      worker.setDaemon(true);
+      worker.start();
+      Thread.sleep(10); // the worker is inside the fold: nothing else contends the monitor
+      worker.interrupt(); // exactly what the bounded runner does on a timeout
+      worker.join(TimeUnit.SECONDS.toMillis(60));
+      assertEquals(
+          Optional.empty(), result.get(), "the mid-walk interrupt abandons the seal");
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "the interrupted η write never reaches the file: it still names the cadence point");
+      assertEquals(
+          settledSlot,
+          checkpointer.latestCheckpoint().orElseThrow().slot(),
+          "the in-memory checkpoint still names the cadence point");
+      // The seal window is still over: even the nonce thread's final flush writes nothing now.
+      checkpointer.advance(db);
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "sealed stays set, so nothing moves η afterwards");
+    }
+  }
 }

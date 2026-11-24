@@ -900,6 +900,19 @@ final class Segment implements AutoCloseable {
       if (!readOnly) {
         try {
           c.force(true);
+        } catch (ClosedChannelException closedUnderUs) {
+          // E43: a reader's interrupt may have closed this descriptor after its last use — e.g.
+          // an abandoned seal worker the shutdown runner interrupted mid-walk, with no later
+          // read to trigger the read-path reopen. A closed descriptor cannot be forced, and the
+          // close below is a no-op on it; the bytes already written stay in the page cache for
+          // the exiting process. Deliberately not S-IMM-FSYNCERR: the force never ran, so there
+          // is no failed durability claim to poison — only a skipped one, logged here.
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "skipping force of settled segment "
+                  + file
+                  + ": its channel was closed under us (interrupted reader); closing it as-is",
+              closedUnderUs);
         } catch (IOException | RuntimeException failure) {
           poisonDurability(failure); // S-IMM-FSYNCERR
           throw failure;
