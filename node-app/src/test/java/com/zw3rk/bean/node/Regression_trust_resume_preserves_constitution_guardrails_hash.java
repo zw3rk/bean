@@ -78,7 +78,7 @@ final class Regression_trust_resume_preserves_constitution_guardrails_hash {
   private static final byte[] H = filled(28, 0xC3);
 
   @Test
-  void aTrustResumeRoundTripsTheEnactedConstitution(@TempDir Path dir) {
+  void aTrustResumeRoundTripsTheEnactedConstitution(@TempDir Path dir) throws Exception {
     Point point = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
     byte[] anchor = anchorBytes("https://constitution.example/guardrails", filled(32, 0xA6));
     PulserFreezeSidecarCodec.EnactedConstitution constitution =
@@ -122,7 +122,7 @@ final class Regression_trust_resume_preserves_constitution_guardrails_hash {
   }
 
   @Test
-  void aConstitutionNamingNoGuardrailsResumesAsNone(@TempDir Path dir) {
+  void aConstitutionNamingNoGuardrailsResumesAsNone(@TempDir Path dir) throws Exception {
     Point point = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
     byte[] anchor = anchorBytes("https://constitution.example/interim", filled(32, 0xB7));
     byte[] payload =
@@ -165,7 +165,7 @@ final class Regression_trust_resume_preserves_constitution_guardrails_hash {
   }
 
   @Test
-  void aSidecarPredatingTheConstitutionFieldResumesAsUnknown(@TempDir Path dir) {
+  void aSidecarPredatingTheConstitutionFieldResumesAsUnknown(@TempDir Path dir) throws Exception {
     Point point = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
 
     // Arity 12: no committee, no constitution.
