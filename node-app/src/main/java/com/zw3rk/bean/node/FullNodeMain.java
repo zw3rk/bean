@@ -60,6 +60,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -68,6 +69,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * cardano-bean as a <b>full node</b>: connect to the network, follow the chain into the ChainDb,
@@ -416,6 +418,77 @@ public final class FullNodeMain {
       } catch (RuntimeException | Error e) {
         failed++;
         LOG.log(System.Logger.Level.WARNING, "shutdown step failed (" + step.what() + "): " + e);
+      }
+    }
+    return failed;
+  }
+
+  /**
+   * The bound for one checkpoint step of the {@code node-shutdown} hook. Matches {@link
+   * com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer#SHUTDOWN_WAIT}: long enough for
+   * a periodic pass still folding to get out of the way, short enough that the checkpoint phase
+   * cannot hold SIGINT past the grace window the way an unbounded monitor wait did after a full
+   * ledger fold (180 s, then 600 s unhonoured, SIGKILL rc=137).
+   */
+  static final Duration SHUTDOWN_STEP_TIMEOUT = Duration.ofSeconds(30);
+
+  /**
+   * Run the ordered shutdown steps with per-step isolation <b>and</b> a per-step time bound: a step
+   * that throws is counted like in {@link #runIsolatedShutdownSteps}, and a step still running past
+   * {@code perStepTimeout} is interrupted, counted, and abandoned so the steps after it still run.
+   * Abandoning is safe only for checkpoint steps — every checkpoint file is an atomic tmp+rename
+   * publish, so a torn re-write is impossible and the bundle on disk stays the last complete one
+   * (the same guarantee the ledger checkpointer's bounded wait documents). Never use this for the
+   * store closes: those are durability, they run unbounded in {@link #runIsolatedShutdownSteps}.
+   *
+   * <p>An interrupt does not free a worker parked on an intrinsic-monitor entry, so a timed-out
+   * worker lingers as a daemon until the monitor frees and then finishes its redundant write and
+   * dies; the hook thread itself never blocks, which is what honours SIGINT.
+   *
+   * @param perStepTimeout how long one step may run; must be positive.
+   * @return the number of steps that failed or timed out (0 on a fully clean run).
+   */
+  static int runBoundedShutdownSteps(List<ShutdownStep> steps, Duration perStepTimeout) {
+    if (perStepTimeout.isNegative() || perStepTimeout.isZero()) {
+      throw new IllegalArgumentException("shutdown step bound must be positive");
+    }
+    int failed = 0;
+    for (ShutdownStep step : steps) {
+      AtomicReference<Throwable> thrown = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> {
+                try {
+                  step.action().run();
+                } catch (RuntimeException | Error e) {
+                  thrown.set(e);
+                }
+              },
+              "shutdown-" + step.what());
+      worker.setDaemon(true);
+      worker.start();
+      boolean done = false;
+      try {
+        worker.join(perStepTimeout.toMillis());
+        done = !worker.isAlive();
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      }
+      if (!done) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step timed out ("
+                + step.what()
+                + ") after "
+                + perStepTimeout.toMillis()
+                + " ms; the stop goes on and the bundle on disk stays the last one written");
+        worker.interrupt();
+      } else if (thrown.get() != null) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step failed (" + step.what() + "): " + thrown.get());
       }
     }
     return failed;

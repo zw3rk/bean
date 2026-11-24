@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static com.zw3rk.bean.node.FullNodeMain.runBoundedShutdownSteps;
 import static com.zw3rk.bean.node.FullNodeMain.runIsolatedShutdownSteps;
 
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
@@ -237,7 +238,13 @@ final class ServeStage {
                   // chainDb.close()/ebTxStore.close()/rawUtxo.close() never ran: an unclean
                   // ImmutableDb close, an unflushed last-k sidecar and #193 EB sidecar, and a
                   // staler resume on the next boot. A failure now logs; the rest still run.
-                  runIsolatedShutdownSteps(
+                  // SIGINT-after-fold: the checkpoint steps below are also TIME-BOUNDED. After a
+                  // full ledger fold a periodic pass may still hold the sink/nonce monitor in a
+                  // long fold, and an unbounded wait on it held SIGINT for minutes. A timed-out
+                  // re-write is abandoned (every checkpoint file is an atomic tmp+rename, so the
+                  // bundle stays the last complete one); the store closes after it stay
+                  // unbounded — those are durability and must complete.
+                  runBoundedShutdownSteps(
                       List.of(
                           new ShutdownStep(
                               "stop mithril signer",
@@ -309,7 +316,8 @@ final class ServeStage {
                                     ledgerCheckpointerRef.get(),
                                     chainDb,
                                     Optional.ofNullable(sealedSettled.get()));
-                              })));
+                              })),
+                      FullNodeMain.SHUTDOWN_STEP_TIMEOUT);
                   // The store-closing steps run next, in storeCloseSteps' order.
                   runIsolatedShutdownSteps(
                       storeCloseSteps(
