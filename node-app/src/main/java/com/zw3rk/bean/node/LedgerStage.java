@@ -862,9 +862,11 @@ final class LedgerStage {
         && ledgerStateTracker != null
         && governanceTracker != null) {
       try {
-        // CKD (owner decision 2026-11-23): the settled tracker's incremental stake is a sharing
+        // CKD (owner decision 2026-11-23) + CKD-cred (owner decision 2026-11-24): the
+        // settled tracker's incremental stake and credential-keyed accounting maps are a sharing
         // copy of the live tracker's, which was seeded from the same UTxO at the same point and has
-        // folded nothing yet; both trackers then hold one set of per-output entries instead of two
+        // folded nothing yet; both trackers then hold one set of per-output entries and one set of
+        // credential keys/values instead of two
         // (mainnet: 10.5 GB live heap with the checkpoint, 5.0 GB without; rel-mithril heap-b2).
         // Should the live tracker have folded already, the settled one scans the UTxO as before.
         final LedgerStateTracker liveSigmaForShare = ledgerStateTracker;

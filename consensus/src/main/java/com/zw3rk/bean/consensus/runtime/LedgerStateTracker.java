@@ -2004,12 +2004,15 @@ public final class LedgerStateTracker
   }
 
   /**
-   * CKD (owner decision 2026-11-23): let the settled checkpointer's tracker share this tracker's
-   * per-output stake entries. Makes the index readable from another thread, seeds {@code settled}
-   * as a sharing copy (call before either tracker folds a block, both at the same seed point), and
-   * has {@code settled} reuse this tracker's entries for the outputs it produces later. Returns
-   * {@code false}, sharing nothing, once this tracker has folded a block: its stake is then no
-   * longer the seed point's, and the caller must seed {@code settled} from the UTxO itself.
+   * CKD (owner decision 2026-11-23) + CKD-cred (owner decision 2026-11-24): let the settled
+   * checkpointer's tracker share this tracker's per-output stake entries <b>and</b> its
+   * credential-keyed accounting maps (delegations + registered stake, stake deposits, bootstrap
+   * stake deposits, DRep deposits, reward balances). Makes the stake index readable from another
+   * thread, seeds {@code settled} as a sharing copy (call before either tracker folds a block,
+   * both at the same seed point), and has {@code settled} reuse this tracker's entries for the
+   * outputs, certificates and rewards it folds later. Returns {@code false}, sharing nothing, once
+   * this tracker has folded a block: its state is then no longer the seed point's, and the caller
+   * must seed {@code settled} from the UTxO and the snapshot itself.
    */
   public synchronized boolean shareIncrementalStakeWith(LedgerState settled) {
     if (currentPoint != null) {
@@ -2017,7 +2020,9 @@ public final class LedgerStateTracker
     }
     ledgerState.makeIncrementalStakeIndexConcurrent();
     settled.shareIncrementalStakeFrom(ledgerState);
+    settled.shareCredentialMapsFrom(ledgerState);
     settled.internIncrementalStakeAgainst(ledgerState);
+    settled.internCredentialMapsAgainst(ledgerState);
     return true;
   }
 

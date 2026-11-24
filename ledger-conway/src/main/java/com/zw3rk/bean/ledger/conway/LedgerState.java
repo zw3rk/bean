@@ -291,6 +291,15 @@ public final class LedgerState implements RewardAccountView {
   private IncrementalStake stake = new IncrementalStake();
 
   /**
+   * CKD-cred: the live tracker's state whose credential-keyed entries this one reuses when it folds
+   * the same block (the settled checkpointer's tracker at boot). {@code null} (the default) folds
+   * every entry afresh. The other state must already hold this one's seed point ({@link
+   * #shareCredentialMapsFrom}, called before either tracker folds): only instance identity
+   * changes, since a reused entry is {@code equals} to the one it replaces.
+   */
+  private volatile LedgerState canonical;
+
+  /**
    * LED13-2: the pre-Conway certificate registration pointers: {@code Ptr(slot, txIx, certIx) →
    * credential} named by stake registrations, with the inverse {@link #pointerByCredential}.
    * Pointer-address UTxO coin ({@code IncrementalStake.byPointer}) resolves to its credential
@@ -1355,7 +1364,7 @@ public final class LedgerState implements RewardAccountView {
             delegations.put(c, prior);
           }
         });
-    delegations.put(c, pool);
+    delegations.put(c, canonicalDelegation(c, pool));
   }
 
   private void removeDelegation(Credential c) {
@@ -1429,7 +1438,7 @@ public final class LedgerState implements RewardAccountView {
             stakeDeposits.put(c, prior);
           }
         });
-    stakeDeposits.put(c, deposit);
+    stakeDeposits.put(c, canonicalStakeDeposit(c, deposit));
   }
 
   /**
@@ -1464,7 +1473,7 @@ public final class LedgerState implements RewardAccountView {
             drepDeposits.put(c, prior);
           }
         });
-    drepDeposits.put(c, deposit);
+    drepDeposits.put(c, canonicalDRepDeposit(c, deposit));
   }
 
   /** Drop DRep {@code c}'s recorded deposit on deregistration (journaling the prior value). */
@@ -2146,7 +2155,7 @@ public final class LedgerState implements RewardAccountView {
           }
           bumpAccountsVersion(); // the REVERSE transition changes the visible state too
         });
-    rewardBalances.merge(c, delta, Long::sum);
+    rewardBalances.merge(c, delta, (oldTotal, d) -> canonicalRewardTotal(c, oldTotal + d));
     bumpAccountsVersion();
     if (rewardCreditTap != null && !rewardCreditTapPaused && delta != 0L) {
       rewardCreditTap.merge(c, delta, Long::sum);
@@ -2578,6 +2587,97 @@ public final class LedgerState implements RewardAccountView {
    */
   public void internIncrementalStakeAgainst(LedgerState other) {
     stake.internAgainst(other.stake);
+  }
+
+  /**
+   * CKD-cred (owner decision 2026-11-24): seed the credential-keyed accounting maps — {@link
+   * #delegations} (+ its {@link #registeredStake} membership), {@link #stakeDeposits}, {@link
+   * #bootstrapStakeDeposits}, {@link #drepDeposits} and {@link #rewardBalances} — as a copy of
+   * {@code other}'s that shares its keys and values, instead of keeping the instances the snapshot
+   * or checkpoint seed decoded. Equal to that seed when {@code other} was seeded from the same
+   * snapshot or checkpoint at the same point and has folded nothing since: the settled
+   * checkpointer's tracker at boot. Like {@link IncrementalStake#restore}, the maps are replaced
+   * verbatim (no seed bumps: both trackers already bumped when they seeded).
+   */
+  public void shareCredentialMapsFrom(LedgerState other) {
+    delegations.clear();
+    delegations.putAll(other.delegations);
+    registeredStake.clear();
+    registeredStake.addAll(other.registeredStake);
+    stakeDeposits.clear();
+    stakeDeposits.putAll(other.stakeDeposits);
+    bootstrapStakeDeposits.clear();
+    bootstrapStakeDeposits.putAll(other.bootstrapStakeDeposits);
+    drepDeposits.clear();
+    drepDeposits.putAll(other.drepDeposits);
+    rewardBalances.clear();
+    rewardBalances.putAll(other.rewardBalances);
+  }
+
+  /**
+   * CKD-cred: reuse {@code other}'s credential-keyed entries when this state folds the same block,
+   * so the sharing {@link #shareCredentialMapsFrom} sets up survives the certificates and rewards
+   * folded after boot; see {@link #canonical}.
+   */
+  public void internCredentialMapsAgainst(LedgerState other) {
+    this.canonical = other;
+  }
+
+  /**
+   * CKD-cred core: the canonical tracker's boxed total for {@code key} when it equals {@code
+   * value}, else a box of our own. Values never change, only instance identity. A {@code null}
+   * canonical map (no canonical tracker) and any lookup failure fall back to a box of our own.
+   */
+  private static Long canonicalLong(Map<Credential, Long> liveValues, Credential key, long value) {
+    if (liveValues != null) {
+      try {
+        Long shared = liveValues.get(key);
+        if (shared != null && shared == value) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to a box of our own.
+      }
+    }
+    return value;
+  }
+
+  /** CKD-cred: the canonical tracker's recorded deposit for {@code key}, else a box of our own. */
+  private Long canonicalStakeDeposit(Credential key, long value) {
+    LedgerState live = canonical;
+    return canonicalLong(live == null ? null : live.stakeDeposits, key, value);
+  }
+
+  /** CKD-cred: the canonical tracker's recorded DRep deposit for {@code key}, else our own box. */
+  private Long canonicalDRepDeposit(Credential key, long value) {
+    LedgerState live = canonical;
+    return canonicalLong(live == null ? null : live.drepDeposits, key, value);
+  }
+
+  /** CKD-cred: the canonical tracker's reward balance for {@code key}, else a box of our own. */
+  private Long canonicalRewardTotal(Credential key, long value) {
+    LedgerState live = canonical;
+    return canonicalLong(live == null ? null : live.rewardBalances, key, value);
+  }
+
+  /**
+   * CKD-cred: the canonical tracker's pool-delegation bytes for {@code key} when content-equal,
+   * else our own array. Stored arrays are only ever replaced, never mutated in place, so sharing
+   * a content-equal instance is invisible.
+   */
+  private byte[] canonicalDelegation(Credential key, byte[] pool) {
+    LedgerState live = canonical;
+    if (live != null) {
+      try {
+        byte[] shared = live.delegations.get(key);
+        if (shared != null && Arrays.equals(shared, pool)) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to our own array.
+      }
+    }
+    return pool;
   }
 
   /** CKD instrumentation: entries of this per-output stake index shared with {@code other}'s. */

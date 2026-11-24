@@ -77,8 +77,9 @@ public final class IncrementalStake {
 
   /**
    * staking credential → total controlled lovelace (the aggregate the distribution is built on).
+   * Deliberately non-final since CKD-cred, so {@link #makeIndexConcurrent} can swap the impl.
    */
-  private final Map<Credential, Long> byCredential;
+  private Map<Credential, Long> byCredential;
 
   /** stake-bearing unspent outputs: output ref → (staking credential, coin), for consumption. */
   private Map<Transaction.Input, StakeRef> index;
@@ -129,7 +130,8 @@ public final class IncrementalStake {
       return; // no inline staking credential: contributes no stake
     }
     StakeRef entry = canonicalEntry(outRef, stakeCred, coin);
-    byCredential.merge(entry.credential(), coin, Long::sum);
+    Credential key = entry.credential();
+    byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
     index.put(outRef, entry);
   }
 
@@ -153,14 +155,40 @@ public final class IncrementalStake {
   }
 
   /**
-   * CKD: replace the per-output indexes with concurrent maps holding the same entries, so another
-   * tracker may read them ({@link #shareFrom}, {@link #internAgainst}) while this one folds. Only
-   * the map implementation changes; every key and value is kept. Neither map ever stores a null
-   * value ({@link #setIndex} removes for null).
+   * CKD-cred: the {@link #canonical} tracker's boxed aggregate for {@code key} when it totals
+   * {@code total}, else a box of our own. Values never change, only instance identity: two
+   * trackers over one chain then share one boxed total per untouched-since-seed credential
+   * instead of two. Any lookup failure falls back to a box of our own, so this never changes a
+   * value.
+   */
+  private Long canonicalSum(Credential key, long total) {
+    IncrementalStake other = canonical;
+    if (other != null) {
+      try {
+        Long shared = other.byCredential.get(key);
+        if (shared != null && shared == total) {
+          return shared;
+        }
+      } catch (RuntimeException ignored) {
+        // A concurrent read that failed: fall through to a box of our own.
+      }
+    }
+    return total;
+  }
+
+  /**
+   * CKD: replace the per-output index and the per-credential aggregate with concurrent maps holding
+   * the same entries, so another tracker may read them ({@link #shareFrom}, {@link #internAgainst},
+   * {@link #canonicalSum}) while this one folds. Only the map implementations change; every key
+   * and value is kept. Neither map ever stores a null value ({@link #setIndex} removes for null;
+   * {@link #setByCredential} removes for zero).
    */
   public void makeIndexConcurrent() {
     if (!(index instanceof java.util.concurrent.ConcurrentHashMap)) {
       index = new java.util.concurrent.ConcurrentHashMap<>(index);
+    }
+    if (!(byCredential instanceof java.util.concurrent.ConcurrentHashMap)) {
+      byCredential = new java.util.concurrent.ConcurrentHashMap<>(byCredential);
     }
   }
 
