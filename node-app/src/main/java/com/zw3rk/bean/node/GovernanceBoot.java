@@ -303,7 +303,9 @@ final class GovernanceBoot {
     // forward enactment uses (a no-op without the flag, or without a snapshot).
     ratifyMonitor.trackConsensusParams(consensusParamsSink);
     // NDC-3/NDC-4: the constitution the seed was read from, for the GOV guardrails rule. In memory
-    // only (RatifyMonitor.EnactedChain): a TRUST resume does not know it until a fresh fold.
+    // only (RatifyMonitor.EnactedChain): a TRUST resume restores it from the installed freeze's
+    // trailing constitution field instead — unknown (never guessed) when the payload predates
+    // that field, until a boundary enacts a constitution or a fresh fold reads the snapshot.
     if (seed.bootGuardrails() != null) {
       ratifyMonitor.bootGuardrails(seed.bootGuardrails().script());
     }
@@ -714,10 +716,12 @@ final class GovernanceBoot {
    * NDC-3/NDC-4: the enacted view GOV judges a proposal's parent and its guardrails script against
    * (see {@link LedgerValidator.EnactedGovView}), from the source {@link #wireHardForkBase} reads:
    * the roots of {@code enactedChain}'s relation, and its constitution's guardrails when the chain
-   * knows them. Answered, as the hard-fork base is, only when the served pparams are of the chain's
-   * own instant ({@link RatifyMonitor.EnactedChain#standsAt}), so the roots are never those of a
-   * boundary the served state has not reached. Unknown guardrails leave the roots answered and the
-   * guardrails rule unjudged; anything unreadable answers {@code null}.
+   * knows them — including a constitution a TRUST resume restored from the installed freeze's
+   * trailing field, which this source threads with no further wiring. Answered, as the hard-fork
+   * base is, only when the served pparams are of the chain's own instant ({@link
+   * RatifyMonitor.EnactedChain#standsAt}), so the roots are never those of a boundary the served
+   * state has not reached. Unknown guardrails leave the roots answered and the guardrails rule
+   * unjudged; anything unreadable answers {@code null}.
    *
    * <p>The roots are exactly those {@link #wireHardForkBase} takes the hard-fork root from, so the
    * two cannot disagree about a proposal. Either consumer may be {@code null}.
@@ -2194,13 +2198,15 @@ final class GovernanceBoot {
           proposedIn;
       final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());
       // NDC-3/NDC-4: the constitution's guardrails script, for the GOV guardrails rule. Unknown,
-      // never guessed, when the snapshot's constitution does not decode.
+      // never guessed, when the snapshot's constitution does not decode. The anchor travels with
+      // it ({@link SnapshotGovStateLoader#decodeConstitution}): the snapshot arm needs only the
+      // hash, and the sidecar carries both so a TRUST resume restores the same constitution.
       RatifyMonitor.Guardrails bootGuardrails = null;
       try {
-        bootGuardrails =
-            new RatifyMonitor.Guardrails(
-                SnapshotGovStateLoader.decodeConstitutionGuardrails(
-                    SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
+        SnapshotGovStateLoader.Constitution constitution =
+            SnapshotGovStateLoader.decodeConstitution(
+                SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+        bootGuardrails = new RatifyMonitor.Guardrails(constitution.guardrails());
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
