@@ -26,10 +26,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * finisher deposits, as with the reorder hedge ({@code FromGenesisSync.acceptDeposit}). Each
  * further copy waits one more such period; at most {@code maxCopies} per unit.
  *
- * <p>Configured by {@code -Dcardano.bean.sync.hedge.overdue} ({@code true} default), {@code .k}
- * (3), {@code .minMillis} (10000), {@code .maxCopies} (3) under {@code cardano.bean.sync.hedge},
- * and {@code cardano.bean.sync.hedge.abPeriodSec} (0): when positive, the hedge is on only in every
- * other period of that many seconds, so one run measures both arms on the same network.
+ * <p>DEFAULT OFF (owner decision 2026-11-24: flip only after a long-span A/B shows it is faster).
+ * Configured by {@code -Dcardano.bean.sync.hedge.overdue} ({@code false} default; {@code true}
+ * enables), {@code .k} (3), {@code .minMillis} (10000), {@code .maxCopies} (3) under {@code
+ * cardano.bean.sync.hedge}, and {@code cardano.bean.sync.hedge.abPeriodSec} (0): when positive, the
+ * run alternates OFF and ON arms every that many seconds (OFF first), whatever the default or
+ * {@code .overdue} say, so an A/B on the same network needs only that one property.
  *
  * <p>Thread-safe: workers record attempts and latencies; the store decides.
  */
@@ -58,12 +60,21 @@ final class OverdueHedge {
 
   static OverdueHedge fromProperties() {
     String p = "cardano.bean.sync.hedge.";
+    long ab = Long.getLong(p + "abPeriodSec", 0L);
     return new OverdueHedge(
-        Boolean.parseBoolean(System.getProperty(p + "overdue", "true")),
+        configuredOn(System.getProperty(p + "overdue"), ab),
         Double.parseDouble(System.getProperty(p + "k", "3")),
         Long.getLong(p + "minMillis", 10_000L),
         Integer.getInteger(p + "maxCopies", 3),
-        Long.getLong(p + "abPeriodSec", 0L));
+        ab);
+  }
+
+  /**
+   * Whether the hedge is configured on: off unless {@code overdue} is {@code "true"}; a positive A/B
+   * period selects the A/B schedule (both arms) regardless. Pure.
+   */
+  static boolean configuredOn(String overdue, long abPeriodSec) {
+    return abPeriodSec > 0 || Boolean.parseBoolean(overdue);
   }
 
   /**
@@ -90,6 +101,11 @@ final class OverdueHedge {
   /** Whether the hedge is active now (configured on, and in an "on" period of the A/B schedule). */
   boolean active(long nowNanos) {
     return on && armOn(nowNanos, origin, abPeriodNanos);
+  }
+
+  /** The schedule origin, for tests that place instants inside a given A/B period. */
+  long originNanosForTest() {
+    return origin;
   }
 
   void attemptStarted(long seq, long nowNanos) {

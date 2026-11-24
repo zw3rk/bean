@@ -183,7 +183,7 @@ public final class FromGenesisSync {
   private final AdaptivePeerPool<Peer> pool;
   // Default off: -Dcardano.bean.sync.unitTimers=<file> times every unit fetch and every store wait.
   private final SyncUnitTimers timers = SyncUnitTimers.fromProperty();
-  // The overdue hedge of the head unit (on by default; see OverdueHedge for the properties).
+  // The overdue hedge of the head unit (OFF by default, owner 2026-11-24; see OverdueHedge for the properties).
   private final OverdueHedge overdueHedge = OverdueHedge.fromProperties();
   private final long networkMagic;
   private final long byronSlotsPerEpoch;

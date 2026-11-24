@@ -837,6 +837,33 @@ LIVE, (i). from\-genesis catch\-up safety timeout
 \fBcardano.bean.sync.header.deadline.millis\fR
 LIVE, (i). "
 .TP
+\fBcardano.bean.sync.hedge.overdue\fR
+LIVE (boot, once), (i). overdue\-fetch hedge of the from\-genesis head unit. Default false (OFF; owner decision 2026\-11\-24: flip only after a long\-span A/B shows it faster); only the value true enables it. Enabled, the head unit's attempt is copied to another worker once it has run k x the median latency of the last 128 successful fetches; the first finisher deposits. A positive abPeriodSec selects the A/B schedule regardless of this key
+.TP
+\fBcardano.bean.sync.hedge.abPeriodSec\fR
+LIVE (boot, once), (iii). default 0 (no schedule). When positive, the run alternates OFF and ON arms every N seconds (OFF first), whatever the default or .overdue say: the one property an A/B needs. The unit timers' S rows carry the arm as hedge_on
+.TP
+\fBcardano.bean.sync.hedge.k\fR
+LIVE (boot, once), (i). default 3: overdue period = k x median fetch latency (floor .minMillis); each further copy waits one more period. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.minMillis\fR
+LIVE (boot, once), (i). default 10000: floor of the overdue period. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.maxCopies\fR
+LIVE (boot, once), (i). default 3: at most this many hedge copies of one head unit. Inert while the hedge is off
+.TP
+\fBcardano.bean.sync.hedge.*\fR
+LIVE (boot, once), (i). the five cardano.bean.sync.hedge. keys above (overdue, abPeriodSec, k, minMillis, maxCopies), read by prefix concatenation; the hedge is OFF by default
+.TP
+\fBcardano.bean.sync.unitTimers\fR
+LIVE (boot, once), (iii). default unset (off). A file path: times every from\-genesis unit fetch and every store wait (S row per wait, H row per overdue\-hedge copy). Diagnostic only
+.TP
+\fBcardano.bean.sync.checkpointEveryBlocks\fR
+LIVE (boot, once), (i). default 100000, minimum 1000: stored blocks between two fold checkpoints; a shorter interval bounds the store on a small disk
+.TP
+\fBcardano.bean.sync.epochProbe\fR
+LIVE (boot, once), (iii). default unset (off). A file path: writes the fold's UTxO at every epoch boundary. Diagnostic only
+.TP
 \fBcardano.bean.mempool.trace\fR
 FROZEN, (iii). 3rd independent copy
 .TP

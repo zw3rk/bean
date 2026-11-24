@@ -64,6 +64,29 @@ final class OverdueHedgeTest {
   }
 
   @Test
+  void defaultIsNoHedge() {
+    assertFalse(OverdueHedge.configuredOn(null, 0), "default: no hedge");
+    assertFalse(OverdueHedge.configuredOn("false", 0));
+    assertFalse(OverdueHedge.configuredOn("garbage", 0));
+  }
+
+  @Test
+  void explicitEnableAndTheAbSwitchStillHedge() {
+    assertTrue(OverdueHedge.configuredOn("true", 0), "explicit enable");
+    // The A/B period alone selects the schedule, regardless of the default or .overdue.
+    assertTrue(OverdueHedge.configuredOn(null, 900));
+    assertTrue(OverdueHedge.configuredOn("false", 900));
+    // Under the A/B schedule both arms occur: off in the first period, on in the second.
+    OverdueHedge ab = new OverdueHedge(OverdueHedge.configuredOn(null, 900), 3, 10_000, 3, 900);
+    assertFalse(ab.active(ab.originNanosForTest() + 5 * S), "arm A: off");
+    assertTrue(ab.active(ab.originNanosForTest() + 905 * S), "arm B: on");
+    assertFalse(ab.active(ab.originNanosForTest() + 1_805 * S), "arm A again");
+    // Default-off hedge never fires, in any period.
+    OverdueHedge off = new OverdueHedge(OverdueHedge.configuredOn(null, 0), 3, 10_000, 3, 0);
+    assertFalse(off.active(off.originNanosForTest() + 905 * S));
+  }
+
+  @Test
   void copiesOnlyARunningOverdueAttempt() {
     OverdueHedge h = new OverdueHedge(true, 3, 10_000, 3, 0);
     for (int i = 0; i < 10; i++) {
