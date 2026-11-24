@@ -306,8 +306,11 @@ final class GovernanceBoot {
     // only (RatifyMonitor.EnactedChain): a TRUST resume restores it from the installed freeze's
     // trailing constitution field instead — unknown (never guessed) when the payload predates
     // that field, until a boundary enacts a constitution or a fresh fold reads the snapshot.
+    // TRUST-constitution: the seed carries the anchor with the hash (a snapshot that decoded both
+    // halves), so the first export already names the enacted constitution; an anchorless seed boots
+    // hash-only, exactly as before.
     if (seed.bootGuardrails() != null) {
-      ratifyMonitor.bootGuardrails(seed.bootGuardrails().script());
+      ratifyMonitor.bootGuardrails(seed.bootGuardrails().script(), seed.bootConstitutionAnchor());
     }
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
@@ -899,6 +902,10 @@ final class GovernanceBoot {
    *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
    *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
    *     constitution of)
+   * @param bootConstitutionAnchor TRUST-constitution: the constitution's verbatim anchor bytes
+   *     travelling with {@code bootGuardrails} (a snapshot that decoded both halves), or {@code
+   *     null} when the seed knows no anchor. The monitor exports the pair only when both halves
+   *     are known.
    * @param conwayVersionAssumed L1: the seed's protocol version at the Conway translation is
    *     assumed, not known. A from-genesis fold learns no pre-Conway update, so a genesis that
    *     states a major below 9 is lifted to 9.0 there ({@link #atConwayTranslationMajor}), which is
@@ -921,6 +928,7 @@ final class GovernanceBoot {
       LiveCommittee committee,
       long committeeMinSize,
       RatifyMonitor.Guardrails bootGuardrails,
+      byte[] bootConstitutionAnchor,
       boolean conwayVersionAssumed) {
 
     /**
@@ -955,7 +963,85 @@ final class GovernanceBoot {
           committee,
           committeeMinSize,
           bootGuardrails,
+          null,
           false);
+    }
+
+    /**
+     * TRUST-constitution: as above, with the constitution's verbatim anchor travelling with its
+     * guardrails (a snapshot that decoded both halves). Existing callers without an anchor keep
+     * the 11-argument form, which seeds no anchor.
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails,
+        byte[] bootConstitutionAnchor) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          bootConstitutionAnchor,
+          false);
+    }
+
+    /**
+     * TRUST-constitution: the pre-existing 12-argument shape (a snapshot or genesis seed that names
+     * the guardrails but no anchor): the anchor is unknown, exactly as before. Kept so existing
+     * callers keep compiling with unchanged meaning; the last-argument types ({@code boolean} vs
+     * {@code byte[]}) keep the two 12-argument forms unambiguous.
+     */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome,
+        LiveCommittee committee,
+        long committeeMinSize,
+        RatifyMonitor.Guardrails bootGuardrails,
+        boolean conwayVersionAssumed) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          committee,
+          committeeMinSize,
+          bootGuardrails,
+          null,
+          conwayVersionAssumed);
     }
 
     /** Without the constitution's guardrails: they are not known to the monitor. */
@@ -2202,11 +2288,13 @@ final class GovernanceBoot {
       // it ({@link SnapshotGovStateLoader#decodeConstitution}): the snapshot arm needs only the
       // hash, and the sidecar carries both so a TRUST resume restores the same constitution.
       RatifyMonitor.Guardrails bootGuardrails = null;
+      byte[] bootConstitutionAnchor = null;
       try {
         SnapshotGovStateLoader.Constitution constitution =
             SnapshotGovStateLoader.decodeConstitution(
                 SnapshotLoader.rawConwayGovState(snapshotStateBytes));
         bootGuardrails = new RatifyMonitor.Guardrails(constitution.guardrails());
+        bootConstitutionAnchor = constitution.anchor();
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -2237,7 +2325,8 @@ final class GovernanceBoot {
           committee::adopt,
           committee,
           seed.committeeMinSize(),
-          bootGuardrails);
+          bootGuardrails,
+          bootConstitutionAnchor);
     }
     if (genesisPParams.get() == null) {
       return null; // no conway-genesis voting thresholds ⇒ no seed
@@ -2285,6 +2374,7 @@ final class GovernanceBoot {
         committee::adopt,
         committee,
         conway.committeeMinSize(),
+        null,
         null,
         // L1: read before the fold lifts the holder at the Conway translation.
         protocolMajorBelowConway(genesisPParams.get()));

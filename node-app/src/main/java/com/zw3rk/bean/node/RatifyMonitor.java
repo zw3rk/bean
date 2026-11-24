@@ -169,10 +169,10 @@ public final class RatifyMonitor implements BlockSink {
    * dataHash]} (cardano-ledger {@code a8202cd7f3}, {@code
    * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1036-1053}), or null when
    * not known. Guarded by this monitor's lock and always assigned together with {@link
-   * #guardrails}: a live-enacted constitution re-encodes its proposal's anchor (byte-identical to
-   * upstream's canonical encoding), an installed freeze carries its own bytes through, and a boot
-   * or an anchorless enactment leaves null. The sidecar exports the pair only when both halves
-   * are known — never a hash with a guessed anchor.
+   * #guardrails}: a snapshot boot seeds both halves, a live-enacted constitution re-encodes its
+   * proposal's anchor (byte-identical to upstream's canonical encoding), an installed freeze
+   * carries its own bytes through, and an anchorless enactment leaves null. The sidecar exports
+   * the pair only when both halves are known — never a hash with a guessed anchor.
    */
   private byte[] constitutionAnchor;
 
@@ -184,11 +184,23 @@ public final class RatifyMonitor implements BlockSink {
    * not at all.
    */
   synchronized void bootGuardrails(Optional<byte[]> script) {
+    bootGuardrails(script, null);
+  }
+
+  /**
+   * TRUST-constitution: as {@link #bootGuardrails(Optional)}, with the constitution's verbatim
+   * anchor ({@code SnapshotGovStateLoader.decodeConstitution}): the snapshot arm seeds both halves
+   * so the first export already carries the constitution the chain enacted, and a TRUST resume of
+   * it restores the fresh-fold value. A null anchor is an anchorless boot (the hash-only path) and
+   * exports nothing, exactly as before.
+   */
+  synchronized void bootGuardrails(Optional<byte[]> script, byte[] anchor) {
     EnactedChain chain = enactedChain;
     if (chain == null || !chain.asBuilt()) {
       return;
     }
     guardrails = new Guardrails(script);
+    constitutionAnchor = anchor == null ? null : anchor.clone();
     enactedChain = new EnactedChain(chain.relation(), chain.version(), true, guardrails);
   }
 
