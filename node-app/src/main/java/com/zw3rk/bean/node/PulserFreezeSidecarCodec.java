@@ -55,8 +55,47 @@ final class PulserFreezeSidecarCodec {
   private static final int ARITY_WITH_COMMITTEE = 13;
 
   /**
+   * TRUST-constitution: the same fields, the committee the freeze seats (or CBOR null when it names
+   * none), then the enacted constitution. The constitution is {@code [anchorBytes, guardrails]}:
+   * {@code anchorBytes} are the verbatim CBOR bytes of upstream's {@code Anchor = [url, dataHash]}
+   * and {@code guardrails} is the {@code StrictMaybe ScriptHash} (the hash bytes, or CBOR null for
+   * none; cardano-ledger {@code a8202cd7f3} {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1036-1053}). A null
+   * constitution field, and any 12/13-arity payload, is a constitution that is not known — never
+   * guessed, and never a boot failure.
+   */
+  private static final int ARITY_WITH_CONSTITUTION = 14;
+
+  /**
+   * The enacted constitution a freeze carries. {@code anchor} is the verbatim CBOR bytes of
+   * upstream's {@code Anchor}; {@code guardrailsHash} is the guardrails script hash, or empty when
+   * the constitution names none. A null reference (not an empty record) is \"unknown\".
+   */
+  record EnactedConstitution(byte[] anchor, Optional<byte[]> guardrailsHash) {
+    EnactedConstitution {
+      anchor = anchor.clone();
+      guardrailsHash = guardrailsHash.map(byte[]::clone);
+    }
+
+    /** WARNING: returns the internal arrays (not copies); callers must not mutate them. */
+    @Override
+    public byte[] anchor() {
+      return anchor;
+    }
+
+    /** WARNING: the contained array is the internal one when present; do not mutate it. */
+    @Override
+    public Optional<byte[]> guardrailsHash() {
+      return guardrailsHash;
+    }
+  }
+
+  /**
    * {@code committee} is null when the payload does not name its committee (a freeze encoded
    * without one).
+   *
+   * <p>{@code constitution} is null when the payload does not name its constitution (any 12/13-arity
+   * payload, or a 14-arity one with a null constitution field).
    */
   record Decoded(
       long epoch,
@@ -64,7 +103,8 @@ final class PulserFreezeSidecarCodec {
       Inputs inputs,
       byte[] pparams,
       GovRelation relation,
-      CommitteeMembership committee) {
+      CommitteeMembership committee,
+      EnactedConstitution constitution) {
 
     /**
      * WS48: the committee this freeze seats, when the payload determines it: the one it names, or,
@@ -81,6 +121,15 @@ final class PulserFreezeSidecarCodec {
         return Optional.of(new CommitteeMembership(Map.of(), seats.quorum(), seats.elected()));
       }
       return Optional.empty();
+    }
+
+    /**
+     * TRUST-constitution: the enacted constitution the payload names, or empty when it names none
+     * (any 12/13-arity payload, or a 14-arity one with a null constitution field). Empty is
+     * \"unknown\", never \"no constitution\": the caller falls back to the snapshot fold.
+     */
+    Optional<EnactedConstitution> knownConstitution() {
+      return Optional.ofNullable(constitution);
     }
   }
 
@@ -107,8 +156,29 @@ final class PulserFreezeSidecarCodec {
       byte[] pparams,
       GovRelation relation,
       CommitteeMembership committee) {
+    return encode(epoch, gov, inputs, pparams, relation, committee, null);
+  }
+
+  /**
+   * TRUST-constitution: with the committee the freeze seats and the constitution it enacts, so a
+   * TRUST resume can put both back. {@code null} constitution writes the 12/13-element payload
+   * without it (unknown, as before); a non-null one writes the 14-element payload, with a CBOR
+   * null committee field when {@code committee} is null.
+   */
+  static byte[] encode(
+      long epoch,
+      GovState gov,
+      Inputs inputs,
+      byte[] pparams,
+      GovRelation relation,
+      CommitteeMembership committee,
+      EnactedConstitution constitution) {
     CborWriter w =
-        new CborWriter().writeArrayHeader(committee == null ? ARITY : ARITY_WITH_COMMITTEE);
+        new CborWriter()
+            .writeArrayHeader(
+                constitution == null
+                    ? (committee == null ? ARITY : ARITY_WITH_COMMITTEE)
+                    : ARITY_WITH_CONSTITUTION);
     w.writeUInt(epoch);
     w.writeBytes(GovStateCheckpointCodec.encode(gov, VoteDelegationState.EMPTY));
     w.writeBytes(pparams == null ? new byte[0] : pparams);
@@ -121,8 +191,17 @@ final class PulserFreezeSidecarCodec {
     writeExpired(w, inputs.dRepDistribution(), inputs.dRepExpired());
     writeYes(w, gov, inputs);
     writeExpiry(w, gov, inputs);
-    if (committee != null) {
-      writeMembership(w, committee);
+    if (constitution == null) {
+      if (committee != null) {
+        writeMembership(w, committee);
+      }
+    } else {
+      if (committee != null) {
+        writeMembership(w, committee);
+      } else {
+        w.writeNull();
+      }
+      writeConstitution(w, constitution);
     }
     return w.toByteArray();
   }
@@ -134,7 +213,7 @@ final class PulserFreezeSidecarCodec {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(payload));
       long arity = r.readArrayHeader();
-      if (arity != ARITY && arity != ARITY_WITH_COMMITTEE) {
+      if (arity != ARITY && arity != ARITY_WITH_COMMITTEE && arity != ARITY_WITH_CONSTITUTION) {
         return null;
       }
       long epoch = r.readUInt();
@@ -149,7 +228,20 @@ final class PulserFreezeSidecarCodec {
       Set<Credential> expired = readExpired(r);
       Map<GovActionId, Boolean> yes = readYes(r);
       Map<GovActionId, Long> expiry = readExpiry(r);
-      CommitteeMembership membership = arity == ARITY_WITH_COMMITTEE ? readMembership(r) : null;
+      CommitteeMembership membership = null;
+      EnactedConstitution constitution = null;
+      if (arity == ARITY_WITH_COMMITTEE) {
+        membership = readMembership(r);
+      } else if (arity == ARITY_WITH_CONSTITUTION) {
+        // The committee field is nullable at arity 14 (a freeze that names no committee but does
+        // name its constitution); the constitution field is nullable too (explicitly unknown).
+        if (r.peekMajorType() == 7) {
+          r.readNull();
+        } else {
+          membership = readMembership(r);
+        }
+        constitution = readConstitutionOrNull(r);
+      }
       // NOD30-1: a sidecar with trailing bytes is corrupt, not decodable: without this check
       // the extra bytes are silently ignored and the freeze resumes from a truncated image.
       if (r.hasRemaining()) {
@@ -165,7 +257,7 @@ final class PulserFreezeSidecarCodec {
               id -> expiry.getOrDefault(id, Long.MAX_VALUE),
               treasury,
               (dRep, action) -> Boolean.TRUE.equals(yes.get(action)));
-      return new Decoded(epoch, gov, inputs, pparams, relation, membership);
+      return new Decoded(epoch, gov, inputs, pparams, relation, membership, constitution);
     } catch (RuntimeException ignored) {
       return null;
     }
@@ -481,6 +573,45 @@ final class PulserFreezeSidecarCodec {
     }
     Ratio quorum = new Ratio(r.readBigInteger(), r.readBigInteger());
     return new CommitteeMembership(members, quorum, r.readBool());
+  }
+
+  /**
+   * TRUST-constitution: {@code [anchorBytes, guardrails]}. Both are verbatim: the anchor is not
+   * parsed (it is upstream's {@code Anchor} encoding, kept byte-exact) and the guardrails are the
+   * {@code StrictMaybe ScriptHash} bytes or CBOR null. Verbatim keeps a future anchor shape
+   * decodable here; the node judges the bytes it carries, never their absence.
+   */
+  private static void writeConstitution(CborWriter w, EnactedConstitution constitution) {
+    w.writeArrayHeader(2).writeBytes(constitution.anchor().clone());
+    if (constitution.guardrailsHash().isPresent()) {
+      w.writeBytes(constitution.guardrailsHash().get().clone());
+    } else {
+      w.writeNull();
+    }
+  }
+
+  /**
+   * TRUST-constitution: a null field is an explicitly unknown constitution (like a 12/13-arity
+   * payload naming none). Anything else must be the {@code [anchorBytes, guardrails]} pair, or the
+   * payload is corrupt and refused.
+   */
+  private static EnactedConstitution readConstitutionOrNull(CborReader r) {
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return null;
+    }
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalStateException("constitution");
+    }
+    byte[] anchor = CborSegments.bytes(r.readByteString());
+    Optional<byte[]> guardrails;
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      guardrails = Optional.empty();
+    } else {
+      guardrails = Optional.of(CborSegments.bytes(r.readByteString()));
+    }
+    return new EnactedConstitution(anchor, guardrails);
   }
 
   private static void writeCred(CborWriter w, Credential c) {

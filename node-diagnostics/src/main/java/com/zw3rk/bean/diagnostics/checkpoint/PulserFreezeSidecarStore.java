@@ -82,11 +82,22 @@ public final class PulserFreezeSidecarStore {
    * #markersKnown} is false) and the node reads the committee as unknown until a fresh fold. A
    * format 4 reader meets a format 5 file as another version and refuses it, which costs one fresh
    * fold and is the safe direction.
+   *
+   * <p>TRUST-constitution: 6, an additive bump. The layout is format 5's; the version vouches that
+   * the payload may carry the enacted constitution ({@code PulserFreezeSidecarCodec} arity 14: the
+   * verbatim anchor bytes plus the {@code StrictMaybe} guardrails hash). A format 6 reader still
+   * reads 4 and 5 — their payloads name no constitution, so the resume treats it as unknown and
+   * falls back to the snapshot fold for it. A format 5 reader meets a format 6 file as another
+   * version and refuses it, which costs one fresh fold and is the safe direction: an old binary
+   * must never resume from a freeze whose constitution it cannot see.
    */
-  static final int FORMAT_VERSION = 5;
+  static final int FORMAT_VERSION = 6;
 
   /** The last format that stored present hot keys only; still read, committee markers unknown. */
   static final int FORMAT_VERSION_NO_MARKERS = 4;
+
+  /** The last format whose payload cannot carry a constitution; still read, constitution unknown. */
+  static final int FORMAT_VERSION_NO_CONSTITUTION = 5;
 
   private static final int ARITY = 5;
 
@@ -232,7 +243,7 @@ public final class PulserFreezeSidecarStore {
 
   /**
    * As {@link #loadCommitteeHotKeys}, with whether the resigned markers are complete: true for a
-   * format 5 file written by a node that had them, false for a format 4 file (NDC-B11).
+   * format 5-or-later file written by a node that had them, false for a format 4 file (NDC-B11).
    */
   public static Optional<CommitteeKeys> loadCommittee(Path dir, Point expected) {
     return loadDecoded(dir, expected)
@@ -285,8 +296,8 @@ public final class PulserFreezeSidecarStore {
 
   /**
    * {@code [magic, version, slot, hash, payload]}, plus {@code [[cold, hot|null], ...]} sorted by
-   * cold credential and a trailing {@code markersKnown} flag when keys are stored (format 5; a null
-   * hot credential is the resigned marker). A credential is {@code [isScript, hash]}.
+   * cold credential and a trailing {@code markersKnown} flag when keys are stored (formats 5 and 6;
+   * a null hot credential is the resigned marker). A credential is {@code [isScript, hash]}.
    */
   private static byte[] encodeBody(
       Point point,
@@ -330,13 +341,14 @@ public final class PulserFreezeSidecarStore {
       throw new IllegalStateException("pulser sidecar magic");
     }
     long version = r.readUInt();
-    // The arity names the layout, the version vouches for it: format 4 is arity 5 or 6, format 5
-    // is arity 5 or 7. Anything else is another format and is refused.
-    boolean v5 = version == FORMAT_VERSION;
-    if (!v5 && version != FORMAT_VERSION_NO_MARKERS) {
+    // The arity names the layout, the version vouches for it: format 4 is arity 5 or 6, formats 5
+    // and 6 are arity 5 or 7. Anything else is another format and is refused.
+    boolean v6 = version == FORMAT_VERSION;
+    boolean v5 = version == FORMAT_VERSION_NO_CONSTITUTION;
+    if (!v6 && !v5 && version != FORMAT_VERSION_NO_MARKERS) {
       throw new IllegalStateException("pulser sidecar version");
     }
-    if (v5 ? n == ARITY_WITH_COMMITTEE : n == ARITY_WITH_COMMITTEE_MARKERS) {
+    if ((v6 || v5) ? n == ARITY_WITH_COMMITTEE : n == ARITY_WITH_COMMITTEE_MARKERS) {
       throw new IllegalStateException("pulser sidecar arity " + n + " for version " + version);
     }
     long slot = r.readInt();
@@ -356,7 +368,8 @@ public final class PulserFreezeSidecarStore {
         }
         Credential cold = readCredential(r);
         Optional<Credential> hot;
-        if (v5 && r.peekMajorType() == 7) { // CBOR simple value: null, the resigned marker
+        // CBOR simple value: null, the resigned marker (formats 5 and 6 only).
+        if ((v6 || v5) && r.peekMajorType() == 7) {
           r.readNull();
           hot = Optional.empty();
         } else {
