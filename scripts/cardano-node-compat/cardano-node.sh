@@ -86,12 +86,16 @@
 #                               tip (`cardano-cli query tip`) in-shim and
 #                               SIGTERM bean at the target (needs cardano-cli
 #                               on PATH, else exit 2).
-#   --tracer-socket-path-accept/--tracer-socket-path-connect map to a defined
-#                               sink: BEAN_LOCLI_TRACE=<db>/locli-trace.jsonl
-#                               plus TRACE_DISPATCHER_LOGGING_HOSTNAME set to
-#                               the node id recorded in the run manifest (the
-#                               workbench host). Separate trace files do not
-#                               distinguish colliding hosts.
+#   --tracer-socket-path-accept/--tracer-socket-path-connect map to the
+#                               workbench stdout contract: BEAN_LOCLI_TRACE=stdout
+#                               (cardano-node-format JSON trace lines go to fd 1,
+#                               where supervisord captures them into the node's
+#                               stdout for locli and the healthcheck jqs) plus
+#                               TRACE_DISPATCHER_LOGGING_HOSTNAME set to the node
+#                               id recorded in the run manifest (the workbench
+#                               host). Separate trace files do not distinguish
+#                               colliding hosts. Bean's human log stays on
+#                               stderr (System.Logger + wrapper warnings).
 #   --testnet-magic N / --mainnet -> magic (bean --network label defaults to
 #                               $BEAN_COMPAT_NETWORK, else "devnet"; mainnet
 #                               magic 764824073 with --network mainnet). The
@@ -598,10 +602,13 @@ if [[ -n "$TRACER_ACCEPT" ]]; then TRACE_MODE="accept:$TRACER_ACCEPT"
 elif [[ -n "$TRACER_CONNECT" ]]; then TRACE_MODE="connect:$TRACER_CONNECT"
 fi
 if [[ -n "$TRACE_MODE" ]]; then
-  TRACE_PATH="$DB_DIR/locli-trace.jsonl"
-  export BEAN_LOCLI_TRACE="$TRACE_PATH"
+  # Wrapper-mode rule: JSON trace lines go to fd 1 (the BEAN_LOCLI_TRACE emitter
+  # pointed at stdout), the human log to fd 2. supervisord captures fd 1 into
+  # the node's stdout, which is what locli and the healthcheck jqs read.
+  TRACE_PATH="stdout"
+  export BEAN_LOCLI_TRACE="stdout"
   export TRACE_DISPATCHER_LOGGING_HOSTNAME="$NODE_ID"
-  warn "cardano-tracer socket ($TRACE_MODE) mapped to the locli trace sink BEAN_LOCLI_TRACE=$TRACE_PATH TRACE_DISPATCHER_LOGGING_HOSTNAME=$NODE_ID (bean has no cardano-tracer socket)"
+  warn "cardano-tracer socket ($TRACE_MODE) mapped to the locli trace sink BEAN_LOCLI_TRACE=stdout TRACE_DISPATCHER_LOGGING_HOSTNAME=$NODE_ID (bean has no cardano-tracer socket)"
 fi
 
 # --- run manifest (inputs + resolved sink paths for post-mortems) ---

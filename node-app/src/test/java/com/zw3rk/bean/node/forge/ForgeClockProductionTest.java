@@ -57,6 +57,8 @@ final class ForgeClockProductionTest {
   private static final List<String> WINNER =
       List.of(
           "Forge.Loop.StartLeadershipCheck",
+          "Forge.Loop.LedgerState",
+          "Forge.Loop.LedgerView",
           "Forge.Loop.NodeIsLeader",
           "Forge.Loop.ForgedBlock",
           "Forge.Loop.AdoptedBlock");
@@ -97,8 +99,12 @@ final class ForgeClockProductionTest {
       assertEquals(
           List.of(
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeNotLeader",
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeIsLeader",
               "Forge.Loop.ForgedBlock",
               "Forge.Loop.AdoptedBlock"),
@@ -156,12 +162,11 @@ final class ForgeClockProductionTest {
   }
 
   private static void assertNoUnwiredStages(String text) {
+    // LedgerState and LedgerView ride every leadership check now; the rest stay unwired.
     for (String banned :
         List.of(
             "utxoSize",
             "chainDensity",
-            "LedgerState",
-            "LedgerView",
             "ForgeTickedLedgerState",
             "BlockContext",
             "ForgingMempoolSnapshot")) {

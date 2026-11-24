@@ -59,6 +59,17 @@ final class ServeStage {
 
   private ServeStage() {}
 
+  /**
+   * Emits {@code Shutdown.Requesting} with the real trigger as the reason (the JVM shutdown
+   * sequence — SIGTERM or an in-process {@code System.exit}). Called first in the shutdown hook,
+   * while the trace sink is still open; a no-op when the locli trace is off. Package-visible so
+   * the healthcheck predicate match (namespace plus {@code kind}) is pinned by test.
+   */
+  static void emitShutdownRequesting(String reason) {
+    LocliTraceHookup.emit(
+        () -> com.zw3rk.bean.observability.trace.TraceEvents.shutdownRequesting(reason));
+  }
+
   /** The context this stage hands to the stages after it. */
   record Serving(java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
 
@@ -374,6 +385,10 @@ final class ServeStage {
             new Thread(
                 () -> {
                   running.set(false);
+                  // The workbench healthcheck's last_shutdown_requesting reads
+                  // Shutdown.Requesting/RequestingShutdown off stdout: emit first, while the
+                  // trace sink is still open.
+                  emitShutdownRequesting("JVM shutdown hook");
                   // Round-2 C discriminator, before any step runs (all reads lock-free).
                   logShutdownBacklog(chainDb);
                   // A-MED-22: every step is ISOLATED. These are all failure-capable (persistUpTo

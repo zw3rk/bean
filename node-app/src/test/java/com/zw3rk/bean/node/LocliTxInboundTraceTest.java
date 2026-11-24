@@ -458,11 +458,11 @@ final class LocliTxInboundTraceTest {
 
   private static void assertPair(String collected, String processed, boolean accepted) {
     assertTrue(collected.contains("\"ns\":\"TxSubmission.TxInbound.Collected\""), collected);
-    assertTrue(collected.contains("\"kind\":\"Collected\""), collected);
+    assertTrue(collected.contains("\"kind\":\"TraceTxSubmissionCollected\""), collected);
     assertTrue(collected.contains("\"count\":1"), collected);
     assertTrue(collected.contains("\"peer\":{}"), collected);
     assertTrue(processed.contains("\"ns\":\"TxSubmission.TxInbound.Processed\""), processed);
-    assertTrue(processed.contains("\"kind\":\"Processed\""), processed);
+    assertTrue(processed.contains("\"kind\":\"TraceTxSubmissionProcessed\""), processed);
     assertTrue(processed.contains("\"peer\":{}"), processed);
     if (accepted) {
       assertTrue(processed.contains("\"accepted\":1"), processed);

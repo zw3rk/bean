@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -64,6 +65,8 @@ final class ForgeClockLocliTest {
   private static final List<String> LEADER =
       List.of(
           "Forge.Loop.StartLeadershipCheck",
+          "Forge.Loop.LedgerState",
+          "Forge.Loop.LedgerView",
           "Forge.Loop.NodeIsLeader",
           "Forge.Loop.ForgedBlock",
           "Forge.Loop.AdoptedBlock");
@@ -133,7 +136,11 @@ final class ForgeClockLocliTest {
       loop.setForgeTrace(LocliForgeCapture.listener());
       assertFalse(loop.forgeSlot(100, NONCE, Ratio.ZERO, Ratio.of(1, 2)).isPresent());
       assertEquals(
-          List.of("Forge.Loop.StartLeadershipCheck", "Forge.Loop.NodeNotLeader"),
+          List.of(
+              "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
+              "Forge.Loop.NodeNotLeader"),
           LocliForgeCapture.namespaces(capture.text()));
       assertTrue(capture.text().contains("\"kind\":\"TraceNodeNotLeader\""));
       assertNoUnwiredStages(capture.text());
@@ -158,12 +165,16 @@ final class ForgeClockLocliTest {
       assertEquals(
           List.of(
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeNotLeader",
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeNotLeader"),
           LocliForgeCapture.namespaces(text));
-      assertEquals(2, count(text, "\"slot\":1}"));
-      assertEquals(2, count(text, "\"slot\":5}"));
+      assertEquals(4, count(text, "\"slot\":1},"));
+      assertEquals(4, count(text, "\"slot\":5},"));
       assertFalse(text.contains("\"slot\":2}"));
       assertFalse(text.contains("\"slot\":3}"));
       assertFalse(text.contains("\"slot\":4}"));
@@ -186,6 +197,8 @@ final class ForgeClockLocliTest {
       assertEquals(
           List.of(
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeIsLeader",
               "Forge.Loop.NodeCannotForge"),
           LocliForgeCapture.namespaces(text));
@@ -214,6 +227,8 @@ final class ForgeClockLocliTest {
       assertEquals(
           List.of(
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeIsLeader",
               "Forge.Loop.ForgedBlock",
               "Forge.Loop.DidntAdoptBlock"),
@@ -247,6 +262,8 @@ final class ForgeClockLocliTest {
       assertEquals(
           List.of(
               "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView",
               "Forge.Loop.NodeIsLeader",
               "Forge.Loop.ForgedBlock",
               "Forge.Loop.DidntAdoptBlock",
@@ -279,13 +296,99 @@ final class ForgeClockLocliTest {
     assertEquals("", capture.text());
   }
 
+  /**
+   * A3: with no tip supplier installed (pure relay, or a test without a chain) the check emits
+   * no {@code BlockContext} — only the tip-less context trio.
+   */
+  @Test
+  void noTipSupplierEmitsNoBlockContext() {
+    LocliForgeCapture capture = new LocliForgeCapture();
+    capture.install();
+    try {
+      ProducerWiring.locliForgeTrace().leadershipCheckStarted(100);
+      assertEquals(
+          List.of(
+              "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView"),
+          LocliForgeCapture.namespaces(capture.text()));
+    } finally {
+      capture.uninstall();
+    }
+  }
+
+  /**
+   * A3: an installed-but-empty chain renders the upstream genesis form ({@code "genesis
+   * (origin)"}/0), exactly like the reference stdout's pre-tip slots.
+   */
+  @Test
+  void emptyChainRendersTheGenesisBlockContext() {
+    LocliForgeCapture capture = new LocliForgeCapture();
+    capture.install();
+    ProducerWiring.setBlockContextTip(Optional::empty);
+    try {
+      ProducerWiring.locliForgeTrace().leadershipCheckStarted(100);
+      List<String> names = LocliForgeCapture.namespaces(capture.text());
+      assertEquals(
+          List.of(
+              "Forge.Loop.StartLeadershipCheck",
+              "Forge.Loop.BlockContext",
+              "Forge.Loop.LedgerState",
+              "Forge.Loop.LedgerView"),
+          names);
+      String context =
+          capture.text().lines()
+              .filter(line -> line.contains("\"ns\":\"Forge.Loop.BlockContext\""))
+              .findFirst()
+              .orElseThrow();
+      assertTrue(
+          context.contains(
+              "\"data\":{\"current slot\":100,\"kind\":\"TraceBlockContext\","
+                  + "\"tip\":\"genesis (origin)\",\"tipBlockNo\":0}"),
+          "genesis form, got: " + context);
+      assertTrue(context.contains("\"sev\":\"Debug\""), "context is Debug, got: " + context);
+    } finally {
+      capture.uninstall();
+    }
+  }
+
+  /**
+   * A3: a stored tip renders {@code "<hex>@<slot>"} with {@code tipBlockNo} one past the header
+   * block number — the rule verified tip-by-tip over the whole reference run.
+   */
+  @Test
+  void storedTipRendersHashAtSlotWithTipBlockNoOnePast() {
+    LocliForgeCapture capture = new LocliForgeCapture();
+    capture.install();
+    byte[] hash = bytes(0x22, 32);
+    ProducerWiring.setBlockContextTip(
+        () -> Optional.of(new ImmutableDb.StoredBlock(7L, 90L, hash, new byte[0], new byte[0])));
+    try {
+      ProducerWiring.locliForgeTrace().leadershipCheckStarted(100);
+      String context =
+          capture.text().lines()
+              .filter(line -> line.contains("\"ns\":\"Forge.Loop.BlockContext\""))
+              .findFirst()
+              .orElseThrow();
+      String hex = HexFormat.of().formatHex(hash);
+      assertTrue(
+          context.contains(
+              "\"data\":{\"current slot\":100,\"kind\":\"TraceBlockContext\","
+                  + "\"tip\":\"" + hex + "@90\",\"tipBlockNo\":8}"),
+          "tip form, got: " + context);
+    } finally {
+      capture.uninstall();
+    }
+  }
+
   private static void assertNoUnwiredStages(String text) {
+    // LedgerState and LedgerView ride every leadership check now; BlockContext only when a tip
+    // supplier is installed (production), so it stays banned here with the still-unwired
+    // consensus-internal stages.
     for (String banned :
         List.of(
             "utxoSize",
             "chainDensity",
-            "LedgerState",
-            "LedgerView",
             "ForgeTickedLedgerState",
             "BlockContext",
             "ForgingMempoolSnapshot")) {

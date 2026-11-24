@@ -417,6 +417,24 @@ else
   bad "rts-bare-N-sets-no-flag" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-bare.err")"
 fi
 
+# 7f. the tracer-socket flags map to the workbench stdout contract: the JSON
+# trace lines go to fd 1 (BEAN_LOCLI_TRACE=stdout for the bean emitter), never
+# a sidecar file; the human log stays on fd 2.
+cat >"$T/fake-bean-trace.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_LOCLI_TRACE=%s\n' "${BEAN_LOCLI_TRACE-}"
+EOF
+chmod +x "$T/fake-bean-trace.sh"
+trace_out="$(BEAN_BIN="$T/fake-bean-trace.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/trace-db" --port 3001 \
+  --tracer-socket-path-accept /tmp/tracer.sock 2>"$T/trace.err")" || true
+if [[ "$trace_out" == "BEAN_LOCLI_TRACE=stdout" ]] \
+  && grep -qF "BEAN_LOCLI_TRACE=stdout" "$T/trace.err"; then
+  ok "tracer-socket-maps-to-stdout-sink"
+else
+  bad "tracer-socket-maps-to-stdout-sink" "out=$trace_out stderr: $(cat "$T/trace.err")"
+fi
+
 # 8-12. clean rejects (exit 2)
 expect_reject "unknown-flag" "unknown flag: --bogus-xyz" \
   --config config.json --database-path db --bogus-xyz 1

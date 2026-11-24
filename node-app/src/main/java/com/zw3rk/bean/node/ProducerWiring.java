@@ -609,15 +609,49 @@ final class ProducerWiring {
   }
 
   /**
+   * The chain tip supplier for {@code Forge.Loop.BlockContext}: the live {@link
+   * com.zw3rk.bean.storage.ChainDb#tip()} read at tick time. Set once where the forge trace is
+   * installed (the producer wiring owns the chain handle); null until then, and a null supplier
+   * emits no {@code BlockContext} — uninstalled paths (pure relay, tests without a chain) stay
+   * silent while an installed-but-empty chain renders the upstream genesis form.
+   */
+  private static volatile java.util.function.Supplier<Optional<StoredBlock>> blockContextTip;
+
+  /** Production/test seam: the tip {@link #blockContextTip} reads (null clears it). */
+  static void setBlockContextTip(java.util.function.Supplier<Optional<StoredBlock>> tip) {
+    blockContextTip = tip;
+  }
+
+  /**
    * One forge clock for every pool. The payload is built inside {@link LocliTraceHookup#emit}, so
    * a trace-off process pays a volatile read and does not allocate the event. Slot-only leadership
-   * check: the utxo/density overload would overwrite MachPerf.
+   * check: the utxo/density overload would overwrite MachPerf. The per-slot context trio follows
+   * the upstream order (check, context, ledger state, ledger view, verdict); {@code BlockContext}
+   * renders the live tip exactly like the reference ({@code "<hex>@<slot>"}, {@code tipBlockNo}
+   * one past the header block number, {@code "genesis (origin)"}/0 on the empty chain).
    */
   private static final ForgeTrace LOCLI_FORGE_TRACE =
       new ForgeTrace() {
         @Override
         public void leadershipCheckStarted(long slot) {
           LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+          java.util.function.Supplier<Optional<StoredBlock>> tipOf = blockContextTip;
+          if (tipOf != null) {
+            LocliTraceHookup.emit(
+                () -> {
+                  Optional<StoredBlock> tip = tipOf.get();
+                  if (tip.isEmpty()) {
+                    return TraceEvents.forgeBlockContext(slot, "genesis (origin)", 0L);
+                  }
+                  StoredBlock t = tip.get();
+                  return TraceEvents.forgeBlockContext(
+                      slot,
+                      LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo(),
+                      t.blockNo() + 1L);
+                });
+          }
+          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerState(slot));
+          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerView(slot));
         }
 
         @Override
@@ -5613,6 +5647,9 @@ final class ProducerWiring {
         }
       }
       ForgeTrace forgeTrace = locliForgeTrace();
+      // The BlockContext tip is the same chain handle the forge reads: one live read per slot,
+      // rendered "<hex>@<slot>" with tipBlockNo one past the header block number.
+      setBlockContextTip(chainDb::tip);
       for (ProducerService.PoolProducer pp : poolProducers) {
         pp.loop().setForgeTrace(forgeTrace);
         pp.loop()

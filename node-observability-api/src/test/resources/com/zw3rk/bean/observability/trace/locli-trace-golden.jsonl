@@ -2,75 +2,73 @@
 # (see LocliTraceEmitterTest.emitGolden); lines starting with '#' are documentation, skipped by
 # the test's reader.
 #
-# PROVENANCE — SELF-REFERENTIAL LIMITATION: this fixture is not diffed against a real
-# cardano-node JSONL corpus: no complete real-sample log corpus is published in the cardano-node
-# repository (bench/locli/test holds only Haskell unit tests, no .jsonl fixtures), and none was
-# obtainable. What was validated against upstream reality instead:
-#  (a) the envelope (at/ns/data/thread/host order, no sev, thread as string) matches the two
-#      real node lines quoted in locli's own source comments (client-us-04, 2024-10-19), and
-#  (b) every per-namespace required field below is transcribed from locli's parsers, asserted
-#      independently of the factories by
-#      LocliTraceEmitterTest.goldenSatisfiesLocliRequiredKeys.
-# Upstream sources (IntersectMBO/cardano-node master):
-#  bench/locli/src/Cardano/Unlog/LogObject.hs (parsePartialResourceStates; the
-#    TraceStartLeadershipCheck / LedgerMetrics interpreter entries; the FromJSON LogObject
-#    instance, which reads at/ns/data/host/thread only),
-#  bench/locli/src/Cardano/Unlog/Resources.hs (mkResAccums: RSS/Heap/Live/Alloc are byte-scale,
-#    Net/Fs byte-scale, Centi* tick-shares),
-#  bench/locli/src/Cardano/Analysis/MachPerf.hs ("these metrics have moved to LOLedgerMetrics,
-#    but we still support values from former TraceStartLeadershipCheckPlus parses").
+# PROVENANCE: the envelope (at/ns/data/sev/thread/host order, thread as string) and every
+# per-namespace DNormal field below were verified against the reference cardano-node stdout
+# run/2026-11-24-00-18-875ce-r3h-ci-test-30m-coay-sup/node-0/stdout (139625 lines; the leading
+# supervisor `Starting: exec ...` echo lines are non-JSON and skipped by design):
+#  (a) severities read off the reference (Debug for the per-slot forge context and every
+#      TxSubmission.TxInbound line; Notice for AddedToCurrentChain; Info elsewhere);
+#  (b) the Mempool.RejectedTx key is `errdetails` and RemoveTxs.txs is the list of
+#      {"tx":{"txid"}} objects, both read off the reference (earlier assumptions corrected);
+#  (c) TxSubmission Collected/Processed kinds are TraceTxSubmissionCollected/Processed;
+#  (d) LedgerMetrics carries delegMapSize (the reference line has it);
+#  (e) BlockContext tipBlockNo is one past the header block number ("genesis (origin)"/0 on
+#      the empty chain) — verified tip-by-tip over the whole reference run (104 tips).
+# Upstream sources: bench/locli/src/Cardano/Unlog/LogObject.hs (the required-key tables this
+# fixture must satisfy) and the reference stdout above (the rendered shapes).
 # Note on sentinels: unavailable Resources counters are 0, never -1 — locli parses every field
 # as Word64 and aeson's parseBoundedIntegral rejects negatives, so one -1 fails the whole event.
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Resources","data":{"Alloc":0,"CentiBlkIO":0,"CentiCpu":900,"CentiGC":1,"CentiMut":899,"FsRd":0,"FsWr":0,"GcsMajor":0,"GcsMinor":0,"Heap":134217728,"Live":12345678,"NetRd":0,"NetWr":0,"RSS":234567890,"Threads":17,"gcCountTotal":7,"gcTimeMsTotal":12,"heapCommittedBytes":134217728,"heapMaxBytes":2147483648,"heapUsedBytes":12345678,"kind":"ResourceStats","nonHeapUsedBytes":8765432,"processCpuTimeMs":9000,"rssBytes":234567890,"threadCount":17},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"LedgerMetrics","data":{"chainDensity":0.987,"kind":"LedgerMetrics","slot":123456,"utxoSize":7654321},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.StartLeadershipCheck","data":{"chainDensity":0.987,"kind":"TraceStartLeadershipCheck","slot":123456,"utxoSize":7654321},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgedBlock","data":{"block":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockNo":9876,"blockPrev":"GenesisHash","kind":"TraceForgedBlock","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.AdoptedBlock","data":{"blockHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockSize":873,"kind":"TraceAdoptedBlock","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.BlockContext","data":{"current slot":123456,"kind":"TraceBlockContext","tip":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","tipBlockNo":9875},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.Client.DownloadedHeader","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"kind":"DownloadedHeader","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"slot":123455},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.SendFetchRequest","data":{"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"SendFetchRequest","length":3,"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.CompletedBlockFetch","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","delay":0.234,"kind":"CompletedBlockFetch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"size":870},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Server.SendBlock","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"BlockFetchServer","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.ServerHeader.Update","data":{"addBlock":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","blockingRead":true,"kind":"ChainSyncServer.Update","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"risingEdge":true,"tip":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"slot":123456}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.ServerHeader.Update","data":{"addBlock":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","blockingRead":true,"kind":"ChainSyncServer.Update","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"tip":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"slot":123456}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainDB.AddBlockEvent.AddedToCurrentChain","data":{"kind":"AddedToCurrentChain","newSuffixSelectView":{"blockNo":9876,"issueNo":3,"issuerHash":"efefefefefefefefefefefefefefefefefefefefefefefefefefefef","kind":"PraosTiebreakerView","slotNo":123456,"tieBreakVRF":"0000000000000000000000000000000000000000000000000000000000000000","weightBoost":0},"newtip":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Collected","data":{"count":5,"kind":"Collected","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Processed","data":{"accepted":4,"kind":"Processed","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"rejected":1},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.AddedTx","data":{"kind":"TraceMempoolAddedTx","mempoolSize":{"bytes":10240,"numTxs":42},"tx":{"txid":"1111111111111111111111111111111111111111111111111111111111111111"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.RemoveTxs","data":{"kind":"TraceMempoolRemoveTxs","mempoolSize":{"bytes":9000,"numTxs":40},"txs":["1111111111111111111111111111111111111111111111111111111111111111","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.RejectedTx","data":{"err":"mempool at capacity","kind":"TraceMempoolRejectedTx","mempoolSize":{"bytes":9500,"numTxs":41},"tx":{"txid":"1111111111111111111111111111111111111111111111111111111111111111"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeIsLeader","data":{"kind":"TraceNodeIsLeader","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeNotLeader","data":{"kind":"TraceNodeNotLeader","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.LedgerState","data":{"kind":"TraceLedgerState","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.LedgerView","data":{"kind":"TraceLedgerView","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgeTickedLedgerState","data":{"kind":"TraceForgeTickedLedgerState","prev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@123455","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgingMempoolSnapshot","data":{"kind":"TraceForgingMempoolSnapshot","mempoolHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mempoolSlot":123455,"prev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@123455","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NoLedgerState","data":{"kind":"TraceNoLedgerState","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NoLedgerView","data":{"kind":"TraceNoLedgerView","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.DidntAdoptBlock","data":{"kind":"TraceDidntAdoptBlock","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.SlotIsImmutable","data":{"kind":"TraceSlotIsImmutable","slot":123456,"tip":123400,"tipBlockNo":9870},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeCannotForge","data":{"kind":"TraceNodeCannotForge","reason":"no leader credentials","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgedInvalidBlock","data":{"kind":"TraceForgedInvalidBlock","reason":"block failed validation","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgeStateUpdateError","data":{"kind":"TraceForgeStateUpdateError","reason":"ledger update failed","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.AdoptionThreadDied","data":{"blockHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockSize":873,"kind":"TraceAdoptionThreadDied","slot":123456},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.BlockFromFuture","data":{"current slot":123456,"kind":"TraceBlockFromFuture","tip":123500},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.AddedFetchRequest","data":{"kind":"AddedFetchRequest","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.AcknowledgedFetchRequest","data":{"kind":"AcknowledgedFetchRequest","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.StartedFetchBatch","data":{"kind":"StartedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.CompletedFetchBatch","data":{"kind":"CompletedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.RejectedFetchBatch","data":{"kind":"RejectedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.ClientTerminating","data":{"kind":"ClientTerminating","outstanding":2,"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Decision.PeersFetch","data":{"decisions":[{"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}}],"kind":"PeerFetch"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Decision.PeerStarvedUs","data":{"kind":"PeerStarvedUs","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.AddedToMempool","data":{"count":4,"dt":0.012,"kind":"AddedToMempool","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.RejectedFromMempool","data":{"count":1,"dt":0.003,"kind":"RejectedFromMempool","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.CanRequestMoreTxs","data":{"count":3,"kind":"CanRequestMoreTxs"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.CannotRequestMoreTxs","data":{"count":0,"kind":"CannotRequestMoreTxs"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Error","data":{"error":"peer disconnected","kind":"Error"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Decision","data":{"decision":"accept","kind":"Decision"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Terminated","data":{"kind":"Terminated"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.ManuallyRemovedTxs","data":{"kind":"TraceMempoolManuallyRemovedTxs","mempoolSize":{"bytes":8900,"numTxs":39},"txsInvalidated":1,"txsRemoved":2},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.Synced","data":{"enclosingTime":123456,"kind":"TraceMempoolSynced"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.SyncNotNeeded","data":{"kind":"TraceMempoolSyncNotNeeded","tip":{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"Point","slot":123455}},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.AttemptAdd","data":{"kind":"TraceMempoolAttemptAdd","tx":"1111111111111111111111111111111111111111111111111111111111111111"},"thread":"42","host":"testhost"}
-{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.TipMovedBetweenSTMBlocks","data":{"kind":"TraceMempoolTipMovedBetweenSTMBlocks"},"thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Resources","data":{"Alloc":0,"CentiBlkIO":0,"CentiCpu":900,"CentiGC":1,"CentiMut":899,"FsRd":0,"FsWr":0,"GcsMajor":0,"GcsMinor":0,"Heap":134217728,"Live":12345678,"NetRd":0,"NetWr":0,"RSS":234567890,"Threads":17,"gcCountTotal":7,"gcTimeMsTotal":12,"heapCommittedBytes":134217728,"heapMaxBytes":2147483648,"heapUsedBytes":12345678,"kind":"ResourceStats","nonHeapUsedBytes":8765432,"processCpuTimeMs":9000,"rssBytes":234567890,"threadCount":17},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"LedgerMetrics","data":{"chainDensity":0.987,"delegMapSize":2,"kind":"LedgerMetrics","slot":123456,"utxoSize":7654321},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.StartLeadershipCheck","data":{"chainDensity":0.987,"kind":"TraceStartLeadershipCheck","slot":123456,"utxoSize":7654321},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgedBlock","data":{"block":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockNo":9876,"blockPrev":"GenesisHash","kind":"TraceForgedBlock","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.AdoptedBlock","data":{"blockHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockSize":873,"kind":"TraceAdoptedBlock","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.BlockContext","data":{"current slot":123456,"kind":"TraceBlockContext","tip":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","tipBlockNo":9875},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.Client.DownloadedHeader","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"kind":"DownloadedHeader","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"slot":123455},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.SendFetchRequest","data":{"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"SendFetchRequest","length":3,"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.CompletedBlockFetch","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","delay":0.234,"kind":"CompletedBlockFetch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"size":870},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Server.SendBlock","data":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"BlockFetchServer","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.ServerHeader.Update","data":{"addBlock":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","blockingRead":true,"kind":"ChainSyncServer.Update","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"risingEdge":true,"tip":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"slot":123456}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainSync.ServerHeader.Update","data":{"addBlock":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456","blockingRead":true,"kind":"ChainSyncServer.Update","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"tip":{"block":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","blockNo":9875,"slot":123456}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"ChainDB.AddBlockEvent.AddedToCurrentChain","data":{"kind":"AddedToCurrentChain","newSuffixSelectView":{"blockNo":9876,"issueNo":3,"issuerHash":"efefefefefefefefefefefefefefefefefefefefefefefefefefefef","kind":"PraosTiebreakerView","slotNo":123456,"tieBreakVRF":"0000000000000000000000000000000000000000000000000000000000000000","weightBoost":0},"newtip":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef@123456"},"sev":"Notice","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Collected","data":{"count":5,"kind":"TraceTxSubmissionCollected","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Processed","data":{"accepted":4,"kind":"TraceTxSubmissionProcessed","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"},"rejected":1},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.AddedTx","data":{"kind":"TraceMempoolAddedTx","mempoolSize":{"bytes":10240,"numTxs":42},"tx":{"txid":"1111111111111111111111111111111111111111111111111111111111111111"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.RemoveTxs","data":{"kind":"TraceMempoolRemoveTxs","mempoolSize":{"bytes":9000,"numTxs":40},"txs":[{"tx":{"txid":"1111111111111111111111111111111111111111111111111111111111111111"}},{"tx":{"txid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}]},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.RejectedTx","data":{"errdetails":"mempool at capacity","kind":"TraceMempoolRejectedTx","mempoolSize":{"bytes":9500,"numTxs":41},"tx":{"txid":"1111111111111111111111111111111111111111111111111111111111111111"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeIsLeader","data":{"kind":"TraceNodeIsLeader","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeNotLeader","data":{"kind":"TraceNodeNotLeader","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.LedgerState","data":{"kind":"TraceLedgerState","slot":123456},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.LedgerView","data":{"kind":"TraceLedgerView","slot":123456},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgeTickedLedgerState","data":{"kind":"TraceForgeTickedLedgerState","prev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@123455","slot":123456},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgingMempoolSnapshot","data":{"kind":"TraceForgingMempoolSnapshot","mempoolHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mempoolSlot":123455,"prev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@123455","slot":123456},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NoLedgerState","data":{"kind":"TraceNoLedgerState","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NoLedgerView","data":{"kind":"TraceNoLedgerView","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.DidntAdoptBlock","data":{"kind":"TraceDidntAdoptBlock","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.SlotIsImmutable","data":{"kind":"TraceSlotIsImmutable","slot":123456,"tip":123400,"tipBlockNo":9870},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.NodeCannotForge","data":{"kind":"TraceNodeCannotForge","reason":"no leader credentials","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgedInvalidBlock","data":{"kind":"TraceForgedInvalidBlock","reason":"block failed validation","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.ForgeStateUpdateError","data":{"kind":"TraceForgeStateUpdateError","reason":"ledger update failed","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.AdoptionThreadDied","data":{"blockHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","blockSize":873,"kind":"TraceAdoptionThreadDied","slot":123456},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Forge.Loop.BlockFromFuture","data":{"current slot":123456,"kind":"TraceBlockFromFuture","tip":123500},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.AddedFetchRequest","data":{"kind":"AddedFetchRequest","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.AcknowledgedFetchRequest","data":{"kind":"AcknowledgedFetchRequest","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.StartedFetchBatch","data":{"kind":"StartedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.CompletedFetchBatch","data":{"kind":"CompletedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.RejectedFetchBatch","data":{"kind":"RejectedFetchBatch","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Client.ClientTerminating","data":{"kind":"ClientTerminating","outstanding":2,"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Decision.PeersFetch","data":{"decisions":[{"peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}}],"kind":"PeerFetch"},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"BlockFetch.Decision.PeerStarvedUs","data":{"kind":"PeerStarvedUs","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.AddedToMempool","data":{"count":4,"dt":0.012,"kind":"AddedToMempool","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.RejectedFromMempool","data":{"count":1,"dt":0.003,"kind":"RejectedFromMempool","peer":{"connectionId":"127.0.0.1:3001 10.0.0.2:4002"}},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.CanRequestMoreTxs","data":{"count":3,"kind":"CanRequestMoreTxs"},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.CannotRequestMoreTxs","data":{"count":0,"kind":"CannotRequestMoreTxs"},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Error","data":{"error":"peer disconnected","kind":"Error"},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Decision","data":{"decision":"accept","kind":"Decision"},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"TxSubmission.TxInbound.Terminated","data":{"kind":"Terminated"},"sev":"Debug","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.ManuallyRemovedTxs","data":{"kind":"TraceMempoolManuallyRemovedTxs","mempoolSize":{"bytes":8900,"numTxs":39},"txsInvalidated":1,"txsRemoved":2},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.Synced","data":{"enclosingTime":123456,"kind":"TraceMempoolSynced"},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.SyncNotNeeded","data":{"kind":"TraceMempoolSyncNotNeeded","tip":{"hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"Point","slot":123455}},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.AttemptAdd","data":{"kind":"TraceMempoolAttemptAdd","tx":"1111111111111111111111111111111111111111111111111111111111111111"},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Mempool.TipMovedBetweenSTMBlocks","data":{"kind":"TraceMempoolTipMovedBetweenSTMBlocks"},"sev":"Info","thread":"42","host":"testhost"}
+{"at":"2026-10-29T12:34:56.123456789Z","ns":"Shutdown.Requesting","data":{"kind":"RequestingShutdown","reason":"JVM shutdown hook"},"sev":"Warning","thread":"42","host":"testhost"}

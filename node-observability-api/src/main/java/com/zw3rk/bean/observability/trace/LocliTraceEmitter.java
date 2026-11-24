@@ -33,10 +33,9 @@ import java.util.function.Supplier;
 /**
  * Writes bean trace events as JSON lines for the upstream workbench analysis tool (locli).
  *
- * <p>Envelope per line, in this key order: at, ns, data, thread, host. This mirrors the
- * upstream machine format (at, ns, data, sev, thread, host) minus the sev key, which locli never
- * reads. The ns value is emitted as a plain string; locli also accepts a one-element array, but
- * the string form is what upstream nodes write.
+ * <p>Envelope per line, in this key order: at, ns, data, sev, thread, host — the
+ * upstream machine format verbatim. The ns value is emitted as a plain string; locli also
+ * accepts a one-element array, but the string form is what upstream nodes write.
  *
  * <ul>
  *   <li>{@code at}: UTC {@code YYYY-MM-DDTHH:MM:SS[.fraction]Z}. The fraction is omitted when
@@ -110,17 +109,21 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
 
   /** Emits one event: stamps {@code at}/{@code thread} and writes the envelope line. */
   public synchronized void emit(TraceEvent event) {
-    emit(event.namespace(), event.data(), clock.get());
+    emit(event.namespace(), event.data(), event.sev(), clock.get());
   }
 
-  /** Emits one raw namespace plus data payload (must contain {@code kind}). */
+  /**
+   * Emits one raw namespace plus data payload (must contain {@code kind}) at {@code Info}
+   * severity.
+   */
   public synchronized void emit(String namespace, Map<String, Object> data) {
-    emit(namespace, data, clock.get());
+    emit(namespace, data, "Info", clock.get());
   }
 
-  private void emit(String namespace, Map<String, Object> data, Instant at) {
+  private void emit(String namespace, Map<String, Object> data, String sev, Instant at) {
     Objects.requireNonNull(namespace, "namespace");
     Objects.requireNonNull(data, "data");
+    Objects.requireNonNull(sev, "sev");
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
@@ -131,7 +134,9 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     appendStringBody(line, namespace);
     line.append("\",\"data\":");
     appendValue(line, new TreeMap<>(data));
-    line.append(",\"thread\":\"");
+    line.append(",\"sev\":\"");
+    appendStringBody(line, sev);
+    line.append("\",\"thread\":\"");
     appendStringBody(line, thread.get());
     line.append("\",\"host\":\"");
     appendStringBody(line, host);
