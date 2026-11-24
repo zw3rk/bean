@@ -86,6 +86,11 @@ final class Regression_ws78_every_thread_declares_its_failure_policy {
         "com/zw3rk/bean/node/ServeStage.java#new Thread(",
         "the shutdown hook: it runs during JVM shutdown, when NodeFatal does not halt");
     EXEMPT.put(
+        "com/zw3rk/bean/node/FullNodeMain.java#new Thread(",
+        "the shutdown step worker: the bounded runner already catches per-step RuntimeException"
+            + " and Error, counts and logs them, and runs the steps after it — a NodeFatal halt"
+            + " handler would skip the remaining closes instead");
+    EXEMPT.put(
         "com/zw3rk/bean/network/mux/NodeFatal.java#new Thread(",
         "the shutdown probe: never started");
     EXEMPT.put(

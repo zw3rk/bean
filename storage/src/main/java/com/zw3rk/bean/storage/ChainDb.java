@@ -1670,6 +1670,17 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Round-2 C (SIGINT discriminator): the volatile fragment depth right now — the settler's backlog
+   * source (blocks past {@code k} still awaiting settle). A lock-free atomic snapshot ({@link
+   * VolatileFragment#view}), so the shutdown hook logs it without taking the instance monitor
+   * (which a long fold may hold). Pair with {@link #tip}, {@link #monitorHolderDescription} and
+   * the durable tip to tell the checkpoint phase from the close phase on a slow stop.
+   */
+  public int volatileDepth() {
+    return fragment.view().size();
+  }
+
+  /**
    * HC62 follow-up: after a TRUSTED deep re-anchor ({@code allowDeepRollback}, #183/#184b) has
    * committed, re-seat the CON-22 high-water mark on the new tip when the re-anchor went more than
    * {@code k} below it. The old mark belonged to the chain the operator-trusted seed just told us

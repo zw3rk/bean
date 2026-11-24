@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -48,11 +49,17 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import com.zw3rk.bean.storage.SealPolicy;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongFunction;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -193,16 +200,19 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
       db.pruneBelow(Math.min(horizon, floor));
     }
 
-    /** The production shutdown order (ServeStage's hook steps). */
+    /** The production shutdown order (ServeStage's hook steps, through the bounded runner). */
     void shutdown() {
-      Optional<StoredBlock> sealed =
-          ShutdownCheckpointAlignment.sealNonceCheckpoint(
-              ceiling -> nonce.sealAtSettledTip(db, ceiling),
-              ShutdownCheckpointAlignment.overlayApplied(null, overlay));
-      overlay.persistUpTo(
-          ShutdownCheckpointAlignment.overlayBound(
-              db.immutable().tipSlot().orElse(Long.MIN_VALUE), sealed));
-      ShutdownCheckpointAlignment.finalLedgerCheckpoint(ledger, db, sealed);
+      AtomicReference<StoredBlock> sealed = new AtomicReference<>();
+      AtomicBoolean attempted = new AtomicBoolean();
+      AtomicReference<LongFunction<Optional<StoredBlock>>> sealRef =
+          new AtomicReference<>(ceiling -> nonce.sealAtSettledTip(db, ceiling));
+      AtomicReference<MultiForkUtxoSink> sinkRef = new AtomicReference<>(null);
+      int failed =
+          FullNodeMain.runBoundedShutdownSteps(
+              ServeStage.shutdownAlignmentSteps(
+                  sealRef, sinkRef, overlay, new AtomicReference<>(ledger), db, sealed, attempted),
+              Duration.ofSeconds(30));
+      assertEquals(0, failed, "the production shutdown order seals and aligns cleanly here");
     }
 
     /** The shutdown order before the fix: overlay at the durable tip, then the gated ledger. */
@@ -290,6 +300,99 @@ final class Regression_h1_clean_restarts_resume_the_trust_checkpoint {
     }
     try (Boot restart = new Boot(dirs, false)) {
       assertTrue(restart.resume(dirs).isPresent(), "η, overlay and ledger name one block");
+    }
+  }
+
+  @Test
+  void aSealTimeoutSkipsTheRewritesAndKeepsTheAlignedBundle(@TempDir Path dir) throws Exception {
+    // Round-2 A: the seal worker is parked (the nonce monitor held, as a periodic pass mid-fold
+    // holds it after a full fold), so the bound expires with no sealed block. The production
+    // overlay/ledger steps must then skip their re-writes — persisting the overlay at the
+    // durable tip, or folding the ledger checkpoint with no sealed block, would move files the
+    // 60 s cadence left aligned — and the on-disk bundle must stay the aligned one:
+    // LedgerCheckpointResume.validate accepts it on the next boot.
+    Dirs dirs = new Dirs(dir);
+    Files.createDirectories(dir);
+    byte[] prev = BASE_HASH;
+    long blockNo = 0;
+    long slot = 5;
+    // Phase 1: an aligned bundle on disk, as the 60 s cadence + a clean seal leave it.
+    try (Boot boot = new Boot(dirs, true)) {
+      for (int i = 0; i < BLOCKS_PER_RUN; i++, blockNo++, slot += 10) {
+        boot.follow(blockNo, slot, prev);
+        prev = boot.db.tip().orElseThrow().hash();
+        if (i % 3 == 0) {
+          boot.nonce.advance(boot.db);
+        }
+        if (i % 4 == 3) {
+          boot.periodicTick();
+        }
+      }
+      boot.shutdown();
+      // Phase 2: more progress in memory only (applied, not persisted) — the stop that follows
+      // must not move any on-disk file.
+      for (int i = 0; i < 3; i++, blockNo++, slot += 10) {
+        boot.follow(blockNo, slot, prev);
+        prev = boot.db.tip().orElseThrow().hash();
+      }
+      long etaSlot = PraosNonceCheckpoint.readFrom(dirs.eta()).orElseThrow().slot();
+      long ledgerSlot =
+          LedgerCheckpointStore.load(dirs.root()).orElseThrow().settledPoint().slotNo();
+      assertEquals(etaSlot, ledgerSlot, "phase 1 leaves η and σ aligned on disk");
+
+      // The timed-out stop: a seal parked like a monitor-blocked seal, through the production
+      // trio and the bounded runner with a short bound.
+      CountDownLatch releaseSeal = new CountDownLatch(1);
+      CountDownLatch sealExited = new CountDownLatch(1);
+      AtomicReference<LongFunction<Optional<StoredBlock>>> stuckSeal =
+          new AtomicReference<>(
+              ceiling -> {
+                try {
+                  releaseSeal.await();
+                } catch (InterruptedException interrupted) {
+                  Thread.currentThread().interrupt();
+                } finally {
+                  sealExited.countDown();
+                }
+                return Optional.empty();
+              });
+      AtomicReference<StoredBlock> sealed = new AtomicReference<>();
+      AtomicBoolean attempted = new AtomicBoolean();
+      int failed =
+          FullNodeMain.runBoundedShutdownSteps(
+              ServeStage.shutdownAlignmentSteps(
+                  stuckSeal,
+                  new AtomicReference<>(null),
+                  boot.overlay,
+                  new AtomicReference<>(boot.ledger),
+                  boot.db,
+                  sealed,
+                  attempted),
+              Duration.ofSeconds(2));
+      assertEquals(1, failed, "the parked seal times out and is counted");
+      assertTrue(attempted.get(), "a seal was attempted");
+      assertNull(sealed.get(), "no block was sealed");
+      // Let the abandoned worker finish so its (lack of) writes is observed, then close.
+      releaseSeal.countDown();
+      assertTrue(
+          sealExited.await(10, TimeUnit.SECONDS), "the abandoned seal worker runs to its end");
+      assertEquals(
+          etaSlot,
+          PraosNonceCheckpoint.readFrom(dirs.eta()).orElseThrow().slot(),
+          "no overlay/ledger re-write and no late η write moved any file");
+      assertEquals(
+          ledgerSlot,
+          LedgerCheckpointStore.load(dirs.root()).orElseThrow().settledPoint().slotNo(),
+          "the ledger checkpoint still names the sealed point");
+    }
+    // Phase 3: the next boot TRUST-resumes the untouched bundle.
+    try (Boot restart = new Boot(dirs, false)) {
+      Optional<LedgerCheckpointResume.Validated> validated = restart.resume(dirs);
+      assertTrue(validated.isPresent(), "the timed-out stop keeps a TRUST-resumable bundle");
+      assertEquals(
+          PraosNonceCheckpoint.readFrom(dirs.eta()).orElseThrow().slot(),
+          validated.get().settledPoint().slot(),
+          "η, overlay and σ name one point");
     }
   }
 
