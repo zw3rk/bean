@@ -17,10 +17,12 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore;
+import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
@@ -120,9 +122,10 @@ public final class RatifyMonitor implements BlockSink {
    *     enacted, undone or restored a boundary, and the parameters it belongs to are the ones the
    *     node booted with
    * @param guardrails NDC-3/NDC-4: the guardrails script of the constitution this chain has
-   *     enacted, or {@code null} when it is not known (see {@link Guardrails}). In memory only: the
-   *     sidecar persists {@code relation} and not this, so a node resumed from a checkpoint does
-   *     not know it until it has booted from a snapshot and folded.
+   *     enacted, or {@code null} when it is not known (see {@link Guardrails}). A TRUST resume
+   *     restores it from the installed freeze's trailing constitution field when the sidecar names
+   *     one, and otherwise does not know it until a boundary enacts a constitution or a fresh fold
+   *     reads the snapshot.
    */
   record EnactedChain(
       GovRelation relation,
@@ -162,6 +165,18 @@ public final class RatifyMonitor implements BlockSink {
   private Guardrails guardrails;
 
   /**
+   * TRUST-constitution: the verbatim CBOR bytes of the constitution's {@code Anchor = [url,
+   * dataHash]} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1036-1053}), or null when
+   * not known. Guarded by this monitor's lock and always assigned together with {@link
+   * #guardrails}: a live-enacted constitution re-encodes its proposal's anchor (byte-identical to
+   * upstream's canonical encoding), an installed freeze carries its own bytes through, and a boot
+   * or an anchorless enactment leaves null. The sidecar exports the pair only when both halves
+   * are known — never a hash with a guessed anchor.
+   */
+  private byte[] constitutionAnchor;
+
+  /**
    * NDC-3/NDC-4: tell the monitor the guardrails script of the constitution it was built on (the
    * snapshot's {@code ConwayGovState} idx 2, {@code SnapshotGovStateLoader
    * .decodeConstitutionGuardrails}). Ignored once the monitor has enacted, undone or restored a
@@ -180,22 +195,59 @@ public final class RatifyMonitor implements BlockSink {
   /**
    * The guardrails after {@code outcome} enacted its actions on top of the current ones: the script
    * of the last {@code NewConstitution} it enacted, resolved in {@code gov}, the state it was
-   * tallied in. An enacted action that cannot be resolved there might have been a constitution: the
-   * guardrails are then not known.
+   * tallied in. An enacted action that cannot be resolved there might have been a constitution, so
+   * the guardrails are not known from it on — unless a later action of the same outcome resolves
+   * to a constitution, whose re-derive then takes precedence (enactment order decides).
    */
   static Guardrails guardrailsAfter(Guardrails current, GovState gov, RatifyLoop.Outcome outcome) {
+    return constitutionAfter(current, null, gov, outcome).guardrails();
+  }
+
+  /**
+   * TRUST-constitution: the constitution (guardrails plus verbatim anchor) after {@code outcome}
+   * enacted its actions on top of the current ones, with the same precedence {@link
+   * #guardrailsAfter} documents: the last resolved {@code NewConstitution} wins, and an
+   * unresolvable enacted action clears both halves until a later constitution re-establishes
+   * them. A constitution enacted without an archived anchor leaves the hash known and the anchor
+   * null — never a guessed one.
+   */
+  private record ConstitutionAfter(Guardrails guardrails, byte[] anchor) {}
+
+  private static ConstitutionAfter constitutionAfter(
+      Guardrails current, byte[] anchor, GovState gov, RatifyLoop.Outcome outcome) {
     Guardrails after = current;
+    byte[] anchorAfter = anchor;
     for (GovActionId id : outcome.enactedIds()) {
       Optional<Governance.ProposalProcedure> proposal =
           gov == null ? Optional.empty() : gov.proposal(id);
       if (proposal.isEmpty()) {
-        return null;
+        after = null;
+        anchorAfter = null;
+        continue;
       }
       if (proposal.get().action() instanceof Governance.GovAction.NewConstitution constitution) {
         after = new Guardrails(constitution.scriptHash());
+        anchorAfter = constitution.anchor().map(RatifyMonitor::encodeAnchorOrNull).orElse(null);
       }
     }
-    return after;
+    return new ConstitutionAfter(after, anchorAfter);
+  }
+
+  /**
+   * The canonical CBOR bytes of {@code anchor} (upstream's {@code Anchor = [url, dataHash]}), or
+   * null when it cannot be written. A failure here must never cost the boundary its hash: the
+   * caller keeps the re-derived guardrails and drops only the anchor.
+   */
+  private static byte[] encodeAnchorOrNull(Cert.Anchor anchor) {
+    try {
+      return new CborWriter()
+          .writeArrayHeader(2)
+          .writeText(anchor.url())
+          .writeBytes(anchor.hash())
+          .toByteArray();
+    } catch (RuntimeException unencodable) {
+      return null;
+    }
   }
 
   /**
@@ -685,7 +737,10 @@ public final class RatifyMonitor implements BlockSink {
       long priorDRepActivity,
       // NDC-3/NDC-4: the constitution's guardrails as they were before this boundary (null: not
       // known).
-      Guardrails guardrails) {}
+      Guardrails guardrails,
+      // TRUST-constitution: the constitution's verbatim anchor as it was before this boundary
+      // (null: not known), restored in lockstep with the guardrails.
+      byte[] constitutionAnchor) {}
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
@@ -1008,7 +1063,8 @@ public final class RatifyMonitor implements BlockSink {
             pp == null ? null : pp.clone(),
             priorLifetime,
             priorDRepActivity,
-            guardrails));
+            guardrails,
+            constitutionAnchor == null ? null : constitutionAnchor.clone()));
     while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
       evictedBoundarySlot = boundaryUndos.removeFirst().slot();
     }
@@ -1037,6 +1093,7 @@ public final class RatifyMonitor implements BlockSink {
     while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
       BoundaryUndo u = boundaryUndos.removeLast();
       guardrails = u.guardrails();
+      constitutionAnchor = u.constitutionAnchor();
       threadRelation(u.relation(), u.pparams());
       if (u.committee() != null) {
         restoreCommittee.accept(u.committee());
@@ -1216,7 +1273,10 @@ public final class RatifyMonitor implements BlockSink {
 
   /**
    * Bytes to write beside the checkpoint for the freeze taken at the boundary into {@code point}'s
-   * epoch. Empty when this monitor has no such freeze.
+   * epoch. Empty when this monitor has no such freeze. TRUST-constitution: the freeze's trailing
+   * constitution field names the enacted constitution (verbatim anchor plus guardrails hash) when
+   * both halves are known, and is absent otherwise — a hash with no anchor is exported unknown,
+   * never guessed, exactly as before.
    */
   public synchronized Optional<byte[]> exportPulserSidecar(Point point) {
     if (point == null) {
@@ -1228,6 +1288,12 @@ public final class RatifyMonitor implements BlockSink {
       if (stored == null || stored.gov() == null || stored.inputs() == null) {
         return Optional.empty();
       }
+      PulserFreezeSidecarCodec.EnactedConstitution constitution = null;
+      if (guardrails != null && constitutionAnchor != null) {
+        constitution =
+            new PulserFreezeSidecarCodec.EnactedConstitution(
+                constitutionAnchor, guardrails.script().map(hash -> hash.clone()));
+      }
       return Optional.of(
           PulserFreezeSidecarCodec.encode(
               epoch,
@@ -1235,7 +1301,8 @@ public final class RatifyMonitor implements BlockSink {
               stored.inputs(),
               stored.pparams(),
               stored.relation(),
-              stored.committee()));
+              stored.committee(),
+              constitution));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -1261,6 +1328,11 @@ public final class RatifyMonitor implements BlockSink {
    * #candidateForEpoch}'s {@code basisFor} path via {@link #enactedIdsForEpoch}) — both bake the
    * stale {@code ROOT} into a freeze that is then carried forward forever, so every chained
    * governance action never ratifies again while a never-restarted node keeps enacting normally.
+   *
+   * <p>TRUST-constitution: the constitution is restored the same way, from the payload's trailing
+   * field ({@link PulserFreezeSidecarCodec.Decoded#knownConstitution}). A payload that predates
+   * that field restores it as unknown — the same wipe as before, never a guess — and a corrupt
+   * payload is refused outright (this method returns false and changes nothing).
    */
   public synchronized boolean installPulserSidecar(Point point, byte[] payload) {
     if (point == null || payload == null) {
@@ -1285,9 +1357,19 @@ public final class RatifyMonitor implements BlockSink {
       // WS57 L1: this install is forward progress for the monitor (the only production call —
       // ValidationStage's TRUST resume — always satisfies this on a fresh monitor); thread the
       // restored root into the field a capture taken later reads, not just the freeze.
-      // The sidecar persists the relation, not the constitution: what it was at that point is not
-      // known here, and a constitution enacted since the snapshot would make a guess wrong.
-      guardrails = null;
+      // TRUST-constitution: the sidecar's trailing field restores the constitution the freeze
+      // was exported with. A payload that predates it names none: unknown (never guessed), as
+      // before — even when the boot knew the snapshot's hash, which the freeze's era superseded.
+      Optional<PulserFreezeSidecarCodec.EnactedConstitution> constitution =
+          decoded.knownConstitution();
+      if (constitution.isPresent()) {
+        PulserFreezeSidecarCodec.EnactedConstitution named = constitution.orElseThrow();
+        guardrails = new Guardrails(named.guardrailsHash().map(hash -> hash.clone()));
+        constitutionAnchor = named.anchor().clone();
+      } else {
+        guardrails = null;
+        constitutionAnchor = null;
+      }
       threadRelation(rel, pp);
       enterEpoch(epoch, Entry.TALLIED);
       // The freeze's parameter array is this monitor's enacted chain at that epoch, so its
@@ -2617,7 +2699,14 @@ public final class RatifyMonitor implements BlockSink {
 
       // thread the monitor's own enacted chain forward (and the constitution with it)
       PulserFreeze tallied = talliedPulser(rememberedFreeze(epoch - 1), rememberedFreeze(epoch));
-      guardrails = guardrailsAfter(guardrails, tallied == null ? null : tallied.gov(), outcome);
+      ConstitutionAfter constitution =
+          constitutionAfter(
+              guardrails,
+              constitutionAnchor,
+              tallied == null ? null : tallied.gov(),
+              outcome);
+      guardrails = constitution.guardrails();
+      constitutionAnchor = constitution.anchor();
       threadRelation(outcome.enacted(), outcome.pparams());
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
