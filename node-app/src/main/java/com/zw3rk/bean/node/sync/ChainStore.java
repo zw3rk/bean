@@ -90,8 +90,27 @@ public final class ChainStore implements SyncStore {
   private final GenesisFoldSeed genesisSeed; // the outputs the fold starts with at the chain start
   private final Path foldCheckpointFile; // where the fold is checkpointed; null: nowhere
 
-  /** A fold checkpoint is written once this many blocks were stored since the last one. */
-  static final long CHECKPOINT_EVERY_BLOCKS = 100_000;
+  /**
+   * A fold checkpoint is written once this many blocks were stored since the last one: 100,000, or
+   * {@code -Dcardano.bean.sync.checkpointEveryBlocks=<n>} (at least 1,000). A store pruned behind
+   * the frontier keeps every block after the newest checkpoint, so on a small disk a shorter
+   * interval bounds the store (release item 2: 100,000 Babbage/Conway blocks are several GB, which
+   * filled a 16 GB build host's disk).
+   */
+  static final long CHECKPOINT_EVERY_BLOCKS = checkpointEveryBlocks(System.getProperties());
+
+  static long checkpointEveryBlocks(java.util.Properties props) {
+    String v = props.getProperty("cardano.bean.sync.checkpointEveryBlocks");
+    if (v == null || v.isBlank()) {
+      return 100_000;
+    }
+    long n = Long.parseLong(v.trim());
+    if (n < 1_000) {
+      throw new IllegalArgumentException(
+          "cardano.bean.sync.checkpointEveryBlocks must be at least 1000, got " + n);
+    }
+    return n;
+  }
 
   private static final int REFOLD_BATCH_BLOCKS = 2_000;
   private static final long REFOLD_BATCH_BYTES = 64L << 20;
@@ -109,6 +128,9 @@ public final class ChainStore implements SyncStore {
   private boolean lastIsBoundary; // the last stored block is a Byron epoch boundary block
   private long storedBlocks;
   private long chainLinkViolations;
+  // Default off: -Dcardano.bean.sync.epochProbe=<file> writes the fold's UTxO at every epoch
+  // boundary (release item 2, the comparison with chain truth). Off, it is one applyBlocks call.
+  private final EpochLedgerProbe epochProbe = EpochLedgerProbe.fromProperty();
 
   /** Mainnet-default Byron epoch length (21600). */
   public ChainStore(MultiEraReplay replay, ImmutableDb db) {
@@ -358,7 +380,7 @@ public final class ChainStore implements SyncStore {
     long valueBefore = replay.conservationViolations();
     long missingBefore = replay.missingWitnesses();
     long byronRuleBefore = replay.byronRuleViolations();
-    replay.applyBlocks(eraTaggedBlocks);
+    epochProbe.apply(replay, eraTaggedBlocks, metas);
     long batchWitnessViolations = replay.witnessViolations() - witnessesBefore;
     if (batchWitnessViolations > 0) {
       throw new ProtocolException(

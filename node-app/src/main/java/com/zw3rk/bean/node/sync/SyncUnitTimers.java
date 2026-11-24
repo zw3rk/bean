@@ -1,0 +1,275 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.sync;
+
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Default-off timing of the peer sync's units (owner decision 2026-11-22: instrument, then hedge
+ * stragglers). Turned on by {@code -Dcardano.bean.sync.unitTimers=<file>}; off, every method
+ * returns at once. Writes tab-separated rows, one per event:
+ *
+ * <pre>
+ *   F unix_ms seq peer latency_ms blocks bytes outcome attempt      one BlockFetch attempt of a unit
+ *   S unix_ms seq wait_ms hol_ms fetch_ms queued_ms header_ms holder holder_age_ms attempts ready_later hedge_on
+ *                                                                  one store wait of 1 s or more
+ *   H unix_ms seq copy holder_age_ms median_ms holder                 one overdue-hedge copy issued
+ * </pre>
+ *
+ * {@code outcome} is {@code ok}, {@code short}, {@code deadline} or {@code error}. A store wait is
+ * split by cause, judged on every wake of the store: {@code hol} the head unit is being fetched
+ * while later units are ready (head-of-line), {@code fetch} it is being fetched and nothing later
+ * is ready, {@code queued} it waits in the unit queue for a free worker (after a failure, or not
+ * yet taken), {@code header} no unit for it exists yet (the header stream is behind). {@code
+ * holder} is the peer of the newest attempt on the head unit and {@code holder_age_ms} how long
+ * that attempt had run when the wait ended.
+ *
+ * <p>Thread-safe: fetch workers and the store call it concurrently; rows are written under the
+ * writer's lock and flushed per row (a few rows per second at most).
+ */
+final class SyncUnitTimers {
+
+  static final String PROPERTY = "cardano.bean.sync.unitTimers";
+
+  /** A store wait shorter than this is counted in the totals but not written as a row. */
+  static final long EPISODE_ROW_NANOS = 1_000_000_000L;
+
+  /** The cause of a store wait at one wake. */
+  enum Cause {
+    HOL,
+    FETCH,
+    QUEUED,
+    HEADER
+  }
+
+  private record Attempt(String peer, long startNanos, int number) {}
+
+  private final BufferedWriter out; // null: off
+  private final ConcurrentHashMap<Long, Attempt> current = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Long, Integer> attempts = new ConcurrentHashMap<>();
+  private final AtomicLong[] waitNanos = new AtomicLong[Cause.values().length];
+  private final AtomicLong storeNanos = new AtomicLong();
+  private final AtomicLong fetches = new AtomicLong();
+  private final AtomicLong failedFetches = new AtomicLong();
+
+  SyncUnitTimers(Path file) {
+    for (int i = 0; i < waitNanos.length; i++) {
+      waitNanos[i] = new AtomicLong();
+    }
+    if (file == null) {
+      out = null;
+      return;
+    }
+    try {
+      out =
+          Files.newBufferedWriter(
+              file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    } catch (IOException e) {
+      throw new UncheckedIOException("the unit timers could not open " + file, e);
+    }
+  }
+
+  static SyncUnitTimers fromProperty() {
+    String file = System.getProperty(PROPERTY);
+    return new SyncUnitTimers(file == null || file.isBlank() ? null : Path.of(file));
+  }
+
+  boolean enabled() {
+    return out != null;
+  }
+
+  /** A worker starts fetching unit {@code seq} from {@code peer}. */
+  void fetchStart(long seq, String peer) {
+    if (out == null) {
+      return;
+    }
+    int n = attempts.merge(seq, 1, Integer::sum);
+    current.put(seq, new Attempt(peer, System.nanoTime(), n));
+  }
+
+  /** The attempt on {@code seq} ended after {@code nanos}; {@code outcome} as in the class doc. */
+  void fetchEnd(long seq, String peer, long nanos, int blocks, long bytes, String outcome) {
+    if (out == null) {
+      return;
+    }
+    Attempt a = current.get(seq);
+    int number = a != null ? a.number() : 0;
+    if (a != null && a.peer().equals(peer)) {
+      current.remove(seq, a);
+    }
+    fetches.incrementAndGet();
+    if (!"ok".equals(outcome)) {
+      failedFetches.incrementAndGet();
+    }
+    row(
+        "F\t"
+            + System.currentTimeMillis()
+            + "\t"
+            + seq
+            + "\t"
+            + peer
+            + "\t"
+            + nanos / 1_000_000
+            + "\t"
+            + blocks
+            + "\t"
+            + bytes
+            + "\t"
+            + outcome
+            + "\t"
+            + number);
+  }
+
+  /** The store issued overdue-hedge copy {@code copy} of head unit {@code seq}. */
+  void hedged(long seq, int copy, long medianNanos) {
+    if (out == null) {
+      return;
+    }
+    Attempt a = current.get(seq);
+    long now = System.nanoTime();
+    row(
+        "H\t"
+            + System.currentTimeMillis()
+            + "\t"
+            + seq
+            + "\t"
+            + copy
+            + "\t"
+            + (a != null ? (now - a.startNanos()) / 1_000_000 : -1)
+            + "\t"
+            + medianNanos / 1_000_000
+            + "\t"
+            + (a != null ? a.peer() : "-"));
+  }
+
+  /** The store waited {@code nanos} for its head unit for this cause (one wake's worth). */
+  void storeWait(Cause cause, long nanos) {
+    if (out == null) {
+      return;
+    }
+    waitNanos[cause.ordinal()].addAndGet(nanos);
+  }
+
+  /** The store spent {@code nanos} validating and storing a batch. */
+  void storeBusy(long nanos) {
+    if (out == null) {
+      return;
+    }
+    storeNanos.addAndGet(nanos);
+  }
+
+  /**
+   * The store's wait for head unit {@code seq} ended; {@code byCause} are this wait's nanos per
+   * {@link Cause}. Writes a row for a wait of {@link #EPISODE_ROW_NANOS} or more.
+   */
+  void waitEnded(long seq, long[] byCause, int readyLater, boolean hedgeOn) {
+    if (out == null) {
+      return;
+    }
+    long total = 0;
+    for (long n : byCause) {
+      total += n;
+    }
+    Attempt a = current.get(seq);
+    attempts.remove(seq);
+    if (total < EPISODE_ROW_NANOS) {
+      return;
+    }
+    long now = System.nanoTime();
+    row(
+        "S\t"
+            + System.currentTimeMillis()
+            + "\t"
+            + seq
+            + "\t"
+            + total / 1_000_000
+            + "\t"
+            + byCause[Cause.HOL.ordinal()] / 1_000_000
+            + "\t"
+            + byCause[Cause.FETCH.ordinal()] / 1_000_000
+            + "\t"
+            + byCause[Cause.QUEUED.ordinal()] / 1_000_000
+            + "\t"
+            + byCause[Cause.HEADER.ordinal()] / 1_000_000
+            + "\t"
+            + (a != null ? a.peer() : "-")
+            + "\t"
+            + (a != null ? (now - a.startNanos()) / 1_000_000 : -1)
+            + "\t"
+            + (a != null ? a.number() : 0)
+            + "\t"
+            + readyLater
+            + "\t"
+            + (hedgeOn ? 1 : 0));
+  }
+
+  /**
+   * The cause of the store's wait for its head unit, from the pipeline state at one wake. Pure.
+   *
+   * @param headAssigned the head unit has been handed to a worker and not yet deposited
+   * @param headFetching a worker's attempt on the head unit is running now
+   * @param readyLater units after the head are in the reorder buffer
+   */
+  static Cause causeOf(boolean headAssigned, boolean headFetching, int readyLater) {
+    if (!headAssigned) {
+      return Cause.HEADER;
+    }
+    if (!headFetching) {
+      return Cause.QUEUED;
+    }
+    return readyLater > 0 ? Cause.HOL : Cause.FETCH;
+  }
+
+  /** Whether an attempt on {@code seq} is running now. */
+  boolean fetching(long seq) {
+    return out != null && current.containsKey(seq);
+  }
+
+  /** One summary line of the totals so far (for the sync monitor). */
+  String summary() {
+    return String.format(
+        "[unit-timers] store busy %ds | waited hol=%ds fetch=%ds queued=%ds header=%ds | fetches"
+            + " %d (%d failed)",
+        storeNanos.get() / 1_000_000_000L,
+        waitNanos[Cause.HOL.ordinal()].get() / 1_000_000_000L,
+        waitNanos[Cause.FETCH.ordinal()].get() / 1_000_000_000L,
+        waitNanos[Cause.QUEUED.ordinal()].get() / 1_000_000_000L,
+        waitNanos[Cause.HEADER.ordinal()].get() / 1_000_000_000L,
+        fetches.get(),
+        failedFetches.get());
+  }
+
+  private void row(String line) {
+    synchronized (out) {
+      try {
+        out.write(line);
+        out.newLine();
+        out.flush();
+      } catch (IOException e) {
+        throw new UncheckedIOException("the unit timers could not write", e);
+      }
+    }
+  }
+}

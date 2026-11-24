@@ -100,6 +100,27 @@ public final class FromGenesisSync {
   /** A unit of work: a contiguous run of points (a BlockFetch range), with its chain-order seq. */
   private record Unit(long seq, List<Point> points) {}
 
+  /**
+   * The largest block a unit may hold, for the heap bound of {@link #inFlightUnits}: the Conway
+   * {@code maxBlockBodySize} of mainnet (90112) plus the header. Earlier eras' blocks are smaller.
+   */
+  static final long MAX_BLOCK_BYTES = 90_112 + 1_100;
+
+  /**
+   * How many units may be produced and not yet stored: {@code 3 × fetchConnections + 2}, capped so
+   * that that many units of full blocks take at most half of {@code maxHeapBytes} (at least 2). The
+   * other half is for the store's decode batch and the certified chunk being assembled.
+   *
+   * <p>Release item 2 (mainnet from genesis, 2026-11-21): uncapped, 64 connections allowed 194
+   * units of 1000 blocks, about 17 GB of full Conway blocks; the run ended with {@code
+   * OutOfMemoryError: Java heap space} at {@code -Xmx8g} in epoch 315.
+   */
+  static int inFlightUnits(int fetchConnections, int unitSize, long maxHeapBytes) {
+    long byConnections = 3L * fetchConnections + 2;
+    long byHeap = (maxHeapBytes / 2) / Math.max(1L, (long) unitSize * MAX_BLOCK_BYTES);
+    return (int) Math.max(2, Math.min(byConnections, byHeap));
+  }
+
   private static final int CHAINSYNC_PIPELINE = 500; // peer resets above ~1000; 500 is safe
   private static final long KEEP_ALIVE_INTERVAL_MILLIS = 20_000;
   // Max units (each `unitSize` blocks) the store drains into one MultiEraReplay batch — a big batch
@@ -160,6 +181,10 @@ public final class FromGenesisSync {
   }
 
   private final AdaptivePeerPool<Peer> pool;
+  // Default off: -Dcardano.bean.sync.unitTimers=<file> times every unit fetch and every store wait.
+  private final SyncUnitTimers timers = SyncUnitTimers.fromProperty();
+  // The overdue hedge of the head unit (OFF by default, owner 2026-11-24; see OverdueHedge for the properties).
+  private final OverdueHedge overdueHedge = OverdueHedge.fromProperties();
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
   private final SyncStore store;
@@ -301,13 +326,18 @@ public final class FromGenesisSync {
     // already hedged (so each straggler is re-issued at most once). Both guarded by `lock`.
     Map<Long, Unit> assigned = new HashMap<>();
     Set<Long> hedged = new HashSet<>();
+    // Overdue hedge: copies issued per head unit (guarded by `lock`).
+    Map<Long, Integer> overdueCopies = new HashMap<>();
     // Watermark: the next seq the store will apply. A deposit (or poll) of a seq < this is a stale
     // hedge duplicate (the unit was already stored) and is dropped — so a hedge race can never
     // re-add an orphan to the reorder buffer. Guarded by `lock`.
     long[] storedSeq = {0};
     long[] totalUnits = {-1}; // set by the header stage when it knows the final unit count
     BlockingQueue<Unit> unitQueue = new ArrayBlockingQueue<>(2 * fetchConnections + 2);
-    Semaphore inFlight = new Semaphore(3 * fetchConnections + 2); // bounds produced-but-unconsumed
+    // Bounds produced-but-unconsumed units, and with them the fetched blocks the heap holds.
+    final int inFlightCap =
+        inFlightUnits(fetchConnections, unitSize, Runtime.getRuntime().maxMemory());
+    Semaphore inFlight = new Semaphore(inFlightCap);
     try {
       // Header connection — a pool peer that accepts our intersection. On a RESUME we intersect at
       // the stored tip (only new blocks stream); on a fresh store, at origin (re-streaming origin
@@ -549,14 +579,17 @@ public final class FromGenesisSync {
               + fetchConnections
               + " (peer pool "
               + pool.size()
-              + ")");
+              + "), units in flight at most "
+              + inFlightCap
+              + " of "
+              + unitSize
+              + " blocks");
 
       // Throughput monitor (M8-net #29): every 5s log blk/s + the per-stage queue depths so the
       // bottleneck is visible — an empty unitQueue means the header stage is starving fetch; a full
       // queue with a large reorder buffer means the store is the cap; a full queue with a small
       // buffer means fetch is the cap.
       final int unitQueueCap = 2 * fetchConnections + 2;
-      final int inFlightCap = 3 * fetchConnections + 2;
       threads.add(
           Thread.ofVirtual()
               .name("sync-monitor")
@@ -564,6 +597,7 @@ public final class FromGenesisSync {
                   () -> {
                     long lastStored = store.storedBlocks();
                     long lastT = System.nanoTime();
+                    int ticks = 0;
                     while (!stop.get()) {
                       try {
                         Thread.sleep(5_000);
@@ -598,6 +632,9 @@ public final class FromGenesisSync {
                               // 1.
                               inFlightCap - inFlight.availablePermits(),
                               inFlightCap));
+                      if (timers.enabled() && ++ticks % 12 == 0) {
+                        LOG.log(System.Logger.Level.INFO, timers.summary());
+                      }
                       // Turbo-p2p visibility: the curated fast-peer set (top-3 graded throughputs).
                       StringBuilder top = new StringBuilder();
                       for (Peer p : scoreboard.fastest(3)) {
@@ -698,6 +735,8 @@ public final class FromGenesisSync {
         while (true) {
           List<byte[]> batch = new ArrayList<>();
           int units = 0;
+          long[] waitByCause = new long[SyncUnitTimers.Cause.values().length];
+          long waitTick = System.nanoTime();
           synchronized (lock) {
             while (!ready.containsKey(nextSeq)
                 && failure.get() == null
@@ -717,6 +756,17 @@ public final class FromGenesisSync {
                 Unit u = assigned.get(nextSeq);
                 if (u != null && unitQueue.offer(u)) { // non-blocking re-issue
                   hedged.add(nextSeq);
+                }
+              }
+              // Overdue hedge: the head unit's attempt has run k x the recent median latency.
+              Unit headUnit = assigned.get(nextSeq);
+              if (headUnit != null) {
+                int copies = overdueCopies.getOrDefault(nextSeq, 0);
+                long nowHedge = System.nanoTime();
+                if (overdueHedge.shouldCopy(nextSeq, copies, nowHedge)
+                    && unitQueue.offer(headUnit)) {
+                  overdueCopies.put(nextSeq, copies + 1);
+                  timers.hedged(nextSeq, copies + 1, overdueHedge.median());
                 }
               }
               // Tail-loss diagnostic (M8-net #31 follow-up): if the store has waited a long time
@@ -753,6 +803,19 @@ public final class FromGenesisSync {
               // Mempool.awaitChange, 6ca149ab4; RCA
               // lode/reports/2026-07-18-197-wedge-birth-rca.md).
               lock.wait(1000);
+              if (timers.enabled()) {
+                long now = System.nanoTime();
+                SyncUnitTimers.Cause cause =
+                    SyncUnitTimers.causeOf(
+                        assigned.containsKey(nextSeq), timers.fetching(nextSeq), ready.size());
+                waitByCause[cause.ordinal()] += now - waitTick;
+                timers.storeWait(cause, now - waitTick);
+                waitTick = now;
+              }
+            }
+            if (timers.enabled()) {
+              timers.waitEnded(
+                  nextSeq, waitByCause, ready.size() - 1, overdueHedge.active(System.nanoTime()));
             }
             if (failure.get() != null) {
               break;
@@ -766,9 +829,12 @@ public final class FromGenesisSync {
             }
             long stored = nextSeq + units;
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
+            overdueCopies.keySet().removeIf(s -> s < stored);
             storedSeq[0] = stored; // advance the watermark so stale hedge duplicates are dropped
           }
+          long busyFrom = System.nanoTime();
           store.applyAndStore(batch);
+          timers.storeBusy(System.nanoTime() - busyFrom);
           inFlight.release(units);
           nextSeq += units;
           lastProgressNanos = System.nanoTime(); // progress — reset the wedge-diagnostic timer
@@ -913,8 +979,11 @@ public final class FromGenesisSync {
           current = null;
           continue; // don't fetch a stale hedge duplicate
         }
+        long t0 = System.nanoTime();
+        String timedPeer = peer.host() + ":" + peer.port();
+        timers.fetchStart(current.seq(), timedPeer);
+        overdueHedge.attemptStarted(current.seq(), t0);
         try {
-          long t0 = System.nanoTime();
           // A-HIGH-06: bounded. The BlockFetch receive is untimed and this sync's own KeepAlive
           // prober keeps the bearer's bytes flowing, so a peer that answers KeepAlive but stops
           // serving blocks used to hold this slot forever — permanently costing the sync one of its
@@ -957,6 +1026,9 @@ public final class FromGenesisSync {
             bytes += b.length;
             bare.add(unwrap(b));
           }
+          timers.fetchEnd(current.seq(), timedPeer, elapsed, raw.size(), bytes, "ok");
+          overdueHedge.recordOk(elapsed);
+          overdueHedge.attemptEnded(current.seq(), t0);
           // A-HIGH-07: bind the served run to the points we asked for (endpoints; the store's
           // fail-closed chain-link check covers the interior), so a peer cannot substitute a
           // same-length run off a fork into the permanent store.
@@ -1017,6 +1089,17 @@ public final class FromGenesisSync {
           // it as in-flight rather than lost.
           scoreboard.recordFailure(peer);
           if (current != null) {
+            overdueHedge.attemptEnded(current.seq(), t0);
+            String m = String.valueOf(connErr.getMessage());
+            timers.fetchEnd(
+                current.seq(),
+                timedPeer,
+                System.nanoTime() - t0,
+                0,
+                0,
+                m.contains("short block-fetch")
+                    ? "short"
+                    : m.contains("deadline") || m.contains("overran") ? "deadline" : "error");
             while (!stop.get() && !unitQueue.offer(current, 200, TimeUnit.MILLISECONDS)) {
               // retry
             }
