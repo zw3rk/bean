@@ -2639,6 +2639,42 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * CKD-cred C2: whether this state's six credential-keyed accounting maps ({@link #delegations}
+   * with content-equal pool ids, {@link #registeredStake}, {@link #stakeDeposits}, {@link
+   * #bootstrapStakeDeposits}, {@link #drepDeposits}, {@link #rewardBalances}) hold the same
+   * seed-point contents as {@code other}'s. The settled checkpointer shares maps only when both
+   * trackers were seeded from the same point; a mismatch fails closed (no sharing, the settled
+   * tracker rescans the UTxO itself). O(n) over the six maps; called once at boot.
+   */
+  public boolean credentialSeedEquals(LedgerState other) {
+    if (!stakeDeposits.equals(other.stakeDeposits)) {
+      return false;
+    }
+    if (!bootstrapStakeDeposits.equals(other.bootstrapStakeDeposits)) {
+      return false;
+    }
+    if (!drepDeposits.equals(other.drepDeposits)) {
+      return false;
+    }
+    if (!rewardBalances.equals(other.rewardBalances)) {
+      return false;
+    }
+    if (!registeredStake.equals(other.registeredStake)) {
+      return false;
+    }
+    if (delegations.size() != other.delegations.size()) {
+      return false;
+    }
+    for (Map.Entry<Credential, byte[]> e : delegations.entrySet()) {
+      byte[] theirs = other.delegations.get(e.getKey());
+      if (theirs == null || !Arrays.equals(e.getValue(), theirs)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * CKD-cred: reuse {@code other}'s credential-keyed entries when this state folds the same block,
    * so the sharing {@link #shareCredentialMapsFrom} sets up survives the certificates and rewards
    * folded after boot; see {@link #canonical}.

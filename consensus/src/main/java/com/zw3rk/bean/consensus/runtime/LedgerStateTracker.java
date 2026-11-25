@@ -2012,10 +2012,16 @@ public final class LedgerStateTracker
    * both at the same seed point), and has {@code settled} reuse this tracker's entries for the
    * outputs, certificates and rewards it folds later. Returns {@code false}, sharing nothing, once
    * this tracker has folded a block: its state is then no longer the seed point's, and the caller
-   * must seed {@code settled} from the UTxO and the snapshot itself.
+   * must seed {@code settled} from the UTxO and the snapshot itself. CKD-cred C2: also returns
+   * {@code false}, sharing nothing, when the settled state's six credential maps do not hold the
+   * same seed-point contents as this tracker's (a future seed-path change must fail closed into
+   * the UTxO-rescan fallback, never overwrite the settled payload with live's).
    */
   public synchronized boolean shareIncrementalStakeWith(LedgerState settled) {
     if (currentPoint != null) {
+      return false;
+    }
+    if (!settled.credentialSeedEquals(ledgerState)) {
       return false;
     }
     ledgerState.makeIncrementalStakeIndexConcurrent();
