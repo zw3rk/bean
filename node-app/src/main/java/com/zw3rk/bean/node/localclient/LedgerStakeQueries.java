@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.FutureStakePool;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -180,6 +181,78 @@ final class LedgerStakeQueries {
               p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
     }
     return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra);
+  }
+
+  /**
+   * {@code GetPoolDistr2} (GetCBOR inner tag 36) — {@code querySetSnapshotStakePoolDistr} for {@code
+   * query leadership-schedule --current} (cardano-ledger {@code a8202cd7f3} {@code
+   * Api/State/Query.hs:825-833}): the {@code nesPd} the VRF leader check consumes, i.e. bean's
+   * {@link LedgerState#poolDistributionForEpoch} for the current epoch (the {@code set} snapshot's
+   * pool distribution — upstream's {@code ssStakeMarkPoolDistr}, frozen one boundary back and
+   * rotated into {@code set} at the boundary, {@code Shelley/Rules/NewEpoch.hs:170-194}; the epoch
+   * and the snapshot advance together in one {@code StakeSnapshots#rotate}, so reading both inside
+   * one {@code LedgerReadGate#read} hold is the boundary-moment {@code nesPd} too).
+   *
+   * <p>Each row's ratio is {@code poolStake / totalActiveStake} of the <em>set</em> snapshot (the
+   * σ {@code checkLeaderNatValue} consumes — NOT live stake over circulation, which is tag 37's
+   * {@link #stakeDistribution} source), {@code individualTotalPoolStake} is the pool's snapshot
+   * stake, and the trailing total is the snapshot's {@code totalActiveStake}. Restricted to {@code
+   * filter} ({@code null} or empty ⇒ all pools, like upstream's {@code Set.null poolIds ⇒ nesPd}
+   * rule): requested pools absent from the distribution are omitted (upstream's {@code
+   * Map.restrictKeys}), while the trailing total stays the <em>full</em> snapshot total. {@code
+   * null} when no ledger is bound or the snapshots are not seeded; the dispatcher then emits the
+   * empty {@code PoolDistr} ({@code [{}, 1]}).
+   *
+   * @param dijkstra selects the row encoding version: {@code false} (Conway, version 9) drops the
+   *     BLS field; {@code true} (Dijkstra, version 12) always writes it — the snapshot-frozen key
+   *     wrapped, or {@code 80} ({@code SNothing}) for a keyless pool
+   */
+  static byte[] poolDistr2(LedgerState ls, boolean dijkstra, Set<String> filter) {
+    if (ls == null) {
+      return null;
+    }
+    long current = ls.currentEpoch();
+    if (current < 0) {
+      return null; // snapshots not seeded yet
+    }
+    var distrOpt = ls.poolDistributionForEpoch(current);
+    if (distrOpt.isEmpty()) {
+      return null;
+    }
+    PoolDistribution distr = distrOpt.get();
+    long total = distr.totalActiveStake();
+    // Upstream's `maybe Set.empty id` rule: Nothing AND Just ∅ both mean "all pools".
+    Set<String> wanted = (filter == null || filter.isEmpty()) ? null : filter;
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.pools().size());
+    for (PoolDistribution.PoolStake p : distr.pools()) {
+      String hex = HEX.formatHex(p.poolId());
+      if (wanted != null && !wanted.contains(hex)) {
+        continue;
+      }
+      // The BLS key upstream reads is the snapshot-frozen one (`spssBlsKey`); bean's frozen pool
+      // params (`setSnapshotPoolParametersOf`) hold exactly that. Only a legacy snapshot without
+      // frozen params falls back to the current registration (documented best-effort: keys change
+      // only on re-registration). Conway drops the field entirely.
+      var bls = dijkstra ? snapshotBlsKey(ls, hex) : java.util.Optional.<byte[]>empty();
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.stakeNumerator(), p.vrfKeyHash(), bls));
+    }
+    return StakingQueryCodec.encodePoolDistr(pools, total, dijkstra, total);
+  }
+
+  /**
+   * The snapshot-frozen BLS/Leios key of pool {@code poolHex} for a tag-36 Dijkstra row: the
+   * frozen registration when the snapshot carries it, else the current registration (legacy
+   * snapshots predate frozen params), else empty ({@code SNothing} → {@code 80}).
+   */
+  private static java.util.Optional<byte[]> snapshotBlsKey(LedgerState ls, String poolHex) {
+    var frozen = ls.setSnapshotPoolParametersOf(poolHex);
+    if (frozen.frozen()) {
+      return frozen.params().flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
+    }
+    return ls.currentPoolParametersOf(poolHex)
+        .flatMap(com.zw3rk.bean.ledger.conway.PoolParameters::rawLeiosKey);
   }
 
   /**

@@ -89,7 +89,8 @@ final class Regression_ws87_stakedistribution2_dijkstra_bls_key {
             h28(0x07), 250, h32(0x99), Optional.of(rawBlsKey()));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000, false);
     // d93c6546 PoolDistr.hs:89-91 has NO era gate at all (the shape is blsKey-presence only, see
-    // Regression_ws101_pooldistr_d93c6546_form); this is bean's OWN, additional back-compat gate:
+    // Regression_ws101_pooldistr_d93c6546_form — superseded at a8202cd7f3 (version gate, see
+    // StakingQueryCodec#encodePoolDistr); bean's dijkstra flag now selects that upstream version:
     // a dijkstra=false caller always gets the 3-field form, even if a BLS key somehow ended up on
     // a pre-Dijkstra pool's record (no real Conway-era pool can register one). Identical to the
     // Conway-only convenience constructor's output.
@@ -124,11 +125,12 @@ final class Regression_ws87_stakedistribution2_dijkstra_bls_key {
   }
 
   @Test
-  void dijkstraWithNoRegisteredKeyIsTheThreeFieldForm() {
-    // owner approval 2026-10-03 (WS101: PoolDistr d93c6546 form): d93c6546 PoolDistr.hs:89-91 has
-    // no era gate — SNothing contributes NO 4th item at all, not even an empty array. The previous
-    // 4-field-with-0x80 expectation matched a8202cd7f3/the stale 27fa649f golden, not the deployed
-    // d93c6546 ledger both w38a and w39 run (reports/WS100.md P1).
+  void dijkstraWithNoRegisteredKeyIsFourFieldsWithEmptyBls() {
+    // r1 (N2C39-1 review): the pinned primary source changed. WS101 asserted d93c6546's
+    // presence-only rule (keyless pools 3 fields at every version); cardano-ledger a8202cd7f3
+    // PoolDistr.hs:89-96 gates on the encoder version instead — at 12 EVERY row is 4 fields,
+    // with SNothing as 80 (StrictMaybe's own EncCBOR). The Dijkstra client decodes with
+    // fromEraCBOR @DijkstraEra (version 12), so it expects exactly this form.
     var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 250, h32(0x99));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000, true);
     String pool = "581c" + "07".repeat(28);
@@ -136,7 +138,7 @@ final class Regression_ws87_stakedistribution2_dijkstra_bls_key {
     String total = "18fa";
     String vrf = "5820" + "99".repeat(32);
     String activeTotal = "18fa";
-    assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
+    assertArrayEquals(hex("82 a1" + pool + "84" + ratio + total + vrf + "80" + activeTotal), out);
   }
 
   // ---- end-to-end through SnapshotNodeQueryState ----------------------------------------------

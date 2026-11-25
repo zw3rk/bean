@@ -1374,6 +1374,15 @@ that is not answered by then ends with the connection and the client must retry.
 `-Dcardano.bean.n2c.parkUntilLedgerMs` (default 1800000), after which the query gets the answer it got
 before this change; in practice the 300 s idle close comes first.
 
+**Empty pool-distribution answers while unbound.** `query leadership-schedule --current` reads the
+set-snapshot pool distribution (N2C `GetPoolDistr2`, parked like the other ledger queries above
+until the boot binds the ledger). When the ledger is bound but the stake snapshots are not seeded
+yet — or the park times out first — there is no snapshot to serve, so the node answers the
+well-formed empty distribution `82 a0 01` (`[{}, 1]`, the same empty form a stock node carries as
+its genesis default) instead of closing the connection. `cardano-cli` then fails the leader check
+with `LeaderErr StakePoolHasNoStake <poolid>`: on a booting bean node that means "ledger not
+bound yet — retry when the node is synced", not "the pool has no stake".
+
 ## History retention (`--history-retention`, `--immutable-chunk`)
 
 By default a node keeps the whole settled chain (archival). `--history-retention WINDOW` bounds the

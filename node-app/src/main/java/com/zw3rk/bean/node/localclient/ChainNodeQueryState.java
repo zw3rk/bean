@@ -25,6 +25,7 @@ import com.zw3rk.bean.network.protocols.Tip;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
@@ -245,6 +246,17 @@ public final class ChainNodeQueryState implements NodeQueryState {
     }
     long supply = maxLovelaceSupply;
     return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
+  }
+
+  @Override
+  public byte[] poolDistr2Cbor(byte[] maybePoolIdSetCbor, boolean dijkstra) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped [{}, 1]
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, dijkstra, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 
   @Override
