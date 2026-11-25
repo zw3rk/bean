@@ -30,6 +30,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.consensus.utxo.UtxoPin;
 import com.zw3rk.bean.consensus.utxo.UtxoPinInvalidatedException;
+import com.zw3rk.bean.consensus.utxo.UtxoPinScanContendedException;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
@@ -455,6 +456,7 @@ final class MultiForkUtxoSinkPinTest {
       UtxoPin orphaned = s.sink.pin(orphan.get(5).point()).orElseThrow();
       AtomicBoolean stop = new AtomicBoolean();
       AtomicLong reads = new AtomicLong();
+      AtomicLong contended = new AtomicLong();
       ConcurrentLinkedQueue<String> wrong = new ConcurrentLinkedQueue<>();
       List<Thread> readers = new ArrayList<>();
       for (int t = 0; t < 6; t++) {
@@ -473,6 +475,12 @@ final class MultiForkUtxoSinkPinTest {
                           if (bad != null) {
                             wrong.add(bad);
                           }
+                        } catch (UtxoPinScanContendedException e) {
+                          // R3-2 "ask again" contract: a pinned scan that stays contended after
+                          // PIN_SCAN_ATTEMPTS is a legitimate outcome; the client retries. Not a
+                          // wrong answer, not a read.
+                          contended.incrementAndGet();
+                          continue;
                         } catch (RuntimeException e) {
                           StringBuilder chain = new StringBuilder(e.toString());
                           for (Throwable c = e.getCause(); c != null; c = c.getCause()) {
@@ -504,7 +512,9 @@ final class MultiForkUtxoSinkPinTest {
         t.join(Duration.ofSeconds(30).toMillis());
       }
       assertTrue(wrong.isEmpty(), "wrong or failed pinned answers: " + wrong.peek());
-      assertTrue(reads.get() > 50, "readers ran concurrently, reads = " + reads.get());
+      assertTrue(
+          reads.get() > 50,
+          "readers ran concurrently, reads = " + reads.get() + ", contended = " + contended.get());
       assertTrue(s.lsm.highestFlushedSlot() > orphan.get(5).point().slot());
       q.assertAnswers(atP, onChain, "on-chain pin at the end");
       q.assertAnswers(atO, orphaned, "orphaned pin at the end");
