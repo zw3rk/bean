@@ -132,12 +132,18 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
   echo-storm hypothesis is RETRACTED with a divergence table. At postmortem
   writing (21:48Z) the window is not yet complete — status BLOCKED on time,
   early sample recorded in the DONE report.
-- Alarm proof: `--self-test` 17/17 green (positive: storm + freeze replays;
-  negative: post-fix shape + trickle + advancing tip + healthy cert weeks).
-- Live validation 11-25 ~22:05Z (46 min post-fix, MEASURE method): 95.9% of
-  cast votes arrived at d5 (pre: 77.2%), 3.6% zero-batches (pre: 22%),
-  3.0% certified-with-zero-ours (pre: 18.2%) — early-CONFIRM of recovery;
-  full ≥6 h + 00:43Z-overlap rerun pending (see DONE report).
+- Alarm proof: `--self-test` 20/20 green (positive: storm + freeze + Leios-stall
+  replays; negative: post-fix shape + trickle + advancing tip + healthy cert
+  weeks) incl. EB-based stall check added after the slot-based check missed a
+  live stall (slots advance on wall clock during a freeze).
+- Live validation 11-25 21:16–22:04Z (active window, MEASURE method, 119 EBs):
+  96.2% of cast votes arrived at d5 (pre: 77.2%), before-cert 90.3% (pre:
+  80.2%), zero-batches 3.4% (pre: 22%), certified-with-zero-ours 2.8% (pre:
+  18.2%) — early-CONFIRM of recovery; full ≥6 h + 00:43Z-overlap rerun pending
+  (see DONE report). Window ends at a network-wide Leios stall: no EBs
+  announced after 22:04:56Z while blocks advance (~2.8/min) — the monitor now
+  ALERTs on exactly this shape; likely the known overlay-quiet class but the
+  first caught live by the new check.
 - Onset decoded on-chain (KleioScan cert bitfields × per-epoch committees):
   our seats severely under-included 10-20 → 11-24 (0–17 of 20 per cert),
   recovery 11-25 post-fix; storm ignited ≤ 11-15T17:30Z (relay logs).

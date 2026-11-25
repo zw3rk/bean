@@ -96,5 +96,10 @@ Relay heartbeats (read-only; Fly machines are never touched):
 
     fly logs -a bean-relays --since 15m 2>&1 | grep -a -F 'leios votes' | tail -40
 
+Leios stall check (EB announcements vs chain tips; the check the watcher runs):
+
+    ssh -o BatchMode=yes -J aarch64-darwin-1.lan aarch64-darwin-5.lan \
+      "grep -a -E '2026-11-25T22:' ~/leios-ref/node.log | grep -a -c LeiosBlockAnnouncement"
+
 (run `flyctl`/`fly` via `nix develop` in the bean-ops checkout; never update
 machines, env, or images from here.)
