@@ -530,3 +530,31 @@ Supersedes / updates from earlier notes above:
   rejects); one transient boot-time peer ban per P1/P3 with converged chains;
   tx-generator split phase stalls against bean, so allow longer splits or
   pre-split UTxO before comparing timings.
+
+## Round 6 (2026-11-25, F10 cut `4172f04af`, campaign binary `0.1.0-cut.4172f04af7df`)
+
+F10 (owner-approved "Offer Origin while young", commit `4172f04af` on
+`wb/locli-pilot`): `MultiPeerFollower.openFragment` also offers `Point.ORIGIN`
+last, only while `chainDb.settledTip()` is empty; the empty-anchor fast-forward
+accepts a genesis-compatible seed in that window. SEC-F-3, A1 gate, ledger
+validation, seed/provenance gates untouched (provenance guard still bans
+unoffered points and `IntersectNotFound`). Regression tests red-without /
+green-with fix (`MultiPeerFollowerTest` + intersect classes + `LocliN2n*` green).
+
+Substitution state (darwin-5 `~/wb-bench-1124`): bean checkout branch
+`wb/locli-pilot-6` at the F10 cut; `nix/bean-release.json` local override
+repointed at `round6-dist/bean-0.1.0-cut.4172f04af7df-aarch64-darwin.tar.gz`;
+profile data `profile-data-ci-test-30m-bean-r6` = round-5 bean profile data with
+the baked `cardano-node` store path repointed at the F10 cut (the path is baked
+into `node-services.json` — a fresh binary needs this re-point, verified by
+process inspection; the first P4 attempt ran the stale cut and was discarded).
+Legs: `legs/leg-6-run.sh` (batch names `r6-*`, `round6-runs/`). Campaign
+`P4 → H4 → P5 → H5 → P6 → E2` on the F10 cut: BANNED 0/0 on every bean leg
+(boot-time bans gone; forgers balanced), P legs still stall in splits (F11, see
+below), E2 runs the full benchmark. Full results: docs dir `round6/REPORT-6.md`.
+
+Known collisions on the shared hosts (not ours, do not touch): darwin-5
+`wb/locli-pilot-6` has since been fast-forwarded to a round-7 mempool
+back-pressure fix, and `profile-data-ci-test-30m-bean-r6` was once overwritten
+with that cut (restored for the E2/P6 legs; verify by grep before launching).
+The round-6 dist + legs are F10-cut artifacts; the round-7 fix is separate work.
