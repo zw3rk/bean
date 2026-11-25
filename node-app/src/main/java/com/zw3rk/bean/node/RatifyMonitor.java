@@ -1214,7 +1214,9 @@ public final class RatifyMonitor implements BlockSink {
             none,
             pp,
             java.util.Objects.requireNonNull(relation, "relation"),
-            currentCommittee()));
+            currentCommittee(),
+            guardrails,
+            constitutionAnchor));
   }
 
   /**
@@ -1300,11 +1302,15 @@ public final class RatifyMonitor implements BlockSink {
       if (stored == null || stored.gov() == null || stored.inputs() == null) {
         return Optional.empty();
       }
+      // C1: the freeze's own pair, captured when it was taken — never the live fields, which
+      // may already hold the next boundary's constitution while this settled point is still in
+      // the freeze's epoch.
       PulserFreezeSidecarCodec.EnactedConstitution constitution = null;
-      if (guardrails != null && constitutionAnchor != null) {
+      if (stored.constitution() != null && stored.constitutionAnchor() != null) {
         constitution =
             new PulserFreezeSidecarCodec.EnactedConstitution(
-                constitutionAnchor, guardrails.script().map(hash -> hash.clone()));
+                stored.constitutionAnchor(),
+                stored.constitution().script().map(hash -> hash.clone()));
       }
       return Optional.of(
           PulserFreezeSidecarCodec.encode(
@@ -1361,7 +1367,20 @@ public final class RatifyMonitor implements BlockSink {
     byte[] pp = decoded.pparams() == null ? new byte[0] : decoded.pparams();
     GovRelation rel = decoded.relation() == null ? GovRelation.ROOT : decoded.relation();
     CommitteeMembership seated = decoded.knownCommittee().orElse(null);
-    rememberFreeze(epoch, new PulserFreeze(decoded.gov(), decoded.inputs(), pp, rel, seated));
+    // C1: the freeze carries the constitution it was exported with, so a later export for this
+    // epoch names it even after the live fields move on. Unknown stays unknown (null, null).
+    Optional<PulserFreezeSidecarCodec.EnactedConstitution> installedConstitution =
+        decoded.knownConstitution();
+    Guardrails frozenGuardrails =
+        installedConstitution
+            .map(named -> new Guardrails(named.guardrailsHash().map(hash -> hash.clone())))
+            .orElse(null);
+    byte[] frozenAnchor =
+        installedConstitution.map(named -> named.anchor().clone()).orElse(null);
+    rememberFreeze(
+        epoch,
+        new PulserFreeze(
+            decoded.gov(), decoded.inputs(), pp, rel, seated, frozenGuardrails, frozenAnchor));
     if (seated != null) {
       restoreCommittee.accept(seated);
     }
@@ -1439,6 +1458,12 @@ public final class RatifyMonitor implements BlockSink {
   /**
    * {@code committee}: WS48, the committee in force when the freeze was stored (after the
    * boundary's enactment), or null when nothing tracks one.
+   *
+   * <p>{@code constitution} and {@code constitutionAnchor}: C1 (review round 1), the enacted
+   * constitution (guardrails plus verbatim anchor) as of the moment this freeze was taken —
+   * captured in lockstep with the committee, never re-read from the live fields. A null {@code
+   * constitution} (and a null anchor) is "unknown"; the sidecar export then names none, exactly as
+   * before.
    */
   private record PulserFreeze(
       GovState gov,
@@ -1446,7 +1471,17 @@ public final class RatifyMonitor implements BlockSink {
       byte[] pparams,
       GovRelation relation,
       CommitteeMembership committee,
-      boolean treasuryNetOfWithdrawals) {
+      boolean treasuryNetOfWithdrawals,
+      Guardrails constitution,
+      byte[] constitutionAnchor) {
+
+    PulserFreeze {
+      constitutionAnchor = constitutionAnchor == null ? null : constitutionAnchor.clone();
+      constitution =
+          constitution == null
+              ? null
+              : new Guardrails(constitution.script().map(hash -> hash.clone()));
+    }
 
     /**
      * {@code treasuryNetOfWithdrawals}: WS58, whether {@code inputs.treasury()} was read after σ
@@ -1458,8 +1493,10 @@ public final class RatifyMonitor implements BlockSink {
         Inputs inputs,
         byte[] pparams,
         GovRelation relation,
-        CommitteeMembership committee) {
-      this(gov, inputs, pparams, relation, committee, false);
+        CommitteeMembership committee,
+        Guardrails constitution,
+        byte[] constitutionAnchor) {
+      this(gov, inputs, pparams, relation, committee, false, constitution, constitutionAnchor);
     }
   }
 
@@ -1887,7 +1924,9 @@ public final class RatifyMonitor implements BlockSink {
               rebuilt.pparams(),
               stored.relation(),
               rebuilt.committee(),
-              withdrawalsAnsweredEpoch == epoch));
+              withdrawalsAnsweredEpoch == epoch,
+              stored.constitution(),
+              stored.constitutionAnchor()));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -2142,7 +2181,10 @@ public final class RatifyMonitor implements BlockSink {
             in.expiresAfter(),
             treasury,
             in.dRepYesProof());
-    return new PulserFreeze(gov, inputs, pp, outcome.enacted(), membership);
+    // C1: the post-enactment freeze names the constitution this boundary put in force (the live
+    // pair the caller just updated), so the export for this epoch survives the next boundary.
+    return new PulserFreeze(
+        gov, inputs, pp, outcome.enacted(), membership, guardrails, constitutionAnchor);
   }
 
   /**
@@ -2173,7 +2215,9 @@ public final class RatifyMonitor implements BlockSink {
         src.pparams(),
         relation,
         src.committee(),
-        src.treasuryNetOfWithdrawals());
+        src.treasuryNetOfWithdrawals(),
+        src.constitution(),
+        src.constitutionAnchor());
   }
 
   /** Keep the pre-block committee and expiry; the treasury is the post-tick pot. */
@@ -2235,7 +2279,10 @@ public final class RatifyMonitor implements BlockSink {
     // CON12-1: the freeze stored here is re-judged in freezePrunedProposals/postEnact against the
     // enacted array before any boundary tallies it, so the best-effort committee verdict above is
     // left untouched (its synthetic healthy-while-unelected shapes must survive verbatim).
-    return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation, membership);
+    // C1: the capture names the constitution in force now; the boundary's postEnact replaces it
+    // with what the outcome enacts.
+    return new PulserFreeze(
+        gov, live, pp == null ? null : pp.clone(), relation, membership, guardrails, constitutionAnchor);
   }
 
   /**
