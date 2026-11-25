@@ -717,16 +717,47 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
-   * The guardrails script hash of the constitution in force, from {@code ConwayGovState} idx 2:
-   * {@code Constitution = [anchor, nullable scripthash]} ({@code encodeNullStrictMaybe}: the hash's
-   * bytes, or null for none; cardano-ledger {@code a8202cd7f3}, {@code
-   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1040-1053}). Empty is the
-   * constitution having no guardrails script, not "unknown": a snapshot that cannot be read throws.
+   * The enacted constitution, from {@code ConwayGovState} idx 2: {@code Constitution = [anchor,
+   * nullable scripthash]} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:1040-1053}: the anchor
+   * verbatim, then the {@code encodeNullStrictMaybe} hash — the hash's bytes, or null for none).
+   *
+   * @param anchor the constitution document anchor ({@code [anchor_url, anchor_data_hash]}) as its
+   *     verbatim CBOR bytes, so a checkpoint can carry it without re-encoding it
+   * @param guardrails the guardrails script hash; empty is the constitution having no guardrails
+   *     script, not "unknown" — "unknown" is the sidecar carrying no constitution field at all (a
+   *     payload that predates it), or a snapshot that cannot be read throwing below
+   */
+  public record Constitution(byte[] anchor, Optional<byte[]> guardrails) {
+    public Constitution {
+      anchor = anchor == null ? null : anchor.clone();
+      guardrails =
+          guardrails == null
+              ? Optional.empty()
+              : guardrails.map(hash -> hash == null ? null : hash.clone());
+    }
+
+    @Override
+    public byte[] anchor() {
+      return anchor == null ? null : anchor.clone();
+    }
+
+    @Override
+    public Optional<byte[]> guardrails() {
+      return guardrails.map(hash -> hash == null ? null : hash.clone());
+    }
+  }
+
+  /**
+   * Decode the enacted constitution in force, from {@code ConwayGovState} idx 2 (see {@link
+   * Constitution}). The anchor is captured verbatim ({@link CborReader#readRawItem}), never
+   * skipped: the pulser-freeze sidecar carries it beside the guardrails hash so a TRUST resume
+   * restores the same constitution the chain enacted, without guessing it.
    *
    * @throws IllegalArgumentException on a gov state without a constitution or one that is not a
    *     two-element array
    */
-  public static Optional<byte[]> decodeConstitutionGuardrails(byte[] rawConwayGovState) {
+  public static Constitution decodeConstitution(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
     if (r.readArrayHeader() < 3) {
       throw new IllegalArgumentException("ConwayGovState has no constitution field");
@@ -737,12 +768,27 @@ public final class SnapshotGovStateLoader {
     if (length != 2) {
       throw new IllegalArgumentException("Constitution is not a two-element array: " + length);
     }
-    r.skipValue(); // anchor
+    byte[] anchor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // verbatim, never skipped
+    Optional<byte[]> guardrails;
     if (r.peekMajorType() == 7) {
       r.readNull();
-      return Optional.empty();
+      guardrails = Optional.empty();
+    } else {
+      guardrails = Optional.of(CborSegments.bytes(r.readByteString()));
     }
-    return Optional.of(CborSegments.bytes(r.readByteString()));
+    return new Constitution(anchor, guardrails);
+  }
+
+  /**
+   * The guardrails script hash of the constitution in force, from {@code ConwayGovState} idx 2
+   * (see {@link #decodeConstitution}). Empty is the constitution having no guardrails script, not
+   * "unknown": a snapshot that cannot be read throws.
+   *
+   * @throws IllegalArgumentException on a gov state without a constitution or one that is not a
+   *     two-element array
+   */
+  public static Optional<byte[]> decodeConstitutionGuardrails(byte[] rawConwayGovState) {
+    return decodeConstitution(rawConwayGovState).guardrails();
   }
 
   /**

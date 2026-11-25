@@ -115,10 +115,28 @@ final class PulserFreezeSidecarStoreMarkerTest {
     assertArrayEquals(PAYLOAD, PulserFreezeSidecarStore.load(tmp, POINT).orElseThrow());
   }
 
-  /** (-) A file of any other version is refused: 3 and 6. */
+  /**
+   * (+) A format 6 file loads: the TRUST-constitution bump keeps format 5's layout, so the
+   * payload and the keys are exact and the markers are complete.
+   */
+  @Test
+  void aFormatSixFileLoads(@TempDir Path tmp) throws Exception {
+    writeRaw(tmp, 6, 7, Map.of(ACTIVE_COLD, ACTIVE_HOT), Boolean.TRUE);
+
+    PulserFreezeSidecarStore.CommitteeKeys loaded =
+        PulserFreezeSidecarStore.loadCommittee(tmp, POINT).orElseThrow();
+    assertEquals(Map.of(ACTIVE_COLD, Optional.of(ACTIVE_HOT)), loaded.keys());
+    assertTrue(loaded.markersKnown(), "format 6 stores the markers");
+    assertArrayEquals(PAYLOAD, PulserFreezeSidecarStore.load(tmp, POINT).orElseThrow());
+  }
+
+  /**
+   * (-) A file of any other version is refused: 3 (format 6 loads since TRUST-constitution), and 7
+   * probes the future-version direction (a downgraded binary must refuse, never misparse).
+   */
   @Test
   void otherVersionsAreRefused(@TempDir Path tmp) throws Exception {
-    for (int version : new int[] {3, 6}) {
+    for (int version : new int[] {3, 7}) {
       writeRaw(tmp, version, 6, Map.of(ACTIVE_COLD, ACTIVE_HOT), null);
       assertTrue(PulserFreezeSidecarStore.load(tmp, POINT).isEmpty(), "version " + version);
     }
