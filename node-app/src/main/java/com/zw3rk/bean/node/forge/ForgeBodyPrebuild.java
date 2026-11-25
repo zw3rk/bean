@@ -283,6 +283,18 @@ public final class ForgeBodyPrebuild {
   private volatile ForgeBodyKey inflightKey;
 
   private volatile long lastBuildNanos;
+
+  /** The monotonic source that times a build ({@code lastBuildNanos}); tests inject a fake. */
+  private volatile java.util.function.LongSupplier buildNanoSource = System::nanoTime;
+
+  /**
+   * Replaces the monotonic source that measures how long a build took. The re-arm's "can a rebuild
+   * still finish" test compares the injected slot clock against that measured duration, so a test
+   * driving a hand-set clock must also fix the duration; production never calls this.
+   */
+  public void setBuildNanoSource(java.util.function.LongSupplier source) {
+    this.buildNanoSource = java.util.Objects.requireNonNull(source);
+  }
   private volatile RearmSignal rearmSignal;
 
   // ---- item 3: the speculative shadow shares this executor ---------------------------------
@@ -623,9 +635,9 @@ public final class ForgeBodyPrebuild {
       if (rearm) {
         inflightKey = before;
       }
-      final long tBuild = System.nanoTime();
+      final long tBuild = buildNanoSource.getAsLong();
       Built built = compute.apply(slot);
-      final long buildNanos = System.nanoTime() - tBuild;
+      final long buildNanos = buildNanoSource.getAsLong() - tBuild;
       if (rearm) {
         lastBuildNanos = buildNanos;
       }
