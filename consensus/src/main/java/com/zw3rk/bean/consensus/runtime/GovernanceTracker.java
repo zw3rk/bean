@@ -2239,7 +2239,16 @@ public final class GovernanceTracker implements BlockSink {
       metaOverrides.putAll(checkpoint.priorMeta());
       votesOverrides.putAll(checkpoint.priorVotes());
     }
-    if (!found) {
+    // H2: as in pointState — the state below the oldest retained checkpoint is the floor's, or
+    // (while no checkpoint has been dropped) the seed's at the anchor the boot named. A
+    // from-genesis boot names ORIGIN (seedPointStateAnchor), so ORIGIN resolves to the genesis
+    // governance while nothing is settled; snapshot boots never name it and stay empty.
+    boolean belowOldest =
+        (historyFloor != null
+                ? historyFloor.equals(point)
+                : pointStateAnchor != null && pointStateAnchor.equals(point))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
       return java.util.Optional.empty();
     }
     return java.util.Optional.of(

@@ -4228,6 +4228,20 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     }
+    // H2: an ORIGIN query against an ORIGIN journal anchor reads the genesis state. A
+    // from-genesis boot seeds the anchor at ORIGIN (seedJournalAnchor) and eviction only ever
+    // advances it to real block points, so this fires exactly while the journal still reaches
+    // back to genesis — and snapshot boots, which never anchor ORIGIN, stay empty. Narrower
+    // than honouring any anchor on purpose: an eviction-advanced anchor must keep reading
+    // empty so the K-KPARAM/WS33 stale-pin protocol still observes eviction (see
+    // journalRetainsIsFalseBeforeTheFirstCommitAndOnceEvicted). Typed priors off means no
+    // reconstruction is possible, so the anchor does not resolve either.
+    if (!found
+        && typedPriors
+        && LedgerPoint.ORIGIN.equals(point)
+        && LedgerPoint.ORIGIN.equals(journalAnchor)) {
+      found = true;
+    }
     if (!found) {
       return Optional.empty();
     }
@@ -4292,6 +4306,15 @@ public final class LedgerState implements RewardAccountView {
           drepValues.put(credential, prior);
         }
       }
+    }
+    // H2: as in lookupAt — an ORIGIN query against an ORIGIN journal anchor resolves to
+    // the genesis cert state; eviction-advanced anchors keep reading empty for the stale-pin
+    // protocol, and snapshot boots (which never anchor ORIGIN) stay empty.
+    if (!found
+        && typedPriors
+        && LedgerPoint.ORIGIN.equals(point)
+        && LedgerPoint.ORIGIN.equals(journalAnchor)) {
+      found = true;
     }
     if (!found) {
       return Optional.empty();

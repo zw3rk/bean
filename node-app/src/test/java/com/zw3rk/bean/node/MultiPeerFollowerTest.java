@@ -30,10 +30,16 @@ import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -45,6 +51,10 @@ import com.zw3rk.bean.node.p2p.PeerHealthMonitor;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.MultiForkUtxo;
+import com.zw3rk.bean.storage.SettledStore;
+import com.zw3rk.bean.storage.UtxoLookup;
+import com.zw3rk.bean.storage.UtxoRun;
 import java.lang.reflect.Field;
 import java.time.Duration;
 import java.time.Instant;
@@ -252,6 +262,39 @@ final class MultiPeerFollowerTest {
 
     @Override
     public void rollbackTo(LedgerPoint point) {}
+  }
+
+  /** An in-memory settled UTxO backing for the H2 gate-world sink. */
+  private static final class MemorySettled implements SettledStore {
+    private final Map<com.zw3rk.bean.storage.UtxoKey, UtxoLookup> values = new HashMap<>();
+    private long slot = Long.MIN_VALUE;
+
+    @Override
+    public UtxoLookup lookup(byte[] txId, long ix) {
+      return values.getOrDefault(
+          new com.zw3rk.bean.storage.UtxoKey(txId, ix), UtxoLookup.ABSENT);
+    }
+
+    @Override
+    public void put(byte[] txId, long ix, byte[] value, long slot) {
+      values.put(new com.zw3rk.bean.storage.UtxoKey(txId, ix), new UtxoLookup.Present(value));
+    }
+
+    @Override
+    public void delete(byte[] txId, long ix, long slot) {
+      values.put(new com.zw3rk.bean.storage.UtxoKey(txId, ix), UtxoLookup.TOMBSTONE);
+    }
+
+    @Override
+    public UtxoRun flush(long slot) {
+      this.slot = slot;
+      return null;
+    }
+
+    @Override
+    public long highestFlushedSlot() {
+      return slot;
+    }
   }
 
   /** Build our chain h0..h3 in a fresh ChainDb and return (db, tipHash). */
@@ -1103,6 +1146,81 @@ final class MultiPeerFollowerTest {
     assertTrue(
         f.registry().isBanned("peerA"), "a genesis-rooted fork is refused once settled");
     assertArrayEquals(ourTip, db.tip().orElseThrow().hash(), "our chain is untouched");
+  }
+
+  /**
+   * H2 (round-9 review): the sibling of {@link #genesisRootedForksConvergeWhileYoung} with a real
+   * ENFORCE {@link ChainDbReorgExecutor.BranchLedgerValidator} and a from-genesis {@link
+   * MultiForkUtxoSink} behind the gate. Before the fix the gate held the peer's block 0 as
+   * HELD_UNJUDGED for ever — the fork never converged; after it the switch completes exactly like
+   * the gateless path.
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForkConvergesUnderEnforceGate(@TempDir java.nio.file.Path dir) {
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            3,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false);
+    // Our own block 0: a big VRF output, so the peer's block wins the equal-height tiebreak.
+    byte[] ours = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xA1), 0xFF);
+    assertTrue(db.addBlock(toBlock(ours)), "our own block 0 is stored");
+    assertTrue(db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is genesis");
+
+    // The gate's world: a from-genesis sink and trackers holding our block 0, behind ENFORCE.
+    MemorySettled settled = new MemorySettled();
+    MultiForkUtxoSink gateSink =
+        new MultiForkUtxoSink(
+            new MultiForkUtxo(settled, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+    LedgerStateTracker gateTracker =
+        new LedgerStateTracker(
+            new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);
+    GovernanceTracker gateGov =
+        new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY);
+    // Mirror PastPointWiring on a from-genesis boot: the state before the first block is named
+    // ORIGIN before anything is folded.
+    gateTracker.seedOriginAnchor();
+    gateGov.seedPointStateAnchor(LedgerPoint.ORIGIN);
+    LedgerPoint ourPoint = new LedgerPoint(100, hashOf(ours));
+    byte[] ourBlock = conwayBlock(BlockHeader.decode(ours).rawHeader());
+    gateSink.applyBlock(ourPoint, ourBlock);
+    gateTracker.applyBlock(ourPoint, ourBlock);
+    gateGov.applyBlock(ourPoint, ourBlock);
+    BlockValidator gateValidator =
+        new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+    gateValidator.setEpochOfSlot(EpochSchedule.forNetwork("preview")::epochOf);
+    MultiPeerBranchLedgerGate gate =
+        MultiPeerBranchLedgerGate.configure(
+            gateValidator,
+            MultiPeerBranchLedgerGate.Mode.ENFORCE,
+            false,
+            new AnchoredBranchLedger(gateSink, gateValidator, gateTracker, gateGov));
+
+    // The peer's competing block 0: same slot, different issuer, numerically smaller VRF output.
+    byte[] peerBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+    Tip peerTip = new Tip(Point.at(100, hashOf(peerBlock)), 0);
+    ScriptedPeer peer =
+        new ScriptedPeer(
+            Point.ORIGIN,
+            List.of(
+                new ChainSyncMessage.RollBackward(Point.ORIGIN, peerTip),
+                new ChainSyncMessage.RollForward(peerBlock, peerTip),
+                new ChainSyncMessage.AwaitReply()));
+
+    // fallbackStart null = the production cold from-genesis boot.
+    MultiPeerFollower f = followerFrom(db, true, peer, null);
+    f.setBranchLedgerValidator(gate);
+    f.runPeer("peerA", () -> !peer.exhausted());
+
+    assertFalse(
+        f.registry().isBanned("peerA"), "the preferred fork is adopted, not banned");
+    assertNull(
+        f.lastAdoptStuckOutcome(), "the switch completes at once — no STUCK outcome recorded");
+    assertEquals(0, db.tip().orElseThrow().blockNo(), "the loser is back on a block 0");
+    assertArrayEquals(
+        hashOf(peerBlock), db.tip().orElseThrow().hash(), "the loser adopts the preferred fork");
   }
 
   /**
