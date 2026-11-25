@@ -431,7 +431,7 @@ public final class AnchoredBranchLedger {
       if (!closure.toApply().isEmpty()) {
         legs.add(
             new Leg(
-                new BlockValidator.BranchBlock(
+                BlockValidator.BranchBlock.closureLeg(
                     closure.eb().announceSlot(), block.hash(), closure.judged()),
                 closure.toApply(),
                 true,
