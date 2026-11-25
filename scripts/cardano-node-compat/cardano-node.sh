@@ -449,9 +449,15 @@ fi
 # --- database: <database-path>/bean, refuse cardano-node stores ---
 # (split-db: the immutable path IS the store, so it is inspected itself) ---
 if (( SPLIT_DB )); then
+  # A plain glob, not `compgen -G`: compgen exists only in bash builds with programmable
+  # completion, and nixpkgs' non-interactive bash lacks it — the check then failed OPEN.
+  _store_files=()
+  _old_nullglob="$(shopt -p nullglob || true)"
+  shopt -s nullglob
+  _store_files=("$IMMUTABLE_DB"/*.chunk "$IMMUTABLE_DB"/*.primary)
+  eval "$_old_nullglob"
   if [[ -e "$IMMUTABLE_DB/ledger" || -d "$IMMUTABLE_DB/immutable" ]] \
-    || compgen -G "$IMMUTABLE_DB/*.chunk" >/dev/null \
-    || compgen -G "$IMMUTABLE_DB/*.primary" >/dev/null; then
+    || (( ${#_store_files[@]} > 0 )); then
     fail "--immutable-database-path $IMMUTABLE_DB holds a cardano-node chain store; pick a fresh directory, bean keeps its own unified state at <immutable-path>/bean"
   fi
 elif [[ -d "$DBPATH/immutable" || -d "$DBPATH/volatile" ]]; then
