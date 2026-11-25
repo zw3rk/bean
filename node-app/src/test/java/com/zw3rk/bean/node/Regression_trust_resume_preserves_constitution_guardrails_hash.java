@@ -211,6 +211,115 @@ final class Regression_trust_resume_preserves_constitution_guardrails_hash {
         "no constitution is invented on the way through");
   }
 
+  /**
+   * C1 (review round 1): the export for a settled point must carry the freeze's constitution, not
+   * the monitor's live one. Two boundaries: the freeze for E names H1, then the monitor moves on
+   * (the E+1 freeze names H2, as if its boundary had enacted {@code NewConstitution(H2)}). A
+   * checkpoint written for the E freeze in that window must still carry H1 by VALUE — a TRUST
+   * resume from it installs H1 at E, never the live H2.
+   */
+  @Test
+  void exportForASettledPointUsesTheFreezeConstitutionNotTheLiveOne(@TempDir Path dir)
+      throws Exception {
+    long e2 = E + 1;
+    Point pointE = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
+    Point pointE2 = Point.at(EPOCHS.firstSlotOf(e2) + 10, filled(32, 10));
+    byte[] anchor1 = anchorBytes("https://constitution.example/guardrails-1", filled(32, 0xA6));
+    byte[] anchor2 = anchorBytes("https://constitution.example/guardrails-2", filled(32, 0xA7));
+    byte[] h2 = filled(28, 0xC4);
+    byte[] payloadE =
+        PulserFreezeSidecarCodec.encode(
+            E,
+            voted(),
+            inputs(),
+            pparams(),
+            GovRelation.ROOT,
+            membership(),
+            new PulserFreezeSidecarCodec.EnactedConstitution(anchor1, Optional.of(H.clone())));
+    byte[] payloadE2 =
+        PulserFreezeSidecarCodec.encode(
+            e2,
+            voted(),
+            inputs(),
+            pparams(),
+            GovRelation.ROOT,
+            membership(),
+            new PulserFreezeSidecarCodec.EnactedConstitution(anchor2, Optional.of(h2.clone())));
+
+    RatifyMonitor source = monitor();
+    assertTrue(source.installPulserSidecar(pointE, payloadE), "the E freeze installs");
+    assertTrue(
+        source.installPulserSidecar(pointE2, payloadE2),
+        "the monitor moves on: the live constitution is now H2");
+
+    byte[] exported =
+        source.exportPulserSidecar(pointE).orElseThrow(() -> new AssertionError("an E freeze"));
+    PulserFreezeSidecarCodec.Decoded decoded = PulserFreezeSidecarCodec.decode(exported);
+    assertNotNull(decoded, "the export is a decodable sidecar");
+    assertArrayEquals(
+        anchor1,
+        decoded.knownConstitution().orElseThrow().anchor(),
+        "the settled export keeps the E freeze's anchor");
+    assertArrayEquals(
+        H,
+        decoded.knownConstitution().orElseThrow().guardrailsHash().orElseThrow(),
+        "the settled export keeps H1, not the live H2");
+
+    PulserFreezeSidecarStore.write(
+        dir, pointE, exported, Map.of(key((byte) 0xC1), Optional.of(key((byte) 0xA1))));
+    byte[] loaded =
+        PulserFreezeSidecarStore.load(dir, pointE)
+            .orElseThrow(() -> new AssertionError("the format-6 envelope loads"));
+    RatifyMonitor resumed = monitor();
+    assertTrue(resumed.installPulserSidecar(pointE, loaded), "the TRUST resume installs it");
+    assertArrayEquals(
+        H,
+        resumed.enactedChain().guardrails().script().orElseThrow(),
+        "the resume installs H1 by value");
+  }
+
+  /**
+   * Low (review round 1): a guardrails hash that is not exactly 28 bytes (upstream's {@code
+   * ScriptHash}) is corrupt and refused — it would otherwise mismatch every proposal and refuse
+   * valid ones.
+   */
+  @Test
+  void guardrailsHashOfUnexpectedLengthIsRefused() {
+    Point point = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
+    byte[] anchor = anchorBytes("https://constitution.example/guardrails", filled(32, 0xA6));
+    byte[] good =
+        PulserFreezeSidecarCodec.encode(
+            E,
+            voted(),
+            inputs(),
+            pparams(),
+            GovRelation.ROOT,
+            membership(),
+            new PulserFreezeSidecarCodec.EnactedConstitution(anchor, Optional.of(H.clone())));
+    RatifyMonitor monitor = monitor();
+    assertTrue(monitor.installPulserSidecar(point, good), "fixture: installs");
+    for (int n : new int[] {27, 29}) {
+      byte[] payload =
+          PulserFreezeSidecarCodec.encode(
+              E,
+              voted(),
+              inputs(),
+              pparams(),
+              GovRelation.ROOT,
+              membership(),
+              new PulserFreezeSidecarCodec.EnactedConstitution(anchor, Optional.of(filled(n, 0xC3))));
+      assertNull(
+          PulserFreezeSidecarCodec.decode(payload),
+          "a " + n + "-byte guardrails hash must not decode to a freeze");
+      assertFalse(
+          monitor.installPulserSidecar(point, payload), "a corrupt sidecar is refused outright");
+    }
+    assertArrayEquals(
+        H,
+        monitor.enactedChain().guardrails().script().orElseThrow(),
+        "refused installs change nothing");
+  }
+
   @Test
   void trailingBytesAfterTheConstitutionFieldAreRefused() {
     Point point = Point.at(EPOCHS.firstSlotOf(E) + 40, filled(32, 9));
