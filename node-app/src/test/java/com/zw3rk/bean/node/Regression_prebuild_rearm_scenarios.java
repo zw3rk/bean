@@ -81,6 +81,10 @@ final class Regression_prebuild_rearm_scenarios {
     final ProducerWiring.ForgeBody reference; // prebuild off: the fresh pack on the same state
     final AtomicReference<List<Mempool.Tx>> referenceOverflow = new AtomicReference<>(List.of());
     int adoptions;
+    /** Simulated build duration: the build timer advances this much per reading (default 1 ms). */
+    final AtomicLong buildCostNanos = new AtomicLong(1_000_000L);
+
+    private final AtomicLong buildTimer = new AtomicLong();
 
     World(boolean flood) {
       txs = new byte[HELD][];
@@ -112,6 +116,7 @@ final class Regression_prebuild_rearm_scenarios {
               stats,
               null,
               Runnable::run);
+      fixBuildTimer();
       reference =
           ProducerWiring.productionForgeBody(
               mempool,
@@ -129,6 +134,11 @@ final class Regression_prebuild_rearm_scenarios {
               () -> "token",
               0L,
               new ForgeBodyPrebuild.Stats());
+    }
+
+    /** Fixes the build duration the re-arm compares to the hand-set clock (never real CPU time). */
+    void fixBuildTimer() {
+      body.prebuild().setBuildNanoSource(() -> buildTimer.addAndGet(buildCostNanos.get()));
     }
 
     java.time.InstantSource clock() {
@@ -292,6 +302,21 @@ final class Regression_prebuild_rearm_scenarios {
     w.atSlot(); // the re-forge
     assertTrue(w.slotTimeChecks.get() > before, "the re-forge packs fresh");
     assertEquals("miss(none)", w.body.prebuild().lastStatus());
+    w.body.prebuild().close();
+  }
+
+  @Test
+  void scenarioA_flagOn_aMeasuredBuildLongerThanTheTimeLeftFallsBackToFresh() {
+    System.setProperty(ForgeBodyPrebuild.REARM_PROPERTY, "true");
+    World w = new World(true);
+    w.buildCostNanos.set(300_000_000L); // the pre-build "took" 300 ms
+    w.triggerPrebuild();
+    w.adopt(250); // 250 ms left: above the 150 ms floor, below the measured build
+    int before = w.slotTimeChecks.get();
+    List<byte[]> got = w.atSlot();
+    assertEquals("miss(tip)", w.body.prebuild().lastStatus());
+    assertTrue(w.slotTimeChecks.get() > before, "falls back to a fresh pack");
+    assertTrue(sameBytes(got, w.freshReference()));
     w.body.prebuild().close();
   }
 
