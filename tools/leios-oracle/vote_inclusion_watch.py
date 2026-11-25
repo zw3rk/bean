@@ -290,21 +290,22 @@ def check_leios_stall(eb_times, block_times, now):
     last_blk = block_times[-1] if block_times else None
     if last_blk is None:
         return WARN, ["no block samples in window"]
-    blk_age = now - last_blk
-    eb_age = now - last_eb if last_eb is not None else float("inf")
+    blk_age = max(0.0, now - last_blk)
+    eb_age = max(0.0, now - last_eb) if last_eb is not None else float("inf")
+    eb_age_s = "none in sampled tail" if eb_age == float("inf") else f"{eb_age:.0f}s ago"
     if blk_age <= 300:
         if eb_age > 600:
             return ALERT, [
                 f"Leios stall: chain moving (last block {blk_age:.0f}s ago) "
-                f"but no EB announced for {eb_age:.0f}s"
+                f"but no EB announced for {eb_age_s}"
             ]
-        return 0, [f"chain + EBs flowing (last EB {eb_age:.0f}s ago)"]
+        return 0, [f"chain + EBs flowing (last EB {eb_age_s})"]
     if eb_age > 600:
         return WARN, [
             f"overlay-stall signature: no block for {blk_age:.0f}s, "
-            f"no EB for {eb_age:.0f}s (network-wide, self-resolving?)"
+            f"no EB for {eb_age_s} (network-wide, self-resolving?)"
         ]
-    return ALERT, [f"chain stalled: no block for {blk_age:.0f}s (EBs {eb_age:.0f}s ago)"]
+    return ALERT, [f"chain stalled: no block for {blk_age:.0f}s (EBs {eb_age_s})"]
 
 
 def check_onchain_inclusion(tsv_text):
