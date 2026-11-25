@@ -4234,10 +4234,13 @@ public final class LedgerState implements RewardAccountView {
     // back to genesis — and snapshot boots, which never anchor ORIGIN, stay empty. Narrower
     // than honouring any anchor on purpose: an eviction-advanced anchor must keep reading
     // empty so the K-KPARAM/WS33 stale-pin protocol still observes eviction (see
-    // journalRetainsIsFalseBeforeTheFirstCommitAndOnceEvicted). Typed priors off means no
-    // reconstruction is possible, so the anchor does not resolve either.
+    // journalRetainsIsFalseBeforeTheFirstCommitAndOnceEvicted). No typed-priors gate: the
+    // first-touch priors this walk reads (priorAccounts, priorRegisteredPools,
+    // priorDRepDeposits) are recorded for every frame regardless of typed priors — switching
+    // them off only drops the typed overlays (dropPriors) — so the reconstruction works in the
+    // default posture too. Pins stay impossible there: retainedPoints and pinAt still gate on
+    // typed priors.
     if (!found
-        && typedPriors
         && LedgerPoint.ORIGIN.equals(point)
         && LedgerPoint.ORIGIN.equals(journalAnchor)) {
       found = true;
@@ -4309,9 +4312,9 @@ public final class LedgerState implements RewardAccountView {
     }
     // H2: as in lookupAt — an ORIGIN query against an ORIGIN journal anchor resolves to
     // the genesis cert state; eviction-advanced anchors keep reading empty for the stale-pin
-    // protocol, and snapshot boots (which never anchor ORIGIN) stay empty.
+    // protocol, and snapshot boots (which never anchor ORIGIN) stay empty. As in lookupAt, no
+    // typed-priors gate: the first-touch priors are recorded for every frame regardless.
     if (!found
-        && typedPriors
         && LedgerPoint.ORIGIN.equals(point)
         && LedgerPoint.ORIGIN.equals(journalAnchor)) {
       found = true;

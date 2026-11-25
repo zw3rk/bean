@@ -62,6 +62,20 @@ final class PastPointWiring {
         utxo == null ? () -> 0L : () -> utxo.pinCount(),
         utxo == null ? () -> 0L : utxo::pinLogEntries,
         utxo == null ? () -> 0L : utxo::pinLogBytes);
+    // N2: seed the ORIGIN anchors on every from-genesis boot, independent of the past-point
+    // posture. While nothing is settled the ORIGIN anchor lets the ENFORCE gate judge a
+    // genesis-based fork (H2); with typed priors off the seed publishes only the anchor, so
+    // retainedPoints() stays empty and no LSQ pin becomes possible. Must run before the
+    // disableTypedPriors calls below: seeding reports whether the anchor is now Origin, which
+    // is only true while typed priors are still on.
+    if (utxo != null && utxo.atGenesis() && ledger != null && ledger.seedOriginAnchor()) {
+      if (governance != null) {
+        governance.seedPointStateAnchor(com.zw3rk.bean.ledger.conway.LedgerPoint.ORIGIN);
+      }
+      LOG.log(
+          System.Logger.Level.INFO,
+          "lsq: from genesis — Origin is the past-point window's anchor for the first k blocks");
+    }
     if (!serving && !shadow) {
       // The default: no resolver, no shadow, no typed priors — LocalStateQuery and the ledger
       // journal cost what they did before HC21.
@@ -125,19 +139,10 @@ final class PastPointWiring {
     // stops at the anchor's slot, which is the chain store's durable tip whenever the chain store
     // does not lead the ledger (quiet, and at shutdown), so the settled checkpoints still key to
     // the UTxO frontier.
-    // HC21 Origin: on a from-genesis boot before its first block (the UTxO is the genesis UTxO
-    // and nothing is folded), the window's anchor is Origin, as upstream's LedgerDB starts
-    // anchored at the genesis state (ouroboros-consensus 0ce94ef21 V2.hs:86-89): name Origin as
-    // the ledger journal's and the governance point states' anchor, so ImmutableTip and
-    // SpecificPoint [] acquire the genesis state for the first k blocks.
-    if (utxo.atGenesis() && ledger.seedOriginAnchor()) {
-      if (governance != null) {
-        governance.seedPointStateAnchor(com.zw3rk.bean.ledger.conway.LedgerPoint.ORIGIN);
-      }
-      LOG.log(
-          System.Logger.Level.INFO,
-          "lsq: from genesis — Origin is the past-point window's anchor for the first k blocks");
-    }
+    // HC21 Origin: on a from-genesis boot before its first block the window's anchor is Origin
+    // (seeded above for every posture, as upstream's LedgerDB starts anchored at the genesis
+    // state — ouroboros-consensus 0ce94ef21 V2.hs:86-89), so ImmutableTip and SpecificPoint []
+    // acquire the genesis state for the first k blocks.
     ledger.publishPastPointWindow(securityParamK);
     utxo.retainPastPointWindow(ledger::pastPointAnchorSlotLockFree);
     resolver.bindLiveEra(queries::currentEra);

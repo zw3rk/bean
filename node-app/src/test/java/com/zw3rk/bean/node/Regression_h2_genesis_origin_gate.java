@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.sync.SyntheticConwayChain;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.MultiForkUtxo;
@@ -213,6 +214,183 @@ final class Regression_h2_genesis_origin_gate {
         tracker.certStateAt(LedgerPoint.ORIGIN, List.of(), List.of()).isEmpty(),
         "certs answer empty");
     assertTrue(governance.govStateAt(LedgerPoint.ORIGIN).isEmpty(), "governance answers empty");
+  }
+
+  /**
+   * N2 (round-9 re-review): the default node posture — no LSQ past points, no shadow — wires the
+   * same ORIGIN anchors through {@link PastPointWiring}, not through the past-point path. A from-
+   * genesis boot therefore converges a fork whose early block carries a stake registration even
+   * with typed priors off. Before the fix only the UTxO resolved (the ledger journal never named
+   * ORIGIN and the guards required typed priors), so the cert-bearing branch stayed {@code
+   * HELD_UNJUDGED} for ever.
+   */
+  @Test
+  void defaultPostureConvergesACertBearingGenesisFork() {
+    DefaultPostureWorld w = new DefaultPostureWorld();
+    assertTrue(
+        w.tracker.retainedPoints().isEmpty(),
+        "typed priors off: seeding the anchors must not make any LSQ pin possible");
+    assertTrue(
+        w.sink.handleAt(LedgerPoint.ORIGIN).isPresent(), "the UTxO resolves ORIGIN to genesis");
+    assertTrue(
+        w.tracker.lookupAt(LedgerPoint.ORIGIN, List.of()).isPresent(),
+        "accounts resolve ORIGIN to genesis");
+    assertTrue(
+        w.tracker.certStateAt(LedgerPoint.ORIGIN, List.of(), List.of()).isPresent(),
+        "certs resolve ORIGIN to genesis");
+    assertTrue(
+        w.governance.govStateAt(LedgerPoint.ORIGIN).isPresent(),
+        "governance resolves ORIGIN to genesis");
+
+    // The fork's block 0 spends the genesis output and registers the fixture credential, which
+    // is unregistered at genesis: VALID against the ORIGIN anchor (and it would read as a
+    // duplicate against our live tip, which already spent the output).
+    BuiltBlock fork = signedBlock(0, 100, new byte[0], 0x01, regTx());
+    var verdict = w.gate.validate(LedgerPoint.ORIGIN, false, List.of(fork.forkBlock()));
+
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID,
+        verdict.decision(),
+        "the registration is fresh at the ORIGIN anchor: " + verdict);
+    assertFalse(verdict.refuse(), "an enforcing gate adopts what it judged valid: " + verdict);
+  }
+
+  /**
+   * N2 negative, same posture: a withdrawal from a never-registered account is judged ({@code
+   * INVALID}), not held. Before the fix {@code lookupAt} answered empty with typed priors off,
+   * so the gate held the branch as {@code STATE_UNAVAILABLE} instead of judging it.
+   */
+  @Test
+  void defaultPostureJudgesAWithdrawalInsteadOfHoldingIt() {
+    DefaultPostureWorld w = new DefaultPostureWorld();
+    BuiltBlock fork = signedBlock(0, 100, new byte[0], 0x01, withdrawTx());
+    var verdict = w.gate.validate(LedgerPoint.ORIGIN, false, List.of(fork.forkBlock()));
+
+    assertEquals(
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.INVALID,
+        verdict.decision(),
+        "the account is absent at genesis too: " + verdict);
+    assertTrue(verdict.refuse(), "ENFORCE refuses a judged-invalid branch: " + verdict);
+  }
+
+  /**
+   * N3 (round-9 re-review): {@code govStateAt} answers only ORIGIN below the oldest retained
+   * checkpoint. A snapshot- or TRUST-seeded point-state anchor keeps reading empty, exactly as on
+   * master before H2 widened the branch to every anchor.
+   */
+  @Test
+  void snapshotPointAnchorStaysEmptyInGovStateAt() {
+    LedgerPoint snapPoint = new LedgerPoint(50, SyntheticConwayChain.filled(32, 0x5E));
+    GovernanceTracker governance =
+        new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY);
+    governance.seedPointStateAnchor(snapPoint);
+    assertTrue(
+        governance.govStateAt(snapPoint).isEmpty(),
+        "a snapshot/TRUST anchor is not answered, as on master");
+    assertTrue(
+        governance.govStateAt(LedgerPoint.ORIGIN).isEmpty(), "ORIGIN is not this boot's anchor");
+  }
+
+  /**
+   * The default-posture world: the anchors are seeded by the real {@link PastPointWiring} bind
+   * with both LSQ properties unset (as on a default node), so typed priors go off and no resolver
+   * is bound — exactly the posture the re-review's probe reproduced.
+   */
+  private static final class DefaultPostureWorld {
+    final MemorySettled settled = new MemorySettled();
+    final MultiForkUtxoSink sink;
+    final LedgerStateTracker tracker;
+    final GovernanceTracker governance;
+    final BlockValidator validator;
+    final MultiPeerBranchLedgerGate gate;
+
+    DefaultPostureWorld() {
+      System.clearProperty(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY);
+      System.clearProperty(LocalStateQueryDispatcher.SHADOW_PROPERTY);
+      settled.put(GENESIS_ID, 0, keyTxOut(1_000), 0);
+      sink =
+          new MultiForkUtxoSink(
+              new MultiForkUtxo(settled, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+      tracker =
+          new LedgerStateTracker(
+              new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);
+      governance = new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY);
+      // The production default-posture boot: seeds the ORIGIN anchors, then switches typed
+      // priors off and binds no resolver.
+      PastPointWiring.bind(null, null, null, tracker, governance, sink, null, null, 16);
+      // Our own block 0 spends the genesis output, so the live view differs from genesis: a
+      // judgement that fell back to the live tip would answer differently.
+      BuiltBlock ours = signedBlock(0, 100, new byte[0], 0xFF, spendTx(GENESIS_ID, 0, keyTxOut(1_000)));
+      sink.applyBlock(ours.point(), ours.raw());
+      tracker.applyBlock(ours.point(), ours.raw());
+      governance.applyBlock(ours.point(), ours.raw());
+      validator = new BlockValidator(new HashMap<>(), new ProtocolParams(0, 0), 0);
+      validator.setEpochOfSlot(EpochSchedule.forNetwork("preview")::epochOf);
+      gate =
+          MultiPeerBranchLedgerGate.configure(
+              validator,
+              MultiPeerBranchLedgerGate.Mode.ENFORCE,
+              false,
+              new AnchoredBranchLedger(sink, validator, tracker, governance));
+    }
+  }
+
+  /** A Conway {@code reg_cert} (tag 7) for the fixture credential, with a zero deposit. */
+  private static byte[] regCert() {
+    return new CborWriter()
+        .writeArrayHeader(3)
+        .writeUInt(7)
+        .writeArrayHeader(2)
+        .writeUInt(0)
+        .writeBytes(KEY_HASH)
+        .writeUInt(0)
+        .toByteArray();
+  }
+
+  /** A transaction spending the genesis output and registering the fixture credential. */
+  private static byte[] regTx() {
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(GENESIS_ID)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(keyTxOut(1_000))
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(4)
+        .writeArrayHeader(1)
+        .writeEncoded(regCert())
+        .toByteArray();
+  }
+
+  /** A transaction spending the genesis output and withdrawing from an absent account. */
+  private static byte[] withdrawTx() {
+    byte[] account = new byte[29];
+    account[0] = (byte) 0xE0;
+    System.arraycopy(KEY_HASH, 0, account, 1, 28);
+    return new CborWriter()
+        .writeMapHeader(4)
+        .writeUInt(0)
+        .writeTag(258)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(GENESIS_ID)
+        .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(1)
+        .writeEncoded(keyTxOut(1_500))
+        .writeUInt(2)
+        .writeUInt(0)
+        .writeUInt(5)
+        .writeMapHeader(1)
+        .writeBytes(account)
+        .writeUInt(500)
+        .toByteArray();
   }
 
   private static BuiltBlock emptyBlock(long blockNo, long slot, byte[] prevHash, int vrfByte) {
