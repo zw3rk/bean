@@ -130,10 +130,13 @@ final class PulserFreezeSidecarStoreMarkerTest {
     assertArrayEquals(PAYLOAD, PulserFreezeSidecarStore.load(tmp, POINT).orElseThrow());
   }
 
-  /** (-) A file of any other version is refused: 3 (format 6 loads since TRUST-constitution). */
+  /**
+   * (-) A file of any other version is refused: 3 (format 6 loads since TRUST-constitution), and 7
+   * probes the future-version direction (a downgraded binary must refuse, never misparse).
+   */
   @Test
   void otherVersionsAreRefused(@TempDir Path tmp) throws Exception {
-    for (int version : new int[] {3}) {
+    for (int version : new int[] {3, 7}) {
       writeRaw(tmp, version, 6, Map.of(ACTIVE_COLD, ACTIVE_HOT), null);
       assertTrue(PulserFreezeSidecarStore.load(tmp, POINT).isEmpty(), "version " + version);
     }
