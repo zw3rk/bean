@@ -34,6 +34,8 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -139,6 +141,50 @@ final class LedgerMetricsSamplerTest {
       assertFalse(capture.text().contains("LedgerMetrics"), "relaxed: no UTxO, no line");
     } finally {
       capture.uninstall();
+    }
+  }
+
+  @Test
+  void emitWithTraceOffTakesNoLiveStateLocks(@TempDir Path dir) throws Exception {
+    // No emitter installed: the hookup must drop the sample supplier before it runs, so none of
+    // validationBaseSize / firstBlock / delegationCount may execute. A second thread holds all
+    // three monitors; emit runs on a third thread and must complete while they are held — a
+    // lock-taking emit would block past the join and fail. The join bounds the failure; the
+    // pass path completes in milliseconds with no timing assumption.
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    Mempool mempool = new Mempool(new HashMap<>(Map.of()), null, -1, 1 << 20);
+    LedgerStateTracker tracker = new LedgerStateTracker(new LedgerState());
+    SlotClock clock = new SlotClock(Instant.EPOCH, Duration.ofSeconds(1));
+
+    CountDownLatch holding = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Thread holder =
+        Thread.ofVirtual()
+            .start(
+                () -> {
+                  synchronized (mempool) {
+                    synchronized (chainDb) {
+                      synchronized (tracker) {
+                        holding.countDown();
+                        try {
+                          release.await(60, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                        }
+                      }
+                    }
+                  }
+                });
+    assertTrue(holding.await(60, TimeUnit.SECONDS), "holder thread took the locks");
+    try {
+      Thread emitter =
+          Thread.ofVirtual()
+              .start(() -> LedgerMetricsSampler.emit(clock, chainDb, mempool, tracker, 9L));
+      emitter.join(10_000);
+      assertFalse(emitter.isAlive(), "emit blocked on a live-state lock with the trace off");
+    } finally {
+      release.countDown();
+      holder.join(60_000);
     }
   }
 

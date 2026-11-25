@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.LocliTraceHookup;
+import com.zw3rk.bean.observability.trace.TraceEvent;
 import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -153,22 +154,38 @@ public final class LedgerMetricsSampler {
     }
   }
 
-  /** One sample: live reads, then the line — skipped when the UTxO count is unknown. */
+  /**
+   * One sample: the event supplier runs only when the trace is installed, so with the trace off
+   * this costs exactly the hookup's volatile read — none of the live-state locks below is taken.
+   * A relaxed mempool (unknown UTxO count) yields a null event, which the hookup drops silently.
+   */
   static void emit(
       SlotClock slotClock,
       ChainDb chainDb,
       Mempool mempool,
       LedgerStateTracker tracker,
       long slot) {
+    LocliTraceHookup.emit(() -> sampleOrNull(chainDb, mempool, tracker, slot));
+  }
+
+  /**
+   * The live reads for one sample. Runs inside the hookup's emit guard, never on a trace-off
+   * node: {@link Mempool#validationBaseSize}, {@link ChainDb#firstBlock} and {@link
+   * LedgerStateTracker#delegationCount} each take the corresponding monitor. Returns {@code null}
+   * when the UTxO count is unknown (relaxed mempool, no tip UTxO) — the line is omitted rather
+   * than guessed.
+   */
+  static TraceEvent sampleOrNull(
+      ChainDb chainDb, Mempool mempool, LedgerStateTracker tracker, long slot) {
     int utxoSize = mempool.validationBaseSize();
     if (utxoSize < 0) {
-      return;
+      return null;
     }
     Optional<StoredBlock> tip = chainDb.tip();
     Optional<StoredBlock> oldest = chainDb.firstBlock();
     long anchorSlot = chainDb.storeAnchor().map(p -> p.slotNo()).orElse(0L);
     double density = chainDensity(tip, oldest, anchorSlot);
     int delegMapSize = tracker.delegationCount();
-    LocliTraceHookup.emit(() -> TraceEvents.ledgerMetrics(slot, utxoSize, density, delegMapSize));
+    return TraceEvents.ledgerMetrics(slot, utxoSize, density, delegMapSize);
   }
 }

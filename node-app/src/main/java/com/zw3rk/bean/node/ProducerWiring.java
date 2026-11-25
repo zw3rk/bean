@@ -5705,9 +5705,14 @@ final class ProducerWiring {
       // rendered "<hex>@<slot>" with tipBlockNo one past the header block number.
       setBlockContextTip(chainDb::tip);
       // The LedgerMetrics sampler: one daemon thread on a producer (relays sample nothing,
-      // upstream's relay frequency 0), one line per slot ~700 ms past its start.
-      com.zw3rk.bean.node.forge.LedgerMetricsSampler.start(
-          forgeSlotClock, chainDb, mempool, tracker, running);
+      // upstream's relay frequency 0), one line per slot ~700 ms past its start — but only when
+      // the locli trace is installed (StorageStage installs before production starts, so the
+      // holder is final here). A trace-off producer takes no sampler thread and no per-slot
+      // live-state locks at all.
+      if (LocliTraceHookup.installed() != null) {
+        com.zw3rk.bean.node.forge.LedgerMetricsSampler.start(
+            forgeSlotClock, chainDb, mempool, tracker, running);
+      }
       for (ProducerService.PoolProducer pp : poolProducers) {
         pp.loop().setForgeTrace(forgeTrace);
         // The live mempool sync point for the ForgingMempoolSnapshot trace, read per forge

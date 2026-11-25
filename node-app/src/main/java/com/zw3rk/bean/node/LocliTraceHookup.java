@@ -46,9 +46,10 @@ import java.util.concurrent.TimeUnit;
  * workbench core-subset trace stream (envelope {@code at/ns/data/sev/thread/host}; namespaces {@code Resources},
  * {@code LedgerMetrics}, {@code Forge.Loop.*}, {@code ChainSync.Client.DownloadedHeader},
  * {@code BlockFetch.*}, {@code ChainDB.AddBlockEvent}, {@code TxSubmission.TxInbound.*},
- * {@code Mempool.*}). {@code LedgerMetrics} stays unwired: the live ledger can report a UTxO
- * count, and the chain fragment has no {@code fragmentChainDensity}. A guessed density would
- * overwrite the MachPerf head.
+ * {@code Mempool.*}). {@code LedgerMetrics} is wired through the per-producer sampler
+ * ({@link com.zw3rk.bean.node.forge.LedgerMetricsSampler}): the UTxO count comes from the live
+ * tip UTxO and the density from upstream's fragment rule over the bean chain (see {@code
+ * round7/trace-definitions.md}); a relaxed mempool omits the line rather than guessing.
  *
  * <p>Attached today: the mempool admit seam ({@link Mempool#observe} — every admit verdict,
  * including rejects, becomes {@code Mempool.AddedTx}/{@code Mempool.RejectedTx}) and the
@@ -67,11 +68,11 @@ import java.util.concurrent.TimeUnit;
  * the per-slot forge context trio ({@code StartLeadershipCheck}, {@code BlockContext} from the
  * live chain tip, {@code LedgerState}, {@code LedgerView}) in the {@code ForgeLoop} leadership
  * callback, and {@code Shutdown.Requesting} first in the serve-stage shutdown hook. A throw
- * before a verdict emits no Processed. Still out: the consensus-internal per-slot values (the
- * ticked-ledger predecessor, the forging mempool snapshot hash, the chain density and
- * delegation-map size — no exact definition or seam exists on this side of the consensus
- * boundary, and a guessed value would corrupt analysis), the runtime ledger snapshots (bean
- * writes none), and the generator summary (bean ships no tx-generator).
+ * before a verdict emits no Processed. Still out: the runtime ledger snapshots (bean
+ * writes none) and the generator summary (bean ships no tx-generator). The consensus-internal
+ * per-slot values are in: the ticked-ledger predecessor and the forging mempool snapshot ride
+ * the {@code Forge.Loop} seams, and the chain density plus delegation-map size ride the {@code
+ * LedgerMetrics} sampler — all from live state, never guessed.
  *
  * <p>Activation is env-gated and off by default: {@code BEAN_LOCLI_TRACE} unset, blank or
  * {@code off} means {@link #maybeInstall(BootProbe)} is a no-op returning {@code null}. Otherwise
@@ -209,7 +210,8 @@ public final class LocliTraceHookup {
    * hash wedged a virgin chain before {@code prevHashHex} existed). Seams must call this
    * overload so that with the trace off the cost is exactly one volatile read plus return, and
    * no seam input can ever throw into node code. {@code prevHashHex} stays for the correct
-   * genesis sentinel, not for safety.
+   * genesis sentinel, not for safety. A supplier may return {@code null} to skip the line
+   * (the live state had nothing exact to report); the skip is silent.
    */
   public static void emit(java.util.function.Supplier<TraceEvent> event) {
     LocliTraceEmitter emitter = installed;
@@ -217,7 +219,12 @@ public final class LocliTraceHookup {
       return;
     }
     try {
-      emitter.emit(event.get());
+      // A null event is a seam-level skip (the live state had nothing exact to report), not an
+      // error: drop it silently so a skipped sample never logs a warning per slot.
+      TraceEvent built = event.get();
+      if (built != null) {
+        emitter.emit(built);
+      }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "locli trace emit failed: " + e);
     }
