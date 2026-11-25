@@ -536,6 +536,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] poolDistr2Cbor(byte[] maybePoolIdSetCbor, boolean dijkstra) {
+      return live.poolDistr2Cbor(maybePoolIdSetCbor, dijkstra);
+    }
+
+    @Override
     public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
       return live.voteDelegateesCbor(stakeCredSetCbor);
     }
@@ -706,7 +711,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * creds]} GetStakeDelegDeposits / {@code [2, 17, poolIds]} GetStakePoolParams / {@code [1, 37]}
    * GetStakeDistribution2 / {@code [2, 28, creds]} GetFilteredVoteDelegatees / {@code [2, 31,
    * gids]} GetProposals / {@code [2, 9, inner]} GetCBOR (wrapping {@code GetPoolState} 19 / {@code
-   * GetStakeSnapshots} 20 / {@code DebugChainDepState} 13) / {@code [1, 3]} GetCurrentPParams /
+   * GetStakeSnapshots} 20 / {@code GetPoolDistr2} 36 / {@code DebugChainDepState} 13) / {@code [1,
+   * 3]} GetCurrentPParams /
    * {@code [1, 1]} GetEpochNo / {@code [1, 11]} GetGenesisConfig / {@code [3, 40, maybeSet, bool]}
    * GetStakePoolState and {@code [1, 41]} GetLeiosCommittee, the last two only while the armed
    * generation is at least W42. Results carry the current-era success envelope {@code [1, result]}
@@ -850,9 +856,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // client that the committee and the pools are empty.
           case 40 -> requireLedgerAnswer(state.stakePoolStateCbor(arg, includeDelegators), tag);
           case 41 -> requireLedgerAnswer(state.leiosCommitteeCbor(), tag);
-          // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) are wrapped in GetCBOR;
+          // GetCBOR — `query pool-state` (19) / `query stake-snapshot` (20) / `query
+          // leadership-schedule --current`'s pool distribution (36) are wrapped in GetCBOR;
           // the inner query is the arg, and the result is a CBOR bytestring (mkSerialised).
-          case 9 -> getCbor(arg);
+          case 9 -> getCbor(arg, eraIndex == DIJKSTRA_ERA_INDEX);
           default ->
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
@@ -989,8 +996,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * ZD82: the tags whose answer is read from the ledger the boot binds in stages 5 to 8 (stake
    * addresses, pools, deposits, vote delegation, proposals, the stake distribution and the Leios
-   * tags 40/41; the GetCBOR-wrapped pool-state and stake-snapshot queries park in {@link
-   * #getCbor}).
+   * tags 40/41; the GetCBOR-wrapped pool-state, stake-snapshot and pool-distribution queries park
+   * in {@link #getCbor}).
    */
   private static boolean needsBoundLedger(int tag) {
     return switch (tag) {
@@ -1007,7 +1014,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private void parkUntilLedgerBound(int tag) {
     LedgerBindLatch bind = state.ledgerBind();
-    if (!(needsBoundLedger(tag) || tag == 19 || tag == 20) || !bind.isPending()) {
+    if (!(needsBoundLedger(tag) || tag == 19 || tag == 20 || tag == 36) || !bind.isPending()) {
       return;
     }
     System.getLogger(LocalStateQueryDispatcher.class.getName())
@@ -1109,6 +1116,20 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * {@code GetPoolDistr2} reply = a CBOR-in-CBOR value (tag 24 over a bytestring) holding {@code
+   * QueryResultPoolDistr = [map<poolId, IndividualPoolStake>, pdTotalActiveStake]}. The empty form
+   * (unsynced) is the empty map + {@code NonZero} 1 total, in the same tag-24 framing as the
+   * populated reply — the first case of the ledger {@code querySetSnapshotStakePoolDistr} golden
+   * ({@code conway/cbor/querySetSnapshotStakePoolDistr.cbor} opens {@code 82 a0 01}).
+   */
+  private static byte[] poolDistr2OrEmpty(byte[] distr) {
+    if (distr != null) {
+      return distr;
+    }
+    return StakingQueryCodec.wrapCbor(StakingQueryCodec.encodePoolDistr(java.util.List.of(), 1));
+  }
+
+  /**
    * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A populated reply
    * comes from the query source; a {@code null} source answers the <b>empty map</b> {@code {}} as
    * the missing-source fallback — "none of the queried credentials delegates their vote", correct
@@ -1145,25 +1166,29 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /**
    * {@code GetCBOR query} ({@code Ouroboros.Consensus.Shelley.Ledger.Query} tag 9): the inner query
    * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
-   * mkSerialised}). bean serves the two GetCBOR-wrapped staking queries here — {@code GetPoolState}
-   * (19) and {@code GetStakeSnapshots} (20) — whose {@link NodeQueryState} methods already return
-   * the bytestring-wrapped result; an unsynced node returns the empty inner result, wrapped. Tag 13
-   * ({@code DebugNewEpochState} protocol-state) is served too (see {@link #protocolState}).
-   * Missing-source answers stay empty fallbacks; populated query-source replies pass through.
+   * mkSerialised}). bean serves the GetCBOR-wrapped staking queries here — {@code GetPoolState}
+   * (19), {@code GetStakeSnapshots} (20) and {@code GetPoolDistr2} (36, {@code query
+   * leadership-schedule --current}'s pool distribution) — whose {@link NodeQueryState} methods
+   * already return the bytestring-wrapped result; an unsynced node returns the empty inner result,
+   * wrapped. Tag 13 ({@code DebugNewEpochState} protocol-state) is served too (see {@link
+   * #protocolState}). Missing-source answers stay empty fallbacks; populated query-source replies
+   * pass through.
    *
    * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
+   * @param dijkstra whether the enclosing {@code QueryIfCurrent} era arm is Dijkstra (the
+   *     decoder-version gate for the pool-distribution BLS-key field)
    */
-  private byte[] getCbor(byte[] innerQueryCbor) {
+  private byte[] getCbor(byte[] innerQueryCbor, boolean dijkstra) {
     CborReader r = new CborReader(MemorySegment.ofArray(innerQueryCbor));
     long innerLen = r.readArrayHeader(); // [tag] or [tag, arg]
     int tag = readBoundedTag(r);
-    // N2C27-1: DebugChainDepState (13) takes no argument; GetPoolState (19) and
-    // GetStakeSnapshots (20) take exactly one (the optional pool-id set).
+    // N2C27-1: DebugChainDepState (13) takes no argument; GetPoolState (19),
+    // GetStakeSnapshots (20) and GetPoolDistr2 (36) take exactly one (the optional pool-id set).
     byte[] arg;
     if (tag == 13) {
       requireLen(innerLen, 1, "DebugChainDepState");
       arg = null;
-    } else if (tag == 19 || tag == 20) {
+    } else if (tag == 19 || tag == 20 || tag == 36) {
       requireLen(innerLen, 2, "GetCBOR query tag " + tag);
       arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     } else {
@@ -1172,12 +1197,16 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes in GetCBOR query");
     }
-    if (tag == 19 || tag == 20) {
+    if (tag == 19 || tag == 20 || tag == 36) {
       parkUntilLedgerBound(tag);
     }
     return switch (tag) {
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
+      // GetPoolDistr2 — `query leadership-schedule --current` fires this (`queryPoolDistribution`)
+      // for the set-snapshot active-stake distribution it feeds the leader-value check. Filtered to
+      // the queried pool set with the full total, like upstream's querySetSnapshotStakePoolDistr.
+      case 36 -> poolDistr2OrEmpty(state.poolDistr2Cbor(arg, dijkstra));
       // DebugChainDepState — `query kes-period-info` / `query leadership-schedule` fire this
       // (`queryProtocolState`) to read the operational-certificate issue-number counter the chain
       // has recorded per pool (`Consensus.getOpCertCounters`). See #protocolState for the scope of

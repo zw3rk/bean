@@ -613,30 +613,22 @@ final class StakingQueryCodec {
   }
 
   /**
-   * As {@link #encodePoolDistr(List, long)}. The upstream encoder (WS101, above) has no era gate at
-   * all — the 4-vs-3-field shape is decided purely by a pool's own BLS-key presence. Bean keeps
-   * {@code dijkstra} as its own, deliberately more conservative gate on TOP of that rule: a
-   * pre-Dijkstra caller ({@code dijkstra=false}, including the no-arg overload above) always gets
-   * the 3-field form, even if a BLS key somehow ended up on a pool's record (defensive; no
-   * Conway-era pool can actually register one). Only when {@code dijkstra=true} does the real,
-   * unconditional {@code SJust}-vs-{@code SNothing} rule apply.
-   *
-   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
-   * @param dijkstra whether the caller is Dijkstra-aware; {@code false} forces the 3-field form
-   *     unconditionally (bean's own back-compat gate, not from upstream), {@code true} applies
-   *     upstream's real, era-independent {@code blsKey}-presence rule (WS101)
+   * As {@link #encodePoolDistr(List, long, boolean)}, with an explicit trailing {@code
+   * pdTotalActiveStake} instead of the pools' own summed active stake. Upstream's {@code
+   * querySetSnapshotStakePoolDistr} (cardano-ledger {@code a8202cd7f3} {@code Api/State/Query.hs:827-833})
+   * restricts the served map to the queried pool set but keeps the <em>full</em> total — a filtered
+   * {@code GetPoolDistr2} reply carries the unfiltered total, and per-pool ratios stay computed
+   * against the unfiltered circulation.
    */
   static byte[] encodePoolDistr(
-      List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
+      List<IndividualPoolStake> pools, long circulation, boolean dijkstra, long totalActiveStake) {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
-    long pdTotalActiveStake = 0;
     CborWriter w =
         new CborWriter((int) Math.min(1 << 20, 16L + (long) sorted.size() * 128L))
             .writeArrayHeader(2);
     writeMapHeader(w, sorted.size());
     for (IndividualPoolStake p : sorted) {
-      pdTotalActiveStake += p.activeStake();
       // relative stake = activeStake / circulation, reduced to lowest terms (Haskell Rational).
       long num = p.activeStake();
       long den = circulation;
@@ -666,8 +658,31 @@ final class StakingQueryCodec {
     // golden/dijkstra/cbor/querySetSnapshotStakePoolDistr.cbor (`82 a0 01`). A zero sum cannot
     // be encoded; writing 0 is what `dijkstra query stake-distribution` rejects with
     // "Encountered zero while trying to construct a NonZero value".
-    w.writeUInt(pdTotalActiveStake == 0 ? 1 : pdTotalActiveStake);
+    w.writeUInt(totalActiveStake == 0 ? 1 : totalActiveStake);
     return w.toByteArray();
+  }
+
+  /**
+   * As {@link #encodePoolDistr(List, long)}. The upstream encoder (WS101, above) has no era gate at
+   * all — the 4-vs-3-field shape is decided purely by a pool's own BLS-key presence. Bean keeps
+   * {@code dijkstra} as its own, deliberately more conservative gate on TOP of that rule: a
+   * pre-Dijkstra caller ({@code dijkstra=false}, including the no-arg overload above) always gets
+   * the 3-field form, even if a BLS key somehow ended up on a pool's record (defensive; no
+   * Conway-era pool can actually register one). Only when {@code dijkstra=true} does the real,
+   * unconditional {@code SJust}-vs-{@code SNothing} rule apply.
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
+   * @param dijkstra whether the caller is Dijkstra-aware; {@code false} forces the 3-field form
+   *     unconditionally (bean's own back-compat gate, not from upstream), {@code true} applies
+   *     upstream's real, era-independent {@code blsKey}-presence rule (WS101)
+   */
+  static byte[] encodePoolDistr(
+      List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
+    long pdTotalActiveStake = 0;
+    for (IndividualPoolStake p : pools) {
+      pdTotalActiveStake += p.activeStake();
+    }
+    return encodePoolDistr(pools, circulation, dijkstra, pdTotalActiveStake);
   }
 
   /** Euclid's GCD of two non-negative longs (for reducing a Haskell {@code Rational}). */

@@ -776,6 +776,21 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return gate.read(ls -> LedgerStakeQueries.stakeDistributionLegacy(ls, supply));
   }
 
+  @Override
+  public byte[] poolDistr2Cbor(byte[] maybePoolIdSetCbor, boolean dijkstra) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped [{}, 1]
+    }
+    // Maybe(set<poolId>): null/empty filter ⇒ all pools, else the queried subset (pools absent
+    // from the tracked distribution are omitted; the total stays the full one — see
+    // LedgerStakeQueries#poolDistr2). One hold of the fold's monitor, as above.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    long supply = maxLovelaceSupply;
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, supply, dijkstra, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------
 
   @Override

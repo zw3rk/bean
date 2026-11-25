@@ -183,6 +183,48 @@ final class LedgerStakeQueries {
   }
 
   /**
+   * {@code GetPoolDistr2} (GetCBOR inner tag 36) — {@code querySetSnapshotStakePoolDistr} for {@code
+   * query leadership-schedule --current} (cardano-ledger {@code a8202cd7f3} {@code
+   * Api/State/Query.hs:825-833}). Same pools and circulation as {@link #stakeDistribution}, but
+   * restricted to {@code filter} ({@code null} or empty ⇒ all pools, like upstream's {@code
+   * Set.null poolIds ⇒ nesPd} rule): requested pools absent from the tracked distribution are omitted (upstream's
+   * {@code Map.restrictKeys}), while the trailing total stays the <em>full</em> summed active
+   * stake and per-pool ratios stay computed against the unfiltered circulation. {@code null} under
+   * the same conditions as {@link #stakeDistribution}; the dispatcher then emits the empty {@code
+   * PoolDistr} ({@code [{}, 1]}).
+   */
+  static byte[] poolDistr2(
+      LedgerState ls, long maxLovelaceSupply, boolean dijkstra, Set<String> filter) {
+    if (ls == null) {
+      return null;
+    }
+    var circulationOpt = ls.circulation(maxLovelaceSupply);
+    if (circulationOpt.isEmpty()) {
+      return null;
+    }
+    List<LedgerState.TotalStakePool> distr = ls.totalStakeFractionDistribution();
+    if (distr.isEmpty()) {
+      return null;
+    }
+    long fullTotal = 0;
+    for (LedgerState.TotalStakePool p : distr) {
+      fullTotal += p.activeStake();
+    }
+    // Upstream's `maybe Set.empty id` rule: Nothing AND Just ∅ both mean "all pools".
+    Set<String> wanted = (filter == null || filter.isEmpty()) ? null : filter;
+    List<StakingQueryCodec.IndividualPoolStake> pools = new ArrayList<>(distr.size());
+    for (LedgerState.TotalStakePool p : distr) {
+      if (wanted != null && !wanted.contains(HEX.formatHex(p.poolId()))) {
+        continue;
+      }
+      pools.add(
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
+    }
+    return StakingQueryCodec.encodePoolDistr(pools, circulationOpt.get(), dijkstra, fullTotal);
+  }
+
+  /**
    * The deprecated {@code GetStakeDistribution} (tag 5) rows: the same pools and circulation as
    * {@link #stakeDistribution}, encoded with the consensus-copy {@code PoolDistr} codec (bare map,
    * 2-field values, no total — {@link StakingQueryCodec#encodeLegacyPoolDistr}). {@code null} under
