@@ -1,17 +1,17 @@
 {
   "systems": {
     "aarch64-darwin": {
-      "sha256": "51c870232176939e329da25d698b5199fea1805ed682cb775bb56c4c568a1aac",
-      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.6d11a8efd880-aarch64-darwin.tar.gz"
+      "sha256": "e517388af25bd1dc183fbcc6864e3b2b295979f4b2b60d3a660d1de7b0b530c4",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.cbed267c0def-aarch64-darwin.tar.gz"
     },
     "aarch64-linux": {
-      "sha256": "0487a2f589bfd543d7b1f2f31dc16627bdbd4b4b2f7fb80a6e292dd49f477c26",
-      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.6d11a8efd880-aarch64-linux.tar.gz"
+      "sha256": "33f9eccc07631fad5685c3c9c4ed4f0e5f522e53ca167f6743a923f379d7a67d",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.cbed267c0def-aarch64-linux.tar.gz"
     },
     "x86_64-linux": {
-      "sha256": "6da7bb18fd6b972b5509d24997a1d87f3f5bbdef3d0593f4f80a848d57c564b6",
-      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.6d11a8efd880-x86_64-linux.tar.gz"
+      "sha256": "385488521331923a0ec4a0cc48025a0eae210aedf10b0ad40dc3b68013a6feab",
+      "url": "https://bean.zw3rk.com/dist/bean-0.1.0-cut.cbed267c0def-x86_64-linux.tar.gz"
     }
   },
-  "version": "0.1.0-cut.6d11a8efd880"
+  "version": "0.1.0-cut.cbed267c0def"
 }
