@@ -73,10 +73,10 @@
 set -euo pipefail
 
 WRAP="$(cd "$(dirname "$0")" && pwd)/cardano-node.sh"
-PASS=0; FAIL=0
+PASS=0; FAIL=0; FAILED_NAMES=()
 
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
-bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$1" "$2"; }
+bad() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); printf 'FAIL %s\n%s\n' "$1" "$2"; }
 
 # expect_argv <name> <expected> <wrapper-args...>: dry-run must print exactly
 # <expected> on stdout (after normalizing the fixture dir to @T), exit 0.
@@ -615,6 +615,7 @@ cat >"$T/fake-bean-term.sh" <<'EOF'
 #!/usr/bin/env bash
 sleep 15 & SLEEP_PID=$!
 trap 'touch "$MARKER"; kill "$SLEEP_PID" 2>/dev/null; exit 143' TERM
+touch "$ARMED"
 wait "$SLEEP_PID"
 EOF
 cat >"$T/fake-bean-nap.sh" <<'EOF'
@@ -622,6 +623,15 @@ cat >"$T/fake-bean-nap.sh" <<'EOF'
 sleep 4
 EOF
 chmod +x "$T/fake-bean-fire.sh" "$T/fake-bean-term.sh" "$T/fake-bean-nap.sh"
+
+# await_armed <file>: wait (up to 15 s) until the fake bean has armed its TERM
+# trap. A fixed `sleep 1` after the manifest flaked under host load: a TERM in
+# the gap killed the un-trapped fake bean and the shim exited early.
+await_armed() {
+  local _j
+  for _j in $(seq 1 150); do [[ -f "$1" ]] && return 0; sleep 0.1; done
+  return 1
+}
 
 # 20. the tip watcher firing the stop exits 0, not 143 (bean dies of SIGTERM).
 rc20=0
@@ -635,20 +645,20 @@ if (( rc20 == 0 )); then ok "tip-watcher-exit-0"; else bad "tip-watcher-exit-0" 
 export MARKER="$T/bean-got-term"
 rm -f "$MARKER"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-term.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" ARMED="$T/armed-21" \
   "$WRAP" --config config.json --database-path "$T/sig-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/sig.out" 2>"$T/sig.err" &
 WPID=$!
 # Wait for the wrapper to reach launch (the manifest is written just before
-# bean starts), then give bean a moment to arm its SIGTERM trap — a fixed
-# sleep flakes under load.
+# bean starts), then until the fake bean reports its SIGTERM trap armed
+# (await_armed; a fixed sleep flaked under load).
 launched=0
 for _i in $(seq 1 150); do
   if [[ -f "$T/sig-db/bean/manifest.json" ]]; then launched=1; break; fi
   kill -0 "$WPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21" || launched=0
 if (( launched )) && kill -0 "$WPID" 2>/dev/null; then kill -TERM "$WPID" || true; fi
 if (( ! launched )); then bad "sigterm-forwarded" "wrapper never reached launch"; fi
 rc21=0; wait "$WPID" || rc21=$?
@@ -665,6 +675,7 @@ unset MARKER
 cat >"$T/fake-bean-slow.sh" <<'EOF'
 #!/usr/bin/env bash
 trap 'sleep 3; kill "$SLEEP_PID" 2>/dev/null; touch "$DONE"; exit 143' TERM
+touch "$ARMED"
 sleep 15 & SLEEP_PID=$!
 wait "$SLEEP_PID"
 EOF
@@ -672,7 +683,7 @@ chmod +x "$T/fake-bean-slow.sh"
 export DONE="$T/bean-stopped"
 rm -f "$DONE"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-slow.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" ARMED="$T/armed-21a" \
   "$WRAP" --config config.json --database-path "$T/slow-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/slow.out" 2>"$T/slow.err" &
 SPID=$!
@@ -682,7 +693,7 @@ for _i in $(seq 1 150); do
   kill -0 "$SPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21a" || launched=0
 if (( launched )) && kill -0 "$SPID" 2>/dev/null; then kill -TERM "$SPID" || true; fi
 if (( ! launched )); then bad "slow-term-shim-outlives-bean" "wrapper never reached launch"; fi
 rc21b=0; START="$SECONDS"; wait "$SPID" || rc21b=$?
@@ -709,6 +720,7 @@ cat >"$T/fake-bean-deaf.sh" <<'EOF'
 # until the sleeper is gone: the bean genuinely keeps sleeping past the grace
 # period, which is the oracle this case pins.
 trap 'touch "$GOTTERM"' TERM
+touch "$ARMED"
 sleep 30 & SLEEP_PID=$!
 while kill -0 "$SLEEP_PID" 2>/dev/null; do wait "$SLEEP_PID" || true; done
 EOF
@@ -717,6 +729,7 @@ export GOTTERM="$T/bean-got-term"
 rm -f "$GOTTERM"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-deaf.sh" PATH="$T/fakes:$PATH" \
   BEAN_COMPAT_TERM_GRACE_SECONDS=4 BEAN_COMPAT_TIP_POLL_SECONDS=1 GOTTERM="$GOTTERM" \
+  ARMED="$T/armed-21c" \
   "$WRAP" --config config.json --database-path "$T/deaf-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/deaf.out" 2>"$T/deaf.err" &
 DSPID=$!
@@ -729,7 +742,7 @@ done
 # The manifest proves the wrapper reached launch, not that the bean armed its
 # TERM trap yet (same arming delay as case 21): without it a TERM in the gap
 # kills the un-trapped bean and the escalation path is never exercised.
-sleep 1
+(( ! dlaunched )) || await_armed "$T/armed-21c" || dlaunched=0
 if (( dlaunched )) && kill -0 "$DSPID" 2>/dev/null; then kill -TERM "$DSPID" || true; fi
 if (( ! dlaunched )); then bad "term-grace-kill-escalation" "wrapper never reached launch"; fi
 rc21c=0; START=$SECONDS; wait "$DSPID" || rc21c=$?
@@ -926,4 +939,9 @@ bwrap: $bwrap_peerless (want peerless:42 from both)"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+# The summary repeats the failed case names, so a capture that keeps only the tail still
+# names them (a 68/2 flake once went unnamed).
+if (( FAIL > 0 )); then
+  printf 'failed: %s\n' "${FAILED_NAMES[@]}"
+fi
 (( FAIL == 0 ))
