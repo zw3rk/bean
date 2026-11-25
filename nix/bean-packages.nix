@@ -17,8 +17,9 @@
 #
 #   bean-node     the installDist distribution (jars + cardano-bean launcher) wrapped with
 #                 Temurin 25; native libraries (libsodium-vrf, secp256k1, blst) come from
-#                 nixpkgs and are linked into lib-native/, which the launcher passes to the
-#                 JVM via -Dcardano.bean.*.path.
+#                 this flake's portable-natives for the system (the Nix-natives merge) and
+#                 are linked into lib-native/, which the launcher passes to the JVM via
+#                 -Dcardano.bean.*.path.
 #   cardano-node  the cardano-node run compatibility shim (scripts/cardano-node-compat/,
 #                 packaged verbatim — A2 owns its behavior) installed as bin/cardano-node.
 #                 BEAN_BIN defaults to this flake's bean-node by absolute store path (no PATH
@@ -32,7 +33,7 @@
 # evaluation time: unlike pkgs.fetchurl (a sandboxed build step that cannot read outside
 # the sandbox), this also works under a sandboxed nix such as x86_64-linux.
 # Only systems present in bean-release.json get packages.
-{ pkgs, lib, release }:
+{ pkgs, lib, release, portableNatives }:
 
 let
   system = pkgs.stdenv.hostPlatform.system;
@@ -49,7 +50,15 @@ let
   jdk = pkgs.temurin-bin-25;
   ext = if pkgs.stdenv.isDarwin then "dylib" else "so";
   libPathVar = if pkgs.stdenv.isDarwin then "DYLD_FALLBACK_LIBRARY_PATH" else "LD_LIBRARY_PATH";
-  nativeLibs = [ pkgs.libsodium-vrf pkgs.secp256k1 pkgs.blst ];
+  # The IOG-fork natives for this system (Nix-natives merge): $out/lib-native carries the
+  # flat libsodium/libsecp256k1/libblst names on every platform (asserted by the portable
+  # derivations' own installPhase). nixpkgs' libs are NOT used here.
+  natives =
+    if portableNatives == null then
+      throw "bean packages need portable-natives for system ${system}"
+    else
+      portableNatives;
+  nativeLibDirs = [ "${natives}/lib-native" ];
 
   # The published flake tarball (bean-<version>.tar.gz) vendors the shim under nix/compat/;
   # the worktree always has the live scripts, which win when present.
@@ -74,10 +83,10 @@ let
         install -m 0444 "$f" "$out/share/doc/bean-node/$f"
       done
       for name in libsodium libblst libsecp256k1; do
-        found=$(find ${lib.concatStringsSep " " (map (p: "${p}/lib") nativeLibs)} \
+        found=$(find ${lib.concatStringsSep " " nativeLibDirs} \
           -maxdepth 1 -name "$name.${ext}" | head -n 1)
         [[ -n "$found" ]] \
-          || { echo "✗ native library $name.${ext} not found in nixpkgs libs" >&2; exit 1; }
+          || { echo "✗ native library $name.${ext} not found in portable natives" >&2; exit 1; }
         ln -s "$found" "$out/lib-native/$name.${ext}"
       done
       runHook postInstall
@@ -85,10 +94,10 @@ let
     postFixup = ''
       wrapProgram $out/bin/bean-node \
         --set JAVA_HOME "${jdk}" \
-        --prefix ${libPathVar} : "${lib.makeLibraryPath nativeLibs}"
+        --prefix ${libPathVar} : "${lib.concatStringsSep ":" nativeLibDirs}"
     '';
     meta = {
-      description = "zw3rk bean node distribution (Temurin 25 + nixpkgs natives)";
+      description = "zw3rk bean node distribution (Temurin 25 + portable natives)";
       license = lib.licenses.asl20;
     };
   };

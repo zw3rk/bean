@@ -64,7 +64,10 @@
             if release == null || !(release.systems or { } ? ${system}) then
               { }
             else
-              import ./nix/bean-packages.nix { inherit pkgs release; lib = nixpkgs.lib; };
+              import ./nix/bean-packages.nix {
+                inherit pkgs release portableNatives;
+                lib = nixpkgs.lib;
+              };
         in
         {
           packages = (pkgs.lib.optionalAttrs (portableNatives != null) {
