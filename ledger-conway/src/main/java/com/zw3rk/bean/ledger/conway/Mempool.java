@@ -3909,7 +3909,8 @@ public final class Mempool {
   /**
    * F4: when {@link #capacityBackpressureArmed} and the pool is full, a valid candidate parks
    * off-monitor (see {@link #parkForSpace}) instead of evicting or refusing, and is re-judged
-   * from scratch on each wake — by success, ledger reject, the {@link #setBackpressureWaitMillis}
+   * from scratch on every wake (a removal signal, a spurious wake, or an already-moved {@link
+   * #spaceGeneration}) — ending by success, ledger reject, the {@link #setBackpressureWaitMillis}
    * timeout, or {@link #shutdown}. Each attempt runs fully under the monitor and returns either
    * a final verdict or the internal {@link #NEEDS_SPACE} marker, which never escapes this
    * method.
@@ -3917,11 +3918,19 @@ public final class Mempool {
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
     long deadlineNanos = backpressureDeadlineNanos();
     for (; ; ) {
+      // Read BEFORE the attempt: any removal whose signalSpace() lands after this read (including
+      // between the attempt's monitor release and the park) moves the generation, so
+      // parkForSpace re-judges at once instead of missing the wake. See spaceGeneration.
+      long observedGeneration = spaceGeneration;
       Result attempt = admitAttempt(standaloneTxCbor, localOrigin);
       if (attempt != NEEDS_SPACE) {
         return attempt;
       }
-      switch (parkForSpace(deadlineNanos)) {
+      Runnable hook = beforeParkHook;
+      if (hook != null) {
+        hook.run();
+      }
+      switch (parkForSpace(deadlineNanos, observedGeneration)) {
         case REJUDGE -> {
           // Re-judge the candidate from scratch under the monitor.
         }
@@ -5898,12 +5907,29 @@ public final class Mempool {
 
   private final Condition spaceAvailable = spaceLock.newCondition();
 
+  /**
+   * F4: bumped by {@link #signalSpace} under {@link #spaceLock} before {@code signalAll}. {@link
+   * #admit} reads it before each attempt and {@link #parkForSpace} re-checks it under {@code
+   * spaceLock} before awaiting, which closes the lost-wakeup window between the monitor-held "no
+   * space" verdict and the await: a removal in that window moves the generation, so the park
+   * returns {@code REJUDGE} without waiting. Volatile so {@code admit} reads it without taking
+   * {@code spaceLock} (and never the monitor again, keeping the order monitor {@code ->} {@code
+   * spaceLock}); writes are serialised by {@code spaceLock}.
+   */
+  private volatile long spaceGeneration;
+
+  /**
+   * Test-only seam: runs after a {@code NEEDS_SPACE} verdict, before the park. Null in
+   * production.
+   */
+  volatile Runnable beforeParkHook;
+
   /** F4: whether a full pool waits instead of evicting/refusing. Default OFF. */
   private volatile boolean capacityBackpressure;
 
   /**
    * F4: how long one {@link #admit} waits for space in total, across wakes; {@code <= 0} (the
-   * default) waits until space frees, the candidate fails re-validation, or {@link #shutdown}.
+   * default) means no time limit: the park ends only on a wake (re-judge) or {@link #shutdown}.
    * See {@link #setBackpressureWaitMillis}.
    */
   private volatile long backpressureWaitMillis;
@@ -5986,6 +6012,7 @@ public final class Mempool {
   private void signalSpace() {
     spaceLock.lock();
     try {
+      spaceGeneration++;
       spaceAvailable.signalAll();
     } finally {
       spaceLock.unlock();
@@ -6002,28 +6029,32 @@ public final class Mempool {
    * F4: park the calling admit thread off-monitor until a removal frees room (or the policy
    * changed, or {@link #shutdown}). Never called holding the monitor — the whole point is the
    * adopt path's prune/revalidate keeps the monitor while this thread contributes no convoy.
-   * Every wake (signal or spurious) re-judges from scratch in {@link #admit}, so a transaction
-   * that turned invalid while parked is promptly ledger-rejected.
+   * Every return of {@link WaitEnd#REJUDGE} (signal, spurious wake, or a generation that already
+   * moved) re-judges from scratch in {@link #admit}, so a transaction that turned invalid while
+   * parked is promptly ledger-rejected. With {@code deadlineNanos == 0} there is no time limit,
+   * but one wake still ends the park.
    *
-   * @param deadlineNanos from {@link #backpressureDeadlineNanos}; {@code 0} waits indefinitely
+   * @param deadlineNanos from {@link #backpressureDeadlineNanos}; {@code 0} has no time limit
+   * @param observedGeneration {@link #spaceGeneration} read before the verdict being parked on
    * @return {@link WaitEnd#REJUDGE} when the waiter should re-judge, else why the wait ended
    */
-  private WaitEnd parkForSpace(long deadlineNanos) {
+  private WaitEnd parkForSpace(long deadlineNanos, long observedGeneration) {
     spaceLock.lock();
     try {
       if (shut) {
         return WaitEnd.SHUT_DOWN;
       }
+      if (spaceGeneration != observedGeneration) {
+        return WaitEnd.REJUDGE; // a removal signalled since the verdict: do not wait
+      }
       if (deadlineNanos == 0) {
-        while (!shut) {
-          try {
-            spaceAvailable.await(); // signalled by signalSpace; spurious wakes re-judge
-          } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            return WaitEnd.SHUT_DOWN;
-          }
+        try {
+          spaceAvailable.await(); // signalled by signalSpace; one wake (even spurious) re-judges
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return WaitEnd.SHUT_DOWN;
         }
-        return WaitEnd.SHUT_DOWN;
+        return shut ? WaitEnd.SHUT_DOWN : WaitEnd.REJUDGE;
       }
       for (; ; ) {
         if (shut) {

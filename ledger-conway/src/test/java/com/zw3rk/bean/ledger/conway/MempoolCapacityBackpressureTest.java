@@ -30,6 +30,9 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -280,6 +283,93 @@ final class MempoolCapacityBackpressureTest {
     } finally {
       mempool.shutdown();
       waiter.join(5_000);
+    }
+  }
+
+    /** Pool at cap 1 holding {@code txA}; {@code txB} is a second independent valid candidate. */
+  private static Mempool fullPool(byte[] txA, Transaction.Input inA, Transaction.Input inB) {
+    Map<Transaction.Input, UtxoEntry> base = new HashMap<>();
+    base.put(inA, UtxoEntry.ofCoin(1000));
+    base.put(inB, UtxoEntry.ofCoin(1000));
+    Mempool mempool = new Mempool(new HashMap<>(base), null, -1, 10L * txA.length);
+    mempool.setMaxTxCount(1);
+    mempool.setCapacityBackpressure(true);
+    // Deliberately NO setBackpressureWaitMillis: the production default (untimed park).
+    assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA), "pool now full at cap 1");
+    return mempool;
+  }
+
+  /**
+   * Default (untimed) wait: a parked admit must be released by a drain and re-judged. Regression:
+   * the untimed branch looped back into await() after the signal and only ever ended at shutdown.
+   */
+  @Test
+  void untimedParkIsReleasedByDrainAndAdmits() throws Exception {
+    Transaction.Input inA = new Transaction.Input(filled(32, 0xB1), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0xB2), 0);
+    byte[] txA = standaloneTx(inA, 1000);
+    byte[] txB = standaloneTx(inB, 1000);
+    Mempool mempool = fullPool(txA, inA, inB);
+    assertEquals(0, mempool.backpressureWaitMillis(), "default wait must be untimed");
+
+    try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+      Future<Mempool.Result> parked = exec.submit(() -> mempool.admit(txB));
+      Thread.sleep(300); // let it reach the park
+      assertFalse(parked.isDone(), "over-cap admit should be parked");
+      mempool.pruneConfirmed(List.of(txidOf(txA)), 100);
+      try {
+        assertInstanceOf(
+            Mempool.Accepted.class, parked.get(5, TimeUnit.SECONDS), "parked admit re-judged");
+      } finally {
+        mempool.shutdown();
+      }
+      assertTrue(mempool.hasTx(txidOf(txB)), "waited tx is held");
+    }
+  }
+
+  /**
+   * Lost wakeup: the drain lands after the monitor-held "no space" verdict but before the park
+   * begins (forced through the test seam). The untimed park must notice the moved generation and
+   * re-judge instead of waiting for a signal that already fired.
+   */
+  @Test
+  void drainBetweenVerdictAndParkIsNotLost() throws Exception {
+    Transaction.Input inA = new Transaction.Input(filled(32, 0xC1), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0xC2), 0);
+    byte[] txA = standaloneTx(inA, 1000);
+    byte[] txB = standaloneTx(inB, 1000);
+    Mempool mempool = fullPool(txA, inA, inB);
+    mempool.beforeParkHook =
+        () -> {
+          mempool.beforeParkHook = null;
+          mempool.pruneConfirmed(List.of(txidOf(txA)), 100); // signal fires before the await
+        };
+    try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+      Future<Mempool.Result> admit = exec.submit(() -> mempool.admit(txB));
+      try {
+        assertInstanceOf(Mempool.Accepted.class, admit.get(5, TimeUnit.SECONDS), "wakeup was lost");
+      } finally {
+        mempool.shutdown();
+      }
+    }
+  }
+
+  /** Shutdown still ends an untimed park with the shutdown reject. */
+  @Test
+  void shutdownEndsUntimedPark() throws Exception {
+    Transaction.Input inA = new Transaction.Input(filled(32, 0xD1), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0xD2), 0);
+    byte[] txA = standaloneTx(inA, 1000);
+    byte[] txB = standaloneTx(inB, 1000);
+    Mempool mempool = fullPool(txA, inA, inB);
+    try (ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor()) {
+      Future<Mempool.Result> parked = exec.submit(() -> mempool.admit(txB));
+      Thread.sleep(300);
+      assertFalse(parked.isDone(), "over-cap admit should be parked");
+      mempool.shutdown();
+      Mempool.Result r = parked.get(5, TimeUnit.SECONDS);
+      assertInstanceOf(Mempool.Rejected.class, r);
+      assertTrue(((Mempool.Rejected) r).reason().contains("shutting down"), r.toString());
     }
   }
 }
