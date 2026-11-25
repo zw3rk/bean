@@ -509,6 +509,30 @@ public final class ChainDb implements AutoCloseable {
     this(immutable, k, settleAppender, (Path) null, null);
   }
 
+  /**
+   * Package-private test seam: an injectable {@link SettleAppender} on a genesis-bootstrapped
+   * store, for tests that need an unsettled fragment deeper than {@code k} (the production
+   * settler would otherwise settle it out from under the test — see L1).
+   */
+  ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      ChainExtension.Parent bootstrapParent) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        null,
+        null,
+        immutable::sync,
+        SYNC_INTERVAL_MS,
+        bootstrapParent,
+        bootstrapParent,
+        false,
+        null);
+  }
+
   /** WS78 test seam: the settle and durability seams plus the background-failure handler. */
   ChainDb(
       ImmutableDb immutable,
@@ -1550,7 +1574,12 @@ public final class ChainDb implements AutoCloseable {
     // truncated — and only on a genesis-booted store (a snapshot chain is never abandoned to
     // genesis). Like the settled-tip clear below, a clear that could displace an in-flight
     // settle defers to the fenced path (SECURITY CON-1).
-    if (hash.length == 0 && immutable.tipParent().isEmpty() && isGenesisBootstrapped()) {
+    // L1: the k depth bound its fragment and settled-tip siblings apply (measured from block -1,
+    // like the switchToFork origin branch below).
+    if (hash.length == 0
+        && immutable.tipParent().isEmpty()
+        && isGenesisBootstrapped()
+        && (allowDeepRollback || !rollbackDepthExceedsK(-1))) {
       if (!fenceHeld && settleInFlight) {
         return null; // the clear could drop the settling front — defer to the fenced path
       }
