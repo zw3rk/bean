@@ -24,12 +24,18 @@ Never writes to either host. See `tools/leios-oracle/vote_inclusion_watch.py`
    (tip dead 23.7 h while casting) is a positive fixture in `--self-test`.
 4. Relay amplification per Fly relay (`check_relay_amplification`, marginal
    admitted/s vs producer served/s over the same ≥10 min window):
-   ALERT when admitted/served > 3, or when lagged/s > 0 sustained
-   (subscribers skipping whole batches — the storm's delivery-killer shape);
-   WARN on drop/s > 0 sustained (ring pressure). Both sides are marginals;
-   never divide cumulative counters. The pre-21:07Z storm window
-   (admitted ~6k/s vs served ~1/s, lagged ~60/s) is a positive fixture;
-   a flat post-fix-shaped window is the negative fixture.
+   ALERT when admitted/served > 3, or when lagged/s > 0.5 sustained
+   (subscribers skipping whole batches — the storm's delivery-killer shape;
+   the 0.5/s floor keeps the benign post-fix trickle of ~1 lag-out per
+   10 min green); WARN on drop/s > 0.5 sustained (ring pressure).
+   Both sides are marginals; never divide cumulative counters.
+   The pre-21:07Z storm window (admitted ~6k/s vs served ~1/s, lagged ~60/s)
+   is a positive fixture; a flat post-fix-shaped window and the trickle
+   window are negative fixtures.
+   Status-line formats: newer producer builds omit the vote-skips/pulse-age
+   trailer — the watcher rates casts from `votes cast=` marginals and says
+   which sub-checks are off, instead of going blind (fix verified live on
+   darwin-2's post-restart format 2026-11-25 ~22:21Z).
 5. On-chain ground truth (`check_onchain_inclusion` over Part A decode rows
    `hour rb n_voters n_ours`): WARN on one hour with our-cert seat share
    < 8%, ALERT on two consecutive hours < 5% (≥10 certs/h). The TSV feed

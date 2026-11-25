@@ -31,10 +31,11 @@ ALERT = 2
 # seat 12 belongs to another pool this epoch and is excluded).
 OUR_SEATS = set(list(range(13, 32)) + [147])
 
-STATUS_RE = re.compile(
-    r"votes cast=(\d+).*?vote-skips: tip-not-announcer=(\d+) no-closure=(\d+)"
-    r" window-missed=(\d+).*?pulse-age=(\d+)ms"
+STATUS_RE = re.compile(r"votes cast=(\d+)")
+SKIPS_RE = re.compile(
+    r"vote-skips: tip-not-announcer=(\d+) no-closure=(\d+) window-missed=(\d+)"
 )
+PULSE_RE = re.compile(r"pulse-age=(\d+)ms")
 VOTEACQ_RE = re.compile(r'"at":"([^"]+)".*?"voterId":(\d+)')
 TIP_RE = re.compile(r'"slot":\s*(\d+)')
 # Relay heartbeat: `... [relay leios] ... leios votes in= admitted= out= drop=
@@ -55,6 +56,13 @@ VOTEBUF_RE = re.compile(
 # post-fix baseline (re-offers inflate `in`); the shipped default is 3.
 RATIO_ALERT = 3.0
 RATIO_WINDOW_MIN = 10.0
+# Floor rates: post-fix relays show a benign trickle (lagged advancing ~1 per
+# 10 min as occasional slow subscribers snap forward). Firing on any epsilon
+# would page forever, so lagged ALERTs need > 0.5/s sustained (storm: 60/s)
+# and drop WARNs need > 0.5/s (storm: ~6k/s). Smaller deltas are reported as
+# info only.
+LAGGED_ALERT_PER_S = 0.5
+DROP_WARN_PER_S = 0.5
 
 
 def run(cmd):
@@ -63,11 +71,26 @@ def run(cmd):
 
 
 def parse_status_lines(text):
+    """One row per status line: (cast, tip, noclosure, window, pulse|None).
+
+    Newer builds omit the vote-skips/pulse-age trailer; those fields are
+    None then and the skip/pulse sub-checks are skipped (said so in output).
+    """
     out = []
     for line in text.splitlines():
         m = STATUS_RE.search(line)
-        if m:
-            out.append(tuple(int(g) for g in m.groups()))
+        if not m:
+            continue
+        cast = int(m.group(1))
+        sk = SKIPS_RE.search(line)
+        pu = PULSE_RE.search(line)
+        out.append((
+            cast,
+            int(sk.group(1)) if sk else None,
+            int(sk.group(2)) if sk else None,
+            int(sk.group(3)) if sk else None,
+            int(pu.group(1)) if pu else None,
+        ))
     return out
 
 
@@ -83,25 +106,32 @@ def check_producer(status_text, span_min=7.0):
     msgs = []
     level = 0
     if len(rows) < 2:
-        return WARN, ["fewer than 2 status lines in window"]
+        return WARN, ["fewer than 2 status lines in window (restarting?)"]
     rate = marginal_cast_per_min(rows, span_min)
     if rate < 5.0:
         level = max(level, ALERT)
-        msgs.append(f"cast rate {rate:.1f}/min < 5 (freeze or no-vote?)")
-    for name, idx, thresh in (
-        ("tip-not-announcer", 1, 20),
-        ("no-closure", 2, 0),
-        ("window-missed", 3, 0),
-    ):
-        d = rows[-1][idx] - rows[0][idx]
-        if d > thresh:
-            level = max(level, WARN)
-            msgs.append(f"vote-skips {name} +{d} in window")
-    if rows[-1][4] > 120_000:
-        level = max(level, ALERT)
-        msgs.append(f"pulse-age {rows[-1][4]}ms > 120s (stalled pulse)")
-    if not msgs:
-        msgs.append(f"ok: cast {rate:.1f}/min, skips flat, pulse fresh")
+        msgs.append(f"cast rate {rate:.1f}/min < 5 (freeze, restart, or no-vote?)")
+    if rows[-1][1] is not None and rows[0][1] is not None:
+        for name, idx, thresh in (
+            ("tip-not-announcer", 1, 20),
+            ("no-closure", 2, 0),
+            ("window-missed", 3, 0),
+        ):
+            d = rows[-1][idx] - rows[0][idx]
+            if d > thresh:
+                level = max(level, WARN)
+                msgs.append(f"vote-skips {name} +{d} in window")
+    else:
+        msgs.append("note: no vote-skips trailer in this build (skip check off)")
+    if rows[-1][4] is not None:
+        if rows[-1][4] > 120_000:
+            level = max(level, ALERT)
+            msgs.append(f"pulse-age {rows[-1][4]}ms > 120s (stalled pulse)")
+    else:
+        msgs.append("note: no pulse-age in this build (pulse check off)")
+    if not msgs or all(m.startswith("note:") for m in msgs):
+        notes = [m for m in msgs]
+        msgs = [f"ok: cast {rate:.1f}/min"] + notes
     return level, msgs
 
 
@@ -193,12 +223,16 @@ def check_relay_amplification(heartbeat_text, span_min, served_per_min):
         if ratio > RATIO_ALERT:
             level = ALERT
             msgs.append(f"echo storm? admitted/served {ratio:.1f} > {RATIO_ALERT}")
-    if lagged_s > 0:
+    if lagged_s > LAGGED_ALERT_PER_S:
         level = max(level, ALERT)
         msgs.append(f"lagged {lagged_s:.2f}/s sustained (subscribers skipping batches)")
-    if drop_s > 0:
+    elif lagged_s > 0:
+        msgs.append(f"note: lagged trickle {lagged_s:.3f}/s (below {LAGGED_ALERT_PER_S}/s alert floor)")
+    if drop_s > DROP_WARN_PER_S:
         level = max(level, WARN)
         msgs.append(f"drop {drop_s:.1f}/s sustained (ring pressure)")
+    elif drop_s > 0:
+        msgs.append(f"note: drop trickle {drop_s:.3f}/s (below {DROP_WARN_PER_S}/s warn floor)")
     if level == 0:
         msgs.append("ok: no amplification, no lag, no drop")
     return level, msgs
@@ -293,6 +327,16 @@ SELF_TEST_LAGGED_HB = """\
 2026-11-25T21:00:00Z 💓 [relay leios] leios votes in=1000600 admitted=900060 out=900060 drop=900000 lagged=10600 subs=12
 """
 
+SELF_TEST_TRICKLE_HB = """\
+2026-11-25T22:00:00Z 💓 [relay leios] leios votes in=5200000 admitted=4500000 out=4500000 drop=4500000 lagged=46000 subs=6
+2026-11-25T22:10:00Z 💓 [relay leios] leios votes in=5200360 admitted=4500360 out=4500360 drop=4500001 lagged=46001 subs=6
+"""
+
+SELF_TEST_NEWFMT_STATUS = """\
+2026-11-25T22:19:19Z leios status (periodic) — leios: EBs forged=24 received=681 | RBs announced=698 | votes cast=12440 received=84448 (unknown-rb=12) | certs ready=0 | best-tally=none | live-tallies: resolved=0 dropped-unrecoverable=0 invalid=0
+2026-11-25T22:20:19Z leios status (periodic) — leios: EBs forged=24 received=681 | RBs announced=698 | votes cast=12780 received=84800 (unknown-rb=12) | certs ready=0 | best-tally=none | live-tallies: resolved=0 dropped-unrecoverable=0 invalid=0
+"""
+
 
 def self_test():
     failures = []
@@ -347,6 +391,16 @@ def self_test():
     lvl, msgs = check_relay_amplification(SELF_TEST_LAGGED_HB, 10.0, 60.0)
     if lvl != ALERT or "lagged" not in " ".join(msgs):
         failures.append(f"lagged heartbeat should ALERT on lag: {msgs}")
+    # Benign post-fix trickle (lagged +1, drop +1 over 10 min) stays green.
+    lvl, msgs = check_relay_amplification(SELF_TEST_TRICKLE_HB, 10.0, 36.0)
+    if lvl != 0:
+        failures.append(f"trickle heartbeat should be ok: {msgs}")
+    # Current build format (no vote-skips/pulse-age trailer) still rates casts.
+    lvl, msgs = check_producer(SELF_TEST_NEWFMT_STATUS, span_min=1.0)
+    if lvl != 0:
+        failures.append(f"new-format status should be ok: {msgs}")
+    if "no vote-skips trailer" not in " ".join(msgs):
+        failures.append(f"new-format status should say the trailer is off: {msgs}")
     # Freeze: 11-24 replay (tip dead 23.7 h while casting) must ALERT.
     lvl, msgs = check_freeze_window([(0, 3330000), (85320, 3330000)], 48.0)
     if lvl != ALERT:
@@ -376,7 +430,7 @@ def self_test():
         for f in failures:
             print(" -", f)
         return 1
-    print("SELF-TEST ok (15 fixture checks)")
+    print("SELF-TEST ok (17 fixture checks)")
     return 0
 
 

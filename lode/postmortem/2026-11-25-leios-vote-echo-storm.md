@@ -116,12 +116,12 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
   (dominant bucket, A/B exoneration), votestorm worker (in-process storm
   regression + relay-side fix; deploy proposal after Fable review).
 - Here: `tools/leios-oracle/vote_inclusion_watch.py` extended (checks 4–5:
-  relay amplification ratio>3/10 min + lagged/s ALERT, freeze window with
-  overlay-stall signature, on-chain cert inclusion consumer) with 15-fixture
-  `--self-test` green (storm window positive, post-fix shape negative,
-  11-24 freeze replay positive); `lode/runbooks/leios-vote-delivery-monitor.md`
-  updated (marginal-only rule, calibration, read-only queries, alert route
-  proposal, dashboard panels).
+  relay amplification ratio>3/10 min + lagged/s>0.5 ALERT, freeze window with
+  overlay-stall signature, on-chain cert inclusion consumer) with 17-fixture
+  `--self-test` green (storm window positive, post-fix shape + trickle
+  negative, 11-24 freeze replay positive, new producer status format);
+  `lode/runbooks/leios-vote-delivery-monitor.md` updated (marginal-only rule,
+  calibration, read-only queries, alert route proposal, dashboard panels).
 
 ## Validation
 
@@ -132,8 +132,16 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
   echo-storm hypothesis is RETRACTED with a divergence table. At postmortem
   writing (21:48Z) the window is not yet complete — status BLOCKED on time,
   early sample recorded in the DONE report.
-- Alarm proof: `--self-test` 15/15 green (positive: storm + freeze replays;
-  negative: post-fix shape + advancing tip + healthy cert weeks).
+- Alarm proof: `--self-test` 17/17 green (positive: storm + freeze replays;
+  negative: post-fix shape + trickle + advancing tip + healthy cert weeks).
+- Live validation 11-25 ~22:05Z (46 min post-fix, MEASURE method): 95.9% of
+  cast votes arrived at d5 (pre: 77.2%), 3.6% zero-batches (pre: 22%),
+  3.0% certified-with-zero-ours (pre: 18.2%) — early-CONFIRM of recovery;
+  full ≥6 h + 00:43Z-overlap rerun pending (see DONE report).
+- Onset decoded on-chain (KleioScan cert bitfields × per-epoch committees):
+  our seats severely under-included 10-20 → 11-24 (0–17 of 20 per cert),
+  recovery 11-25 post-fix; storm ignited ≤ 11-15T17:30Z (relay logs).
+  Chain history starts 10-18 (reset); 09-02 → 10-19 has no surviving evidence.
 
 ## Action items
 
