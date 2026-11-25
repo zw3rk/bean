@@ -2575,9 +2575,33 @@ public final class LedgerState implements RewardAccountView {
     stake.shareFrom(other.stake);
   }
 
-  /** CKD: let other trackers read this one's per-output stake index while it folds. */
+  /**
+   * CKD: let other trackers read this one's per-output stake index while it folds. Also swaps the
+   * four credential-keyed maps the settled checkpointer's fold thread probes on the live state
+   * ({@link #canonicalLong}, {@link #canonicalDelegation}) for concurrent ones, so a live rotation
+   * under a settled {@code get} cannot tear a bin and recurse without bound ({@code
+   * HashMap.TreeNode.find} → {@code StackOverflowError}, which escapes the {@code
+   * RuntimeException} guard and halts the node). Only the map implementations change; every key
+   * and value is kept. Safe: no write path stores a null key or value (keys are {@link Credential}
+   * records, values are boxed {@code long}s or 28-byte pool ids, so {@code ConcurrentHashMap}'s
+   * null rejection is unreachable), and neither checkpoint serialization (the codec sorts by
+   * {@code CRED_ORDER}) nor reward computation (per-credential sums and lookups) depends on
+   * iteration order.
+   */
   public void makeIncrementalStakeIndexConcurrent() {
     stake.makeIndexConcurrent();
+    if (!(delegations instanceof java.util.concurrent.ConcurrentHashMap)) {
+      delegations = new java.util.concurrent.ConcurrentHashMap<>(delegations);
+    }
+    if (!(stakeDeposits instanceof java.util.concurrent.ConcurrentHashMap)) {
+      stakeDeposits = new java.util.concurrent.ConcurrentHashMap<>(stakeDeposits);
+    }
+    if (!(drepDeposits instanceof java.util.concurrent.ConcurrentHashMap)) {
+      drepDeposits = new java.util.concurrent.ConcurrentHashMap<>(drepDeposits);
+    }
+    if (!(rewardBalances instanceof java.util.concurrent.ConcurrentHashMap)) {
+      rewardBalances = new java.util.concurrent.ConcurrentHashMap<>(rewardBalances);
+    }
   }
 
   /**
