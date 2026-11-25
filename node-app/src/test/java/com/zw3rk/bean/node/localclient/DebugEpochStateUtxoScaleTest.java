@@ -130,6 +130,18 @@ final class DebugEpochStateUtxoScaleTest {
     }
     assertEquals(ENTRIES, count);
     assertTrue(Arrays.equals(txIdPacked(ENTRIES - 1), prev));
+
+    // The break placement is exact: the five trailing fields decode after the
+    // 200k-entry indefinite map, consuming the section to its last byte.
+    CborReader t = new CborReader(MemorySegment.ofArray(section));
+    assertEquals(6L, t.readArrayHeader());
+    t.skipValue(); // the UTxO map, break included
+    assertEquals(0L, t.readUInt());
+    assertEquals(0L, t.readUInt());
+    t.skipValue(); // govState
+    t.skipValue(); // instantStake
+    assertEquals(0L, t.readUInt());
+    assertTrue(!t.hasRemaining());
   }
 
   private static byte[] txIdPacked(long i) {

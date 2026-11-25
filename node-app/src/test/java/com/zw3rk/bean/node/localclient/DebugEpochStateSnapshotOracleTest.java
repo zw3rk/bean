@@ -192,6 +192,37 @@ final class DebugEpochStateSnapshotOracleTest {
   }
 
   /**
+   * (+) the wrapper tail survives an indefinite inner snapshot: 24 active entries go
+   * indefinite, and the epoch/size/age still decode after the break. This guards the
+   * break placement — the real epoch-155 mark carries 298 active entries the same way.
+   */
+  @Test
+  void markTailDecodesAfterIndefiniteActiveStake() {
+    Map<Credential, DebugEpochStateEncoder.StakeWithDelegationView> active = new LinkedHashMap<>();
+    for (int i = 1; i <= 24; i++) {
+      active.put(
+          Credential.keyHash(h(28, i)),
+          new DebugEpochStateEncoder.StakeWithDelegationView(
+              (long) i, h(28, 0x33)));
+    }
+    byte[] snap = DebugEpochStateEncoder.encodeSnapShot(active, Map.of());
+    byte[] mark = DebugEpochStateEncoder.encodeMarkSnapShot(snap, 155L, 900L, 374L);
+    CborReader r = readerOf(mark);
+    assertEquals(4L, r.readArrayHeader());
+    byte[] inner = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    CborReader s = readerOf(inner);
+    assertEquals(2L, s.readArrayHeader());
+    assertEquals(-1L, s.readMapHeader(), "24 active entries go indefinite");
+    for (int i = 1; i <= 24; i++) {
+      s.skipValue();
+      s.skipValue();
+    }
+    assertEquals(155L, r.readUInt());
+    assertEquals(900L, r.readUInt());
+    assertEquals(374L, r.readUInt());
+  }
+
+  /**
    * (+) the seat-list framing follows the variable-length list convention: 23 seats stay
    * definite ({@code 97}), 24 seats go indefinite ({@code 9f … ff}).
    */
