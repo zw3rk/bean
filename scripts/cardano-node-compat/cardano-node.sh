@@ -163,8 +163,10 @@ for _tok in "$@"; do
     RTS_TOKENS+=" $_tok"
     if [[ "$_tok" == "-RTS" ]]; then IN_RTS=0; fi
     if [[ "$_tok" == "-N" ]]; then RTS_N_GIVEN=1; RTS_NCPU=""
-    elif [[ "$_tok" =~ ^-N([0-9]+)$ ]] && (( BASH_REMATCH[1] >= 1 )); then
-      RTS_N_GIVEN=1; RTS_NCPU="${BASH_REMATCH[1]}"
+    elif [[ "$_tok" =~ ^-N([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} >= 1 )); then
+      # L3: base-10 — without it -N08 is read as octal (invalid, silently ignored
+      # with an arithmetic error on stderr) and -N007 would mean 7, not 0.
+      RTS_N_GIVEN=1; RTS_NCPU="$((10#${BASH_REMATCH[1]}))"
     fi
     continue
   fi

@@ -351,6 +351,20 @@ else
   bad "rts-N4-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
 fi
 
+# 7b2. L3: -N08 is decimal 8, not octal (bare (( 08 )) is an invalid-octal
+# arithmetic error that silently ignored the flag).
+expect_argv "rts-N08-decimal" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=8 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N08 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=8" "$T/stderr.log"; then
+  ok "rts-N08-decimal-single-line"
+else
+  bad "rts-N08-decimal-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
 # 7c. bare -N means all cores: NO env prefix (same argv as an RTS-free run)
 # and the single warning line says so.
 expect_argv "rts-bare-N-all-cores" \
