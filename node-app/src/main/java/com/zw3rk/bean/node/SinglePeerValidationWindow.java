@@ -146,7 +146,8 @@ public final class SinglePeerValidationWindow {
             anchor,
             ledgerBranch,
             headers::epochOfSlot,
-            (validator, block) -> accepts(validator, block.slot(), block.body()));
+            (validator, block) ->
+                accepts(validator, block.slot(), block.body(), block.closureOnly()));
     if (outcome == AnchoredBranchLedger.Outcome.CLOSURE_NOT_HELD) {
       return Prepared.closureNotHeld();
     }
@@ -174,8 +175,18 @@ public final class SinglePeerValidationWindow {
    * it, so the branch is acceptable: a monitor must never change what is adopted.
    */
   static boolean accepts(BlockValidator validator, long slot, ConwayBlockBody body) {
+    return accepts(validator, slot, body, false);
+  }
+
+  /**
+   * Whether a leg is acceptable to the branch judge. A closure-only leg (an Endorser Block's
+   * transactions shown as its certifying block) is judged with closure context: the ranking
+   * block's block-level caps never apply to it (upstream measures {@code txSeqBlockBodyL} only).
+   */
+  static boolean accepts(
+      BlockValidator validator, long slot, ConwayBlockBody body, boolean closureOnly) {
     try {
-      validator.check(slot, body);
+      validator.check(slot, body, closureOnly);
       return true;
     } catch (RuntimeException rejected) {
       return false;

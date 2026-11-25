@@ -2306,9 +2306,22 @@ public final class BlockValidator {
 
   List<String> divergences(
       long slot, ConwayBlockBody body, PreDecodedHierarchy[] preDecodedHierarchies) {
+    return divergences(slot, body, preDecodedHierarchies, false);
+  }
+
+  /**
+   * As above, judging a closure-only leg with closure context when {@code closureOnly} (see {@link
+   * #check(long, ConwayBlockBody, boolean)}).
+   */
+  List<String> divergences(
+      long slot,
+      ConwayBlockBody body,
+      PreDecodedHierarchy[] preDecodedHierarchies,
+      boolean closureOnly) {
     // A throwaway overlay per block: this entry point judges ONE block against the live view and
     // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
-    return divergencesOver(new OverlayUtxoMap(liveView), slot, body, false, preDecodedHierarchies);
+    return divergencesOver(
+        new OverlayUtxoMap(liveView), slot, body, closureOnly, preDecodedHierarchies);
   }
 
   /**
@@ -3182,17 +3195,39 @@ public final class BlockValidator {
    * @param leios what the block's header says about Endorser Blocks ({@link BranchClosures.Link}),
    *     which the judge of a fork below the tip needs to fold a certified closure — {@code null}
    *     for a block that is not Dijkstra and for every caller that does not judge closures
+   * @param closureOnly a certified Endorser Block closure shown as a block at its announce slot
+   *     ({@link AnchoredBranchLedger} expands it for the fork judge): its transactions are judged
+   *     with closure context — never against the ranking block's block-level caps (upstream's
+   *     Dijkstra BBODY only measures {@code txSeqBlockBodyL}). False for every ranking block.
    */
   public record BranchBlock(
-      long slot, byte[] hash, ConwayBlockBody body, BranchClosures.Link leios) {
+      long slot,
+      byte[] hash,
+      ConwayBlockBody body,
+      BranchClosures.Link leios,
+      boolean closureOnly) {
     /** A block with no Leios header facts: every Conway block, and every caller before P10. */
     public BranchBlock(long slot, byte[] hash, ConwayBlockBody body) {
-      this(slot, hash, body, null);
+      this(slot, hash, body, null, false);
     }
 
     /** As the 3-argument constructor, with no hash (every pre-WS64 caller). */
     public BranchBlock(long slot, ConwayBlockBody body) {
-      this(slot, null, body, null);
+      this(slot, null, body, null, false);
+    }
+
+    /** A block with Leios header facts, but no closure: every ranking block on every path. */
+    public BranchBlock(long slot, byte[] hash, ConwayBlockBody body, BranchClosures.Link leios) {
+      this(slot, hash, body, leios, false);
+    }
+
+    /**
+     * A certified Endorser Block closure shown as its certifying block at the announce slot, for
+     * the fork judge to re-judge ({@link AnchoredBranchLedger}): closure context, no block caps.
+     */
+    public static BranchBlock closureLeg(
+        long announceSlot, byte[] certifyingHash, ConwayBlockBody judgedClosure) {
+      return new BranchBlock(announceSlot, certifyingHash, judgedClosure, null, true);
     }
   }
 
@@ -3568,6 +3603,15 @@ public final class BlockValidator {
     LegStep blockStep = new LegStep(block, false, null);
     BranchClosures.Certified closure = closureOf(closures, i);
     if (closure == null) {
+      if (block.closureOnly()) {
+        // A closure-only leg re-judged as a singleton branch (the fork path replays each
+        // AnchoredBranchLedger leg through judgeBranchFromLiveTip without its Certified): judge
+        // the closure's transactions with closure context — the ranking block's block-level caps
+        // (reference-script cap, block ex-units) never apply to an Endorser Block's transactions
+        // (upstream measures txSeqBlockBodyL only). The empty fold applies nothing: the leg's
+        // fold already ran when the leg was expanded.
+        return List.of(new LegStep(block, false, List.of()));
+      }
       return List.of(blockStep);
     }
     BranchBlock shown =
@@ -4505,6 +4549,15 @@ public final class BlockValidator {
   }
 
   /**
+   * As {@link #check(long, ConwayBlockBody)}, judging a closure-only leg (an Endorser Block's
+   * transactions shown as its certifying block) with closure context: the ranking block's
+   * block-level caps never apply to it (upstream measures {@code txSeqBlockBodyL} only).
+   */
+  public boolean check(long slot, ConwayBlockBody body, boolean closureOnly) {
+    return check(slot, null, body, closureOnly);
+  }
+
+  /**
    * WS64 item 1: the block identity + era every rejection message below carries, so a human (or an
    * automated Koios cross-check) can find the exact block without re-deriving it from the slot
    * alone. {@code blockHash} is {@code null} for every pre-WS64 caller — reported as {@code
@@ -4532,6 +4585,14 @@ public final class BlockValidator {
    *     — {@code null} when the caller has no block identity in scope (every pre-WS64 call site)
    */
   public boolean check(long slot, byte[] blockHash, ConwayBlockBody body) {
+    return check(slot, blockHash, body, false);
+  }
+
+  /**
+   * As {@link #check(long, byte[], ConwayBlockBody)}, judging a closure-only leg with closure
+   * context when {@code closureOnly} (see {@link #check(long, ConwayBlockBody, boolean)}).
+   */
+  public boolean check(long slot, byte[] blockHash, ConwayBlockBody body, boolean closureOnly) {
     // PERF-ALLOC-R3-10: rejectionContext formats + rules-lookup only on the throwing paths below.
     blocksChecked++;
     int decoded = 0;
@@ -4581,7 +4642,7 @@ public final class BlockValidator {
               + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
-    List<String> divergences = divergences(slot, body, preDecodedHierarchies);
+    List<String> divergences = divergences(slot, body, preDecodedHierarchies, closureOnly);
     // GOV observability: governance txs are rare, so positively confirm bean's GOV rules actually
     // exercised real on-chain data and agreed — otherwise "no divergence" could merely mean no gov
     // tx flowed. This is the early-warning signal for the live verification of the GOV checks.
