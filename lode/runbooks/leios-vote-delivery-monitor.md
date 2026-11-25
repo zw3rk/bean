@@ -15,13 +15,15 @@ Never writes to either host. See `tools/leios-oracle/vote_inclusion_watch.py`
 2. EB certification for our EBs: `LeiosCertified` per hour on d5 vs EBs we
    voted (producer `vote cast` distinct RBs). Diverging down while (1) holds
    means network-wide misses, not our delivery.
-3. Freeze ("no block adopted for N minutes"): d5 tip slot samples plus
-   producer `pulse-age` / `adopted` marginals (`check_freeze_window`).
-   ALERT when tip slot is unchanged for > 180 s while the producer is still
-   casting. Downgraded to WARN when cast is also ~0 — the known
-   network-wide overlay-stall signature (2026-11-25 10:30–11:30, ~19:2xZ;
-   self-resolves in 44–90 min, no action). The 11-24 freeze replay
-   (tip dead 23.7 h while casting) is a positive fixture in `--self-test`.
+3. Leios stall ("chain moves but no EBs"): EB announcements vs chain tips
+   (`check_leios_stall`, block-based — tip *slots* advance on wall clock even
+   during a freeze, so slots alone cannot see one). ALERT when blocks are
+   fresh (< 300 s) but no EB was announced for > 600 s (the 11-24 23.7 h
+   freeze class; live-caught again 2026-11-25 ~22:05Z). WARN when neither
+   blocks nor EBs move (overlay-stall signature, self-resolving).
+   (`check_freeze_window` remains as a tip-slot primitive with the same
+   overlay downgrade; the 11-24 replay and the 22:05 stall replay are
+   positive fixtures in `--self-test`.)
 4. Relay amplification per Fly relay (`check_relay_amplification`, marginal
    admitted/s vs producer served/s over the same ≥10 min window):
    ALERT when admitted/served > 3, or when lagged/s > 0.5 sustained

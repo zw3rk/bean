@@ -27,6 +27,16 @@ import sys
 WARN = 1
 ALERT = 2
 
+
+def ts_epoch(s):
+    """ISO-8601 with any fractional precision (and trailing Z) -> epoch seconds."""
+    import datetime as _dt
+    s = s.replace("Z", "+00:00")
+    m = re.match(r"(.*\.)(\d+)(.*)", s)
+    if m:
+        s = m.group(1) + m.group(2)[:6].ljust(6, "0") + m.group(3)
+    return _dt.datetime.fromisoformat(s).timestamp()
+
 # Seats of our 20 pools for the current epoch (from our own cast lines;
 # seat 12 belongs to another pool this epoch and is excluded).
 OUR_SEATS = set(list(range(13, 32)) + [147])
@@ -263,6 +273,40 @@ def check_freeze_window(tip_samples, cast_per_min):
     return ALERT, [f"d5 tip slot stalled {stalled_s:.0f}s while casting — freeze?"]
 
 
+def check_leios_stall(eb_times, block_times, now):
+    """Leios-layer stall vs overlay stall vs healthy, from event times.
+
+    eb_times: sorted epoch-seconds of EB announcements (d5
+    LeiosBlockAnnouncement tail). block_times: sorted epoch-seconds of new
+    chain tips (d5 AddedToCurrentChain tail). now: epoch seconds.
+    Normal chain: a block every ~22 s, EB announcements ~94/min.
+    ALERT when blocks advance but no EB was announced for > 600 s (a
+    Leios-only stall — the 11-24 23.7 h freeze class, which a tip-slot
+    check cannot see because slots advance on wall clock). WARN when
+    neither blocks nor EBs move (network-wide overlay-stall signature,
+    self-resolving). Otherwise ok.
+    """
+    last_eb = eb_times[-1] if eb_times else None
+    last_blk = block_times[-1] if block_times else None
+    if last_blk is None:
+        return WARN, ["no block samples in window"]
+    blk_age = now - last_blk
+    eb_age = now - last_eb if last_eb is not None else float("inf")
+    if blk_age <= 300:
+        if eb_age > 600:
+            return ALERT, [
+                f"Leios stall: chain moving (last block {blk_age:.0f}s ago) "
+                f"but no EB announced for {eb_age:.0f}s"
+            ]
+        return 0, [f"chain + EBs flowing (last EB {eb_age:.0f}s ago)"]
+    if eb_age > 600:
+        return WARN, [
+            f"overlay-stall signature: no block for {blk_age:.0f}s, "
+            f"no EB for {eb_age:.0f}s (network-wide, self-resolving?)"
+        ]
+    return ALERT, [f"chain stalled: no block for {blk_age:.0f}s (EBs {eb_age:.0f}s ago)"]
+
+
 def check_onchain_inclusion(tsv_text):
     """Ground-truth check over Part A decode rows: `hour rb n_voters n_ours`.
 
@@ -412,6 +456,21 @@ def self_test():
     lvl, msgs = check_freeze_window([(0, 3331000), (600, 3331270)], 48.0)
     if lvl != 0:
         failures.append(f"advancing tip window should be ok: {msgs}")
+    # Leios-stall fixtures: 11-25 22:05-style stall replays positive.
+    now = 1000000.0
+    eb = [now - 3000 + i for i in range(600)]          # EBs until 2400s ago
+    blk = [now - 60 + i * 22 for i in range(-50, 1)]  # blocks still flowing
+    lvl, msgs = check_leios_stall(eb, blk, now)
+    if lvl != ALERT or "Leios stall" not in " ".join(msgs):
+        failures.append(f"Leios stall should ALERT: {msgs}")
+    eb2 = [now - 60 + i for i in range(-600, 1)]
+    lvl, _msgs = check_leios_stall(eb2, blk, now)
+    if lvl != 0:
+        failures.append(f"flowing chain+EBs should be ok: {_msgs}")
+    old = [now - 4000 + i * 22 for i in range(-50, 1)]
+    lvl, msgs = check_leios_stall(eb, old, now)
+    if lvl != WARN or "overlay" not in " ".join(msgs):
+        failures.append(f"dead chain+EBs should WARN overlay: {msgs}")
     # On-chain ground truth: healthy week ok, one bad hour WARN, two ALERT.
     rows = [f"2026-11-20T{h:02d} rb{i:04x} 150 2" for h in range(8, 12) for i in range(12)]
     lvl, _msgs = check_onchain_inclusion("\n".join(rows))
@@ -430,7 +489,7 @@ def self_test():
         for f in failures:
             print(" -", f)
         return 1
-    print("SELF-TEST ok (17 fixture checks)")
+    print("SELF-TEST ok (20 fixture checks)")
     return 0
 
 
