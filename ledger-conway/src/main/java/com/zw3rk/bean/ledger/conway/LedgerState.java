@@ -2576,9 +2576,18 @@ public final class LedgerState implements RewardAccountView {
    * settled checkpointer's tracker at boot. On mainnet this saves a second copy of 9.5 M output
    * references, credentials and contributions (rel-mithril heap-b2: 10.5 GB live with the
    * checkpoint against 5.0 GB without).
+   *
+   * <p>Returns {@code false}, overwriting nothing, when this state already holds a payload that
+   * differs from {@code other}'s (same class of hazard as {@link #credentialSeedEquals}: a future
+   * seed-path change must fail closed into the caller's UTxO-rescan fallback, never replace this
+   * state's payload with {@code other}'s). An empty target loses nothing and takes the share.
    */
-  public void shareIncrementalStakeFrom(LedgerState other) {
+  public boolean shareIncrementalStakeFrom(LedgerState other) {
+    if (!stake.isEmpty() && !stake.contentEquals(other.stake)) {
+      return false;
+    }
     stake.shareFrom(other.stake);
+    return true;
   }
 
   /**

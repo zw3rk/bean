@@ -208,6 +208,26 @@ public final class IncrementalStake {
     restore(other.byCredential, other.index, other.byPointer, other.pointerIndex);
   }
 
+  /** Whether this aggregate and its indexes hold nothing yet (an unseeded target). */
+  public boolean isEmpty() {
+    return byCredential.isEmpty()
+        && index.isEmpty()
+        && byPointer.isEmpty()
+        && pointerIndex.isEmpty();
+  }
+
+  /**
+   * Whether this aggregate and its three per-output indexes hold the same contents as {@code
+   * other}'s. Content equality ({@code Map.equals}), so it holds across {@code HashMap} and {@code
+   * ConcurrentHashMap}. O(n); {@link LedgerState#shareIncrementalStakeFrom} calls it once at boot.
+   */
+  public boolean contentEquals(IncrementalStake other) {
+    return byCredential.equals(other.byCredential)
+        && index.equals(other.index)
+        && byPointer.equals(other.byPointer)
+        && pointerIndex.equals(other.pointerIndex);
+  }
+
   /** CKD: reuse {@code other}'s entries when this produces the same output; see {@link #canonical}. */
   public void internAgainst(IncrementalStake other) {
     this.canonical = other;

@@ -2025,7 +2025,9 @@ public final class LedgerStateTracker
       return false;
     }
     ledgerState.makeIncrementalStakeIndexConcurrent();
-    settled.shareIncrementalStakeFrom(ledgerState);
+    if (!settled.shareIncrementalStakeFrom(ledgerState)) {
+      return false;
+    }
     settled.shareCredentialMapsFrom(ledgerState);
     settled.internIncrementalStakeAgainst(ledgerState);
     settled.internCredentialMapsAgainst(ledgerState);
