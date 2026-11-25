@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.sync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -187,6 +188,7 @@ public final class FromGenesisSync {
   private final OverdueHedge overdueHedge = OverdueHedge.fromProperties();
   private final long networkMagic;
   private final long byronSlotsPerEpoch;
+  private final EpochSchedule epochSchedule;
   private final SyncStore store;
   private final int unitSize;
   private final int fetchConnections;
@@ -263,6 +265,7 @@ public final class FromGenesisSync {
         seeds ->
             PeerDiscovery.discoverTransitive(seeds, networkMagic, 1, POOL_REFILL_TARGET, 5_000);
     this.byronSlotsPerEpoch = byronSlotsPerEpoch;
+    this.epochSchedule = EpochSchedule.forMagic(networkMagic);
     this.store = store;
     this.unitSize = unitSize;
     this.fetchConnections = fetchConnections;
@@ -402,6 +405,7 @@ public final class FromGenesisSync {
                         long room = maxBlocks - collected;
                         int ask = (int) Math.min(unitSize, room);
                         List<Point> pts;
+                        final EraHeaderPoint[] firstHeader = new EraHeaderPoint[1];
                         try {
                           // A-HIGH-06: bounded. A header peer that answers KeepAlive but stops
                           // rolling headers forward used to park this single stream forever (it
@@ -410,7 +414,7 @@ public final class FromGenesisSync {
                           pts =
                               withDeadline(
                                   deadlinePool,
-                                  () -> collectUnit(hc[0].client(), askNow),
+                                  () -> collectUnit(hc[0].client(), askNow, firstHeader),
                                   headerDeadlineMillis(),
                                   "header collectUnit from " + hc[0].peer());
                         } catch (RuntimeException headerDropped) {
@@ -440,7 +444,16 @@ public final class FromGenesisSync {
                         if (!pts.isEmpty()) {
                           // re-intersect here on a reconnect
                           lastPoint[0] = pts.get(pts.size() - 1);
-                          Unit unit = new Unit(seq++, pts);
+                          long definedSeq = seq++;
+                          Unit unit = new Unit(definedSeq, pts);
+                          if (timers.enabled() && firstHeader[0] != null) {
+                            timers.unitDefined(
+                                definedSeq,
+                                SyncUnitTimers.eraName(firstHeader[0].eraArm()),
+                                epochSchedule.epochOf(firstHeader[0].slot()),
+                                pts.size(),
+                                firstHeader[0].slot());
+                          }
                           while (!stop.get()
                               && !unitQueue.offer(unit, 200, TimeUnit.MILLISECONDS)) {
                             // retry — stop-aware so a full queue can't wedge shutdown
@@ -813,19 +826,25 @@ public final class FromGenesisSync {
                 waitTick = now;
               }
             }
-            if (timers.enabled()) {
-              timers.waitEnded(
-                  nextSeq, waitByCause, ready.size() - 1, overdueHedge.active(System.nanoTime()));
-            }
             if (failure.get() != null) {
               break;
             }
             if (!ready.containsKey(nextSeq)) {
               break; // header done and no unit at nextSeq → all consumed
             }
+            // The S row stamps this episode's head wait; the eviction below must cover every
+            // unit this drain stores, not just the head, so the drain runs before waitEnded
+            // and the break-checks above run before the drain: a partial drain removes the
+            // head from ready, so checking after the drain would mistake progress for
+            // completion, drop the batch and exit the run with nothing stored.
+            int readyLater = ready.size() - 1;
+            boolean hedgeNow = overdueHedge.active(System.nanoTime());
             while (units < STORE_DRAIN_UNITS && ready.containsKey(nextSeq + units)) {
               batch.addAll(ready.remove(nextSeq + units));
               units++;
+            }
+            if (timers.enabled()) {
+              timers.waitEnded(nextSeq, units, waitByCause, readyLater, hedgeNow);
             }
             long stored = nextSeq + units;
             hedged.removeIf(s -> s < stored); // drop hedge marks for the units now stored
@@ -1305,7 +1324,12 @@ public final class FromGenesisSync {
    * non-RollForward) it stops requesting and drains the outstanding replies. Returns fewer than
    * {@code n} at the tip.
    */
-  private List<Point> collectUnit(ChainSyncClient cs, int n) {
+  /**
+   * Collects one unit's points and, when {@code firstHolder} is non-null, records the first
+   * header's decoded point there so the caller can stamp the unit's era/epoch without decoding
+   * twice.
+   */
+  private List<Point> collectUnit(ChainSyncClient cs, int n, EraHeaderPoint[] firstHolder) {
     ChainSyncSource src =
         new ChainSyncSource() {
           @Override
@@ -1324,6 +1348,9 @@ public final class FromGenesisSync {
         CHAINSYNC_PIPELINE,
         rf -> {
           EraHeaderPoint p = EraHeaderPoint.fromNs8Header(rf.header(), byronSlotsPerEpoch);
+          if (firstHolder != null && firstHolder[0] == null) {
+            firstHolder[0] = p;
+          }
           return new Point(p.slot(), p.headerHash());
         });
   }

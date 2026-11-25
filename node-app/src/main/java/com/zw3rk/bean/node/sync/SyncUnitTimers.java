@@ -35,8 +35,18 @@ import java.util.concurrent.atomic.AtomicLong;
  *   F unix_ms seq peer latency_ms blocks bytes outcome attempt      one BlockFetch attempt of a unit
  *   S unix_ms seq wait_ms hol_ms fetch_ms queued_ms header_ms holder holder_age_ms attempts ready_later hedge_on
  *                                                                  one store wait of 1 s or more
- *   H unix_ms seq copy holder_age_ms median_ms holder                 one overdue-hedge copy issued
+ *   H unix_ms seq copy holder_age_ms median_ms holder era epoch blocks bytes
+ *                                                                 one overdue-hedge copy issued
+ *   U unix_ms seq era epoch blocks first_slot                    one unit defined by the header stream
  * </pre>
+ *
+ * <p>The H row carries the hedge copy's unit metadata: {@code era}/{@code epoch} name the chain era
+ * of the unit's first header, {@code blocks} is the unit's block count (known when the copy is
+ * issued), and {@code bytes} is the unit's completed fetch bytes if any attempt has finished one
+ * ({@code -1} while every attempt is still in flight — the usual overdue case, since the hedge
+ * fires exactly because no attempt has finished). The duplicate copy's own bytes land on its F row,
+ * so the hedge cost joins H to F by {@code seq}; the U row gives every unit's era/epoch/size even
+ * when it is never hedged.
  *
  * {@code outcome} is {@code ok}, {@code short}, {@code deadline} or {@code error}. A store wait is
  * split by cause, judged on every wake of the store: {@code hol} the head unit is being fetched
@@ -66,9 +76,32 @@ final class SyncUnitTimers {
 
   private record Attempt(String peer, long startNanos, int number) {}
 
+  /** The header stream's metadata for a unit: era/epoch of its first header and its size. */
+  private record UnitMeta(String era, long epoch, int blocks) {}
+
+  /**
+   * The cardanoBlock union arm (what {@code EraHeaderPoint.eraArm} stamps) to its era name.
+   * Byron splits into EBB=0/main=1; the segwit eras map one arm each. Unknown arms keep their
+   * number so a future era never silently joins a past one.
+   */
+  static String eraName(int eraArm) {
+    return switch (eraArm) {
+      case 0, 1 -> "Byron";
+      case 2 -> "Shelley";
+      case 3 -> "Allegra";
+      case 4 -> "Mary";
+      case 5 -> "Alonzo";
+      case 6 -> "Babbage";
+      case 7 -> "Conway";
+      default -> "arm" + eraArm;
+    };
+  }
+
   private final BufferedWriter out; // null: off
   private final ConcurrentHashMap<Long, Attempt> current = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<Long, Integer> attempts = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Long, UnitMeta> units = new ConcurrentHashMap<>();
+  private final ConcurrentHashMap<Long, Long> unitBytes = new ConcurrentHashMap<>();
   private final AtomicLong[] waitNanos = new AtomicLong[Cause.values().length];
   private final AtomicLong storeNanos = new AtomicLong();
   private final AtomicLong fetches = new AtomicLong();
@@ -122,6 +155,11 @@ final class SyncUnitTimers {
     fetches.incrementAndGet();
     if (!"ok".equals(outcome)) {
       failedFetches.incrementAndGet();
+    } else if (units.containsKey(seq)) {
+      // Only the still-unstored unit keeps its byte count: a stale hedge loser's late ok must
+      // not re-add an entry the store already evicted (seqs never repeat, so absence means
+      // this unit drained while the duplicate was still in flight).
+      unitBytes.put(seq, bytes);
     }
     row(
         "F\t"
@@ -142,12 +180,38 @@ final class SyncUnitTimers {
             + number);
   }
 
+  /**
+   * The header stream defined unit {@code seq}: its first header's era/epoch, block count and
+   * first slot. Written once per unit so every row type joins to era/epoch/size by {@code seq}.
+   */
+  void unitDefined(long seq, String era, long epoch, int blocks, long firstSlot) {
+    if (out == null) {
+      return;
+    }
+    units.put(seq, new UnitMeta(era, epoch, blocks));
+    row(
+        "U\t"
+            + System.currentTimeMillis()
+            + "\t"
+            + seq
+            + "\t"
+            + era
+            + "\t"
+            + epoch
+            + "\t"
+            + blocks
+            + "\t"
+            + firstSlot);
+  }
+
   /** The store issued overdue-hedge copy {@code copy} of head unit {@code seq}. */
   void hedged(long seq, int copy, long medianNanos) {
     if (out == null) {
       return;
     }
     Attempt a = current.get(seq);
+    UnitMeta m = units.get(seq);
+    Long bytes = unitBytes.get(seq);
     long now = System.nanoTime();
     row(
         "H\t"
@@ -161,7 +225,15 @@ final class SyncUnitTimers {
             + "\t"
             + medianNanos / 1_000_000
             + "\t"
-            + (a != null ? a.peer() : "-"));
+            + (a != null ? a.peer() : "-")
+            + "\t"
+            + (m != null ? m.era() : "-")
+            + "\t"
+            + (m != null ? m.epoch() : -1)
+            + "\t"
+            + (m != null ? m.blocks() : -1)
+            + "\t"
+            + (bytes != null ? bytes : -1));
   }
 
   /** The store waited {@code nanos} for its head unit for this cause (one wake's worth). */
@@ -181,10 +253,11 @@ final class SyncUnitTimers {
   }
 
   /**
-   * The store's wait for head unit {@code seq} ended; {@code byCause} are this wait's nanos per
-   * {@link Cause}. Writes a row for a wait of {@link #EPISODE_ROW_NANOS} or more.
+   * The store's wait for head unit {@code headSeq} ended and {@code drained} units starting there
+   * left the reorder buffer; {@code byCause} are this wait's nanos per {@link Cause}. Writes a row
+   * for a wait of {@link #EPISODE_ROW_NANOS} or more.
    */
-  void waitEnded(long seq, long[] byCause, int readyLater, boolean hedgeOn) {
+  void waitEnded(long headSeq, int drained, long[] byCause, int readyLater, boolean hedgeOn) {
     if (out == null) {
       return;
     }
@@ -192,8 +265,15 @@ final class SyncUnitTimers {
     for (long n : byCause) {
       total += n;
     }
-    Attempt a = current.get(seq);
-    attempts.remove(seq);
+    Attempt a = current.get(headSeq);
+    // The drained units are stored from here on: no later hedge can name them, so every
+    // drained follower's metadata and byte count leave the maps with the head (the drain takes
+    // up to 16 units per episode, not just the head).
+    for (long s = headSeq; s < headSeq + drained; s++) {
+      attempts.remove(s);
+      units.remove(s);
+      unitBytes.remove(s);
+    }
     if (total < EPISODE_ROW_NANOS) {
       return;
     }
@@ -202,7 +282,7 @@ final class SyncUnitTimers {
         "S\t"
             + System.currentTimeMillis()
             + "\t"
-            + seq
+            + headSeq
             + "\t"
             + total / 1_000_000
             + "\t"
