@@ -99,7 +99,11 @@ final class LedgerMetricsSamplerTest {
   }
 
   @Test
-  void emitWritesOneLineWithLiveState(@TempDir Path dir) throws Exception {
+  void emitOmitsTheLineUntilAnExactUtxoCountExists(@TempDir Path dir) throws Exception {
+    // Suspended (round 7, P7 evidence): validationBaseSize over the lookup-only LSM view is
+    // documented approximate, so even with an emitter installed and live state the sampler
+    // emits nothing. Re-enable (and restore the assertions below) with an exact tip-UTxO
+    // count — see LedgerMetricsSampler.sampleOrNull.
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     addBlock(chainDb, 0, 5, new byte[32]);
     addBlock(chainDb, 1, 9, new byte[] {1});
@@ -114,14 +118,7 @@ final class LedgerMetricsSamplerTest {
     capture.install();
     try {
       LedgerMetricsSampler.emit(clock, chainDb, mempool, tracker, 9L);
-      String text = capture.text();
-      assertTrue(text.contains("\"ns\":\"LedgerMetrics\""), text);
-      assertTrue(text.contains("\"slot\":9"), text);
-      assertTrue(text.contains("\"utxoSize\":0"), text);
-      assertTrue(text.contains("\"delegMapSize\":1"), text);
-      // Two blocks (0..1) over slots 5..9: (1-0)/(9-0) = 1/9.
-      assertTrue(text.contains("\"chainDensity\":" + (1.0 / 9.0)), text);
-      assertTrue(text.contains("\"sev\":\"Info\""), text);
+      assertFalse(capture.text().contains("LedgerMetrics"), capture.text());
     } finally {
       capture.uninstall();
     }

@@ -155,9 +155,18 @@ public final class LedgerMetricsSampler {
   }
 
   /**
-   * One sample: the event supplier runs only when the trace is installed, so with the trace off
-   * this costs exactly the hookup's volatile read — none of the live-state locks below is taken.
-   * A relaxed mempool (unknown UTxO count) yields a null event, which the hookup drops silently.
+   * Whether the sampler may emit. False until an exact tip-UTxO count exists — see {@link
+   * #sampleOrNull}. The shape (and the slot loop above) stays so re-enabling is one deletion.
+   */
+  static boolean exactUtxoSizeAvailable() {
+    return false;
+  }
+
+  /**
+   * One sample: suspended — returns without emitting. The event supplier would run only when the
+   * trace is installed, so even enabled this costs exactly the hookup's volatile read with the
+   * trace off. Suspended because {@code utxoSize} cannot be computed exactly (see {@link
+   * #sampleOrNull}); per the round-7 trace contract the line is omitted rather than guessed.
    */
   static void emit(
       SlotClock slotClock,
@@ -165,6 +174,9 @@ public final class LedgerMetricsSampler {
       Mempool mempool,
       LedgerStateTracker tracker,
       long slot) {
+    if (!exactUtxoSizeAvailable()) {
+      return;
+    }
     LocliTraceHookup.emit(() -> sampleOrNull(chainDb, mempool, tracker, slot));
   }
 
@@ -174,6 +186,16 @@ public final class LedgerMetricsSampler {
    * LedgerStateTracker#delegationCount} each take the corresponding monitor. Returns {@code null}
    * when the UTxO count is unknown (relaxed mempool, no tip UTxO) — the line is omitted rather
    * than guessed.
+   *
+   * <p>SUSPENDED (round 7, P7 evidence): {@code validationBaseSize} is NOT the tip UTxO count.
+   * The production base is {@code SnapshotUtxoLsm.utxoView}, whose {@code size()} is documented
+   * "Approximate (logging only)" ({@code base.size() + overlay.memtableSize()}), and P7 emitted
+   * {@code utxoSize: 3} on all 1842 slots (one 6327 blip) while processing 2534 txs — a
+   * flush-dependent constant, not the live count. Upstream's {@code utxoSize} is the exact
+   * ledger-table size; emitting the approximation as that field would corrupt MachPerf exactly
+   * the way the trace contract forbids. So the sampler stays off until an exact count exists
+   * (a maintained tip-UTxO counter, not a per-slot full walk — the walk's observer effect would
+   * skew the legs it measures). See {@code round7/trace-definitions.md}.
    */
   static TraceEvent sampleOrNull(
       ChainDb chainDb, Mempool mempool, LedgerStateTracker tracker, long slot) {
