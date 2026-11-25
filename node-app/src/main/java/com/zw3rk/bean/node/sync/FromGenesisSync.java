@@ -826,22 +826,15 @@ public final class FromGenesisSync {
                 waitTick = now;
               }
             }
-            if (failure.get() != null) {
-              break;
-            }
-            if (!ready.containsKey(nextSeq)) {
-              break; // header done and no unit at nextSeq → all consumed
-            }
             // The S row stamps this episode's head wait; the eviction below must cover every
-            // unit this drain stores, not just the head, so the drain runs before waitEnded
-            // and the break-checks above run before the drain: a partial drain removes the
-            // head from ready, so checking after the drain would mistake progress for
-            // completion, drop the batch and exit the run with nothing stored.
+            // unit this drain stores, not just the head, so the drain runs before waitEnded.
+            // takeReadyPrefix checks completion BEFORE it drains (see its javadoc).
             int readyLater = ready.size() - 1;
             boolean hedgeNow = overdueHedge.active(System.nanoTime());
-            while (units < STORE_DRAIN_UNITS && ready.containsKey(nextSeq + units)) {
-              batch.addAll(ready.remove(nextSeq + units));
-              units++;
+            units =
+                takeReadyPrefix(failure.get() != null, ready, nextSeq, batch, STORE_DRAIN_UNITS);
+            if (units < 0) {
+              break;
             }
             if (timers.enabled()) {
               timers.waitEnded(nextSeq, units, waitByCause, readyLater, hedgeNow);
@@ -1446,6 +1439,30 @@ public final class FromGenesisSync {
    */
   static List<Point> resumeIntersect(Optional<Point> resumePoint) {
     return resumePoint.map(p -> List.<Point>of(p)).orElse(List.of(Point.ORIGIN));
+  }
+
+  /**
+   * One store-stage pass after the wait loop: decide stop-or-store, then drain. Returns {@code -1}
+   * when the loop is finished (a failure was recorded, or the head unit {@code nextSeq} is not
+   * ready, which after the wait means the header is done and everything was consumed); otherwise
+   * drains the contiguous ready prefix (at most {@code cap} units) into {@code batch} and returns
+   * the unit count.
+   *
+   * <p>Order is load-bearing: the checks run BEFORE the drain. A partial drain removes the head from
+   * {@code ready}, so checking afterwards mistakes progress for completion, drops the batch and
+   * exits with nothing stored (53cf67cdd reorder, fixed in af75bd9be).
+   */
+  static int takeReadyPrefix(
+      boolean failed, Map<Long, List<byte[]>> ready, long nextSeq, List<byte[]> batch, int cap) {
+    if (failed || !ready.containsKey(nextSeq)) {
+      return -1;
+    }
+    int units = 0;
+    while (units < cap && ready.containsKey(nextSeq + units)) {
+      batch.addAll(ready.remove(nextSeq + units));
+      units++;
+    }
+    return units;
   }
 
   /**
