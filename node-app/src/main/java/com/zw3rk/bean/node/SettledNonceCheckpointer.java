@@ -309,8 +309,25 @@ final class SettledNonceCheckpointer {
    * ledger checkpoint at this same block, so a TRUST restart finds all three at one point ({@code
    * LedgerCheckpointResume.validate} predicates 1 and 3). Without the seal the nonce thread kept
    * rewriting η at a newer settled tip, and a clean stop left the three apart.
+   *
+   * <p>Round-2 A: an abandoned worker — one the shutdown runner interrupted on the step timeout
+   * and which acquires this monitor only afterwards — returns empty without writing. The flag is
+   * the runner's abandonment signal (interrupts never arrive here otherwise: this is called only
+   * from the hook's seal worker); writing then would be the third file at a third point.
    */
   synchronized Optional<StoredBlock> sealAtSettledTip(ChainDb chainDb, long ceilingSlot) {
+    if (Thread.currentThread().isInterrupted()) {
+      // Round-2 A: this worker was abandoned — the shutdown runner interrupts a seal worker it
+      // times out on the 30 s bound (see FullNodeMain.runBoundedShutdownSteps), and an interrupt
+      // does not free a thread parked on this monitor entry, so it can arrive here only after
+      // the overlay/ledger steps already ran past it (skipping their re-writes, keeping the
+      // on-disk bundle the aligned 60 s one). Writing η now would move the third file alone and
+      // refuse the next boot's TRUST resume — abandon the write. sealed is still set: the seal
+      // window is over and nothing may move η afterwards (the nonce thread's final flush at
+      // MultiPeerFollowBoot:913 is a no-op from here on).
+      sealed = true;
+      return Optional.empty();
+    }
     advance(chainDb, ceilingSlot);
     sealed = true;
     if (cursorBlockNo == Long.MIN_VALUE || cursorSlot > ceilingSlot) {

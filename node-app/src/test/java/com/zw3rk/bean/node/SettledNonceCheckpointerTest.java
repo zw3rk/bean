@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +37,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -210,6 +213,159 @@ final class SettledNonceCheckpointerTest {
           Optional.empty(),
           PraosNonceCheckpoint.readFrom(file),
           "no checkpoint is written across a seed gap (a bogus η is never persisted)");
+    }
+  }
+
+  @Test
+  void anAbandonedSealWorkerDoesNotRewriteEtaAfterTheTimeout(@TempDir Path dir) throws Exception {
+    // Round-2 A: the shutdown runner interrupts a seal worker it times out on the 30 s bound,
+    // and an interrupt does not free a worker parked on this monitor entry — so it can acquire
+    // the monitor only after the overlay/ledger steps already ran past it. It must then abandon
+    // its late η write instead of moving the third file alone (which would refuse the next boot's
+    // TRUST resume). The interrupt flag is the runner's abandonment signal.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      List<byte[]> ns8s = fill(db, BASE_HASH);
+      Path file = dir.resolve("praos-nonce");
+      SettledNonceCheckpointer checkpointer =
+          new SettledNonceCheckpointer(
+              seed(),
+              0L,
+              new HashMap<>(),
+              BASE_HASH,
+              Long.MIN_VALUE,
+              TEN_SLOT_EPOCHS,
+              STABILITY_WINDOW,
+              file);
+      checkpointer.advance(db); // the periodic cadence writes η at the settled tip
+      long settledSlot = db.settledTip().orElseThrow().slotNo();
+      assertEquals(
+          settledSlot,
+          PraosNonceCheckpoint.readFrom(file).orElseThrow().slot(),
+          "the cadence checkpoint is at the settled tip");
+      byte[] etaBefore = Files.readAllBytes(file);
+
+      // More blocks settle: a late seal would advance η and rewrite the file.
+      byte[] prev = BlockHeader.decode(ns8s.get(ns8s.size() - 1)).headerHash();
+      long[] moreSlots = {35, 45, 55};
+      for (int i = 0; i < moreSlots.length; i++) {
+        byte[] h = hdr(6 + i, moreSlots[i], prev, 0x30 + 6 + i);
+        BlockHeader decoded = BlockHeader.decode(h);
+        assertTrue(
+            db.addBlock(
+                new ChainDb.Block(6 + i, moreSlots[i], decoded.headerHash(), prev, h,
+                    new byte[] {0x01})),
+            "block " + (6 + i) + " appended");
+        prev = decoded.headerHash();
+      }
+      db.awaitSettled();
+      assertTrue(
+          db.settledTip().orElseThrow().slotNo() > settledSlot, "the settled tip moved on");
+
+      // A periodic pass mid-fold holds the monitor; the seal worker parks on its entry.
+      AtomicReference<Optional<ImmutableDb.StoredBlock>> result = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> result.set(checkpointer.sealAtSettledTip(db, Long.MAX_VALUE)), "test-late-seal");
+      worker.setDaemon(true);
+      synchronized (checkpointer) {
+        worker.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (worker.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+          Thread.sleep(10);
+        }
+        assertEquals(
+            Thread.State.BLOCKED,
+            worker.getState(),
+            "the seal worker parks on the checkpointer monitor");
+        worker.interrupt(); // exactly what the bounded runner does on a timeout
+      } // releasing the monitor lets the abandoned worker acquire it
+      worker.join(TimeUnit.SECONDS.toMillis(10));
+      assertEquals(
+          Optional.empty(), result.get(), "the abandoned seal seals nothing and writes nothing");
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "the late η write is abandoned: the file still names the cadence point");
+      assertEquals(
+          settledSlot,
+          checkpointer.latestCheckpoint().orElseThrow().slot(),
+          "the in-memory checkpoint still names the cadence point");
+      // The seal window is still over: even the nonce thread's final flush writes nothing now.
+      checkpointer.advance(db);
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "sealed stays set, so nothing moves η afterwards");
+    }
+  }
+
+  @Test
+  void aSealWorkerInterruptedMidWalkWritesNoEtaAndSealsNothing(@TempDir Path dir) throws Exception {
+    // Interrupt case 1(b): the shutdown runner interrupts the seal worker while it is already
+    // inside the real sealAtSettledTip — mid-walk, not parked on the monitor entry (that is
+    // anAbandonedSealWorkerDoesNotRewriteEtaAfterTheTimeout). The in-progress
+    // PraosNonceCheckpoint.writeTo then fails on its interruptible FileChannel
+    // (ClosedByInterruptException), advance swallows the best-effort failure, and the seal must
+    // abandon: an empty result with no η write, exactly as in the parked-entry case.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      List<byte[]> ns8s = fill(db, BASE_HASH);
+      Path file = dir.resolve("praos-nonce");
+      SettledNonceCheckpointer checkpointer =
+          new SettledNonceCheckpointer(
+              seed(),
+              0L,
+              new HashMap<>(),
+              BASE_HASH,
+              Long.MIN_VALUE,
+              TEN_SLOT_EPOCHS,
+              STABILITY_WINDOW,
+              file);
+      checkpointer.advance(db); // the periodic cadence writes η at the settled tip
+      long settledSlot = db.settledTip().orElseThrow().slotNo();
+      byte[] etaBefore = Files.readAllBytes(file);
+
+      // Settle a long tail so the seal fold is still walking when the interrupt lands. The
+      // interrupt flag persists through the CPU-only fold, so any interrupt that arrives before
+      // writeTo's channel write fails the write; only an interrupt after the whole seal would
+      // seal, which the tail length rules out.
+      byte[] prev = BlockHeader.decode(ns8s.get(ns8s.size() - 1)).headerHash();
+      long slot = SLOTS[SLOTS.length - 1];
+      int tailBlocks = 8_000;
+      for (int i = 0; i < tailBlocks; i++) {
+        slot += 10;
+        byte[] h = hdr(6 + i, slot, prev, (0x30 + i) & 0xFF);
+        BlockHeader decoded = BlockHeader.decode(h);
+        assertTrue(
+            db.addBlock(
+                new ChainDb.Block(
+                    6 + i, slot, decoded.headerHash(), prev, h, new byte[] {0x01})),
+            "block " + (6 + i) + " appended");
+        prev = decoded.headerHash();
+      }
+      db.awaitSettled();
+
+      AtomicReference<Optional<ImmutableDb.StoredBlock>> result = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> result.set(checkpointer.sealAtSettledTip(db, Long.MAX_VALUE)),
+              "test-mid-walk-seal");
+      worker.setDaemon(true);
+      worker.start();
+      Thread.sleep(10); // the worker is inside the fold: nothing else contends the monitor
+      worker.interrupt(); // exactly what the bounded runner does on a timeout
+      worker.join(TimeUnit.SECONDS.toMillis(60));
+      assertEquals(
+          Optional.empty(), result.get(), "the mid-walk interrupt abandons the seal");
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "the interrupted η write never reaches the file: it still names the cadence point");
+      assertEquals(
+          settledSlot,
+          checkpointer.latestCheckpoint().orElseThrow().slot(),
+          "the in-memory checkpoint still names the cadence point");
+      // The seal window is still over: even the nonce thread's final flush writes nothing now.
+      checkpointer.advance(db);
+      assertTrue(
+          Arrays.equals(etaBefore, Files.readAllBytes(file)),
+          "sealed stays set, so nothing moves η afterwards");
     }
   }
 }

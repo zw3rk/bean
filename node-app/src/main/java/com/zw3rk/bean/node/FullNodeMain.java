@@ -60,6 +60,7 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -68,6 +69,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * cardano-bean as a <b>full node</b>: connect to the network, follow the chain into the ChainDb,
@@ -411,12 +413,144 @@ public final class FullNodeMain {
   static int runIsolatedShutdownSteps(List<ShutdownStep> steps) {
     int failed = 0;
     for (ShutdownStep step : steps) {
+      // Round-2 C: entry/exit with elapsed ms on every unbounded close step. On a mainnet
+      // SIGINT that hangs past the 90 s checkpoint phase, the entry line without its exit names
+      // the stuck close (ChainDb.close's settler close-drain included in its elapsed time).
+      long startNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
       try {
         step.action().run();
       } catch (RuntimeException | Error e) {
         failed++;
         LOG.log(System.Logger.Level.WARNING, "shutdown step failed (" + step.what() + "): " + e);
+      } finally {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "shutdown step done ("
+                + step.what()
+                + ") in "
+                + ((System.nanoTime() - startNanos) / 1_000_000L)
+                + " ms");
       }
+    }
+    return failed;
+  }
+
+  /**
+   * The bound for one checkpoint step of the {@code node-shutdown} hook. Matches {@link
+   * com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer#SHUTDOWN_WAIT}: long enough for
+   * a periodic pass still folding to get out of the way, short enough that the checkpoint phase
+   * cannot hold SIGINT past the grace window the way an unbounded monitor wait did after a full
+   * ledger fold (180 s, then 600 s unhonoured, SIGKILL rc=137).
+   */
+  static final Duration SHUTDOWN_STEP_TIMEOUT = Duration.ofSeconds(30);
+
+  /**
+   * Run the ordered shutdown steps with per-step isolation <b>and</b> a per-step time bound: a step
+   * that throws is counted like in {@link #runIsolatedShutdownSteps}, and a step still running past
+   * {@code perStepTimeout} is interrupted, counted, and abandoned so the steps after it still run.
+   * Abandoning is safe only for checkpoint steps — every checkpoint file is an atomic tmp+rename
+   * publish, so a torn re-write is impossible and the bundle on disk stays the last complete one
+   * (the same guarantee the ledger checkpointer's bounded wait documents). Never use this for the
+   * store closes: those are durability, they run unbounded in {@link #runIsolatedShutdownSteps}.
+   *
+   * <p>A timed-out worker is interrupted exactly once, and the interrupt flag is its abandonment
+   * signal: an interrupt does not free a worker parked on an intrinsic-monitor entry, so it lingers
+   * as a daemon until the monitor frees. {@link SettledNonceCheckpointer#sealAtSettledTip} reads that
+   * flag and abandons its late η write instead of rewriting the third file after the overlay/ledger
+   * steps already ran past it (round-2 A). The hook thread itself never blocks past one bound, which
+   * is what honours SIGINT.
+   *
+   * <p>Worst case against the 180 s grace (round-2 C): all six bounded steps can each take the
+   * full 30 s bound — 6 × 30 s = 180 s in the pathological case where every step times out, before
+   * the unbounded store closes even start. In practice the three checkpoint re-writes (seal,
+   * overlay, ledger) are the ones that can take the full bound (90 s), while the signer/metrics
+   * pre-steps are non-blocking stop/close calls that return at once. The unbounded store closes
+   * follow: they are durability and the admitted residual risk — a mainnet SIGINT that hangs past
+   * 90 s with no {@code shutdown step timed out} WARN is in the close phase (entry/exit lines from
+   * {@link #runIsolatedShutdownSteps} name the stuck close), not the checkpoint phase, provided the
+   * pre-steps returned at once as usual.
+   *
+   * @param perStepTimeout how long one step may run; must be positive.
+   * @return the number of steps that failed or timed out (0 on a fully clean run).
+   */
+  static int runBoundedShutdownSteps(List<ShutdownStep> steps, Duration perStepTimeout) {
+    if (perStepTimeout.isNegative() || perStepTimeout.isZero()) {
+      throw new IllegalArgumentException("shutdown step bound must be positive");
+    }
+    int failed = 0;
+    boolean hookInterrupted = false;
+    for (ShutdownStep step : steps) {
+      // Round-2 C-gap: entry line matching runIsolatedShutdownSteps, so a stuck bounded
+      // step is named by its entry even when its exit never arrives.
+      long stepStartNanos = System.nanoTime();
+      LOG.log(System.Logger.Level.INFO, "shutdown step starting (" + step.what() + ")");
+      AtomicReference<Throwable> thrown = new AtomicReference<>();
+      Thread worker =
+          new Thread(
+              () -> {
+                try {
+                  step.action().run();
+                } catch (RuntimeException | Error e) {
+                  thrown.set(e);
+                }
+              },
+              "shutdown-" + step.what());
+      worker.setDaemon(true);
+      long deadlineNanos = System.nanoTime() + perStepTimeout.toNanos();
+      worker.start();
+      boolean done = false;
+      // Round-2 B: an interrupt of the hook thread re-joins with the REMAINING budget instead of
+      // abandoning the step. The old code marked a running — or already finished — step failed on
+      // the first interrupt and left the flag set so every later join threw at once.
+      while (!done) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          break;
+        }
+        try {
+          worker.join(
+              remainingNanos / 1_000_000L, (int) (remainingNanos % 1_000_000L));
+          done = !worker.isAlive();
+          // join returns when the worker died (done) or the remaining budget elapsed (still
+          // alive: timed out). Either way the join did not throw, so there is nothing to re-join:
+          // leave the loop and count below.
+          break;
+        } catch (InterruptedException interrupted) {
+          hookInterrupted = true;
+          Thread.interrupted(); // clear so the re-join below can block; re-asserted after the loop
+        }
+      }
+      if (!done) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step timed out ("
+                + step.what()
+                + ") after "
+                + perStepTimeout.toMillis()
+                + " ms; the stop goes on and the bundle on disk stays the last one written");
+        worker.interrupt();
+      } else if (thrown.get() != null) {
+        failed++;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "shutdown step failed (" + step.what() + "): " + thrown.get());
+      }
+      // Round-2 C-gap: exit line with elapsed ms on every bounded step, matching
+      // runIsolatedShutdownSteps. Emitted for success, failure, and timeout alike (a
+      // timeout already logged its WARN above); the entry without its exit names the
+      // step the hook abandoned.
+      LOG.log(
+          System.Logger.Level.INFO,
+          "shutdown step done ("
+              + step.what()
+              + ") in "
+              + ((System.nanoTime() - stepStartNanos) / 1_000_000L)
+              + " ms");
+    }
+    if (hookInterrupted) {
+      Thread.currentThread().interrupt();
     }
     return failed;
   }
