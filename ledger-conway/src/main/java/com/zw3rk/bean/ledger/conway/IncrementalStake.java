@@ -131,7 +131,13 @@ public final class IncrementalStake {
     }
     StakeRef entry = canonicalEntry(outRef, stakeCred, coin);
     Credential key = entry.credential();
-    byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
+    if (canonical == null) {
+      // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
+      // identical to canonicalSum with no other side, which just returns the total.
+      byCredential.merge(key, coin, Long::sum);
+    } else {
+      byCredential.merge(key, coin, (prior, c) -> canonicalSum(key, prior + c));
+    }
     index.put(outRef, entry);
   }
 

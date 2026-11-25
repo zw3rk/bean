@@ -2155,7 +2155,13 @@ public final class LedgerState implements RewardAccountView {
           }
           bumpAccountsVersion(); // the REVERSE transition changes the visible state too
         });
-    rewardBalances.merge(c, delta, (oldTotal, d) -> canonicalRewardTotal(c, oldTotal + d));
+    if (canonical == null) {
+      // L1: the hot path (no canonical tracker) keeps the cached non-capturing Long::sum —
+      // identical to canonicalRewardTotal with no other side, which just returns the total.
+      rewardBalances.merge(c, delta, Long::sum);
+    } else {
+      rewardBalances.merge(c, delta, (oldTotal, d) -> canonicalRewardTotal(c, oldTotal + d));
+    }
     bumpAccountsVersion();
     if (rewardCreditTap != null && !rewardCreditTapPaused && delta != 0L) {
       rewardCreditTap.merge(c, delta, Long::sum);
