@@ -817,7 +817,7 @@ public final class DebugEpochStateSplice {
     return DebugEpochStateEncoder.encodeEpochState(account, ledger, snapshots, nonMyopic);
   }
 
-  private static byte[] encodeUtxoStreamed(
+  static byte[] encodeUtxoStreamed(
       SnapshotUtxoView utxo,
       long maxSectionBytes,
       int networkId,
