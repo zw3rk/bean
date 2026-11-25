@@ -2505,6 +2505,35 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The oldest retained block across both stores, or empty when empty. The chain-density trace
+   * needs its number (the fragment's {@code firstBlock}). Mirrors {@link #firstSlot}: the
+   * settled store first, the live fragment front otherwise, with the same non-straddling
+   * guarantee. A pruned-away settled head resolves through the fragment front instead of
+   * reporting empty — the oldest RETAINED block is what the density fragment starts at.
+   */
+  public synchronized java.util.Optional<StoredBlock> firstBlock() {
+    if (immutable.size() > 0) {
+      java.util.OptionalLong n = immutable.firstNumber();
+      if (n.isPresent()) {
+        java.util.Optional<StoredBlock> first = immutable.atNumber(n.getAsLong());
+        if (first.isPresent()) {
+          return first;
+        }
+      }
+    }
+    return java.util.Optional.ofNullable(fragment.liveFront());
+  }
+
+  /**
+   * The store's chain anchor — the point the retained chain is anchored at (the snapshot or
+   * recovery point on a bootstrapped store). Empty on a from-genesis store, whose anchor is the
+   * origin. The chain-density trace reads the anchor slot from this (genesis ⇒ 0).
+   */
+  public java.util.Optional<ChainExtension.Parent> storeAnchor() {
+    return java.util.Optional.ofNullable(verifiedAnchorParent);
+  }
+
+  /**
    * True when the oldest block we hold is block 0, so the origin is a valid intersection to serve
    * from. The chain's first block lives in the settled store once anything has settled, otherwise
    * in the volatile fragment (ADR-0020 §4 — the relay origin-intersect fix reads this).

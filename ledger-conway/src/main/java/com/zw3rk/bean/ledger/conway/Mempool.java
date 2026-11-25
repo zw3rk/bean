@@ -8636,6 +8636,19 @@ public final class Mempool {
   }
 
   /**
+   * The number of entries in the tip UTxO map admission and the forge validate against
+   * (upstream's {@code ledgerTableSize} for the {@code LedgerMetrics} trace), or -1 when the
+   * mempool is not full-validation backed and names no tip UTxO. Read under the monitor so the
+   * count belongs to exactly one published tip.
+   */
+  public synchronized int validationBaseSize() {
+    if (!fullValidation || validationBase == null) {
+      return -1;
+    }
+    return validationBase.size();
+  }
+
+  /**
    * PERF-11: the held-set depth <b>without taking the monitor</b>.
    *
    * <p>Observed live on the magic-164 producer under a transaction flood (2026-08-28): every
