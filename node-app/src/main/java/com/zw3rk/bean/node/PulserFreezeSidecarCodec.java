@@ -593,7 +593,8 @@ final class PulserFreezeSidecarCodec {
   /**
    * TRUST-constitution: a null field is an explicitly unknown constitution (like a 12/13-arity
    * payload naming none). Anything else must be the {@code [anchorBytes, guardrails]} pair, or the
-   * payload is corrupt and refused.
+   * payload is corrupt and refused. A present guardrails hash must be exactly 28 bytes (upstream's
+   * {@code ScriptHash}); anything else would mismatch every proposal, so it is refused as corrupt.
    */
   private static EnactedConstitution readConstitutionOrNull(CborReader r) {
     if (r.peekMajorType() == 7) {
@@ -609,7 +610,12 @@ final class PulserFreezeSidecarCodec {
       r.readNull();
       guardrails = Optional.empty();
     } else {
-      guardrails = Optional.of(CborSegments.bytes(r.readByteString()));
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      if (hash.length != 28) {
+        throw new IllegalStateException(
+            "guardrails hash must be 28 bytes, got " + hash.length);
+      }
+      guardrails = Optional.of(hash);
     }
     return new EnactedConstitution(anchor, guardrails);
   }
