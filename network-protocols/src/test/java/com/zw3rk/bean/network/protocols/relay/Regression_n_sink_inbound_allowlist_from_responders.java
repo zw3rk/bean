@@ -118,7 +118,15 @@ final class Regression_n_sink_inbound_allowlist_from_responders {
   }
 
   private static RelayServer relay() throws IOException {
-    return new RelayServer(0, MAGIC, StubReader.INSTANCE);
+    RelayServer relay = new RelayServer(0, MAGIC, StubReader.INSTANCE);
+    // The probe idles 10 s after its SDU, which is exactly the server's default handshake read
+    // timeout. The ingress read already in flight when the handshake completes still observes that
+    // timeout (RelayServer#steadyStateReadTimeoutMillis), and a read that starts before the
+    // serving thread's setSoTimeout(steady) does too. On a loaded runner the server then reaped
+    // the idle bearer a few ms before the probe's deadline and a served id looked refused. Keep
+    // the server's idle reaping out of the observation window; what is asserted is unchanged.
+    relay.handshakeTimeoutMillis(120_000);
+    return relay;
   }
 
   /**

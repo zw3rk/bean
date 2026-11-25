@@ -210,11 +210,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * window is reaped. The prior value was 0 (infinite), which is what left a silent peer pinned.
    * Replaces that with a bounded backstop.
    *
-   * <p>Note: the mux-ingress read already in flight when the handshake completes still observes the
-   * (shorter) {@link #handshakeTimeoutMillis}; this value governs every read after the first
-   * post-handshake message. Either way the slot-hold is bounded — a peer that goes silent the
-   * instant the handshake completes is reaped within the handshake window, the rest within this
-   * one.
+   * <p>Note: this value is applied to the socket <em>before</em> the handshake accept is written,
+   * so every read after the handshake — including the one that follows the peer's first
+   * post-handshake SDU — carries it. Only a read already blocked when the accept is written (the
+   * ingress read parked since the proposal) may still run out the handshake window; a peer that
+   * goes silent the instant the handshake completes is reaped within that window, the rest within
+   * this one. A refused handshake keeps {@link #handshakeTimeoutMillis}.
    */
   private volatile int steadyStateReadTimeoutMillis = 300_000;
 
@@ -1667,6 +1668,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // since addNetwork is DARK — gets upstream-exact behaviour: Refused on a magic mismatch,
         // no retry at a lower version. See HandshakeServer#decide's javadoc.
         boolean multiNetwork = bindings.size() > 1;
+        // HS-2: the steady timeout must already be in force when the accept hits the wire — the
+        // peer's first post-handshake SDU can arrive before we return from decide(), and the
+        // ingress read that follows it must not carry the (shorter) handshake timeout. decide()
+        // only writes (the proposal was received above), so this does not loosen the handshake
+        // read; a refusal restores the handshake timeout below so it still closes promptly.
+        socket.setSoTimeout(steadyStateReadTimeoutMillis);
         HandshakeResult handshake =
             HandshakeServer.decide(
                 handshakeChannel,
@@ -1676,11 +1683,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                 HandshakeClient.MAX_VERSION,
                 sharing != null ? 1 : 0,
                 multiNetwork);
+        if (!(handshake instanceof HandshakeResult.Accepted)) {
+          socket.setSoTimeout(handshakeTimeoutMillis); // refused: the handshake window governs
+        }
         if (handshake instanceof HandshakeResult.Accepted accepted) {
           // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
           // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn
-          // down; only one that goes wholly silent is reaped. See steadyStateReadTimeoutMillis.
-          socket.setSoTimeout(steadyStateReadTimeoutMillis);
+          // down; only one that goes wholly silent is reaped. The steady timeout was applied
+          // before the accept was written. See steadyStateReadTimeoutMillis.
           // SEC-E-3: a scanner sweeping the port drives one line per connect — rate-limited.
           logChurn(
               "handshake-ok",
