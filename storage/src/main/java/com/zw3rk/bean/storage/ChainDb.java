@@ -1545,6 +1545,24 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     }
+    // Round 8 item 1: a rollback to Origin (the empty hash) clears the whole volatile fragment
+    // back to genesis. Admitted only while nothing is settled — the settled store is never
+    // truncated — and only on a genesis-booted store (a snapshot chain is never abandoned to
+    // genesis). Like the settled-tip clear below, a clear that could displace an in-flight
+    // settle defers to the fenced path (SECURITY CON-1).
+    if (hash.length == 0 && immutable.tipParent().isEmpty() && isGenesisBootstrapped()) {
+      if (!fenceHeld && settleInFlight) {
+        return null; // the clear could drop the settling front — defer to the fenced path
+      }
+      List<StoredBlock> evicted = fragment.toList();
+      boolean changed = fragment.clear();
+      if (changed) {
+        // STO14-1: the whole volatile fragment was evicted back to the origin.
+        recordEvictedRollbackAnchors(evicted, Optional.empty());
+        signalTipRolledBack(); // FOLLOW-13: a pure rollback moved the tip — wake awaitTipChange
+      }
+      return true;
+    }
     // Not in the fragment: the only other valid target is the settled tip, and only when it is
     // within k of the maximum observed tip. During a settle backlog the settled tip is itself >k
     // deep, so the same depth bound refuses the whole-fragment clear. A trusted deep re-anchor
@@ -1569,6 +1587,17 @@ public final class ChainDb implements AutoCloseable {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Round 8 item 1: whether this store was booted from genesis (its first block's parent is the
+   * origin at block -1) — the only posture in which a rollback to Origin is meaningful. A
+   * snapshot-booted store never rolls back to origin (that would abandon the snapshot chain).
+   */
+  private boolean isGenesisBootstrapped() {
+    return bootstrapParent != null
+        && bootstrapParent.blockNo() == -1
+        && bootstrapParent.hash().length == 0;
   }
 
   /**
@@ -1960,7 +1989,18 @@ public final class ChainDb implements AutoCloseable {
                         java.util.Arrays.equals(t.hash(), commonAncestorHash)
                             && (allowDeepRollback || !rollbackDepthExceedsK(t.blockNo())))
                 .orElse(false);
-    if (!empty && !ancestorInVolatile && !ancestorIsSettledTip) {
+    // Round 8 item 1: the Origin anchor (the empty hash) is a valid rollback target while
+    // nothing is settled and the store was genesis-booted — two 1-block forks from genesis
+    // converge by rolling our own unsettled blocks back to origin. The depth bound above is
+    // positional, so it still refuses an origin reorg past k; once anything settles (or on a
+    // snapshot-booted store) the historical refusal stands.
+    boolean ancestorIsOrigin =
+        !empty
+            && commonAncestorHash.length == 0
+            && immutable.tipParent().isEmpty()
+            && isGenesisBootstrapped()
+            && (allowDeepRollback || !rollbackDepthExceedsK(-1));
+    if (!empty && !ancestorInVolatile && !ancestorIsSettledTip && !ancestorIsOrigin) {
       return false;
     }
 
@@ -1999,8 +2039,13 @@ public final class ChainDb implements AutoCloseable {
     }
 
     // Snapshot the displaced suffix (the volatile blocks after the ancestor, in order) for restore.
+    // From Origin everything we hold is displaced.
     List<StoredBlock> displaced =
-        empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
+        empty
+            ? List.of()
+            : ancestorIsOrigin
+                ? fragment.toList()
+                : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
     try {
       Boolean rolled =

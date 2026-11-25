@@ -144,6 +144,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private ChainDbReorgExecutor gated(ChainDbReorgExecutor executor) {
     executor.setBranchLedgerValidator(branchLedgerValidator);
     executor.setSyncTimers(syncTimers);
+    // Round 8 item 1 (owner-approved genesis-fork fix): while the immutable tip is still genesis
+    // (nothing settled) and the validator seed is genesis-compatible — the same window and guard
+    // as F10 — the executor may resolve an empty-anchor miss to Origin instead of refusing it
+    // as too deep, so two 1-block forks from genesis converge as an ordinary sub-k switch.
+    executor.setAllowOriginAncestor(
+        chainDb.settledTip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin()));
     return executor;
   }
 
