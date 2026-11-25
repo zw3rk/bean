@@ -1142,7 +1142,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // The common ancestor was on our chain seconds ago (the first switch committed from it). If
     // it is gone now the restore cannot succeed and must fail loudly as before — the tip guard
     // below must not launder that chain loss into a benign abort.
-    boolean ancestorKnown = chainDb.get(ancestorHash).isPresent();
+    // M2: the empty (Origin) hash is never a stored block, so without the length check the
+    // guard below is skipped exactly for an Origin ancestor. restoreGuardAllows already handles
+    // it (a tip hash is never empty), so name it known.
+    boolean ancestorKnown = chainDb.get(ancestorHash).isPresent() || ancestorHash.length == 0;
     ReorgCoordinator.GuardedSwitch guarded =
         coordinator.reorgReportingGuarded(
             ancestorHash,
