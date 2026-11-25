@@ -244,6 +244,7 @@ final class Regression_ws87_production_checkpoint_carries_the_snapshot_pulser {
               Map.of(),
               Map.of()),
           Map.of(),
+          Map.of(),
           EPOCHS,
           SNAPSHOT_EPOCH,
           0L);

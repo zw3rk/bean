@@ -542,6 +542,22 @@ final class LocalStateQueryDispatcherTest {
     assertArrayEquals(hex("81 81 00"), d.answer(hex("82 00 82 00 82 06 82 18 1f 80")));
   }
 
+  // ----- DebugEpochState (tag 8, GetCBOR): `query leadership-schedule --next`'s epoch-state
+  // read. Fail-closed: the splice serves bound state and refuses — naming the first missing
+  // input — instead of fabricating a partial epoch state.
+
+  @Test
+  void debugEpochStateRefusesWithoutLiveAssembly() {
+    // GetCBOR [9, [8]] (DebugEpochState, arity 1, no arg).
+    DebugEpochStateSplice.Unservable failure =
+        assertThrows(
+            DebugEpochStateSplice.Unservable.class,
+            () -> preview.answer(hex("82 00 82 00 82 06 82 09 81 08")));
+    assertTrue(
+        failure.getMessage().contains("DebugEpochState not servable: "),
+        "names the missing input, was: " + failure.getMessage());
+  }
+
   // ----- kes-period-info fix: GetEpochNo (tag 1), GetUTxOWhole (tag 7), GetGenesisConfig (tag 11),
   // GetCBOR(DebugChainDepState) (tag 9→13) — the queries `query kes-period-info` /
   // `query leadership-schedule` need that a previous unsupported-query fallback (MsgFailure, wire-

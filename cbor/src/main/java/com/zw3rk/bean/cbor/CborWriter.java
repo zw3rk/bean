@@ -186,6 +186,18 @@ public final class CborWriter {
   }
 
   /**
+   * Write a 32-bit float (major type 7, {@code 0xFA} + 4 big-endian bytes). This is cborg's
+   * {@code encodeFloat} exactly (cborg 0.2.10.0 {@code Codec.CBOR.Encoding}: {@code encodeFloat
+   * = Encoding . TkFloat32} — always 32-bit, never shortest-form), hence what cardano-ledger's
+   * {@code EncCBOR Float} (e.g. {@code LogWeight} in {@code NonMyopic} likelihoods) emits.
+   */
+  public CborWriter writeFloat(float value) {
+    put((byte) 0xFA);
+    putInt(Float.floatToIntBits(value));
+    return this;
+  }
+
+  /**
    * Embed pre-encoded CBOR as a tag-24 byte string (CBOR-in-CBOR). The bytes are stored verbatim so
    * a consumer can hash them exactly.
    */

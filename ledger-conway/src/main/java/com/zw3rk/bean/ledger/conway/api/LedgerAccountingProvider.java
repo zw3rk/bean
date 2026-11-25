@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.NonMyopicFold;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
@@ -121,6 +122,14 @@ public final class LedgerAccountingProvider {
   private VoteDelegationState voteDelegation;
   private GovRelation relation;
   private LedgerAccountingGovernanceState governanceState;
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the per-pool likelihood histories and current reward pot,
+   * seeded from the snapshot's {@code esNonMyopic} and advanced at every reward boundary with a
+   * computed update. Unseeded on a from-genesis or restored provider without the seed (tag 8
+   * refuses there); not journalled, not checkpointed — checkpoint resume of the fold is an open
+   * item (the seed carries the snapshot point's histories, replayed boundaries advance them).
+   */
+  private NonMyopicFold nonMyopicFold = new NonMyopicFold();
   private long pendingTreasuryDonation;
   private LedgerAccountingPreConwayState preConwayState;
   private byte[] genesisSeedCheckpoint;
@@ -340,6 +349,7 @@ public final class LedgerAccountingProvider {
             seed.governanceState().voteDelegation(),
             seed.governanceState().relation());
     provider.governanceState = seed.governanceState();
+    provider.nonMyopicFold = seed.nonMyopicFold();
     if (!expectedFrontier.equals(seed.frontier())) {
       throw new IllegalArgumentException(
           "snapshot frontier "
@@ -818,6 +828,12 @@ public final class LedgerAccountingProvider {
             "BYRON".equals(era)
                 ? null
                 : rewardUpdate(completedEpoch, tip == null ? Long.MIN_VALUE : tip.slot());
+        // DEBUG-EPOCHSTATE live assembly: fold this boundary's fresh likelihoods and spendable
+        // pot into the NonMyopic histories (updateNonMyopic) before the tick rotates the
+        // snapshots the next boundary reads.
+        if (rewards != null) {
+          advanceNonMyopicFold(nonMyopicFold, rewards);
+        }
         if (rewards != null && boundaryReadout) {
           // RewardsCalculator.ATTRIBUTION_PROPERTY: split each pool's update into what is paid at
           // this boundary (a registered credential) and what applyRUpd sends to the treasury.
@@ -1417,6 +1433,77 @@ public final class LedgerAccountingProvider {
   /** Committee state is absent when the source checkpoint did not contain that facet. */
   public Optional<CommitteeView> committee() {
     return governanceState.committee();
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: advance {@code fold} across one reward boundary from the
+   * computed update's fresh likelihoods and spendable pot (upstream {@code updateNonMyopic},
+   * {@code PulsingReward.hs:311-330}). No-ops while the fold is unseeded (a from-genesis or
+   * restored provider without the snapshot seed): tag 8 refuses there instead of serving a
+   * partial fold. Package-visible for the boundary test.
+   */
+  static void advanceNonMyopicFold(NonMyopicFold fold, RewardsCalculator.Result rewards) {
+    if (!fold.seeded()) {
+      return;
+    }
+    fold.advance(rewards.freshLikelihoods(), rewards.availableRewards());
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the verbatim resignation-anchor item bytes per cold
+   * credential (gate 2: canonical {@code 82 url hash} form). A defensive copy; empty when the
+   * committee carries no anchors.
+   */
+  public Map<LedgerStateEventProjection.Credential, byte[]> committeeResignationAnchors() {
+    Map<LedgerStateEventProjection.Credential, byte[]> out = new LinkedHashMap<>();
+    governanceState
+        .committeeResignationAnchors()
+        .forEach((credential, anchor) -> out.put(neutralCredential(credential), anchor.clone()));
+    return Map.copyOf(out);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the DRep expiry epoch per registered DRep (VState {@code
+   * vsDReps}). A defensive copy; empty when governance is unavailable.
+   */
+  public Map<LedgerStateEventProjection.Credential, Long> drepExpiries() {
+    Map<LedgerStateEventProjection.Credential, Long> out = new LinkedHashMap<>();
+    governanceState
+        .govState()
+        .drepActivity()
+        .expiries()
+        .forEach((credential, expiry) -> out.put(neutralCredential(credential), expiry));
+    return Map.copyOf(out);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: whether the NonMyopic fold carries the snapshot seed. Tag 8
+   * refuses while false.
+   */
+  public boolean nonMyopicSeeded() {
+    return nonMyopicFold.seeded();
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the fold's current reward pot ({@code rewardPotNM}). Throws
+   * while {@link #nonMyopicSeeded} is false.
+   */
+  public long nonMyopicRewardPot() {
+    if (!nonMyopicFold.seeded()) {
+      throw new IllegalStateException("NonMyopic fold is not seeded");
+    }
+    return nonMyopicFold.rewardPot();
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE live assembly: the fold's current per-pool histories (pool id → 100
+   * weights), defensively copied. Throws while {@link #nonMyopicSeeded} is false.
+   */
+  public Map<byte[], java.util.List<Float>> nonMyopicHistories() {
+    if (!nonMyopicFold.seeded()) {
+      throw new IllegalStateException("NonMyopic fold is not seeded");
+    }
+    return nonMyopicFold.histories();
   }
 
   /** Governance tallies are absent when the source checkpoint did not contain that facet. */

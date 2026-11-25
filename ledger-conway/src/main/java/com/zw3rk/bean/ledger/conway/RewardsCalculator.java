@@ -56,6 +56,14 @@ public final class RewardsCalculator {
    * deltaReserves} touch ledger state. It exists so a caller (a per-pool lifetime-rewards
    * accumulator, task&nbsp;#76) can attribute rewards to pools monotonically without retaining the
    * delegation graph.
+   *
+   * <p>{@code availableRewards} is the epoch's spendable reward pot ({@code totalRewards −
+   * treasuryTax} = upstream {@code rewR}/{@code oldr}, {@code PulsingReward.hs:139-141, :251}):
+   * the NonMyopic {@code rewardPotNM} the next boundary's {@code updateNonMyopic} stores. {@code
+   * freshLikelihoods} is that call's {@code newLikelihoods} (pool-id hex → 100 log-weights,
+   * upstream {@code makeLikelihoods}, {@code PulsingReward.hs:164-176}): one entry per pool in
+   * the go-frozen universe, blockless pools from their leader probability alone. Both are inert
+   * to {@link LedgerState#applyRewardUpdate}; the NonMyopic fold consumes them.
    */
   public record Result(
       Map<Credential, Long> rewards,
@@ -63,7 +71,9 @@ public final class RewardsCalculator {
       long deltaReserves,
       long feesConsumed,
       Map<String, Long> poolRewards,
-      List<Share> shares) {
+      List<Share> shares,
+      long availableRewards,
+      Map<String, List<Float>> freshLikelihoods) {
 
     /** Without the per-share attribution ({@link #ATTRIBUTION_PROPERTY} off). */
     public Result(
@@ -73,6 +83,17 @@ public final class RewardsCalculator {
         long feesConsumed,
         Map<String, Long> poolRewards) {
       this(rewards, deltaTreasury, deltaReserves, feesConsumed, poolRewards, List.of());
+    }
+
+    /** Without the NonMyopic fold inputs (a synthetic update: no boundary ran to compute them). */
+    public Result(
+        Map<Credential, Long> rewards,
+        long deltaTreasury,
+        long deltaReserves,
+        long feesConsumed,
+        Map<String, Long> poolRewards,
+        List<Share> shares) {
+      this(rewards, deltaTreasury, deltaReserves, feesConsumed, poolRewards, shares, 0L, Map.of());
     }
 
     public long effectiveRewards() {
@@ -287,6 +308,24 @@ public final class RewardsCalculator {
 
     Map<Credential, Long> rewards = HashMap.newHashMap(stakeDist.stake().size() + pools.size());
     // Per-pool rewards (pool-id hex → leader + member lovelace credited this epoch): accumulated in
+    // DEBUG-EPOCHSTATE live assembly: the NonMyopic fold's fresh likelihoods (upstream
+    // makeLikelihoods, PulsingReward.hs:164-176) over the same go-frozen universe and inputs the
+    // rewards use — every input is in hand here, so the fold never recomputes them. f =
+    // 1/slotCoeffInverse (Rewards.efficiency docs); sigma divides by the circulation
+    // (totalStake), exactly upstream's poolRelativeStake. A degenerate totalStake <= 0 (only a
+    // from-genesis approximate-reserves drift; impossible on a followed chain) yields sigma 0
+    // rather than upstream's NaN — the fold stays finite.
+    double slotCoeff = 1.0 / (double) slotCoeffInverse;
+    double decentralisation = rp.d().numerator().doubleValue() / rp.d().denominator().doubleValue();
+    Map<String, List<Float>> freshLikelihoods = HashMap.newHashMap(pools.size());
+    for (String poolId : pools.keySet()) {
+      long blocks = blocksByPool.getOrDefault(poolId, 0L);
+      double sigma =
+          totalStake <= 0 ? 0.0 : (double) poolStake.getOrDefault(poolId, 0L) / (double) totalStake;
+      freshLikelihoods.put(
+          poolId,
+          NonMyopicLikelihoods.makeLikelihood(blocks, sigma, slotCoeff, decentralisation, epochLength));
+    }
     // lock-step with `rewards` below under the very same gates, so it is an exact re-partition of
     // the credited rewards by pool (task #76). The pool identity is in hand at credit time (the
     // leader loop keys by pool; the member loop resolves each delegator's pool), so no delegation
@@ -454,7 +493,9 @@ public final class RewardsCalculator {
         deltaReserves,
         feePot,
         poolRewards,
-        shares == null ? List.of() : List.copyOf(shares));
+        shares == null ? List.of() : List.copyOf(shares),
+        availableRewards,
+        Map.copyOf(freshLikelihoods));
   }
 
   /**

@@ -57,6 +57,7 @@ public final class SnapshotLedgerStateFactory {
   public record GovernanceSeed(
       SnapshotGovState seed,
       Map<Credential, Optional<Credential>> committeeHotAuthorizations,
+      Map<Credential, byte[]> committeeResignationAnchors,
       EpochSchedule epochs,
       long bootstrapEpoch,
       long committeeMinSize) {}
@@ -76,6 +77,9 @@ public final class SnapshotLedgerStateFactory {
       Map<Credential, Optional<Credential>> committeeHotAuthorizations =
           SnapshotGovStateLoader.decodeCommitteeAuthorizations(
               SnapshotLoader.rawVState(snapshotStateBytes));
+      Map<Credential, byte[]> committeeResignationAnchors =
+          SnapshotGovStateLoader.decodeCommitteeResignationAnchors(
+              SnapshotLoader.rawVState(snapshotStateBytes));
       long bootstrapEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
       long committeeMinSize = SnapshotLoader.loadCommitteeMinSize(protocolParametersCbor);
       EpochSchedule epochs = EpochSchedule.forNetwork(network);
@@ -90,7 +94,12 @@ public final class SnapshotLedgerStateFactory {
         return null;
       }
       return new GovernanceSeed(
-          seed, committeeHotAuthorizations, epochs, bootstrapEpoch, committeeMinSize);
+          seed,
+          committeeHotAuthorizations,
+          committeeResignationAnchors,
+          epochs,
+          bootstrapEpoch,
+          committeeMinSize);
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,

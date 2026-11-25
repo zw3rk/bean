@@ -232,6 +232,18 @@ public final class LedgerStateCheckpointCodec {
    */
   public static final int FORMAT_VERSION_V15 = 15;
 
+  /**
+   * v16 (DEBUG-EPOCHSTATE gate 1) appends the recorded DRep anchors ({@link
+   * LedgerState.Snapshot#drepAnchors()} — upstream's {@code DRepState.drepAnchor} verbatim
+   * item bytes per registered DRep) as a new trailing top-level field (arity 30 → 31): the
+   * version/arity pair check keeps a v16 stream from being read as a v15 one. A v15 checkpoint decodes with no
+   * anchors (every DRep reads as anchor-unknown — the pre-bump behaviour), and a producer
+   * restart loses no anchor it had, since a state with anchors always writes v16. A state
+   * with no anchor still writes its older version byte-identically (the minimal-encoding
+   * rule), so an empty anchor map does not force v16.
+   */
+  public static final int FORMAT_VERSION_V16 = 16;
+
   /** {@link LedgerState.Snapshot#keyDeposit()} when the parameter is unknown. */
   private static final long KEY_DEPOSIT_UNKNOWN = -1L;
 
@@ -265,6 +277,9 @@ public final class LedgerStateCheckpointCodec {
   /** The v15 top-level arity: v14's plus the stake-pointer map and the pointer-stake flag. */
   private static final int TOP_ARITY_V15 = 30;
 
+  /** The v16 top-level arity: v15's plus the recorded DRep anchors. */
+  private static final int TOP_ARITY_V16 = 31;
+
   /** The v13 top-level arity: v12's plus the {@code keyDeposit} parameter. */
   private static final int TOP_ARITY_V13 = 27;
 
@@ -294,6 +309,7 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
+      case FORMAT_VERSION_V16 -> TOP_ARITY_V16;
       case FORMAT_VERSION_V15 -> TOP_ARITY_V15;
       case FORMAT_VERSION_V14 -> TOP_ARITY_V14;
       case FORMAT_VERSION_V13 -> TOP_ARITY_V13;
@@ -340,7 +356,8 @@ public final class LedgerStateCheckpointCodec {
     // has to travel (X38), or when v14 needs the field present. v12 only when a stored pool
     // deposit has to travel. v11 only when a future-pool re-registration has to travel. Otherwise
     // v10, v9, or v8 as before. An empty new map does not change those bytes.
-    boolean v15 = s.pointerStakeActive();
+    boolean v16 = !s.drepAnchors().isEmpty();
+    boolean v15 = v16 || s.pointerStakeActive();
     boolean v14 = v15 || !s.w42BlsStamps().isEmpty();
     boolean v13 = v14 || s.keyDeposit() != KEY_DEPOSIT_UNKNOWN;
     boolean v12 = v13 || !s.poolDeposits().isEmpty();
@@ -348,7 +365,9 @@ public final class LedgerStateCheckpointCodec {
     boolean v10 = v11 || !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
     boolean v9 = v10 || !s.drepDeposits().isEmpty();
     int version =
-        v15
+        v16
+            ? FORMAT_VERSION_V16
+            : v15
             ? FORMAT_VERSION_V15
             : v14
                 ? FORMAT_VERSION_V14
@@ -360,7 +379,9 @@ public final class LedgerStateCheckpointCodec {
                             ? FORMAT_VERSION_V11
                             : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
     int arity =
-        v15
+        v16
+            ? TOP_ARITY_V16
+            : v15
             ? TOP_ARITY_V15
             : v14
                 ? TOP_ARITY_V14
@@ -421,6 +442,9 @@ public final class LedgerStateCheckpointCodec {
       writeStakePointers(w, s.stakePointers());
       w.writeBool(s.pointerStakeActive());
     }
+    if (v16) {
+      writeCredBytesMap(w, s.drepAnchors());
+    }
     return w.toByteArray();
   }
 
@@ -454,7 +478,8 @@ public final class LedgerStateCheckpointCodec {
             + 256L * s.futureStakePools().size()
             + 48L * s.poolDeposits().size()
             + 128L * s.w42BlsStamps().size()
-            + 96L * s.stakePointers().size();
+            + 96L * s.stakePointers().size()
+            + 192L * s.drepAnchors().size();
     if (s.snapshots().isPresent()) {
       LedgerState.Snapshot.Snapshots snaps = s.snapshots().get();
       est +=
@@ -906,6 +931,10 @@ public final class LedgerStateCheckpointCodec {
     Map<Addresses.StakePointer, Credential> stakePointers =
         version >= FORMAT_VERSION_V15 ? readStakePointers(r) : Map.of();
     boolean pointerStakeActive = version >= FORMAT_VERSION_V15 && r.readBool();
+    // v16: the recorded DRep anchors; absent (and unknown) before v16, which is the
+    // pre-bump behaviour exactly.
+    Map<Credential, byte[]> drepAnchors =
+        version >= FORMAT_VERSION_V16 ? readCredBytesMap(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -937,7 +966,8 @@ public final class LedgerStateCheckpointCodec {
         keyDeposit,
         w42BlsStamps,
         stakePointers,
-        pointerStakeActive);
+        pointerStakeActive,
+        drepAnchors);
   }
 
   private static Map<Addresses.StakePointer, Credential> readStakePointers(CborReader r) {

@@ -1,0 +1,840 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.localclient;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
+import com.zw3rk.bean.ledger.conway.CertState;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.DRepActivity;
+import com.zw3rk.bean.ledger.conway.FutureStakePool;
+import com.zw3rk.bean.ledger.conway.GenesisDelegations;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.MemPackTxOutPacker;
+import com.zw3rk.bean.ledger.conway.NonMyopicLikelihoods;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.ledger.conway.RatifyRules;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
+import com.zw3rk.bean.ledger.conway.StakeSnapshots;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.node.CommitteeMembership;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.CommitteeAuth;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.CommitteeStateView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.ConstitutionView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.DRepStateView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.FuturePoolRowView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.FuturePParamsView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.GovActionIdView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.GovRelationView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.PoolRowView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.StakePoolSnapShotView;
+import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.StakeWithDelegationView;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * DEBUG-EPOCHSTATE (tag 8) assembly: {@code query leadership-schedule --next} reads the whole
+ * epoch state through this splice.
+ *
+ * <p>The section encoders ({@link DebugEpochStateEncoder}) and the TxOut MemPack packer ({@code
+ * MemPackTxOutPacker}) carry the wire shapes; this class binds every section from held state and
+ * refuses — fail-closed, naming the first missing or underivable input — rather than fabricate.
+ *
+ * <p><b>Servability rule.</b> The splice serves only while the tip is in the snapshot's epoch:
+ * every boundary-frozen section (snapshots, future pparams, the pulsing snapshot, the ratify
+ * state, the proposal roots) is then the snapshot's value verbatim, and the live sections
+ * (accounts, pools, committee auths, UTxO, votes) are read under one ledger-gate hold. Past the
+ * snapshot's epoch the pulser would have to be re-run (reward-pulser state bean does not hold),
+ * so the query refuses.
+ *
+ * <p>Within the snapshot's epoch a proposal tabled after the snapshot also refuses: new tabled
+ * proposals rewrite the proposal-roots forest, which bean does not retain. Votes alone never
+ * refuse — the served items are re-serialised from the held procedure plus the live votes.
+ */
+public final class DebugEpochStateSplice {
+
+  private DebugEpochStateSplice() {}
+
+  /** Fail-closed refusal: names the first missing or underivable input. */
+  public static final class Unservable extends RuntimeException {
+    public Unservable(String reason) {
+      super("DebugEpochState not servable: " + reason);
+    }
+  }
+
+  /** One snapshot's inputs: the active stake and the pool rows. */
+  public record SnapInput(
+      Map<Credential, StakeWithDelegationView> active,
+      Map<byte[], StakePoolSnapShotView> pools) {}
+
+  /**
+   * Every section input, gathered under one ledger-gate hold (live parts) plus snapshot decodes
+   * (frozen parts). UTxO entries stream separately through {@link #assemble} (bounded heap).
+   */
+  public record Inputs(
+      long epochNo,
+      boolean dijkstra,
+      int networkId,
+      long treasury,
+      long reserves,
+      Map<Credential, byte[]> accounts,
+      Map<String, GenesisDelegations.Delegate> genDelegs,
+      Map<Credential, DRepStateView> dreps,
+      Map<Credential, CommitteeAuth> committee,
+      long dormantEpochs,
+      Map<byte[], Long> vrfCounts,
+      Map<byte[], PoolRowView> pools,
+      Map<byte[], FuturePoolRowView> future,
+      Map<byte[], Long> retiring,
+      SnapInput mark,
+      SnapInput set,
+      SnapInput go,
+      long snapshotFee,
+      CommitteeStateView committeeOrNull,
+      ConstitutionView constitution,
+      byte[] curPParams,
+      byte[] prevPParams,
+      Map<Credential, Long> withdrawals,
+      GovRelationView prevGovActionIds,
+      GovRelationView proposalRoots,
+      List<byte[]> govProposals,
+      FuturePParamsView futureParams,
+      List<byte[]> pulsingProposals,
+      Map<DelegationCerts.DRep, Long> drepDistr,
+      Map<Credential, DRepStateView> pulsingDrepState,
+      Map<byte[], Long> poolDistr,
+      byte[] ratifyEnactState,
+      List<byte[]> ratifyEnacted,
+      List<GovActionIdView> ratifyExpired,
+      boolean ratifyDelayed,
+      Map<byte[], List<Float>> likelihoods,
+      long rewardPot,
+      long deposited,
+      long fees,
+      long donation,
+      Map<Credential, Long> instantStake) {}
+
+  /** Refuse with the missing source named. */
+  private static <T> T required(T value, String name) {
+    if (value == null) {
+      throw new Unservable(name + " is not bound");
+    }
+    return value;
+  }
+
+  /**
+   * Serve tag 8 at the tip: gather every section input, stream the UTxO, and GetCBOR-wrap the
+   * epoch state. Throws {@link Unservable} (the dispatcher's empty answer) when any input is
+   * missing or underivable.
+   *
+   * @param tipSlot the acquire point's slot (must lie in the snapshot's epoch)
+   * @param dijkstra the negotiated era's row width (Conway 9-field vs Dijkstra 10-field params)
+   */
+  public static byte[] serve(SnapshotNodeQueryState state, long tipSlot, boolean dijkstra) {
+    Inputs in = gather(state, tipSlot, dijkstra);
+    SnapshotUtxoView utxo = required(state.tag8Utxo(), "live UTxO view");
+    byte[] epochState = assemble(in, utxo, maxUtxoSectionBytes());
+    return StakingQueryCodec.wrapCbor(epochState);
+  }
+
+  /** The UTxO section cap: the whole-UTxO precedent (heap-relative, 256 MB ceiling). */
+  static long maxUtxoSectionBytes() {
+    Long configured = Long.getLong("cardano.bean.n2c.maxDebugEpochStateBytes");
+    if (configured != null) {
+      return Math.clamp(configured, 1L, Integer.MAX_VALUE - 8);
+    }
+    long maxHeap = Runtime.getRuntime().maxMemory();
+    long heapRelative =
+        maxHeap == Long.MAX_VALUE ? 64L * 1024 * 1024 : Math.max(16L * 1024 * 1024, maxHeap / 8);
+    return Math.min(heapRelative, 256L * 1024 * 1024);
+  }
+
+  /** The snapshot decodes every frozen section comes from. */
+  private record SnapshotInputs(
+      byte[] rawGov,
+      SnapshotGovStateLoader.SnapshotGovState snap,
+      SnapshotGovStateLoader.SnapshotFuturePParams future,
+      SnapshotGovStateLoader.Constitution constitution,
+      byte[] prevPParams,
+      Map<Governance.GovActionId, byte[]> proposals,
+      Map<Governance.GovActionId, byte[]> pulsingProposals,
+      Map<Credential, SnapshotGovStateLoader.PulsingDRepState> pulsingDreps,
+      List<byte[]> ratifyEnacted,
+      SnapshotGovStateLoader.DecodedRatifyState ratify,
+      SnapshotGovStateLoader.EnactStateFields enactFields,
+      Map<String, GenesisDelegations.Delegate> genDelegs,
+      NonMyopicLikelihoods.Decoded nonMyopic) {}
+
+  private static SnapshotInputs readSnapshot(byte[] snapshot) {
+    byte[] rawGov;
+    try {
+      rawGov = SnapshotLoader.rawConwayGovState(snapshot);
+    } catch (RuntimeException e) {
+      throw new Unservable("snapshot gov state is not decodable: " + e.getMessage());
+    }
+    try {
+      return new SnapshotInputs(
+          rawGov,
+          SnapshotGovStateLoader.decode(rawGov),
+          SnapshotGovStateLoader.decodeFuturePParams(rawGov),
+          SnapshotGovStateLoader.decodeConstitution(rawGov),
+          SnapshotGovStateLoader.decodePrevPParams(rawGov)
+              .orElseThrow(() -> new Unservable("snapshot carries no prevPParams")),
+          SnapshotGovStateLoader.loadProposalGovActionStatesRaw(rawGov),
+          SnapshotGovStateLoader.loadPulsingSnapshotProposalsRaw(rawGov),
+          SnapshotGovStateLoader.decodePulsingDRepStateMap(rawGov),
+          SnapshotGovStateLoader.decodeRatifyEnactedItems(rawGov),
+          Optional.ofNullable(SnapshotGovStateLoader.decodeRatifyStateIfPresent(rawGov))
+              .orElseThrow(() -> new Unservable("snapshot carries no RatifyState")),
+          SnapshotGovStateLoader.decodeRatifyEnactFields(rawGov),
+          SnapshotLoader.loadGenDelegs(snapshot),
+          NonMyopicLikelihoods.decodeItem(SnapshotLoader.rawEsNonMyopic(snapshot)));
+    } catch (Unservable e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new Unservable("snapshot decode failed: " + e.getMessage());
+    }
+  }
+
+  /** Gather every section input. Throws {@link Unservable} naming the first gap. */
+  static Inputs gather(SnapshotNodeQueryState state, long tipSlot, boolean dijkstra) {
+    var toEpoch = required(state.tag8SlotToEpoch(), "slot-to-epoch map");
+    long tipEpoch = toEpoch.applyAsLong(tipSlot);
+    long snapEpoch = state.tag8SnapshotEpoch();
+    if (snapEpoch == Long.MIN_VALUE) {
+      throw new Unservable("snapshot epoch is not bound");
+    }
+    if (tipEpoch != snapEpoch) {
+      throw new Unservable(
+          "tip epoch " + tipEpoch + " is past the snapshot epoch " + snapEpoch);
+    }
+    byte[] snapshot = required(state.tag8SnapshotBytes(), "snapshot bytes");
+    SnapshotInputs snap = readSnapshot(snapshot);
+
+    GovState liveGov = required(state.tag8LiveGovState(), "live gov state").get();
+    if (liveGov == null) {
+      throw new Unservable("live gov state is not bound");
+    }
+    List<Governance.GovActionId> snapOrder = List.copyOf(snap.proposals().keySet());
+    List<Governance.GovActionId> liveOrder = List.copyOf(liveGov.tabledProposals().keySet());
+    if (!liveOrder.equals(snapOrder)) {
+      if (!liveOrder.containsAll(snapOrder)) {
+        throw new Unservable("a snapshot proposal left the tabled set after the snapshot");
+      }
+      throw new Unservable("proposals were tabled after the snapshot (roots unreplayable)");
+    }
+    List<byte[]> govItems = new ArrayList<>(snapOrder.size());
+    for (Governance.GovActionId id : snapOrder) {
+      govItems.add(state.tag8GovActionItem(id, liveGov));
+    }
+
+    VoteDelegationState voteDelegations =
+        required(state.tag8VoteDelegation(), "vote delegations").get();
+    if (voteDelegations == null) {
+      throw new Unservable("vote delegations are not bound");
+    }
+
+    CommitteeMembership membership =
+        required(state.tag8CommitteeMembership(), "committee membership")
+            .apply(tipEpoch)
+            .orElseThrow(() -> new Unservable("no committee membership for epoch " + tipEpoch));
+    Map<Credential, Optional<Credential>> hotAuths =
+        required(state.tag8CommitteeHotAuths(), "committee hot authorizations").get();
+    Map<Credential, byte[]> anchors =
+        required(state.tag8CommitteeAnchors(), "committee resignation anchors").get();
+    var anchorsKnown = required(state.tag8CommitteeAnchorsKnown(), "committee anchors flag");
+    if (!anchorsKnown.getAsBoolean()) {
+      throw new Unservable("committee resignation anchors are not known complete");
+    }
+    Map<Credential, CommitteeAuth> committee = fuseCommittee(membership, hotAuths, anchors);
+
+    Live live = state.tag8Read(ls -> readLive(ls, tipEpoch, voteDelegations, liveGov));
+
+    CommitteeStateView committeeView =
+        membership.present()
+            ? new CommitteeStateView(
+                Map.copyOf(membership.members()),
+                membership.quorum().numerator().longValueExact(),
+                membership.quorum().denominator().longValueExact())
+            : null;
+    ConstitutionView constitutionView =
+        new ConstitutionView(
+            snap.constitution().anchor(), snap.constitution().guardrails().orElse(null));
+    GovRelationView rootsView = toRelationView(snap.snap().govRelation());
+    GovRelationView ratifyRelationView = toRelationView(snap.ratify().prevGovActionIds());
+
+    FuturePParamsView futureView;
+    var future = snap.future();
+    if (future.noUpdate()) {
+      futureView = new FuturePParamsView.NoUpdate();
+    } else if (future.definite()) {
+      futureView = new FuturePParamsView.Definite(future.pparamsOrNull());
+    } else {
+      futureView = new FuturePParamsView.Potential(future.pparamsOrNull());
+    }
+
+    byte[] ratifyEnact =
+        encodeRatifyEnactState(snap.enactFields(), snap.ratify(), committeeView);
+    List<GovActionIdView> expired = new ArrayList<>();
+    for (Governance.GovActionId id : snap.ratify().expired()) {
+      expired.add(new GovActionIdView(id.txId(), id.index()));
+    }
+    Map<Credential, DRepStateView> pulsingDrepState = new LinkedHashMap<>();
+    for (Map.Entry<Credential, SnapshotGovStateLoader.PulsingDRepState> e :
+        snap.pulsingDreps().entrySet()) {
+      var v = e.getValue();
+      pulsingDrepState.put(
+          e.getKey(),
+          new DRepStateView(v.expiry(), v.anchorOrNull(), v.deposit(), v.delegators()));
+    }
+    Map<byte[], Long> poolDistr = new LinkedHashMap<>();
+    for (Map.Entry<Credential, Long> e : snap.snap().poolStakes().entrySet()) {
+      poolDistr.put(e.getKey().hash().clone(), e.getValue());
+    }
+
+    return new Inputs(
+        tipEpoch,
+        dijkstra,
+        state.tag8NetworkId(),
+        live.treasury(),
+        live.reserves(),
+        live.accounts(),
+        snap.genDelegs(),
+        live.dreps(),
+        committee,
+        live.dormantEpochs(),
+        live.vrfCounts(),
+        live.pools(),
+        live.future(),
+        live.retiring(),
+        live.mark(),
+        live.set(),
+        live.go(),
+        live.snapshotFee(),
+        committeeView,
+        constitutionView,
+        required(state.protocolParametersCbor(), "protocol parameters"),
+        snap.prevPParams(),
+        snap.enactFields().withdrawals(),
+        ratifyRelationView,
+        rootsView,
+        govItems,
+        futureView,
+        List.copyOf(snap.pulsingProposals().values()),
+        snap.snap().dRepDistribution().perDRep(),
+        pulsingDrepState,
+        poolDistr,
+        ratifyEnact,
+        snap.ratifyEnacted(),
+        expired,
+        snap.ratify().delayed(),
+        snap.nonMyopic().likelihoods(),
+        snap.nonMyopic().rewardPot(),
+        live.deposited(),
+        live.fees(),
+        live.donation(),
+        live.instantStake());
+  }
+
+  /** The enact-state bytes the ratify section re-emits (verbatim snapshot values). */
+  private static byte[] encodeRatifyEnactState(
+      SnapshotGovStateLoader.EnactStateFields fields,
+      SnapshotGovStateLoader.DecodedRatifyState ratify,
+      CommitteeStateView committeeView) {
+    CommitteeStateView committee =
+        fields.committeePresent()
+            ? new CommitteeStateView(
+                fields.committeeMembers(),
+                fields.committeeThresholdNum(),
+                fields.committeeThresholdDen())
+            : null;
+    if ((committee == null) != (committeeView == null)
+        || (committee != null
+            && (!committee.members().equals(committeeView.members())
+                || committee.thresholdNum() != committeeView.thresholdNum()
+                || committee.thresholdDen() != committeeView.thresholdDen()))) {
+      throw new Unservable("snapshot ratify committee differs from the snapshot gov committee");
+    }
+    return DebugEpochStateEncoder.encodeEnactState(
+        committee,
+        new ConstitutionView(fields.constitutionAnchor(), fields.guardrailsOrNull()),
+        ratify.curPParams(),
+        fields.prevPParams(),
+        ratify.treasury(),
+        fields.withdrawals(),
+        toRelationView(ratify.prevGovActionIds()));
+  }
+
+  private static GovRelationView toRelationView(RatifyRules.GovRelation relation) {
+    return new GovRelationView(
+        relation.pparams().map(id -> new GovActionIdView(id.txId(), id.index())),
+        relation.hardFork().map(id -> new GovActionIdView(id.txId(), id.index())),
+        relation.committee().map(id -> new GovActionIdView(id.txId(), id.index())),
+        relation.constitution().map(id -> new GovActionIdView(id.txId(), id.index())));
+  }
+
+  /**
+   * Fuse the enacted membership with the hot authorizations and the resignation anchors: a
+   * resignation (anchor or bare marker) wins over a hot key. Members with neither on file
+   * authorised nothing and are absent upstream, so they are skipped.
+   */
+  private static Map<Credential, CommitteeAuth> fuseCommittee(
+      CommitteeMembership membership,
+      Map<Credential, Optional<Credential>> hotAuths,
+      Map<Credential, byte[]> anchors) {
+    Map<Credential, CommitteeAuth> out = new LinkedHashMap<>();
+    for (Credential cold : membership.members().keySet()) {
+      byte[] anchor = anchors.get(cold);
+      if (anchor != null) {
+        out.put(cold, new CommitteeAuth.Resigned(anchor));
+        continue;
+      }
+      Optional<Credential> hot = hotAuths.get(cold);
+      if (hot == null) {
+        continue;
+      }
+      if (hot.isPresent()) {
+        out.put(cold, new CommitteeAuth.Hot(hot.get()));
+      } else {
+        out.put(cold, new CommitteeAuth.Resigned(null));
+      }
+    }
+    return out;
+  }
+
+  /** The gate-held live reads. */
+  private record Live(
+      long treasury,
+      long reserves,
+      Map<Credential, byte[]> accounts,
+      Map<Credential, DRepStateView> dreps,
+      long dormantEpochs,
+      Map<byte[], Long> vrfCounts,
+      Map<byte[], PoolRowView> pools,
+      Map<byte[], FuturePoolRowView> future,
+      Map<byte[], Long> retiring,
+      SnapInput mark,
+      SnapInput set,
+      SnapInput go,
+      long snapshotFee,
+      long deposited,
+      long fees,
+      long donation,
+      Map<Credential, Long> instantStake) {}
+
+  private static Live readLive(
+      LedgerState ls, long tipEpoch, VoteDelegationState voteDelegations, GovState liveGov) {
+    if (ls.currentEpoch() != tipEpoch) {
+      throw new Unservable(
+          "ledger epoch " + ls.currentEpoch() + " is not the tip epoch " + tipEpoch);
+    }
+    Pots pots = ls.pots().orElseThrow(() -> new Unservable("pots are not bound"));
+
+    DRepActivity activity = liveGov.drepActivity();
+    if (!activity.tracked()) {
+      throw new Unservable("DRep activity is not tracked");
+    }
+
+    Map<Credential, byte[]> accounts = new LinkedHashMap<>();
+    for (Credential cred : ls.registeredStakeCredentials()) {
+      long balance = ls.rewardBalanceOf(cred);
+      Long deposit = ls.stakeDepositOf(cred).orElse(ls.bootstrapStakeDeposits().get(cred));
+      if (deposit == null) {
+        throw new Unservable("account " + cred + " carries no deposit");
+      }
+      byte[] pool = ls.delegatedPool(cred).map(HexFormat.of()::parseHex).orElse(null);
+      DelegationCerts.DRep drep = voteDelegations.delegationOf(cred).orElse(null);
+      CborWriter w = new CborWriter();
+      DebugEpochStateEncoder.writeAccount(w, balance, deposit, pool, drep);
+      accounts.put(cred, w.toByteArray());
+    }
+
+    Map<Credential, DRepStateView> dreps = new LinkedHashMap<>();
+    Map<Credential, byte[]> anchors = ls.drepAnchors();
+    for (Map.Entry<Credential, Long> e : ls.drepDeposits().entrySet()) {
+      Credential drep = e.getKey();
+      if (e.getValue() == CertState.DEPOSIT_UNKNOWN) {
+        throw new Unservable("DRep " + drep + " carries no known deposit");
+      }
+      long expiry =
+          activity.expiryOf(drep).orElseThrow(() -> new Unservable("DRep " + drep + " has no expiry"));
+      dreps.put(
+          drep,
+          new DRepStateView(expiry, anchors.get(drep), e.getValue(), List.copyOf(ls.delegatorsOf(drep))));
+    }
+
+    Map<String, List<Credential>> delegatorsByPool = ls.stakeDelegatorsByPool();
+    Map<String, LedgerState.LeiosKeyState> leiosKeys = ls.poolLeiosKeys();
+    Map<byte[], PoolRowView> pools = new LinkedHashMap<>();
+    Map<byte[], Long> vrfCounts = new HashMap<>();
+    for (String hex : ls.registeredPoolIds()) {
+      PoolParameters p =
+          ls.currentPoolParametersOf(hex).orElseThrow(() -> new Unservable("pool " + hex + " has no params"));
+      byte[] vrf =
+          ls.poolVrfKeyHash(hex).orElseThrow(() -> new Unservable("pool " + hex + " has no VRF key"));
+      vrfCounts.merge(vrf.clone(), 1L, Long::sum);
+      if (leiosKeys.containsKey(hex)) {
+        throw new Unservable("pool " + hex + " has a BLS key bean cannot encode exactly");
+      }
+      byte[] relays =
+          p.rawRelays().orElseThrow(() -> new Unservable("pool " + hex + " has no relay bytes"));
+      pools.put(
+          HexFormat.of().parseHex(hex),
+          new PoolRowView(
+              vrf,
+              null,
+              p.pledge(),
+              p.cost(),
+              p.margin().numerator().longValueExact(),
+              p.margin().denominator().longValueExact(),
+              p.rewardAccount(),
+              p.owners(),
+              relays,
+              p.rawMetadata().orElse(null),
+              ls.poolDepositOf(hex),
+              delegatorsByPool.getOrDefault(hex, List.of())));
+    }
+    Map<byte[], FuturePoolRowView> future = new LinkedHashMap<>();
+    for (Map.Entry<String, FutureStakePool> e : ls.futureStakePools().entrySet()) {
+      String hex = e.getKey();
+      PoolParameters p = e.getValue().params();
+      if (leiosKeys.containsKey(hex)) {
+        throw new Unservable("future pool " + hex + " has a BLS key bean cannot encode exactly");
+      }
+      byte[] relays =
+          p.rawRelays().orElseThrow(() -> new Unservable("future pool " + hex + " has no relay bytes"));
+      future.put(
+          HexFormat.of().parseHex(hex),
+          new FuturePoolRowView(
+              e.getValue().vrfKeyHash(),
+              null,
+              p.pledge(),
+              p.cost(),
+              p.margin().numerator().longValueExact(),
+              p.margin().denominator().longValueExact(),
+              p.rewardAccount(),
+              p.owners(),
+              relays,
+              p.rawMetadata().orElse(null)));
+    }
+    Map<byte[], Long> retiring = new LinkedHashMap<>();
+    for (Map.Entry<String, Long> e : ls.pendingRetirements().entrySet()) {
+      retiring.put(HexFormat.of().parseHex(e.getKey()), e.getValue());
+    }
+
+    StakeSnapshots snapshots =
+        ls.stakeSnapshots().orElseThrow(() -> new Unservable("stake snapshots are not bound"));
+    SnapInput mark = toSnapInput(snapshots.mark(), leiosKeys);
+    SnapInput set = toSnapInput(snapshots.set(), leiosKeys);
+    SnapInput go = toSnapInput(snapshots.go(), leiosKeys);
+
+    long deposited = 0;
+    for (long d : ls.stakeDeposits().values()) {
+      deposited = Math.addExact(deposited, d);
+    }
+    for (long d : ls.bootstrapStakeDeposits().values()) {
+      deposited = Math.addExact(deposited, d);
+    }
+    for (Map.Entry<Credential, Long> e : ls.drepDeposits().entrySet()) {
+      if (e.getValue() == CertState.DEPOSIT_UNKNOWN) {
+        throw new Unservable("DRep " + e.getKey() + " carries no known deposit");
+      }
+      deposited = Math.addExact(deposited, e.getValue());
+    }
+    for (LedgerState.ProposalDeposit p : ls.proposalDeposits().values()) {
+      deposited = Math.addExact(deposited, p.deposit());
+    }
+
+    Map<Credential, Long> instantStake = new LinkedHashMap<>();
+    for (Map.Entry<Credential, Long> e : ls.incrementalStakeByCredential().entrySet()) {
+      if (e.getValue() < 0) {
+        throw new Unservable("instant stake of " + e.getKey() + " is negative");
+      }
+      if (e.getValue() > 0) {
+        instantStake.put(e.getKey(), e.getValue());
+      }
+    }
+
+    return new Live(
+        pots.treasury(),
+        pots.reserves(),
+        accounts,
+        dreps,
+        activity.numDormantEpochs(),
+        vrfCounts,
+        pools,
+        future,
+        retiring,
+        mark,
+        set,
+        go,
+        ls.rewardFeeSnapshot(),
+        deposited,
+        pots.fees(),
+        ls.pendingTreasuryDonation(),
+        instantStake);
+  }
+
+  /**
+   * One snapshot's inputs from the frozen stake, delegations and pool params. Pools with stake
+   * but no frozen params (a pre-freeze checkpoint) refuse — falling back to the live params
+   * would silently serve a re-registration. Zero-stake entries are skipped (upstream's {@code
+   * ActiveStake} holds no zeros); a negative entry refuses.
+   */
+  private static SnapInput toSnapInput(
+      StakeSnapshot snap, Map<String, LedgerState.LeiosKeyState> leiosKeys) {
+    Map<String, PoolParameters> frozen = snap.poolParams();
+    Map<String, byte[]> vrfs = snap.poolVrfs();
+    Map<String, List<Credential>> delegatorsByPool = new HashMap<>();
+    for (Map.Entry<Credential, byte[]> e : snap.delegations().entrySet()) {
+      delegatorsByPool
+          .computeIfAbsent(HexFormat.of().formatHex(e.getValue()), k -> new ArrayList<>())
+          .add(e.getKey());
+    }
+    Map<Credential, StakeWithDelegationView> active = new LinkedHashMap<>();
+    for (Map.Entry<Credential, Long> e : snap.stake().entrySet()) {
+      if (e.getValue() < 0) {
+        throw new Unservable("snapshot stake of " + e.getKey() + " is negative");
+      }
+      if (e.getValue() == 0) {
+        continue;
+      }
+      byte[] pool = snap.delegations().get(e.getKey());
+      if (pool == null) {
+        continue;
+      }
+      active.put(e.getKey(), new StakeWithDelegationView(e.getValue(), pool.clone()));
+    }
+    Map<String, Long> stakeByPool = snap.stakeByPool();
+    long total = 0;
+    for (long s : stakeByPool.values()) {
+      total = Math.addExact(total, s);
+    }
+    if (frozen == null) {
+      throw new Unservable("snapshot carries no frozen pool params");
+    }
+    Map<byte[], StakePoolSnapShotView> pools = new LinkedHashMap<>();
+    // The row domain is every pool of the frozen params (= psStakePools at snapshot time),
+    // including pools with no stake and no delegators (upstream resetStakePoolsSnapShot).
+    for (String hex : frozen.keySet()) {
+      if (vrfs == null || !vrfs.containsKey(hex)) {
+        throw new Unservable("snapshot pool " + hex + " carries no frozen VRF key");
+      }
+      if (leiosKeys.containsKey(hex)) {
+        throw new Unservable("snapshot pool " + hex + " may carry a BLS key");
+      }
+      PoolParameters p = frozen.get(hex);
+      List<Credential> delegators = delegatorsByPool.getOrDefault(hex, List.of());
+      List<byte[]> selfOwners = new ArrayList<>();
+      long selfOwnersStake = 0;
+      for (Credential owner : p.owners()) {
+        if (delegators.contains(owner)) {
+          selfOwners.add(owner.hash().clone());
+          selfOwnersStake =
+              Math.addExact(selfOwnersStake, snap.stake().getOrDefault(owner, 0L));
+        }
+      }
+      long stake = stakeByPool.getOrDefault(hex, 0L);
+      long g = gcd(stake, total);
+      pools.put(
+          HexFormat.of().parseHex(hex),
+          new StakePoolSnapShotView(
+              stake,
+              stake / g,
+              total / g,
+              selfOwners,
+              selfOwnersStake,
+              vrfs.get(hex).clone(),
+              null,
+              p.pledge(),
+              p.cost(),
+              p.margin().numerator().longValueExact(),
+              p.margin().denominator().longValueExact(),
+              delegators.size(),
+              p.rewardAccount()));
+    }
+    return new SnapInput(active, pools);
+  }
+
+  private static long gcd(long a, long b) {
+    long x = Math.abs(a);
+    long y = Math.abs(b);
+    while (y != 0) {
+      long t = x % y;
+      x = y;
+      y = t;
+    }
+    if (x == 0) {
+      throw new Unservable("snapshot stake ratio has no common divisor");
+    }
+    return x;
+  }
+
+  /**
+   * Assemble the epoch state from gathered inputs, streaming the UTxO entries straight from
+   * the LSM scan into the section writer. Only the first 24 packed entries are buffered — just
+   * enough to pick the definite small-map form ({@code <= 23} entries) without a counting pass;
+   * beyond that the indefinite form streams entry by entry. The working set is bounded by one
+   * packed entry either way; the section itself grows to the reply size (guarded by {@code
+   * maxSectionBytes}).
+   */
+  static byte[] assemble(Inputs in, SnapshotUtxoView utxo, long maxSectionBytes) {
+    byte[] account = DebugEpochStateEncoder.encodeChainAccountState(in.treasury(), in.reserves());
+    byte[] dstate = DebugEpochStateEncoder.encodeDState(in.accounts(), in.genDelegs());
+    byte[] vstate =
+        DebugEpochStateEncoder.encodeVState(in.dreps(), in.committee(), in.dormantEpochs());
+    byte[] pstate =
+        DebugEpochStateEncoder.encodePState(
+            in.vrfCounts(), in.pools(), in.future(), in.retiring(), in.networkId(), in.dijkstra());
+    byte[] mark = DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
+    byte[] set = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
+    byte[] go = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
+    byte[] snapshots = DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
+    byte[] nonMyopic =
+        DebugEpochStateEncoder.encodeNonMyopic(in.likelihoods(), in.rewardPot());
+    byte[] pulsing =
+        DebugEpochStateEncoder.encodePulsingSnapshot(
+            in.pulsingProposals(), in.drepDistr(), in.pulsingDrepState(), in.poolDistr());
+    byte[] ratify =
+        DebugEpochStateEncoder.encodeRatifyState(
+            in.ratifyEnactState(), in.ratifyEnacted(), in.ratifyExpired(), in.ratifyDelayed());
+    byte[] pulsingState = DebugEpochStateEncoder.encodeDRepPulsingState(pulsing, ratify);
+    byte[] gov =
+        DebugEpochStateEncoder.encodeConwayGovState(
+            in.proposalRoots(),
+            in.govProposals(),
+            in.committeeOrNull(),
+            in.constitution(),
+            in.curPParams(),
+            in.prevPParams(),
+            in.futureParams(),
+            pulsingState);
+    byte[] utxoState =
+        encodeUtxoStreamed(
+            utxo,
+            maxSectionBytes,
+            in.networkId(),
+            in.deposited(),
+            in.fees(),
+            gov,
+            in.instantStake(),
+            in.donation());
+    byte[] ledger =
+        DebugEpochStateEncoder.encodeLedgerState(vstate, pstate, dstate, utxoState);
+    return DebugEpochStateEncoder.encodeEpochState(account, ledger, snapshots, nonMyopic);
+  }
+
+  private static byte[] encodeUtxoStreamed(
+      SnapshotUtxoView utxo,
+      long maxSectionBytes,
+      int networkId,
+      long deposited,
+      long fees,
+      byte[] govState,
+      Map<Credential, Long> instantStake,
+      long donation) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(6);
+    List<byte[][]> buffered = new ArrayList<>(24);
+    boolean[] indefinite = {false};
+    long[] count = {0};
+    try {
+      utxo.scanLiveEntries(
+          (txId, ix, conwayTxOutCbor) -> {
+            if (txId == null || txId.length != 32) {
+              throw new Unservable("UTxO key is not a 32-byte transaction id");
+            }
+            if (ix < 0 || ix > 0xFFFF) {
+              throw new Unservable("UTxO index does not fit a Word16: " + ix);
+            }
+            byte[] packedKey;
+            try {
+              packedKey =
+                  DebugEpochStateEncoder.packTxIn(
+                      new DebugEpochStateEncoder.TxInView(txId, (int) ix));
+            } catch (RuntimeException e) {
+              throw new Unservable("UTxO key is not packable: " + e.getMessage());
+            }
+            byte[] packedValue;
+            try {
+              UtxoEntry entry = ConwayTx.decodeTxOutEntry(conwayTxOutCbor);
+              packedValue = MemPackTxOutPacker.pack(entry, networkId);
+            } catch (RuntimeException e) {
+              throw new Unservable(
+                  "UTxO entry "
+                      + HexFormat.of().formatHex(txId)
+                      + "#"
+                      + ix
+                      + " is not packable: "
+                      + e.getMessage());
+            }
+            count[0]++;
+            if (!indefinite[0] && buffered.size() < 24) {
+              buffered.add(new byte[][] {packedKey, packedValue});
+              return;
+            }
+            if (!indefinite[0]) {
+              indefinite[0] = true;
+              DebugEpochStateEncoder.beginUtxoMap(w, 24);
+              for (byte[][] e : buffered) {
+                DebugEpochStateEncoder.writeUtxoEntry(w, e[0], e[1]);
+              }
+              buffered.clear();
+            }
+            DebugEpochStateEncoder.writeUtxoEntry(w, packedKey, packedValue);
+            if (w.size() > maxSectionBytes) {
+              throw new Unservable(
+                  "UTxO section exceeds " + maxSectionBytes + " bytes after " + count[0]
+                      + " entries");
+            }
+          });
+    } catch (Unservable e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new Unservable("UTxO scan failed: " + e.getMessage());
+    }
+    if (!indefinite[0]) {
+      DebugEpochStateEncoder.beginUtxoMap(w, buffered.size());
+      for (byte[][] e : buffered) {
+        DebugEpochStateEncoder.writeUtxoEntry(w, e[0], e[1]);
+      }
+    }
+    long size = indefinite[0] ? 24 : buffered.size();
+    if (w.size() > maxSectionBytes) {
+      throw new Unservable("UTxO section exceeds " + maxSectionBytes + " bytes");
+    }
+    DebugEpochStateEncoder.finishUtxoState(
+        w, size, deposited, fees, govState, instantStake, donation);
+    if (w.size() > maxSectionBytes) {
+      throw new Unservable("UTxO section exceeds " + maxSectionBytes + " bytes");
+    }
+    return w.toByteArray();
+  }
+}

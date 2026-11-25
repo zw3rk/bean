@@ -129,6 +129,18 @@ public final class LedgerState implements RewardAccountView {
   private Map<Credential, Long> drepDeposits = new HashMap<>();
 
   /**
+   * DEBUG-EPOCHSTATE gate 1: each registered DRep credential → its verbatim anchor item bytes
+   * (upstream's {@code DRepState.drepAnchor}, {@code [url, hash]}), or absent for {@code
+   * SNothing}. Folded from every followed {@code reg_drep_cert} (16) and {@code update_drep}
+   * (18); an explicit {@code null} clears a previously stored anchor; {@code unreg_drep_cert}
+   * (17) drops the entry with the deposit. Seeded from the bootstrap snapshot's {@code
+   * VState} ({@link #seedDRepAnchors}). Journaled like {@link #drepDeposits} so a reorg and a
+   * restart are exact. A DRep absent here has an unknown anchor; the DebugEpochState encoder
+   * must treat that as unavailable, never as {@code SNothing}.
+   */
+  private Map<Credential, byte[]> drepAnchors = new HashMap<>();
+
+  /**
    * registered pools: pool id (hex) → VRF key hash. Its key set is upstream's {@code psStakePools}
    * membership, which decides a new registration from a re-registration ({@link #applyStakeCerts}).
    */
@@ -537,6 +549,16 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * DEBUG-EPOCHSTATE live assembly: a read-only view of every stake delegation (staking
+   * credential to the 28-byte pool-id hash it delegates to); do not retain across folds. A
+   * credential with no entry delegates to no pool (its {@code ConwayAccountState} carries
+   * {@code null}).
+   */
+  public Map<Credential, byte[]> delegationsView() {
+    return java.util.Collections.unmodifiableMap(delegations);
+  }
+
+  /**
    * Monotone version of the reward/registration state — see {@link #bumpAccountsVersion()}. Stamped
    * onto every {@link Accounts} snapshot so a recorded verdict names the ledger instant it was
    * computed at.
@@ -873,6 +895,10 @@ public final class LedgerState implements RewardAccountView {
         case StakeDelegationCerts.DRepRegistration r -> putDRepDeposit(r.drep(), r.deposit());
         case StakeDelegationCerts.DRepDeregistration u -> removeDRepDeposit(u.drep());
         case StakeDelegationCerts.MirMove mir -> applyMir(mir);
+        // DEBUG-EPOCHSTATE gate 1: anchor updates travel in `drepCerts`, never in `ordered`
+        // (the decoder only adds stake/pool/MIR certs there) — the drepCerts loop below applies
+        // them in wire order.
+        case StakeDelegationCerts.DRepAnchorUpdate ignored -> {}
       }
     }
     // L-REFUND-DREPSEED: the DRep deposit record, in wire order among themselves (see
@@ -880,7 +906,12 @@ public final class LedgerState implements RewardAccountView {
     for (StakeDelegationCerts.StakeCert cert : certs.drepCerts()) {
       switch (cert) {
         case StakeDelegationCerts.DRepRegistration r -> putDRepDeposit(r.drep(), r.deposit());
-        case StakeDelegationCerts.DRepDeregistration u -> removeDRepDeposit(u.drep());
+        case StakeDelegationCerts.DRepDeregistration u -> {
+          removeDRepDeposit(u.drep());
+          removeDRepAnchor(u.drep());
+        }
+        // DEBUG-EPOCHSTATE gate 1: reg (16) and update (18) anchors, in wire order.
+        case StakeDelegationCerts.DRepAnchorUpdate a -> putDRepAnchor(a.drep(), a.anchorCbor());
         default -> throw new IllegalArgumentException("not a DRep certificate: " + cert);
       }
     }
@@ -1449,6 +1480,39 @@ public final class LedgerState implements RewardAccountView {
     if (priorBootstrap != null) {
       recordUndo(() -> bootstrapStakeDeposits.put(c, priorBootstrap));
     }
+  }
+
+  /**
+   * Record DRep {@code c}'s verbatim anchor item bytes (journaling the prior value). {@code
+   * anchorCbor} empty clears a previously stored anchor (explicit {@code null} on
+   * re-registration); the stored arrays are never mutated after storing.
+   */
+  private void putDRepAnchor(Credential c, Optional<byte[]> anchorCbor) {
+    noteKey(JField.DREP_ANCHORS, c);
+    byte[] prior = drepAnchors.get(c);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            drepAnchors.remove(c);
+          } else {
+            drepAnchors.put(c, prior);
+          }
+        });
+    if (anchorCbor.isEmpty()) {
+      drepAnchors.remove(c);
+    } else {
+      drepAnchors.put(c, anchorCbor.get().clone());
+    }
+  }
+
+  /** Drop DRep {@code c}'s recorded anchor on deregistration (journaling the prior value). */
+  private void removeDRepAnchor(Credential c) {
+    if (!drepAnchors.containsKey(c)) {
+      return;
+    }
+    noteKey(JField.DREP_ANCHORS, c);
+    byte[] prior = drepAnchors.remove(c);
+    recordUndo(() -> drepAnchors.put(c, prior));
   }
 
   /** Record DRep {@code c}'s registration deposit (journaling the prior value). */
@@ -2902,6 +2966,15 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /** A defensive copy of every recorded DRep deposit — the checkpoint's bulk read. */
+  /**
+   * DEBUG-EPOCHSTATE gate 1: the retained DRep anchors (verbatim item bytes; absent key = {@code
+   * SNothing}). Read-only view for the epoch-state encoder; mutate only through the fold and
+   * seeds.
+   */
+  public java.util.Map<Credential, byte[]> drepAnchors() {
+    return java.util.Collections.unmodifiableMap(drepAnchors);
+  }
+
   public java.util.Map<Credential, Long> drepDeposits() {
     return new java.util.HashMap<>(drepDeposits);
   }
@@ -3844,6 +3917,16 @@ public final class LedgerState implements RewardAccountView {
    */
   public void seedDRepDeposits(Map<Credential, Long> depositsByDRep) {
     drepDeposits.putAll(depositsByDRep);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 1: seed every pre-snapshot DRep's verbatim anchor item bytes from the
+   * bootstrap snapshot's {@code VState} ({@code DRepState} field 1, {@link
+   * SnapshotGovStateLoader#decodeDRepAnchors}). Absent keys ({@code SNothing} anchors) stay
+   * absent.
+   */
+  public void seedDRepAnchors(Map<Credential, byte[]> anchorsByDRep) {
+    anchorsByDRep.forEach((c, raw) -> drepAnchors.put(c, raw.clone()));
   }
 
   /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */
@@ -5244,7 +5327,10 @@ public final class LedgerState implements RewardAccountView {
       // counts toward the frozen stake snapshots. Empty/cleared before v15, which is the
       // pre-bump behaviour (pointer stake ignored).
       Map<Addresses.StakePointer, Credential> stakePointers,
-      boolean pointerStakeActive) {
+      boolean pointerStakeActive,
+      // DEBUG-EPOCHSTATE gate 1 (v16): each registered DRep's verbatim anchor item bytes
+      // (absent key = SNothing). Empty in every checkpoint written before v16.
+      Map<Credential, byte[]> drepAnchors) {
 
     /**
      * Without the key deposit and the pointer-stake table — the v12 shape. Kept so every
@@ -5308,7 +5394,8 @@ public final class LedgerState implements RewardAccountView {
           -1L,
           Map.of(),
           Map.of(),
-          false);
+          false,
+          Map.of());
     }
 
     /**
@@ -5641,7 +5728,10 @@ public final class LedgerState implements RewardAccountView {
         keyDeposit,
         w42BlsStampsForSnapshot(),
         Map.copyOf(stakePointers),
-        pointerStakeActive);
+        pointerStakeActive,
+        // Shared live arrays are never mutated after storing, so no copy is needed here
+        // (same treatment as the deposit maps above); restore() clones on the way back in.
+        drepAnchors);
   }
 
   /** Live W42 voting-key stamps, for {@link Snapshot#w42BlsStamps()}. */
@@ -5745,6 +5835,8 @@ public final class LedgerState implements RewardAccountView {
     // parameter bound, exactly the pre-bump behaviour.
     drepDeposits.clear();
     drepDeposits.putAll(snap.drepDeposits());
+    drepAnchors.clear();
+    snap.drepAnchors().forEach((k, v) -> drepAnchors.put(k, v.clone()));
     // v10 (L-CERTFOLLOW C2). Empty from an older checkpoint: every stamp is unknown, and unknown
     // counts as not expired — exactly the pre-bump behaviour.
     poolRegistrationEpochs.clear();
@@ -5877,6 +5969,7 @@ public final class LedgerState implements RewardAccountView {
     STAKE_DEPOSITS,
     BOOTSTRAP_STAKE_DEPOSITS,
     DREP_DEPOSITS,
+    DREP_ANCHORS,
     REGISTERED_POOLS,
     POOL_PARAMS,
     CURRENT_POOL_PARAMS,
@@ -6032,6 +6125,7 @@ public final class LedgerState implements RewardAccountView {
       case STAKE_DEPOSITS -> stakeDeposits;
       case BOOTSTRAP_STAKE_DEPOSITS -> bootstrapStakeDeposits;
       case DREP_DEPOSITS -> drepDeposits;
+      case DREP_ANCHORS -> drepAnchors;
       case REGISTERED_POOLS -> registeredPools;
       case POOL_PARAMS -> poolParams;
       case CURRENT_POOL_PARAMS -> currentPoolParams;
@@ -6574,6 +6668,9 @@ public final class LedgerState implements RewardAccountView {
     stakeDeposits = o.map(live.stakeDeposits, JField.STAKE_DEPOSITS);
     bootstrapStakeDeposits = o.map(live.bootstrapStakeDeposits, JField.BOOTSTRAP_STAKE_DEPOSITS);
     drepDeposits = o.map(live.drepDeposits, JField.DREP_DEPOSITS);
+    // DEBUG-EPOCHSTATE gate 1: past-point views read the retained anchors through the overlay
+    // like every other journaled map; without this the view serves the live (post-drop) map.
+    drepAnchors = o.map(live.drepAnchors, JField.DREP_ANCHORS);
     registeredPools = o.map(live.registeredPools, JField.REGISTERED_POOLS);
     seededStakePoolIds =
         live.seededStakePoolIds == null

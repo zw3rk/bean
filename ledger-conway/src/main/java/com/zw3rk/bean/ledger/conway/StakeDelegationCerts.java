@@ -94,6 +94,7 @@ public final class StakeDelegationCerts {
           LeiosKeyRegistration,
           DRepRegistration,
           DRepDeregistration,
+          DRepAnchorUpdate,
           MirMove {}
 
   /**
@@ -116,6 +117,30 @@ public final class StakeDelegationCerts {
   public record DRepDeregistration(Credential drep) implements StakeCert {
     public DRepDeregistration {
       java.util.Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  /**
+   * A DRep anchor update ({@code reg_drep_cert}, tag 16, or {@code update_drep}, tag 18):
+   * upstream stores the {@code StrictMaybe Anchor} in the DRep's {@code DRepState}
+   * ({@code Conway/Rules/GovCert.hs:213-232, 281-295}), so the fold records it in the
+   * canonical {@code 82 url hash} form cardano-ledger re-emits (see classifyAnchor below).
+   * {@code anchorCbor} holds the canonical anchor item bytes ({@code [url, hash]}) or is empty for
+   * an explicit {@code null} ({@code SNothing}, which clears a previously stored anchor on
+   * re-registration). An absent update (a 2-arg registration shorthand, never the wire)
+   * carries no anchor information at all.
+   */
+  public record DRepAnchorUpdate(Credential drep, Optional<byte[]> anchorCbor)
+      implements StakeCert {
+    public DRepAnchorUpdate {
+      java.util.Objects.requireNonNull(drep, "drep");
+      java.util.Objects.requireNonNull(anchorCbor, "anchorCbor");
+      anchorCbor = anchorCbor.map(b -> b.clone());
+    }
+
+    @Override
+    public Optional<byte[]> anchorCbor() {
+      return anchorCbor.map(b -> b.clone());
     }
   }
 
@@ -732,7 +757,10 @@ public final class StakeDelegationCerts {
               Credential drep = readCredential(r);
               drepCerts.add(new DRepRegistration(drep, r.readUInt()));
               delegatorChanges.add(new DRepDelegatorChange.RegisterDRep(drep));
-              read += 2; // the anchor is consumed by the trailing skip
+              // DEBUG-EPOCHSTATE gate 1: retain the anchor canonically (was: trailing
+              // skip); classifyAnchor re-encodes to the 82 form (see its doc).
+              drepCerts.add(new DRepAnchorUpdate(drep, classifyAnchor(r.readRawItem())));
+              read += 3;
             }
             case 17 -> { // (17, drep_credential, coin) — unreg_drep_cert
               Credential drep = readCredential(r);
@@ -740,9 +768,15 @@ public final class StakeDelegationCerts {
               delegatorChanges.add(new DRepDelegatorChange.DropDRep(drep));
               read += 1; // the refund is consumed by the trailing skip
             }
-            // tag 5 (genesis_key_delegation), 14/15 (committee) and 18
-            // (update_drep: expiry + anchor only, no deposit) carry no stake/pool/pot/deposit
-            // binding: skip whole.
+            case 18 -> { // (18, drep_credential, anchor / null) — update_drep
+              // No deposit and no delegation change (expiry moves in DRepActivity's own path);
+              // only the anchor is retained (DEBUG-EPOCHSTATE gate 1).
+              Credential drep = readCredential(r);
+              drepCerts.add(new DRepAnchorUpdate(drep, classifyAnchor(r.readRawItem())));
+              read += 2;
+            }
+            // tag 5 (genesis_key_delegation) and 14/15 (committee) carry no
+            // stake/pool/pot/deposit binding: skip whole.
             default -> {}
           }
           // Consume any fields of this certificate we did not read (to the break, for an indefinite
@@ -779,6 +813,24 @@ public final class StakeDelegationCerts {
     }
     RecordFraming.skipRest(r, n, read);
     return cred;
+  }
+
+  /**
+   * The canonical anchor of a tag-16/18 DRep certificate, already consumed as a raw item:
+   * the canonical {@code [url, hash]} bytes, or empty for CBOR {@code null} ({@code
+   * SNothing}).
+   *
+   * <p>The item is re-encoded canonically ({@code 82 url hash}, exactly what cardano-ledger's
+   * {@code Rec}-based {@code EncCBOR Anchor} emits) rather than retained verbatim, because {@link
+   * #fromTxBody} decodes the {@link TxPartGrammar}-normalised body: a header-first anchor ({@code
+   * 9fff url hash} on the wire) reaches this site already normalised to the definite {@code 9802}
+   * form, while its definite twin stays {@code 82} — verbatim retention would make the two framings
+   * compare (and re-emit) differently. Anything that does not parse as {@code [text, bytes]}
+   * passes through verbatim — the DebugEpochState encoder re-emits these bytes, so the fold never
+   * wedges on an unexpected shape.
+   */
+  private static Optional<byte[]> classifyAnchor(MemorySegment rawItem) {
+    return ConwayCbor.canonicalAnchorItem(CborSegments.bytes(rawItem));
   }
 
   /**

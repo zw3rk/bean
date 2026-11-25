@@ -21,6 +21,8 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepActivity;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.NonMyopicFold;
+import com.zw3rk.bean.ledger.conway.NonMyopicLikelihoods;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -42,7 +44,8 @@ final class LedgerAccountingSnapshotSeed {
       LedgerAccountingGovernanceState governanceState,
       LedgerAccountingProvider.Frontier frontier,
       Map<Transaction.Input, Long> liveOutputCoins,
-      long pendingTreasuryDonation) {
+      long pendingTreasuryDonation,
+      NonMyopicFold nonMyopicFold) {
 
     Seeded {
       rawProtocol = rawProtocol.clone();
@@ -113,6 +116,10 @@ final class LedgerAccountingSnapshotSeed {
     // L-REFUND-DREPSEED: and every pre-snapshot DRep's recorded deposit (VState DRepState field 2).
     ledger.seedDRepDeposits(
         SnapshotGovStateLoader.decodeDRepDeposits(SnapshotLoader.rawVState(state)));
+    // DEBUG-EPOCHSTATE gate 1: and every pre-snapshot DRep's verbatim anchor (VState DRepState
+    // field 1). Absent keys (SNothing anchors) stay absent.
+    ledger.seedDRepAnchors(
+        SnapshotGovStateLoader.decodeDRepAnchors(SnapshotLoader.rawVState(state)));
     ledger.seedDRepDelegators(
         SnapshotGovStateLoader.decodeDRepDelegators(SnapshotLoader.rawVState(state)));
     byte[] rawProtocol = SnapshotLoader.rawProtocolParams(state);
@@ -166,6 +173,8 @@ final class LedgerAccountingSnapshotSeed {
             gov,
             voteDelegation,
             SnapshotGovStateLoader.decodeCommitteeAuthorizations(SnapshotLoader.rawVState(state)),
+            SnapshotGovStateLoader.decodeCommitteeResignationAnchors(
+                SnapshotLoader.rawVState(state)),
             epoch,
             drepActivity,
             SnapshotGovStateLoader.decodePulsingProposals(rawConwayGov),
@@ -174,6 +183,12 @@ final class LedgerAccountingSnapshotSeed {
                     .currentPoolParametersOf(HexFormat.of().formatHex(pool.hash()))
                     .map(PoolParameters::rewardAccount),
             snapshotRatify);
+    // DEBUG-EPOCHSTATE live assembly: seed the NonMyopic fold from the snapshot's esNonMyopic
+    // when it carries one; synthetic fixtures (3-field EpochState) stay unseeded and tag 8
+    // refuses there. A present-but-undecodable arm fails the exact seed.
+    NonMyopicFold nonMyopicFold = new NonMyopicFold();
+    SnapshotLoader.rawEsNonMyopicIfPresent(state)
+        .ifPresent(nm -> nonMyopicFold.seed(NonMyopicLikelihoods.decodeItem(nm)));
     return new Seeded(
         ledger,
         rawProtocol,
@@ -181,7 +196,8 @@ final class LedgerAccountingSnapshotSeed {
         governanceState,
         tip.frontier(),
         liveOutputCoins,
-        loadPendingTreasuryDonation(state));
+        loadPendingTreasuryDonation(state),
+        nonMyopicFold);
   }
 
   static Map<Transaction.Input, Long> seedExactUtxo(

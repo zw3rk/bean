@@ -149,7 +149,8 @@ final class Regression_hc21_every_undo_site_keeps_a_typed_prior {
   @Timeout(1200)
   void everyUndoSiteIsReachedAndEveryPinReadsItsRecordedState() throws IOException {
     Set<String> expected = sourceSites();
-    assertEquals(50, expected.size(), "the undo sites in LedgerState: " + expected);
+    // DEBUG-EPOCHSTATE gate 1 adds the two DRep-anchor undo sites (putDRepAnchor, removeDRepAnchor).
+    assertEquals(52, expected.size(), "the undo sites in LedgerState: " + expected);
     Set<String> seen = ConcurrentHashMap.newKeySet();
     boolean priorCheck = LedgerState.pinSelfCheck;
     LedgerState.pinSelfCheckFailures.clear();

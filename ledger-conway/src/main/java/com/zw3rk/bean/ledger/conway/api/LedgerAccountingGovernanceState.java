@@ -142,6 +142,16 @@ final class LedgerAccountingGovernanceState {
   private final Map<Credential, Member> committeeMembers;
 
   /**
+   * DEBUG-EPOCHSTATE gate 2: the verbatim resignation-anchor item bytes for every cold credential
+   * whose upstream overlay entry is {@code CommitteeMemberResigned anchor} (cardano-ledger
+   * a8202cd7f3, {@code Conway/Rules/GovCert.hs:273-277}: the resign transition overwrites the
+   * cold's entry in place, and resignation is terminal — authorising afterwards fails closed).
+   * Keyed by cold credential, seated or pending, exactly like the overlay. A resigned member with
+   * a {@code null} anchor ({@code SNothing}) has no entry; absent key encodes {@code SNothing}.
+   */
+  private final Map<Credential, byte[]> committeeResignationAnchors;
+
+  /**
    * LED8-1: hot-key authorizations ({@code Optional.of(hot)}) and cold-key resignations ({@code
    * Optional.empty()}) for cold credentials that are NOT currently seated in {@link
    * #committeeMembers} — authorized or resigned ahead of the {@code UpdateCommittee} that seats
@@ -187,6 +197,7 @@ final class LedgerAccountingGovernanceState {
       boolean committeePresent,
       Ratio committeeThreshold,
       Map<Credential, Member> committeeMembers,
+      Map<Credential, byte[]> committeeResignationAnchors,
       Map<Credential, Optional<Credential>> pendingAuthorizations,
       long currentEpoch,
       Map<GovActionId, Long> proposalExpiry,
@@ -201,6 +212,7 @@ final class LedgerAccountingGovernanceState {
         committeePresent,
         committeeThreshold,
         committeeMembers,
+        committeeResignationAnchors,
         pendingAuthorizations,
         currentEpoch,
         proposalExpiry,
@@ -217,6 +229,7 @@ final class LedgerAccountingGovernanceState {
       boolean committeePresent,
       Ratio committeeThreshold,
       Map<Credential, Member> committeeMembers,
+      Map<Credential, byte[]> committeeResignationAnchors,
       Map<Credential, Optional<Credential>> pendingAuthorizations,
       long currentEpoch,
       Map<GovActionId, Long> proposalExpiry,
@@ -230,6 +243,7 @@ final class LedgerAccountingGovernanceState {
     this.committeePresent = committeePresent;
     this.committeeThreshold = Objects.requireNonNull(committeeThreshold, "committeeThreshold");
     this.committeeMembers = Map.copyOf(committeeMembers);
+    this.committeeResignationAnchors = Map.copyOf(committeeResignationAnchors);
     this.pendingAuthorizations =
         Map.copyOf(Objects.requireNonNull(pendingAuthorizations, "pendingAuthorizations"));
     this.currentEpoch = currentEpoch;
@@ -250,6 +264,7 @@ final class LedgerAccountingGovernanceState {
         false,
         false,
         Ratio.ZERO,
+        Map.of(),
         Map.of(),
         Map.of(),
         -1L,
@@ -282,6 +297,7 @@ final class LedgerAccountingGovernanceState {
         genesis.committeeThreshold(),
         members,
         Map.of(),
+        Map.of(),
         -1L,
         Map.of(),
         GovState.EMPTY,
@@ -307,6 +323,7 @@ final class LedgerAccountingGovernanceState {
         true,
         committeeThreshold,
         committeeMembers,
+        committeeResignationAnchors,
         pendingAuthorizations,
         enteredEpoch,
         proposalExpiry,
@@ -414,6 +431,7 @@ final class LedgerAccountingGovernanceState {
         snapshot,
         snapshotVoteDelegation,
         committeeAuthorizations,
+        Map.of(),
         currentEpoch,
         drepActivity,
         pulserProposals,
@@ -429,11 +447,16 @@ final class LedgerAccountingGovernanceState {
    *
    * @param snapshotRatify the decoded {@code RatifyState} to adopt at the first boundary, or {@code
    *     null} to re-tally the pulser as before
+   * @param committeeResignationAnchors the verbatim resignation-anchor item bytes for every cold
+   *     credential whose snapshot overlay entry is {@code CommitteeMemberResigned anchor} (absent
+   *     key = {@code SNothing}), which the seed decoded from the same {@code VState} as {@code
+   *     committeeAuthorizations}
    */
   static LedgerAccountingGovernanceState fromSnapshot(
       SnapshotGovStateLoader.SnapshotGovState snapshot,
       VoteDelegationState snapshotVoteDelegation,
       Map<Credential, Optional<Credential>> committeeAuthorizations,
+      Map<Credential, byte[]> committeeResignationAnchors,
       long currentEpoch,
       DRepActivity drepActivity,
       GovState pulserProposals,
@@ -442,6 +465,7 @@ final class LedgerAccountingGovernanceState {
     Objects.requireNonNull(snapshot, "snapshot");
     Objects.requireNonNull(snapshotVoteDelegation, "snapshotVoteDelegation");
     Objects.requireNonNull(committeeAuthorizations, "committeeAuthorizations");
+    Objects.requireNonNull(committeeResignationAnchors, "committeeResignationAnchors");
     Objects.requireNonNull(drepActivity, "drepActivity");
     Objects.requireNonNull(pulserProposals, "pulserProposals");
     Objects.requireNonNull(poolRewardAccount, "poolRewardAccount");
@@ -482,6 +506,7 @@ final class LedgerAccountingGovernanceState {
         snapshot.committeeElected(),
         snapshot.committeeThreshold(),
         members,
+        committeeResignationAnchors,
         pending,
         currentEpoch,
         snapshot.expiresAfter(),
@@ -646,6 +671,7 @@ final class LedgerAccountingGovernanceState {
           Ratio.ZERO,
           Map.of(),
           Map.of(),
+          Map.of(),
           -1L,
           Map.of(),
           GovState.EMPTY,
@@ -653,11 +679,15 @@ final class LedgerAccountingGovernanceState {
     }
 
     Map<Credential, Member> nextMembers = new LinkedHashMap<>(committeeMembers);
+    Map<Credential, byte[]> nextAnchors = new LinkedHashMap<>(committeeResignationAnchors);
     Map<Credential, Optional<Credential>> nextPending = new LinkedHashMap<>(pendingAuthorizations);
     for (var event : events.committee()) {
       if (event instanceof CommitteeHotAuthorized authorized) {
         Credential cold = internal(authorized.cold());
         Member existing = nextMembers.get(cold);
+        // Gate 2: an authorization overwrites the cold's overlay entry (GovCert.hs
+        // checkAndOverwriteCommitteeMemberState), so a stored resignation anchor goes with it.
+        nextAnchors.remove(cold);
         if (existing != null) {
           nextMembers.put(
               cold,
@@ -672,6 +702,13 @@ final class LedgerAccountingGovernanceState {
       } else if (event instanceof CommitteeColdResigned resigned) {
         Credential cold = internal(resigned.cold());
         Member existing = nextMembers.get(cold);
+        // Gate 2: the resign transition writes CommitteeMemberResigned anchor over the cold's
+        // overlay entry (GovCert.hs:276); an empty anchor stores no entry (SNothing at encode).
+        if (resigned.anchorCbor().isPresent()) {
+          nextAnchors.put(cold, resigned.anchorCbor().get().clone());
+        } else {
+          nextAnchors.remove(cold);
+        }
         if (existing != null) {
           nextMembers.put(cold, new Member(Optional.empty(), existing.termEpoch(), true));
           nextPending.remove(cold);
@@ -713,6 +750,7 @@ final class LedgerAccountingGovernanceState {
         committeePresent,
         committeeThreshold,
         nextMembers,
+        nextAnchors,
         nextPending,
         currentEpoch,
         nextProposalExpiry,
@@ -921,6 +959,20 @@ final class LedgerAccountingGovernanceState {
     // members` (Conway/Rules/Epoch.hs:341-348, :423-427 at 9df9f98c). A postponed UpdateCommittee
     // therefore seats its member with no hot key, and the member authorizes again.
     Map<Credential, Optional<Credential>> nextPending = Map.of();
+    // Gate 2: the boundary intersects the VState committee state with the seated members
+    // (updateCommitteeState, Conway/Rules/Epoch.hs:341-348) — the resignation anchors ride the
+    // overlay, so only seated colds keep theirs.
+    Map<Credential, byte[]> nextAnchors = new LinkedHashMap<>();
+    committee
+        .members()
+        .keySet()
+        .forEach(
+            cold -> {
+              byte[] anchor = committeeResignationAnchors.get(cold);
+              if (anchor != null) {
+                nextAnchors.put(cold, anchor);
+              }
+            });
     LedgerAccountingGovernanceState next =
         new LedgerAccountingGovernanceState(
             nextGov,
@@ -932,6 +984,7 @@ final class LedgerAccountingGovernanceState {
             committee.present(),
             committee.threshold(),
             committee.members(),
+            nextAnchors,
             nextPending,
             enteredEpoch,
             nextProposalExpiry,
@@ -974,6 +1027,15 @@ final class LedgerAccountingGovernanceState {
             currentEpoch < 0 ? OptionalLong.empty() : OptionalLong.of(currentEpoch),
             rational(committeeThreshold),
             members));
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 2: the verbatim resignation-anchor item bytes by resigned cold
+   * credential (absent key = {@code SNothing}). The encoder fuses these with {@link #committee()}
+   * to emit {@code CommitteeMemberResigned anchor}.
+   */
+  Map<Credential, byte[]> committeeResignationAnchors() {
+    return committeeResignationAnchors;
   }
 
   Optional<ActionTallyView> actionTally(
@@ -1036,12 +1098,17 @@ final class LedgerAccountingGovernanceState {
     // FORMAT_VERSION = 4 array, byte-identical to every pre-existing encoding. Otherwise a 16th
     // element carries the pending authorizations. LED12-1: while no snapshot verdict is held, the
     // same holds; otherwise a 17th element carries it (with the 16th always present so the
-    // positions stay fixed).
+    // positions stay fixed). Gate 2: while no resignation anchor is held, all of that is
+    // unchanged; otherwise an 18th element carries them (with the 16th always present and the
+    // 17th a null when no snapshot verdict is held, so the positions stay fixed).
+    boolean anchors = !committeeResignationAnchors.isEmpty();
     writer
         .writeArrayHeader(
             snapshotRatify != null
-                ? TOP_ARITY + 2
-                : pendingAuthorizations.isEmpty() ? TOP_ARITY : TOP_ARITY + 1)
+                ? anchors ? TOP_ARITY + 3 : TOP_ARITY + 2
+                : anchors
+                    ? TOP_ARITY + 3
+                    : pendingAuthorizations.isEmpty() ? TOP_ARITY : TOP_ARITY + 1)
         .writeText(MAGIC)
         .writeUInt(FORMAT_VERSION)
         .writeBool(supplementalAvailable)
@@ -1056,11 +1123,16 @@ final class LedgerAccountingGovernanceState {
     writer.writeBytes(GovStateCheckpointCodec.encode(frozenProposals, VoteDelegationState.EMPTY));
     writeOptionalPools(writer, pulser.pools());
     writeMembers(writer, pulser.committee());
-    if (!pendingAuthorizations.isEmpty() || snapshotRatify != null) {
+    if (!pendingAuthorizations.isEmpty() || snapshotRatify != null || anchors) {
       writePendingAuthorizations(writer, pendingAuthorizations);
     }
     if (snapshotRatify != null) {
       writeSnapshotRatify(writer, snapshotRatify);
+    } else if (anchors) {
+      writer.writeNull();
+    }
+    if (anchors) {
+      writeResignationAnchors(writer, committeeResignationAnchors);
     }
     return writer.toByteArray();
   }
@@ -1157,15 +1229,22 @@ final class LedgerAccountingGovernanceState {
     }
     // LED8-1: arity 15 carries no pending authorizations (every pre-existing checkpoint);
     // arity 16 appends them as the 16th element. LED12-1: arity 17 appends the adopted snapshot
-    // verdict as the 17th element (with the 16th always present).
-    if (arity != TOP_ARITY && arity != TOP_ARITY + 1 && arity != TOP_ARITY + 2) {
+    // verdict as the 17th element (with the 16th always present). Gate 2: arity 18 appends the
+    // resignation anchors as the 18th element (with the 16th always present and the 17th a null
+    // when no snapshot verdict is held).
+    if (arity != TOP_ARITY
+        && arity != TOP_ARITY + 1
+        && arity != TOP_ARITY + 2
+        && arity != TOP_ARITY + 3) {
       throw new IllegalStateException(
           "accounting governance state expected "
               + TOP_ARITY
               + ", "
               + (TOP_ARITY + 1)
-              + " or "
+              + ", "
               + (TOP_ARITY + 2)
+              + " or "
+              + (TOP_ARITY + 3)
               + " items, got "
               + arity);
     }
@@ -1185,8 +1264,20 @@ final class LedgerAccountingGovernanceState {
     Map<Credential, Member> pulserCommittee = readMembers(reader);
     Map<Credential, Optional<Credential>> pending =
         arity >= TOP_ARITY + 1 ? readPendingAuthorizations(reader) : Map.of();
-    SnapshotGovStateLoader.DecodedRatifyState ratify =
-        arity == TOP_ARITY + 2 ? readSnapshotRatify(reader) : null;
+    // Gate 2: at arity 18 the 17th element is either the snapshot verdict or the null the
+    // encoder writes when no verdict is held (major type 7); anything else was never written.
+    SnapshotGovStateLoader.DecodedRatifyState ratify;
+    if (arity == TOP_ARITY + 2
+        || (arity == TOP_ARITY + 3 && reader.peekMajorType() != 7)) {
+      ratify = readSnapshotRatify(reader);
+    } else {
+      if (arity == TOP_ARITY + 3) {
+        reader.readNull();
+      }
+      ratify = null;
+    }
+    Map<Credential, byte[]> anchors =
+        arity == TOP_ARITY + 3 ? readResignationAnchors(reader) : Map.of();
     requireConsumed(reader);
     LedgerAccountingGovernanceState decoded =
         new LedgerAccountingGovernanceState(
@@ -1198,6 +1289,7 @@ final class LedgerAccountingGovernanceState {
             committeePresent,
             threshold,
             members,
+            anchors,
             pending,
             currentEpoch,
             proposalExpiry,
@@ -1874,6 +1966,33 @@ final class LedgerAccountingGovernanceState {
       }
     }
     return pending;
+  }
+
+  /** Gate 2: resignation anchors in credential order: {@code [[cold, anchorBytes]*]}. */
+  private static void writeResignationAnchors(
+      CborWriter writer, Map<Credential, byte[]> anchors) {
+    List<Credential> colds = new ArrayList<>(anchors.keySet());
+    colds.sort(CREDENTIAL_ORDER);
+    writer.writeArrayHeader(colds.size());
+    for (Credential cold : colds) {
+      writer.writeArrayHeader(2);
+      writeCredential(writer, cold);
+      writer.writeBytes(anchors.get(cold));
+    }
+  }
+
+  /** Gate 2: read back {@link #writeResignationAnchors}. */
+  private static Map<Credential, byte[]> readResignationAnchors(CborReader reader) {
+    long count = requireDefiniteArray(reader, "committee resignation anchors");
+    Map<Credential, byte[]> anchors = new HashMap<>(capacity(count));
+    for (long index = 0; index < count; index++) {
+      requireArray(reader, 2, "committee resignation anchor");
+      Credential cold = readCredential(reader);
+      if (anchors.putIfAbsent(cold, readBytes(reader)) != null) {
+        throw new IllegalStateException("duplicate committee resignation anchor");
+      }
+    }
+    return anchors;
   }
 
   private static void writeCredentialEpochs(CborWriter writer, Map<Credential, Long> values) {

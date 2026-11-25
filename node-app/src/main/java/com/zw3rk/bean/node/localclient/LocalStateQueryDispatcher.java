@@ -1002,9 +1002,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static boolean needsBoundLedger(int tag) {
     return switch (tag) {
-      case 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
+      case 8, 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
       default -> false;
     };
+  }
+
+  /**
+   * {@code DebugEpochState} (tag 8): serve the splice. The splice refuses fail-closed (its
+   * {@code Unservable} naming the first missing input) instead of fabricating a partial epoch
+   * state; the refusal propagates like the previous unwired arm.
+   */
+  private byte[] debugEpochState(boolean dijkstra) {
+    if (!(state instanceof SnapshotNodeQueryState snap)) {
+      throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
+    }
+    return DebugEpochStateSplice.serve(snap, snap.tag8TipSlot(), dijkstra);
   }
 
   /**
@@ -1172,7 +1184,10 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * leadership-schedule --current}'s pool distribution) — whose {@link NodeQueryState} methods
    * already return the bytestring-wrapped result; an unsynced node returns the empty inner result,
    * wrapped. Tag 13 ({@code DebugNewEpochState} protocol-state) is served too (see {@link
-   * #protocolState}). Missing-source answers stay empty fallbacks; populated query-source replies
+   * #protocolState}). Tag 8 ({@code DebugEpochState}, {@code query leadership-schedule --next}'s
+   * epoch-state read) is recognised and refuses fail-closed until the live assembly lands (see
+   * {@link #debugEpochState}). Missing-source answers stay empty fallbacks;
+   * populated query-source replies
    * pass through.
    *
    * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
@@ -1183,11 +1198,12 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     CborReader r = new CborReader(MemorySegment.ofArray(innerQueryCbor));
     long innerLen = r.readArrayHeader(); // [tag] or [tag, arg]
     int tag = readBoundedTag(r);
-    // N2C27-1: DebugChainDepState (13) takes no argument; GetPoolState (19),
-    // GetStakeSnapshots (20) and GetPoolDistr2 (36) take exactly one (the optional pool-id set).
+    // N2C27-1: DebugEpochState (8) and DebugChainDepState (13) take no argument; GetPoolState
+    // (19), GetStakeSnapshots (20) and GetPoolDistr2 (36) take exactly one (the optional pool-id
+    // set).
     byte[] arg;
-    if (tag == 13) {
-      requireLen(innerLen, 1, "DebugChainDepState");
+    if (tag == 13 || tag == 8) {
+      requireLen(innerLen, 1, tag == 13 ? "DebugChainDepState" : "DebugEpochState");
       arg = null;
     } else if (tag == 19 || tag == 20 || tag == 36) {
       requireLen(innerLen, 2, "GetCBOR query tag " + tag);
@@ -1198,10 +1214,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes in GetCBOR query");
     }
-    if (tag == 19 || tag == 20 || tag == 36) {
+    if (tag == 8 || tag == 19 || tag == 20 || tag == 36) {
       parkUntilLedgerBound(tag);
     }
     return switch (tag) {
+      // DebugEpochState — `query leadership-schedule --next` fires this (GetCBOR-wrapped) to
+      // read the whole epoch state for forecasting. The splice binds every section from held
+      // state and refuses (fail-closed, naming the gap) when an input is missing.
+      case 8 -> debugEpochState(dijkstra);
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
       // GetPoolDistr2 — `query leadership-schedule --current` fires this (`queryPoolDistribution`)

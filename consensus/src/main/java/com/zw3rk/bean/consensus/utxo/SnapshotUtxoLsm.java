@@ -1099,6 +1099,144 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
+   * One live UTxO entry of the {@link #wholeCbor} merge, before any response encoding: the raw
+   * stored Conway TxOut CBOR at exactly one TXIN-ordered key.
+   */
+  private interface LiveEntrySink {
+    void entry(byte[] txId, long ix, byte[] value);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): stream every live entry in TXIN order (the same fence loop and
+   * merge as {@link #wholeCbor}, but with a per-entry callback instead of the cli-form response
+   * encoding, so the splice can MemPack-pack each output with bounded heap). The visitor's
+   * exception aborts the scan: a pack failure refuses the query (re-scanned first when a restore
+   * raced, exactly like an over-budget {@link #wholeCbor}).
+   */
+  public void scanLiveEntries(SnapshotUtxoView.LiveEntryVisitor visitor) {
+    if (base == null) {
+      return;
+    }
+    // T118 (ZD29): the same fence as wholeCbor — a scan that overlapped a below-frontier restore
+    // may mix restored settled values with orphaned ones, so it is re-run, never served.
+    while (true) {
+      long fence = awaitRestoreQuiescent();
+      try {
+        scanLiveEntriesOnce(visitor, () -> head.volatileNet());
+        if (restoreEpoch == fence) {
+          return;
+        }
+      } catch (RuntimeException packFailed) {
+        if (restoreEpoch == fence) {
+          throw packFailed;
+        }
+        // the pack failure may itself be torn - re-scan rather than fail
+      }
+    }
+  }
+
+  /** One fenced {@link #scanLiveEntries} pass over the live head's volatile net. */
+  private void scanLiveEntriesOnce(
+      SnapshotUtxoView.LiveEntryVisitor visitor,
+      java.util.function.Supplier<Map<UtxoKey, UtxoLookup>> netSource) {
+    utxoScanSingleFlight.acquireUninterruptibly();
+    try {
+      Map<UtxoKey, UtxoLookup> net = netSource.get();
+      TreeMap<UtxoKey, byte[]> extra = buildExtra(net, Integer.MAX_VALUE);
+      forEachMergedEntry(
+          net, extra, (txId, ix, value) -> visitor.entry(txId, ix, value));
+    } finally {
+      utxoScanSingleFlight.release();
+    }
+  }
+
+  /**
+   * The overlay/volatile {@code extra} map {@link #wholeCborScan} encodes: the overlay's settled
+   * live entries (excluding any volatile-layer spend) plus the volatile layer's own creates — one
+   * small sorted structure, bounded by chain activity since the snapshot and the rollback window,
+   * never by the whole UTxO. The byte cap is the cli-form response budget ({@code
+   * Integer#MAX_VALUE} collects everything for the entry scan, whose own section budget lives with
+   * the caller).
+   */
+  private TreeMap<UtxoKey, byte[]> buildExtra(Map<UtxoKey, UtxoLookup> net, int maxBytes) {
+    // Never throw IllegalStateException inside overlay.scanLive (which retries up to 17 times on
+    // IllegalStateException — W3-S300-2.1); count bytes inside the callback and throw after it.
+    TreeMap<UtxoKey, byte[]> extra = new TreeMap<>();
+    long[] extraBytes = {0L};
+    overlay.scanLive(
+        (key, value) -> {
+          if (extraBytes[0] > maxBytes) {
+            return;
+          }
+          UtxoKey k = new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32));
+          if (!(net.get(k) instanceof UtxoLookup.Tombstone)) {
+            extraBytes[0] += 36L + value.length;
+            if (extraBytes[0] <= maxBytes) {
+              extra.put(k, value);
+            }
+          }
+        });
+    if (extraBytes[0] > maxBytes) {
+      throw new UtxoQueryLimitExceededException(
+          "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+    }
+    net.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
+            // Same fold-race overlap as byAddress: charge only the delta on overwrite.
+            byte[] prev = extra.put(k, p.value());
+            long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
+            if (extraBytes[0] + entryBytes > maxBytes) {
+              throw new UtxoQueryLimitExceededException(
+                  "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
+            }
+            extraBytes[0] += entryBytes;
+          }
+        });
+    return extra;
+  }
+
+  /**
+   * The merged TXIN-order walk both {@link #wholeCborScan} and {@link #scanLiveEntriesOnce} serve:
+   * the settled base interleaved with the newer overlay/volatile {@code extra} entries (newer
+   * wins at an exact key), spends skipped. The merge cursor is the same one {@link #wholeCbor}
+   * encodes.
+   */
+  private void forEachMergedEntry(
+      Map<UtxoKey, UtxoLookup> net, TreeMap<UtxoKey, byte[]> extra, LiveEntrySink sink) {
+    ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
+    base.forEach(
+        (txId, ix, value) -> {
+          while (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) < 0) {
+            UtxoKey extraKey = extraCursor.key();
+            sink.entry(extraKey.txId(), extraKey.ix(), extraCursor.value());
+            extraCursor.advance();
+          }
+          if (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) == 0) {
+            // The overlay/volatile layer's own (newer) value at this exact key. A base key that
+            // is merely spent never reaches `extra` (scanLive skips tombstones; only a
+            // resurrection would land here, impossible under the UTxO insert-once invariant) —
+            // kept as a defensive "newer layer wins" rule, not a case this can actually reach
+            // today.
+            UtxoKey extraKey = extraCursor.key();
+            sink.entry(extraKey.txId(), extraKey.ix(), extraCursor.value());
+            extraCursor.advance();
+            return;
+          }
+          if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
+              || net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
+            return; // spent since the snapshot
+          }
+          sink.entry(txId, ix, value);
+        });
+    while (extraCursor.has()) {
+      UtxoKey extraKey = extraCursor.key();
+      sink.entry(extraKey.txId(), extraKey.ix(), extraCursor.value());
+      extraCursor.advance();
+    }
+  }
+
+  /**
    * The {@link #wholeCbor} stream. {@code netSource} yields the net effect of the layers over the
    * settled store, read inside the scan gate: the live head's volatile window, or a pin's layers and
    * undo log ({@link #wholeCborAt}).
@@ -1109,76 +1247,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     try {
       Map<UtxoKey, UtxoLookup> net = netSource.get(); // the layers' net effect over the settled store
 
-      // The overlay's settled live entries, excluding any volatile-layer spend, plus the volatile
-      // layer's own creates — one small sorted structure, bounded by chain activity since the
-      // snapshot and the rollback window, never by the whole UTxO.
-      // Never throw IllegalStateException inside overlay.scanLive (which retries up to 17 times on
-      // IllegalStateException — W3-S300-2.1); count bytes inside the callback and throw after it.
-      TreeMap<UtxoKey, byte[]> extra = new TreeMap<>();
-      long[] extraBytes = {0L};
-      overlay.scanLive(
-          (key, value) -> {
-            if (extraBytes[0] > maxBytes) {
-              return;
-            }
-            UtxoKey k = new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32));
-            if (!(net.get(k) instanceof UtxoLookup.Tombstone)) {
-              extraBytes[0] += 36L + value.length;
-              if (extraBytes[0] <= maxBytes) {
-                extra.put(k, value);
-              }
-            }
-          });
-      if (extraBytes[0] > maxBytes) {
-        throw new UtxoQueryLimitExceededException(
-            "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
-      }
-      net.forEach(
-          (k, v) -> {
-            if (v instanceof UtxoLookup.Present p) {
-              // Same fold-race overlap as byAddress: charge only the delta on overwrite.
-              byte[] prev = extra.put(k, p.value());
-              long entryBytes = 36L + p.value().length - (prev == null ? 0L : 36L + prev.length);
-              if (extraBytes[0] + entryBytes > maxBytes) {
-                throw new UtxoQueryLimitExceededException(
-                    "GetUTxOWhole CBOR response exceeds " + maxBytes + "-byte limit");
-              }
-              extraBytes[0] += entryBytes;
-            }
-          });
+      TreeMap<UtxoKey, byte[]> extra = buildExtra(net, maxBytes);
 
       CborWriter out = new CborWriter();
       StreamedMapWriter sink = new StreamedMapWriter(out, maxBytes);
-      ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
-      base.forEach(
-          (txId, ix, value) -> {
-            while (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) < 0) {
-              UtxoKey extraKey = extraCursor.key();
-              emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
-              extraCursor.advance();
-            }
-            if (extraCursor.has() && compareKey(extraCursor.key(), txId, ix) == 0) {
-              // The overlay/volatile layer's own (newer) value at this exact key. A base key that
-              // is
-              // merely spent never reaches `extra` (scanLive skips tombstones; only a resurrection
-              // would land here, impossible under the UTxO insert-once invariant) — kept as a
-              // defensive "newer layer wins" rule, not a case this can actually reach today.
-              UtxoKey extraKey = extraCursor.key();
-              emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
-              extraCursor.advance();
-              return;
-            }
-            if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
-                || net.get(new UtxoKey(txId, ix)) instanceof UtxoLookup.Tombstone) {
-              return; // spent since the snapshot
-            }
-            emitUtxo(sink, txId, ix, value);
-          });
-      while (extraCursor.has()) {
-        UtxoKey extraKey = extraCursor.key();
-        emitUtxo(sink, extraKey.txId(), extraKey.ix(), extraCursor.value());
-        extraCursor.advance();
-      }
+      forEachMergedEntry(
+          net, extra, (txId, ix, value) -> emitUtxo(sink, txId, ix, value));
       sink.finish();
       return out.toByteArray();
     } finally {
