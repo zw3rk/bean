@@ -59,11 +59,18 @@ final class FullNodeMainMempoolBackpressureWaitTest {
     assertEquals(900L, FullNodeMain.overriddenMempoolBackpressureWaitMillis());
   }
 
+  /**
+   * N4 (round-9 re-review): an explicit {@code 0} is the documented "no time limit" default, not
+   * a boot failure — only negative values are rejected.
+   */
   @Test
-  void nonPositiveFailsLoudly() {
+  void explicitZeroMeansNoTimeLimit() {
     System.setProperty(FullNodeMain.MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP, "0");
-    assertThrows(
-        IllegalArgumentException.class, FullNodeMain::overriddenMempoolBackpressureWaitMillis);
+    assertEquals(0, FullNodeMain.overriddenMempoolBackpressureWaitMillis());
+  }
+
+  @Test
+  void negativeFailsLoudly() {
     System.setProperty(FullNodeMain.MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP, "-5");
     assertThrows(
         IllegalArgumentException.class, FullNodeMain::overriddenMempoolBackpressureWaitMillis);

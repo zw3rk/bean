@@ -449,9 +449,11 @@ final class ServeStage {
                   // re-write is interrupted and abandoned (every checkpoint file is an atomic
                   // tmp+rename, so the bundle stays the last complete one); the store closes after
                   // it stay unbounded — those are durability and must complete.
-                  // Round-2 C worst case against the 180 s grace: all six bounded steps can
-                  // each take the full 30 s bound — 6 × 30 s = 180 s in the pathological case
+                  // Round-2 C worst case against the 180 s grace: all seven bounded steps can
+                  // each take the full 30 s bound — 7 × 30 s = 210 s in the pathological case
                   // where every step times out, before the unbounded store closes even start.
+                  // In practice the mempool shutdown pre-step returns at once (it only takes
+                  // spaceLock and wakes parked submitters), so the bound is rarely approached.
                   // In practice the three checkpoint re-writes (seal, overlay, ledger) are the
                   // ones that can take the full bound (90 s), while the signer/metrics pre-steps
                   // are non-blocking stop/close calls that return at once — so a SIGINT that

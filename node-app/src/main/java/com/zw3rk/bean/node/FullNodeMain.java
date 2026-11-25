@@ -385,10 +385,10 @@ public final class FullNodeMain {
 
   /**
    * M3 system property (back-pressure park budget): how long one parked admission waits for
-   * space in total, across wakes. {@code 0} (the default, unset or blank) means no time limit —
-   * the park ends only on a wake (re-judge) or shutdown, which matches upstream's blocking
-   * {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set budget
-   * ends the park with a {@code RESOURCE} reject naming the timeout.
+   * space in total, across wakes. {@code 0} (the default: unset, blank, or explicit) means no
+   * time limit — the park ends only on a wake (re-judge) or shutdown, which matches upstream's
+   * blocking {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set
+   * budget ends the park with a {@code RESOURCE} reject naming the timeout.
    */
   static final String MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP =
       "cardano.bean.mempool.backpressureWaitMillis";
@@ -396,8 +396,8 @@ public final class FullNodeMain {
   /**
    * Resolve the F4 back-pressure park budget, honoring {@link
    * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property
-   * is unset/blank; otherwise parses it as millis, failing loudly on an explicit non-positive
-   * or non-numeric value.
+   * is unset/blank or explicitly {@code 0}; otherwise parses it as millis, failing loudly on a
+   * negative or non-numeric value.
    */
   static long overriddenMempoolBackpressureWaitMillis() {
     String override = System.getProperty(MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
@@ -405,9 +405,9 @@ public final class FullNodeMain {
       return 0;
     }
     long v = Long.parseLong(override.trim());
-    if (v <= 0) {
+    if (v < 0) {
       throw new IllegalArgumentException(
-          MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP + " must be positive, got " + v);
+          MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP + " must be non-negative, got " + v);
     }
     LOG.log(
         System.Logger.Level.INFO,
