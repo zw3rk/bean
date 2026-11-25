@@ -281,6 +281,8 @@ final class DebugEpochStateEncoder {
       sortedOwners.add(owner.hash());
     }
     sortedOwners.sort(DebugEpochStateEncoder::compareUnsigned);
+    // Owners ride the tag-258 set instance (like every CBOR Set on the wire).
+    w.writeTag(258);
     w.writeArrayHeader(sortedOwners.size());
     for (byte[] owner : sortedOwners) {
       w.writeBytes(owner);
@@ -359,6 +361,8 @@ final class DebugEpochStateEncoder {
     w.writeUInt(deposit);
     List<Credential> sortedDelegators = new ArrayList<>(delegators);
     sortedDelegators.sort(SCRIPT_FIRST);
+    // Delegators ride the tag-258 set instance (like every CBOR Set on the wire).
+    w.writeTag(258);
     w.writeArrayHeader(sortedDelegators.size());
     for (Credential delegator : sortedDelegators) {
       writeCredential(w, delegator);
@@ -608,6 +612,8 @@ final class DebugEpochStateEncoder {
     w.writeUInt(view.deposit());
     List<Credential> sorted = new ArrayList<>(view.delegators());
     sorted.sort(SCRIPT_FIRST);
+    // Delegators ride the tag-258 set instance (like every CBOR Set on the wire).
+    w.writeTag(258);
     w.writeArrayHeader(sorted.size());
     for (Credential delegator : sorted) {
       writeCredential(w, delegator);
@@ -749,6 +755,8 @@ final class DebugEpochStateEncoder {
       writeUnitInterval(w, v.ratioNum(), v.ratioDen());
       List<byte[]> owners = new ArrayList<>(v.selfOwners());
       owners.sort(DebugEpochStateEncoder::compareUnsigned);
+      // Self-owners ride the tag-258 set instance (like every CBOR Set on the wire).
+      w.writeTag(258);
       w.writeArrayHeader(owners.size());
       for (byte[] owner : owners) {
         w.writeBytes(owner);
@@ -843,6 +851,9 @@ final class DebugEpochStateEncoder {
       w.writeArrayHeader(0);
       return;
     }
+    // The committee rides the default StrictMaybe instance (absent = 80, present = 81 + the
+    // [members, threshold] pair) — cardano-ledger a8202cd7f3 Governance.hs:245.
+    w.writeArrayHeader(1);
     List<Credential> members = new ArrayList<>(committeeOrNull.members().keySet());
     members.sort(SCRIPT_FIRST);
     w.writeArrayHeader(2);

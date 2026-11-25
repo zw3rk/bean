@@ -84,12 +84,14 @@ class DebugEpochStatePStateTest {
             + "8200"
             + "581c"
             + fill28(0x22)
+            + "d90102"
             + "81"
             + "581c"
             + fill28(0x33)
             + "80"
             + "80"
             + "1901f4"
+            + "d90102"
             + "81"
             + "8200"
             + "581c"
@@ -105,12 +107,14 @@ class DebugEpochStatePStateTest {
             + "8200"
             + "581c"
             + fill28(0x23)
+            + "d90102"
             + "81"
             + "581c"
             + fill28(0x33)
             + "80"
             + "80"
             + "1901f4"
+            + "d90102"
             + "81"
             + "8200"
             + "581c"
@@ -130,6 +134,7 @@ class DebugEpochStatePStateTest {
             + "581d"
             + "e1"
             + fill28(0x55)
+            + "d90102"
             + "81"
             + "581c"
             + fill28(0x77)
@@ -202,6 +207,7 @@ class DebugEpochStatePStateTest {
             + "581d"
             + "e1"
             + fill28(0x55)
+            + "d90102"
             + "80"
             + "80"
             + "826b687474703a2f2f6d2e636f5820"

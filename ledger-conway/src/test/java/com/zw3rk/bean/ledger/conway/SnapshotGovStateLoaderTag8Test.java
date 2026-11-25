@@ -248,8 +248,10 @@ class SnapshotGovStateLoaderTag8Test {
 
   @Test
   void pulsingDRepStatesAreParsed() {
-    String withAnchor = "84" + "0c" + "81" + ANCHOR + "1903e8" + "81" + credKey(0x09);
-    String withoutAnchor = "84" + "0d" + "80" + "1907d0" + "80";
+    // The delegator set rides the tag-258 set instance on the wire (also when empty).
+    String withAnchor =
+        "84" + "0c" + "81" + ANCHOR + "1903e8" + "d90102" + "81" + credKey(0x09);
+    String withoutAnchor = "84" + "0d" + "80" + "1907d0" + "d90102" + "80";
     String gov =
         "87"
             + "82"

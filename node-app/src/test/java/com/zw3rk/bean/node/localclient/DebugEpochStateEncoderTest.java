@@ -280,11 +280,11 @@ final class DebugEpochStateEncoderTest {
             + "1a1443fd00"
             + "d81e82011832"
             + "8200581c" + "22".repeat(28)
-            + "81581c" + "33".repeat(28)
+            + "d90102" + "81581c" + "33".repeat(28)
             + "8301f66d72656c61792e6578616d706c65"
             + "81" + "826b68747470733a2f2f612e625820" + "aa".repeat(32)
             + "1a1dcd6500"
-            + "818201581c" + "44".repeat(28),
+            + "d90102" + "818201581c" + "44".repeat(28),
         HEX.formatHex(w.toByteArray()));
   }
 
@@ -404,7 +404,7 @@ final class DebugEpochStateEncoderTest {
             + "1901f4" // 500
             + "81" + "82" + "6f" + "68747470733a2f2f782e636f6d2f61" + "5820" + "02".repeat(32)
             + "1a1dcd6500" // 500000000
-            + "82" // [2 delegators, script first]
+            + "d90102" + "82" // tag-258 set of 2, script first
             + "8201" + "581c" + "03".repeat(28)
             + "8200" + "581c" + "00".repeat(28),
         HEX.formatHex(w.toByteArray()));
@@ -432,7 +432,7 @@ final class DebugEpochStateEncoderTest {
     CborWriter w = new CborWriter();
     DebugEpochStateEncoder.writeDRepState(
         w, new DebugEpochStateEncoder.DRepStateView(10L, null, 0L, List.of()));
-    assertEquals("840a800080", HEX.formatHex(w.toByteArray()), "[10, [], 0, []]");
+    assertEquals("840a8000d9010280", HEX.formatHex(w.toByteArray()), "[10, [], 0, []]");
   }
 
   /**
@@ -479,8 +479,8 @@ final class DebugEpochStateEncoderTest {
     assertEquals(
         "83" // [3]
             + "a2" // {2 dreps, script first}
-            + "8201" + "581c" + "01".repeat(28) + "840a801903e880"
-            + "8200" + "581c" + "00".repeat(28) + "8414801907d080"
+            + "8201" + "581c" + "01".repeat(28) + "840a801903e8" + "d9010280"
+            + "8200" + "581c" + "00".repeat(28) + "8414801907d0" + "d9010280"
             + "a2" // {2 authorizations, script first}
             + "8201" + "581c" + "02".repeat(28) + "820180"
             + "8200" + "581c" + "04".repeat(28)
@@ -541,7 +541,7 @@ final class DebugEpochStateEncoderTest {
             + "8b" // [11]
             + "191388" // 5000
             + "d81e820103" // 1/3
-            + "81581c" + "33".repeat(28)
+            + "d90102" + "81581c" + "33".repeat(28)
             + "1901f4" // 500
             + "5820" + "11".repeat(32)
             + "80" // no BLS key
@@ -594,7 +594,8 @@ final class DebugEpochStateEncoderTest {
     DebugEpochStateEncoder.writeCommittee(
         w, new DebugEpochStateEncoder.CommitteeStateView(members, 2L, 3L));
     assertEquals(
-        "82" // [2]
+        "81" // StrictMaybe Just
+            + "82" // [2]
             + "a2" // {2 members, script first}
             + "8201" + "581c" + "01".repeat(28) + "1864" // script cold, expiry 100
             + "8200" + "581c" + "00".repeat(28) + "18c8" // key cold, expiry 200

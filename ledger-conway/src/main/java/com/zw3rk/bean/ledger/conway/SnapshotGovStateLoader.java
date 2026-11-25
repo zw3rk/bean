@@ -601,7 +601,9 @@ public final class SnapshotGovStateLoader {
               }
               long deposit = r.readUInt();
               java.util.List<Credential> delegators = new java.util.ArrayList<>();
-              StrictCborReader.forEachItem(r, () -> delegators.add(readCredential(r)));
+              // The delegator set rides the tag-258 set instance (like every CBOR Set on the
+              // wire); the file-local forEachItem unwraps it.
+              forEachItem(r, () -> delegators.add(readCredential(r)));
               out.put(drep, new PulsingDRepState(expiry, anchorOrNull, deposit, delegators));
             });
     return out;
