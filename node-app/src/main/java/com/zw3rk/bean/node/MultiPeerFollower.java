@@ -4304,6 +4304,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
   }
 
+  /**
+   * Round 8 item 2: the first redial starts fast. The base redial wait a fresh failure sleeps
+   * before re-dialling; consecutive quick failures double it up to the configured bound.
+   */
+  static final long EARLY_RECONNECT_BASE_MILLIS = 1_000L;
+
+  /**
+   * Round 8 item 2: the redial wait after {@code consecutiveQuickFailures} consecutive quick
+   * failures — the base, doubling per failure, bounded by the configured steady-state backoff
+   * ({@code capMillis}). A zero cap (tests) stays zero.
+   */
+  static long reconnectDelayMillis(int consecutiveQuickFailures, long capMillis) {
+    int failures = Math.min(Math.max(consecutiveQuickFailures, 0), 30);
+    return Math.max(0L, Math.min(capMillis, EARLY_RECONNECT_BASE_MILLIS << failures));
+  }
+
+  /**
+   * Round 8 item 2: the failure count for the next redial — reset when the session just lived
+   * at least the bound (a healthy session's drop, not a flap), else grown by one (clamped so
+   * the shift in {@link #reconnectDelayMillis} can never overflow).
+   */
+  static int nextQuickFailures(long livedMillis, long capMillis, int consecutiveQuickFailures) {
+    if (livedMillis >= capMillis) {
+      return 0;
+    }
+    return Math.min(consecutiveQuickFailures + 1, 30);
+  }
+
   /** One peer's connect → intersect → follow → reconnect loop. Package-visible for testing. */
   void runPeer(String peer, BooleanSupplier running) {
     // Stage-1 default (#64): every wanted peer is HOT (consumes the chain) — byte-identical to the
@@ -4324,7 +4352,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * testing.
    */
   void runPeer(String peer, BooleanSupplier running, BooleanSupplier hot) {
+    // Round 8 item 2 (owner-approved boot redial): fast early redials — the first retry waits
+    // the base (~1 s), doubling per consecutive quick failure up to the configured bound — so a
+    // fresh cluster peers before either side forges alone, while steady-state redial stays at
+    // the bound. A session that lived at least the bound resets the growth (a healthy long
+    // session's drop is transient, not a flap), so only a quick-failure streak backs off.
+    int consecutiveQuickFailures = 0;
     while (running.getAsBoolean() && !registry.isBanned(peer)) {
+      long sessionStartMillis = watchdogNowMillis();
       try (PeerSession session = factory.connect(peer)) {
         sessions.put(peer, session);
         if (!serveWhileConnected(peer, session, running, hot)) {
@@ -4381,7 +4416,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (registry.isBanned(peer)) {
         return; // never reconnect to a banned peer
       }
-      sleep(reconnectBackoffMillis);
+      sleep(reconnectDelayMillis(consecutiveQuickFailures, reconnectBackoffMillis));
+      consecutiveQuickFailures =
+          nextQuickFailures(
+              watchdogNowMillis() - sessionStartMillis,
+              reconnectBackoffMillis,
+              consecutiveQuickFailures);
     }
   }
 

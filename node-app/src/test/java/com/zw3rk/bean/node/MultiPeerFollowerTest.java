@@ -1106,6 +1106,25 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * Round 8 item 2 (owner-approved boot redial): early redials start fast (~1 s), double per
+   * consecutive quick failure, and stay bounded by the configured steady-state backoff; a zero
+   * cap (tests) stays zero, and a session that lived at least the bound resets the growth.
+   */
+  @Test
+  void earlyRedialsStartFastGrowAndStayBounded() {
+    assertEquals(1_000L, MultiPeerFollower.reconnectDelayMillis(0, 5_000L));
+    assertEquals(2_000L, MultiPeerFollower.reconnectDelayMillis(1, 5_000L));
+    assertEquals(4_000L, MultiPeerFollower.reconnectDelayMillis(2, 5_000L));
+    assertEquals(5_000L, MultiPeerFollower.reconnectDelayMillis(3, 5_000L));
+    assertEquals(5_000L, MultiPeerFollower.reconnectDelayMillis(30, 5_000L));
+    assertEquals(0L, MultiPeerFollower.reconnectDelayMillis(9, 0L));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(6_000L, 5_000L, 7));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(5_000L, 5_000L, 7));
+    assertEquals(8, MultiPeerFollower.nextQuickFailures(100L, 5_000L, 7));
+    assertEquals(0, MultiPeerFollower.nextQuickFailures(0L, 0L, 3));
+  }
+
+  /**
    * #110 bug 2 (FAST-EVICT KILLS THE HUB / strands the follow). On a single-hub net (all magic-164
    * stake advertises ONE relay) the node's only path forward is that one peer; a freshly-connected
    * peer streams forward from an old intersect and looks "behind the field" for a beat. Evicting
