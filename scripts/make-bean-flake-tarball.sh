@@ -20,9 +20,14 @@
 # containing exactly: flake.nix, flake.lock, nix/bean-release.json (with every
 # `local` override stripped as a safety net — the tracked file carries none; local
 # overrides live in the untracked nix/bean-release.local.json, never staged),
-# nix/bean-packages.nix, nix/cardano-node-wrapper.sh, plus the vendored
-# cardano-node compatibility shim (nix/compat/) so the published flake's
-# cardano-node package builds without the full worktree.
+# nix/bean-packages.nix, nix/cardano-node-wrapper.sh, every native-library file
+# flake.nix reaches (nix/portable/darwin.nix, the three *-natives.nix files,
+# plus the scripts and TSV the aarch64 cleanSource filter imports), and the
+# vendored cardano-node compatibility shim (nix/compat/) so the published
+# flake's cardano-node package evaluates standalone without the full worktree.
+# H1: the tarball once shipped without the natives files, so the published
+# flake did not evaluate. The builder now stages them and eval-checks the
+# staged flake before writing the tarball (fail closed).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -54,8 +59,16 @@ OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd -P)
 
 for f in flake.nix flake.lock nix/bean-release.json nix/bean-packages.nix \
          nix/cardano-node-wrapper.sh \
+         nix/portable/darwin.nix \
+         nix/linux-x86_64-portable-natives.nix \
+         nix/linux-aarch64-portable-natives.nix \
+         nix/windows-mingw-natives.nix \
          scripts/cardano-node-compat/cardano-node.sh \
-         scripts/cardano-node-compat/wb-translate-lib.sh; do
+         scripts/cardano-node-compat/wb-translate-lib.sh \
+         scripts/build-portable-natives.sh \
+         scripts/postprocess-linux-aarch64.sh \
+         scripts/check-distribution-portable.py \
+         config/natives/native-sources.tsv; do
   [[ -f "$ROOT/$f" ]] || fail "missing $f"
 done
 python3 -c 'import json; d=json.load(open("nix/bean-release.json")); assert d["version"] == "'"$VERSION"'", "bean-release.json version mismatch"' \
@@ -66,10 +79,21 @@ WORK=$(mktemp -d "${OUTPUT_DIR}/.bean-flake-work.XXXXXX")
 cleanup() { chmod -R u+w "$WORK" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 STAGE="$WORK/stage"
-mkdir -p "$STAGE/nix/compat"
+mkdir -p "$STAGE/nix/compat" "$STAGE/nix/portable" "$STAGE/scripts" "$STAGE/config/natives"
 cp "$ROOT/flake.nix" "$ROOT/flake.lock" "$STAGE/"
 cp "$ROOT/nix/bean-release.json" "$ROOT/nix/bean-packages.nix" \
   "$ROOT/nix/cardano-node-wrapper.sh" "$STAGE/nix/"
+cp "$ROOT/nix/portable/darwin.nix" "$STAGE/nix/portable/"
+cp "$ROOT/nix/linux-x86_64-portable-natives.nix" \
+  "$ROOT/nix/linux-aarch64-portable-natives.nix" \
+  "$ROOT/nix/windows-mingw-natives.nix" "$STAGE/nix/"
+# Whatever the natives expressions import: the aarch64 cleanSource filter
+# reaches these worktree paths (relative to the flake root), so the staged
+# flake needs them too.
+cp "$ROOT/scripts/build-portable-natives.sh" \
+  "$ROOT/scripts/postprocess-linux-aarch64.sh" \
+  "$ROOT/scripts/check-distribution-portable.py" "$STAGE/scripts/"
+cp "$ROOT/config/natives/native-sources.tsv" "$STAGE/config/natives/"
 chmod 0444 "$STAGE/nix/bean-packages.nix" "$STAGE/nix/cardano-node-wrapper.sh"
 # The published flake must never ship laptop `local` overrides: they point at
 # file paths that do not exist on any other machine, and the flake prefers
@@ -103,6 +127,19 @@ leaked = [s for s, spec in release.get("systems", {}).items() if "local" in spec
 if leaked:
     sys.exit("staged bean-release.json still has `local` for: " + ", ".join(sorted(leaked)))
 EOF
+
+# H1 self-check: the staged flake must evaluate standalone (fail closed — no
+# tarball on a broken stage). Evaluating each system's cardano-node drvPath
+# touches every staged natives expression (darwin, both linux files, windows
+# cross); the derivation itself is never built here, and the dist fetch is
+# lazy, so this needs no network beyond the flake inputs.
+command -v nix >/dev/null 2>&1 || fail "nix is required for the standalone eval self-check"
+for system in aarch64-darwin x86_64-linux aarch64-linux; do
+  nix eval "path:$STAGE#packages.$system.cardano-node.drvPath" >/dev/null \
+    || fail "staged flake does not evaluate: packages.$system.cardano-node"
+done
+nix eval "path:$STAGE#packages.x86_64-linux.portable-natives-windows-x86_64.drvPath" >/dev/null \
+  || fail "staged flake does not evaluate: portable-natives-windows-x86_64"
 
 TARBALL="$OUTPUT_DIR/bean-$VERSION.tar.gz"
 python3 - "$STAGE" "$TARBALL" "$EPOCH" <<'EOF'
