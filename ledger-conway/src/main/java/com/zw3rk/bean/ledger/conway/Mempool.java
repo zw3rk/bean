@@ -5980,7 +5980,9 @@ public final class Mempool {
   /**
    * Bound one {@link #admit}'s total wait for space, across wakes; {@code <= 0} (the default)
    * waits until space frees, the candidate fails re-validation, or {@link #shutdown}. The wait
-   * ends with a {@code RESOURCE} reject naming the timeout, never an eviction.
+   * ends with a {@code RESOURCE} reject naming the timeout, never an eviction. Production wires
+   * the budget from {@code -Dcardano.bean.mempool.backpressureWaitMillis} (unset means no time
+   * limit, matching upstream's blocking {@code addTxs}); see {@code MempoolBoot}.
    */
   public synchronized void setBackpressureWaitMillis(long millis) {
     this.backpressureWaitMillis = Math.max(0, millis);
@@ -5993,7 +5995,9 @@ public final class Mempool {
 
   /**
    * F4: end every parked admission wait with a shutdown reject. Idempotent; also wakes waiters
-   * parked while the flag was armed and since disarmed.
+   * parked while the flag was armed and since disarmed. Production calls this from the
+   * ServeStage shutdown steps, so parked N2N/N2C submitters wake at once when the node goes
+   * away instead of waiting for a drain that never comes.
    */
   public void shutdown() {
     shut = true;

@@ -87,12 +87,13 @@ public final class MempoolTxConsumer implements TxConsumer {
    * the V2 scoring/dedupe semantics ({@code hasTx}, the accept/reject verdict) unchanged. Off
    * is today's behaviour byte for byte.
    *
-   * <p>Reads the same property the node boot wires into the mempool (see {@code
-   * FullNodeMain#MEMPOOL_CAPACITY_BACKPRESSURE_PROP}), so the gate and the mempool agree without
-   * a cross-module call on the hot path.
+   * <p>L2: the single resolver both this gate and the boot path call ({@link
+   * com.zw3rk.bean.node.FullNodeMain#overriddenMempoolCapacityBackpressure}), so the gate and
+   * the mempool agree on every spelling — including surrounding whitespace, which {@code
+   * Boolean.getBoolean} would silently read as false.
    */
   public static boolean configuredCapacityBackpressure() {
-    return Boolean.getBoolean("cardano.bean.mempool.capacityBackpressure");
+    return com.zw3rk.bean.node.FullNodeMain.overriddenMempoolCapacityBackpressure();
   }
 
   private final Mempool mempool;

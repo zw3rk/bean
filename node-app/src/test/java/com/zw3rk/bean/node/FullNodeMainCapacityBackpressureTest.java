@@ -16,9 +16,11 @@
  */
 package com.zw3rk.bean.node;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.node.relay.MempoolTxConsumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -57,5 +59,26 @@ final class FullNodeMainCapacityBackpressureTest {
   void falseKeepsBackpressureDisabled() {
     System.setProperty(FullNodeMain.MEMPOOL_CAPACITY_BACKPRESSURE_PROP, "false");
     assertFalse(FullNodeMain.overriddenMempoolCapacityBackpressure());
+  }
+
+  /**
+   * L2 (round-9 review): the N2N ingest gate parsed the same flag with {@code Boolean.getBoolean}
+   * (no trim) while the boot resolver trims, so {@code -D...="true "} parked the mempool while
+   * the ingest gate still shed. Both resolvers now agree on every spelling.
+   */
+  @Test
+  void ingestGateAgreesWithTheBootResolverOnEverySpelling() {
+    String[] spellings = {null, "   ", "true", "true ", " TRUE", "false", "false ", "yes"};
+    for (String spelling : spellings) {
+      if (spelling == null) {
+        System.clearProperty(FullNodeMain.MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
+      } else {
+        System.setProperty(FullNodeMain.MEMPOOL_CAPACITY_BACKPRESSURE_PROP, spelling);
+      }
+      assertEquals(
+          FullNodeMain.overriddenMempoolCapacityBackpressure(),
+          MempoolTxConsumer.configuredCapacityBackpressure(),
+          "spelling <" + spelling + ">");
+    }
   }
 }

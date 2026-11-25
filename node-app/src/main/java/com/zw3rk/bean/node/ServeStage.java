@@ -91,6 +91,52 @@ final class ServeStage {
   }
 
   /**
+   * M3: the shutdown hook's non-blocking pre-steps, in the order the hook runs them.
+   * Package-visible so the mempool-shutdown regression test drives the production order instead
+   * of a mirror. The mempool step runs first: parked back-pressure submitters (N2N
+   * TxSubmission2 and N2C submit threads) wake at once with a SHUT_DOWN reject instead of
+   * waiting for a drain that never comes.
+   *
+   * @param mempool the node's mempool, or null on paths without one; a null mempool is a no-op
+   */
+  static List<ShutdownStep> shutdownPreSteps(
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop,
+      MetricsServer metricsServer,
+      LiveMetrics liveMetrics,
+      Mempool mempool) {
+    return List.of(
+        new ShutdownStep(
+            "shut down mempool admission waits",
+            () -> {
+              if (mempool != null) {
+                mempool.shutdown();
+              }
+            }),
+        new ShutdownStep(
+            "stop mithril signer",
+            () -> {
+              Runnable stop = mithrilSignerStop == null ? null : mithrilSignerStop.get();
+              if (stop != null) {
+                stop.run();
+              }
+            }),
+        new ShutdownStep(
+            "close metrics server",
+            () -> {
+              if (metricsServer != null) {
+                metricsServer.close();
+              }
+            }),
+        new ShutdownStep(
+            "close live metrics",
+            () -> {
+              if (liveMetrics != null) {
+                liveMetrics.close();
+              }
+            }));
+  }
+
+  /**
    * H1 + round-2 A: the shutdown hook's checkpoint-alignment trio (seal η, persist the UTxO
    * overlay, fold the settled ledger checkpoint), in the order the hook runs them. Package-visible
    * so the seal-timeout regression test drives the production order instead of a mirror.
@@ -413,31 +459,8 @@ final class ServeStage {
                   // (its entry/exit lines name the stuck close), provided the pre-steps returned
                   // at once as usual.
                   List<ShutdownStep> checkpointSteps = new ArrayList<>();
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "stop mithril signer",
-                          () -> {
-                            Runnable stop = mithrilSignerStop.get();
-                            if (stop != null) {
-                              stop.run();
-                            }
-                          }));
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "close metrics server",
-                          () -> {
-                            if (metricsServer != null) {
-                              metricsServer.close();
-                            }
-                          }));
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "close live metrics",
-                          () -> {
-                            if (liveMetrics != null) {
-                              liveMetrics.close();
-                            }
-                          }));
+                  checkpointSteps.addAll(
+                      shutdownPreSteps(mithrilSignerStop, metricsServer, liveMetrics, mempool));
                   checkpointSteps.addAll(
                       shutdownAlignmentSteps(
                           nonceSeal,

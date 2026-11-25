@@ -108,4 +108,30 @@ final class Lf1MempoolCapacityBootHarnessTest {
     BootProbe probe = bootToSeam(dir, "--leios", "--leios-wire", "cip");
     assertEquals(2L * ((90_112L - 1_024L) + 12_000_000L), probe.mempool().capacityBytes());
   }
+
+  /**
+   * M3 (round-9 review): the back-pressure park budget is wired from {@code
+   * -Dcardano.bean.mempool.backpressureWaitMillis} at boot; unset means no time limit.
+   */
+  @Test
+  void theBackpressureWaitBudgetIsWiredFromTheProperty(@TempDir Path dir) throws Exception {
+    System.setProperty(FullNodeMain.MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP, "7500");
+    try {
+      BootProbe probe = bootToSeam(dir);
+      assertEquals(
+          7_500L,
+          probe.mempool().backpressureWaitMillis(),
+          "the park budget reaches the mempool");
+    } finally {
+      System.clearProperty(FullNodeMain.MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
+    }
+  }
+
+  @Test
+  void unsetWaitBudgetMeansNoTimeLimit(@TempDir Path dir) throws Exception {
+    System.clearProperty(FullNodeMain.MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
+    BootProbe probe = bootToSeam(dir);
+    assertEquals(
+        0L, probe.mempool().backpressureWaitMillis(), "default 0 = no time limit, as upstream");
+  }
 }

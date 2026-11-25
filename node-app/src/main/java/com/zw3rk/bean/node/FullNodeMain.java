@@ -371,19 +371,49 @@ public final class FullNodeMain {
   /**
    * Resolve the F4 capacity-back-pressure flag, honoring {@link
    * #MEMPOOL_CAPACITY_BACKPRESSURE_PROP}. Returns {@code false} (today's evict/refuse behaviour,
-   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean.
+   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean. Pure
+   * (no logging): the single resolver both the boot path and the per-tx N2N ingest gate call —
+   * L2 — with the boot log owned by {@code MempoolBoot}.
    */
-  static boolean overriddenMempoolCapacityBackpressure() {
+  public static boolean overriddenMempoolCapacityBackpressure() {
     String override = System.getProperty(MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
     if (override == null || override.isBlank()) {
       return false;
     }
-    boolean v = Boolean.parseBoolean(override.trim());
-    if (v) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format("🧪 mempool capacity back-pressure enabled via -D%s", MEMPOOL_CAPACITY_BACKPRESSURE_PROP));
+    return Boolean.parseBoolean(override.trim());
+  }
+
+  /**
+   * M3 system property (back-pressure park budget): how long one parked admission waits for
+   * space in total, across wakes. {@code 0} (the default, unset or blank) means no time limit —
+   * the park ends only on a wake (re-judge) or shutdown, which matches upstream's blocking
+   * {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set budget
+   * ends the park with a {@code RESOURCE} reject naming the timeout.
+   */
+  static final String MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP =
+      "cardano.bean.mempool.backpressureWaitMillis";
+
+  /**
+   * Resolve the F4 back-pressure park budget, honoring {@link
+   * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property
+   * is unset/blank; otherwise parses it as millis, failing loudly on an explicit non-positive
+   * or non-numeric value.
+   */
+  static long overriddenMempoolBackpressureWaitMillis() {
+    String override = System.getProperty(MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
+    if (override == null || override.isBlank()) {
+      return 0;
     }
+    long v = Long.parseLong(override.trim());
+    if (v <= 0) {
+      throw new IllegalArgumentException(
+          MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP + " must be positive, got " + v);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool back-pressure park budget: %d ms via -D%s",
+            v, MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP));
     return v;
   }
 
