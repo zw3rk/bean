@@ -783,11 +783,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       return null; // unsynced → wrapped [{}, 1]
     }
     // Maybe(set<poolId>): null/empty filter ⇒ all pools, else the queried subset (pools absent
-    // from the tracked distribution are omitted; the total stays the full one — see
+    // from the set-snapshot distribution are omitted; the total stays the full snapshot one — see
     // LedgerStakeQueries#poolDistr2). One hold of the fold's monitor, as above.
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
-    long supply = maxLovelaceSupply;
-    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, supply, dijkstra, filter));
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, dijkstra, filter));
     return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 

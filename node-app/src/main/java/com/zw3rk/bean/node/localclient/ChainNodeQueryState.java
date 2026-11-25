@@ -255,8 +255,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
       return null; // unsynced → wrapped [{}, 1]
     }
     Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
-    long supply = maxLovelaceSupply;
-    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, supply, dijkstra, filter));
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr2(ls, dijkstra, filter));
     return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 

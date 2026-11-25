@@ -823,10 +823,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           // GetStakePoolParams — `query pool-params`. Result is map<poolId, StakePoolParams>.
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
           // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result
-          // is core PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. At Dijkstra,
-          // SJust is 4 fields and SNothing is 3 (9df9f98c and d93c6546 PoolDistr.hs). eraIndex is
-          // this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form that writes 4
-          // fields at version >= 12, including 80 for SNothing) is not served.
+          // is core PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. The row shape
+          // is era-version-gated (cardano-ledger a8202cd7f3 PoolDistr.hs:89-96): below version 12
+          // (Conway) every row is 3 fields; at 12 (Dijkstra) every row is 4 fields, with SNothing
+          // as 80. eraIndex is this query's own envelope arm. Tag 36 (GetPoolDistr2, the API form
+          // with the set-snapshot source) is served under GetCBOR (case 9) below.
           case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
           // GetStakeDistribution (tag 5, deprecated) — older cardano-cli versions (10.x) send
           // this for `query stake-distribution`. Upstream (0ce94ef21 Shelley/Ledger/Query.hs:
