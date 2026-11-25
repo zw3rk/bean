@@ -609,15 +609,49 @@ final class ProducerWiring {
   }
 
   /**
+   * The chain tip supplier for {@code Forge.Loop.BlockContext}: the live {@link
+   * com.zw3rk.bean.storage.ChainDb#tip()} read at tick time. Set once where the forge trace is
+   * installed (the producer wiring owns the chain handle); null until then, and a null supplier
+   * emits no {@code BlockContext} — uninstalled paths (pure relay, tests without a chain) stay
+   * silent while an installed-but-empty chain renders the upstream genesis form.
+   */
+  private static volatile java.util.function.Supplier<Optional<StoredBlock>> blockContextTip;
+
+  /** Production/test seam: the tip {@link #blockContextTip} reads (null clears it). */
+  static void setBlockContextTip(java.util.function.Supplier<Optional<StoredBlock>> tip) {
+    blockContextTip = tip;
+  }
+
+  /**
    * One forge clock for every pool. The payload is built inside {@link LocliTraceHookup#emit}, so
    * a trace-off process pays a volatile read and does not allocate the event. Slot-only leadership
-   * check: the utxo/density overload would overwrite MachPerf.
+   * check: the utxo/density overload would overwrite MachPerf. The per-slot context trio follows
+   * the upstream order (check, context, ledger state, ledger view, verdict); {@code BlockContext}
+   * renders the live tip exactly like the reference ({@code "<hex>@<slot>"}, {@code tipBlockNo}
+   * one past the header block number, {@code "genesis (origin)"}/0 on the empty chain).
    */
   private static final ForgeTrace LOCLI_FORGE_TRACE =
       new ForgeTrace() {
         @Override
         public void leadershipCheckStarted(long slot) {
           LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+          java.util.function.Supplier<Optional<StoredBlock>> tipOf = blockContextTip;
+          if (tipOf != null) {
+            LocliTraceHookup.emit(
+                () -> {
+                  Optional<StoredBlock> tip = tipOf.get();
+                  if (tip.isEmpty()) {
+                    return TraceEvents.forgeBlockContext(slot, "genesis (origin)", 0L);
+                  }
+                  StoredBlock t = tip.get();
+                  return TraceEvents.forgeBlockContext(
+                      slot,
+                      LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo(),
+                      t.blockNo() + 1L);
+                });
+          }
+          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerState(slot));
+          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerView(slot));
         }
 
         @Override
@@ -655,11 +689,65 @@ final class ProducerWiring {
         public void didntAdopt(long slot, byte[] hash) {
           LocliTraceHookup.emit(() -> TraceEvents.didntAdoptBlock(slot));
         }
+
+        @Override
+        public void tickedLedgerState(long slot, Optional<StoredBlock> prevTip) {
+          LocliTraceHookup.emit(() -> TraceEvents.forgeTickedLedgerState(slot, prevPoint(prevTip)));
+        }
+
+        @Override
+        public void mempoolSnapshot(
+            long slot, Optional<StoredBlock> prevTip, ForgeTrace.MempoolSyncPoint sync) {
+          LocliTraceHookup.emit(
+              () ->
+                  TraceEvents.forgingMempoolSnapshot(
+                      slot,
+                      prevPoint(prevTip),
+                      sync.tipHash().length == 0
+                          ? "genesis"
+                          : LocliTraceHookup.hex(sync.tipHash()),
+                      sync.judgedSlot()));
+        }
       };
 
   /** The listener installed on every pool loop. */
   static ForgeTrace locliForgeTrace() {
     return LOCLI_FORGE_TRACE;
+  }
+
+  /**
+   * The forge predecessor point in upstream's {@code renderPointForDetails} form:
+   * {@code "<hex>@<slot>"} on a real parent, {@code "genesis (origin)"} on a genesis child —
+   * the same form the {@code BlockContext} tip uses.
+   */
+  static String prevPoint(Optional<StoredBlock> prevTip) {
+    if (prevTip.isEmpty()) {
+      return "genesis (origin)";
+    }
+    StoredBlock t = prevTip.get();
+    return LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo();
+  }
+
+  /**
+   * The live mempool sync point for the {@code ForgingMempoolSnapshot} trace: the point the
+   * held set was reconciled with and the slot it was judged for (the ticked successor of that
+   * tip, {@code 0} at origin — upstream's {@code isTip}/{@code isSlotNo}). Empty when the point
+   * is unknown (an adopt is racing the forge); the forge then traces neither this nor the
+   * ticked-ledger line for the attempt.
+   */
+  static Optional<ForgeTrace.MempoolSyncPoint> mempoolSyncPoint(Mempool mempool) {
+    if (mempool == null) {
+      return Optional.empty();
+    }
+    LedgerPoint at = mempool.revalidatedAt();
+    if (at == null) {
+      return Optional.empty();
+    }
+    byte[] hash = at.hash();
+    if (hash == null || hash.length == 0) {
+      return Optional.of(ForgeTrace.MempoolSyncPoint.origin());
+    }
+    return Optional.of(new ForgeTrace.MempoolSyncPoint(hash, at.slot(), at.slot() + 1));
   }
 
   /**
@@ -5613,8 +5701,23 @@ final class ProducerWiring {
         }
       }
       ForgeTrace forgeTrace = locliForgeTrace();
+      // The BlockContext tip is the same chain handle the forge reads: one live read per slot,
+      // rendered "<hex>@<slot>" with tipBlockNo one past the header block number.
+      setBlockContextTip(chainDb::tip);
+      // The LedgerMetrics sampler: one daemon thread on a producer (relays sample nothing,
+      // upstream's relay frequency 0), one line per slot ~700 ms past its start — but only when
+      // the locli trace is installed (StorageStage installs before production starts, so the
+      // holder is final here). A trace-off producer takes no sampler thread and no per-slot
+      // live-state locks at all.
+      if (LocliTraceHookup.installed() != null) {
+        com.zw3rk.bean.node.forge.LedgerMetricsSampler.start(
+            forgeSlotClock, chainDb, mempool, tracker, running);
+      }
       for (ProducerService.PoolProducer pp : poolProducers) {
         pp.loop().setForgeTrace(forgeTrace);
+        // The live mempool sync point for the ForgingMempoolSnapshot trace, read per forge
+        // attempt after the body snapshot.
+        pp.loop().setMempoolSyncPointSupplier(() -> mempoolSyncPoint(mempool));
         pp.loop()
             .setBuildNanosSink(
                 buildReserveSink(

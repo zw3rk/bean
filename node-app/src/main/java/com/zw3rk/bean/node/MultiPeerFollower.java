@@ -144,6 +144,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private ChainDbReorgExecutor gated(ChainDbReorgExecutor executor) {
     executor.setBranchLedgerValidator(branchLedgerValidator);
     executor.setSyncTimers(syncTimers);
+    // Round 8 item 1 (owner-approved genesis-fork fix): while the immutable tip is still genesis
+    // (nothing settled) and the validator seed is genesis-compatible — the same window and guard
+    // as F10 — the executor may resolve an empty-anchor miss to Origin instead of refusing it
+    // as too deep, so two 1-block forks from genesis converge as an ordinary sub-k switch.
+    executor.setAllowOriginAncestor(
+        chainDb.settledTip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin()));
     return executor;
   }
 
@@ -887,6 +893,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private final PeerSessionFactory factory;
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
+
+  /** M1 test seam: the redial backoff sleeper. Production parks the follow thread for real. */
+  @FunctionalInterface
+  interface RedialSleeper {
+    void sleep(long millis);
+  }
+
+  private volatile RedialSleeper redialSleeper = MultiPeerFollower::sleep;
+
+  /** M1: install a recording or no-op sleeper for the redial delay-sequence test. */
+  void setRedialSleeperForTest(RedialSleeper sleeper) {
+    redialSleeper = java.util.Objects.requireNonNull(sleeper, "sleeper");
+  }
   // FOLLOW-9 (2026-07-13 review §A): the dynamic reconcile loop's liveness heartbeat — incremented
   // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
   // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
@@ -4298,6 +4317,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
   }
 
+  /**
+   * Round 8 item 2: the first redial starts fast. The base redial wait a fresh failure sleeps
+   * before re-dialling; consecutive quick failures double it up to the configured bound.
+   */
+  static final long EARLY_RECONNECT_BASE_MILLIS = 1_000L;
+
+  /**
+   * Round 8 item 2: the redial wait after {@code consecutiveQuickFailures} consecutive quick
+   * failures — the base, doubling per failure, bounded by the configured steady-state backoff
+   * ({@code capMillis}). A zero cap (tests) stays zero.
+   */
+  static long reconnectDelayMillis(int consecutiveQuickFailures, long capMillis) {
+    int failures = Math.min(Math.max(consecutiveQuickFailures, 0), 30);
+    return Math.max(0L, Math.min(capMillis, EARLY_RECONNECT_BASE_MILLIS << failures));
+  }
+
+  /**
+   * Round 8 item 2: the failure count for the next redial — reset when the session just lived
+   * at least the bound (a healthy session's drop, not a flap), else grown by one (clamped so
+   * the shift in {@link #reconnectDelayMillis} can never overflow).
+   */
+  static int nextQuickFailures(long livedMillis, long capMillis, int consecutiveQuickFailures) {
+    if (livedMillis >= capMillis) {
+      return 0;
+    }
+    return Math.min(consecutiveQuickFailures + 1, 30);
+  }
+
   /** One peer's connect → intersect → follow → reconnect loop. Package-visible for testing. */
   void runPeer(String peer, BooleanSupplier running) {
     // Stage-1 default (#64): every wanted peer is HOT (consumes the chain) — byte-identical to the
@@ -4318,7 +4365,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * testing.
    */
   void runPeer(String peer, BooleanSupplier running, BooleanSupplier hot) {
+    // Round 8 item 2 (owner-approved boot redial): fast early redials — the first retry waits
+    // the base (~1 s), doubling per consecutive quick failure up to the configured bound — so a
+    // fresh cluster peers before either side forges alone, while steady-state redial stays at
+    // the bound. A session that lived at least the bound resets the growth (a healthy long
+    // session's drop is transient, not a flap), so only a quick-failure streak backs off.
+    int consecutiveQuickFailures = 0;
     while (running.getAsBoolean() && !registry.isBanned(peer)) {
+      long sessionStartMillis = watchdogNowMillis();
       try (PeerSession session = factory.connect(peer)) {
         sessions.put(peer, session);
         if (!serveWhileConnected(peer, session, running, hot)) {
@@ -4375,7 +4429,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (registry.isBanned(peer)) {
         return; // never reconnect to a banned peer
       }
-      sleep(reconnectBackoffMillis);
+      // M1: the session's lived time is read BEFORE the backoff sleep, so the sleep never feeds
+      // the reset below. Reading it after the sleep counted the backoff as lived time: after a
+      // bound-length sleep the counter reset and the delays cycled 1/2/4/5 s against a dead peer
+      // instead of holding the bound.
+      long livedMillis = watchdogNowMillis() - sessionStartMillis;
+      redialSleeper.sleep(reconnectDelayMillis(consecutiveQuickFailures, reconnectBackoffMillis));
+      consecutiveQuickFailures =
+          nextQuickFailures(livedMillis, reconnectBackoffMillis, consecutiveQuickFailures);
     }
   }
 
@@ -4507,6 +4568,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     }
     if (fallbackStart != null && !intersectPoints.contains(fallbackStart)) {
       intersectPoints.add(fallbackStart);
+    }
+    // F10 (round 6, owner-approved "Offer Origin while young"): also offer Point.ORIGIN,
+    // appended LAST (lowest priority — findIntersect takes the first offered point the peer
+    // holds — after the seed), but ONLY while the local immutable tip is still genesis: no
+    // block is k-deep yet, i.e. bean's durable-settled tip (chainDb.settledTip: the newest
+    // immutable block covered by a completed force, empty when no settled block is durable
+    // yet) is empty. Mirror of upstream: the ChainSync client's fragment is anchored at
+    // genesis until k blocks are immutable, so genesis is always selectable then. Once the
+    // immutable tip is past genesis, Origin leaves the offer (the converse regression pins
+    // this). SEC-F-3 is untouched: Origin is now an OFFERED point, so the offered-points
+    // guard below still applies — a peer answering a point we did not offer is still banned,
+    // and IntersectNotFound still bans.
+    if (chainDb.settledTip().isEmpty() && !intersectPoints.contains(Point.ORIGIN)) {
+      intersectPoints.add(Point.ORIGIN);
     }
     ChainSyncMessage intersect = session.findIntersect(intersectPoints);
     // SEC-F-3: fail closed on anchor loss. An IntersectNotFound is never an anchor — ban and
@@ -4661,7 +4736,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * <p>Returns {@code true} on a valid seed: either a legitimate no-op — the anchor is our chain's
    * start (the empty anchor, or the trusted fallback-start / snapshot point, which is not a stored
    * block) so the seed state is already correct there — or the validator was fast-forwarded through
-   * the settled headers up to a real stored anchor. Returns {@code false} <em>fail-loud</em>
+   * the settled headers up to a real stored anchor. F10 adds one more no-op: the empty anchor is
+   * also accepted while the immutable tip is still genesis (settledTip empty) with a
+   * genesis-compatible seed, so an offered Origin anchors at genesis. Returns {@code false}
+   * <em>fail-loud</em>
    * (incident #52, gap 2) when the anchor is non-empty, is NOT the fallback-start, and is absent
    * from the chain store: there is nothing to fast-forward to, so seeding a validator at it and
    * adopting off it would mis-seed against a chain that does not descend from ours — the caller
@@ -4678,7 +4756,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // SEC-F-3: the empty (origin) anchor bootstraps ONLY from an empty store at the seed point —
       // a non-empty store has real checkpoints to anchor on, and seeding it from origin would
       // validate pre-snapshot history the validators were never seeded for.
-      return chainDb.tip().isEmpty() && (fallbackStart == null || fallbackStart.isOrigin());
+      // F10 (round 6, owner-approved "Offer Origin while young"): an OFFERED Origin (appended in
+      // openFragment while the immutable tip is still genesis) must anchor AT GENESIS, never at an
+      // invented anchor — so the empty anchor is also accepted while nothing is durable yet
+      // (settledTip empty) provided the validator seed is genesis-compatible (from-genesis cold
+      // boot passes a null seed point, or an origin one; a snapshot-seeded validator still
+      // refuses, exactly as before). The per-peer validator is fresh from the factory here, so
+      // the local volatile blocks are irrelevant: a genesis-seeded validator validates the peer's
+      // chain from block 0, as upstream's genesis-anchored fragment does until k blocks are
+      // immutable. (tip() empty implies settledTip() empty, so the old empty-store cases still
+      // pass through this same condition.)
+      return chainDb.settledTip().isEmpty()
+          && (fallbackStart == null || fallbackStart.isOrigin());
     }
     if (fallbackStart != null && Arrays.equals(anchorHash, fallbackStart.hash())) {
       return true; // bootstrap from the seed-point anchor: the seed state is already right

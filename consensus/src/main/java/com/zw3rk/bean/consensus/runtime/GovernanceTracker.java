@@ -2239,7 +2239,19 @@ public final class GovernanceTracker implements BlockSink {
       metaOverrides.putAll(checkpoint.priorMeta());
       votesOverrides.putAll(checkpoint.priorVotes());
     }
-    if (!found) {
+    // H2/N3: only an ORIGIN query against an ORIGIN anchor or floor resolves below the
+    // oldest retained checkpoint — the young genesis window, where the seed is the genesis
+    // governance. A snapshot or TRUST boot's point-state anchor (or a history floor at any
+    // other point) keeps reading empty here, exactly as on master: only pointState (the LSQ
+    // path) answers those. The walk above already undid every checkpoint, so the base it
+    // reconstructs from is the genesis state.
+    boolean belowOldest =
+        LedgerPoint.ORIGIN.equals(point)
+            && (historyFloor != null
+                ? LedgerPoint.ORIGIN.equals(historyFloor)
+                : LedgerPoint.ORIGIN.equals(pointStateAnchor))
+            && (history.isEmpty() || history.peekFirst().point().slot() > point.slot());
+    if (!found && !belowOldest) {
       return java.util.Optional.empty();
     }
     return java.util.Optional.of(

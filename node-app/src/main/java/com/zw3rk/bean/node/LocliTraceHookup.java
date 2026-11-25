@@ -43,30 +43,38 @@ import java.util.concurrent.TimeUnit;
 /**
  * Attaches the JSON-lines locli trace emitter ({@link LocliTraceEmitter}) to the running node's
  * real seams, so a harness that installs it with {@code BEAN_LOCLI_TRACE} set captures the
- * workbench core-subset trace stream (envelope {@code at/ns/data/thread/host}; namespaces {@code Resources},
+ * workbench core-subset trace stream (envelope {@code at/ns/data/sev/thread/host}; namespaces {@code Resources},
  * {@code LedgerMetrics}, {@code Forge.Loop.*}, {@code ChainSync.Client.DownloadedHeader},
  * {@code BlockFetch.*}, {@code ChainDB.AddBlockEvent}, {@code TxSubmission.TxInbound.*},
- * {@code Mempool.*}). {@code LedgerMetrics} stays unwired: the live ledger can report a UTxO
- * count, and the chain fragment has no {@code fragmentChainDensity}. A guessed density would
- * overwrite the MachPerf head.
+ * {@code Mempool.*}). {@code LedgerMetrics} is SUSPENDED (round 7): the sampler ({@link
+ * com.zw3rk.bean.node.forge.LedgerMetricsSampler}) exists and the density/delegation reads are
+ * exact, but the only available UTxO count ({@code Mempool#validationBaseSize} over the
+ * lookup-only LSM view) is documented approximate — P7 proved it (constant 3). Per the trace
+ * contract the line is omitted until an exact tip-UTxO count exists; see {@code
+ * round7/trace-definitions.md}. A relaxed mempool would omit the line rather than guessing.
  *
  * <p>Attached today: the mempool admit seam ({@link Mempool#observe} — every admit verdict,
  * including rejects, becomes {@code Mempool.AddedTx}/{@code Mempool.RejectedTx}) and the
  * {@code Resources} namespace (a daemon loop emitting {@link TraceResources#snapshotMap} — JVM
  * plus OS/cgroup series, with the GHC-only counters documented as absent in {@link
  * TraceResources}). The remaining namespaces ({@code Forge.Loop}, ChainSync/BlockFetch client,
- * ChainDB, TxSubmission inbound) have golden-covered emit factories in {@link TraceEvents}; their
- * per-event call sites emit through the {@link #installed} holder (a volatile read plus null
- * check when the trace is off): {@code forgedBlock} at {@code ProducerWiring.onForged}, {@code
- * downloadedHeader} on every accepted follower header, {@code adoptedBlock} once per committed
- * switch in {@code observeAdoptedHeaderFormat} (both flush and re-anchor paths), and {@code
- * txInboundCollected} per received tx in {@code MempoolTxConsumer.receive} (peer unattributed —
- * the N2N layer hands the consumer bare bytes; the admit seam attributes verdicts) followed by
- * exactly one same-thread {@code txInboundProcessed} ({@code accepted+rejected = 1}) after the
- * verdict or the cap decision. A throw before a verdict emits no Processed. Still out:
- * the per-slot leadership verdict (it lives in consensus {@code ForgeLoop.tick}, which cannot
- * see this node-app holder) and non-adopt outcomes (no honest slot is at hand at the skip
- * sites).
+ * ChainDB, TxSubmission inbound, {@code Shutdown.Requesting}) have golden-covered emit factories
+ * in {@link TraceEvents}; their per-event call sites emit through the {@link #installed} holder
+ * (a volatile read plus null check when the trace is off): {@code forgedBlock} at {@code
+ * ProducerWiring.onForged}, {@code downloadedHeader} on every accepted follower header, {@code
+ * adoptedBlock} once per committed switch in {@code observeAdoptedHeaderFormat} (both flush and
+ * re-anchor paths), {@code txInboundCollected} per received tx in {@code
+ * MempoolTxConsumer.receive} (peer unattributed — the N2N layer hands the consumer bare bytes;
+ * the admit seam attributes verdicts) followed by exactly one same-thread {@code
+ * txInboundProcessed} ({@code accepted+rejected = 1}) after the verdict or the cap decision,
+ * the per-slot forge context trio ({@code StartLeadershipCheck}, {@code BlockContext} from the
+ * live chain tip, {@code LedgerState}, {@code LedgerView}) in the {@code ForgeLoop} leadership
+ * callback, and {@code Shutdown.Requesting} first in the serve-stage shutdown hook. A throw
+ * before a verdict emits no Processed. Still out: the runtime ledger snapshots (bean
+ * writes none) and the generator summary (bean ships no tx-generator). The consensus-internal
+ * per-slot values are in: the ticked-ledger predecessor and the forging mempool snapshot ride
+ * the {@code Forge.Loop} seams, and the chain density plus delegation-map size ride the {@code
+ * LedgerMetrics} sampler — all from live state, never guessed.
  *
  * <p>Activation is env-gated and off by default: {@code BEAN_LOCLI_TRACE} unset, blank or
  * {@code off} means {@link #maybeInstall(BootProbe)} is a no-op returning {@code null}. Otherwise
@@ -79,13 +87,14 @@ import java.util.concurrent.TimeUnit;
  * chaining it behind the trace observer, so enabling the trace never drops the reject log.
  *
  * <p>The mempool count listener is installed with the emitter and translated inside {@link
- * #emit(java.util.function.Supplier)}. A removal that is not already followed by an admit
- * observation becomes {@code Mempool.RemoveTxs} ({@code txs} stays a list of hex strings; this
- * seam does not invent a tx object). A rollback re-admit becomes one {@code Mempool.AddedTx} per
- * tx actually stored, each carrying the post-batch {@code numTxs} — an addition, not {@code
- * RemoveTxs}. {@code AddedTx.tx} stays {@code {"txid": hex}}; {@code RejectedTx.tx} stays a bare
- * string. With the trace off the listener stays at {@link Mempool.MempoolCountTrace#NOOP} and
- * allocates nothing.
+ * #emit(java.util.function.Supplier)}. Every removal batch becomes {@code Mempool.RemoveTxs}
+ * ({@code txs} is the list of {@code {"tx":{"txid"}}} objects, exactly as the reference node
+ * renders it) — including a capacity or expiry eviction, which the admitted candidate's own
+ * {@code Mempool.AddedTx} then follows. A rollback re-admit becomes one {@code Mempool.AddedTx}
+ * per tx actually stored, each carrying the post-batch {@code numTxs} — an addition, not {@code
+ * RemoveTxs}. {@code AddedTx.tx} stays {@code {"txid": hex}}; {@code RejectedTx} carries {@code
+ * tx} as {@code {"txid": hex}} plus the verdict reason as {@code errdetails}. With the trace off
+ * the listener stays at {@link Mempool.MempoolCountTrace#NOOP} and allocates nothing.
  */
 public final class LocliTraceHookup {
 
@@ -116,9 +125,10 @@ public final class LocliTraceHookup {
   /**
    * Translates {@link Mempool.MempoolCountTrace} into locli lines through {@link
    * #emit(java.util.function.Supplier)}, so a trace-off holder never builds the hex list.
-   * {@code AddedTx.tx} stays {@code {"txid"}}; {@code RejectedTx.tx} stays a bare string;
-   * {@code RemoveTxs.txs} stays {@code List<String>} hex. Re-admit is {@code AddedTx}, not
-   * {@code RemoveTxs}. One {@code AddedTx} per stored tx, all with the post-batch {@code numTxs}.
+   * {@code AddedTx.tx} stays {@code {"txid"}}; {@code RejectedTx} carries {@code {"txid"}} plus
+   * {@code errdetails}; {@code RemoveTxs.txs} renders the {@code {"tx":{"txid"}}} objects. Re-admit is {@code
+   * AddedTx}, not {@code RemoveTxs}. One {@code AddedTx} per stored tx, all with the post-batch
+   * {@code numTxs}.
    */
   private static final Mempool.MempoolCountTrace COUNT_TRACE =
       new Mempool.MempoolCountTrace() {
@@ -202,7 +212,8 @@ public final class LocliTraceHookup {
    * hash wedged a virgin chain before {@code prevHashHex} existed). Seams must call this
    * overload so that with the trace off the cost is exactly one volatile read plus return, and
    * no seam input can ever throw into node code. {@code prevHashHex} stays for the correct
-   * genesis sentinel, not for safety.
+   * genesis sentinel, not for safety. A supplier may return {@code null} to skip the line
+   * (the live state had nothing exact to report); the skip is silent.
    */
   public static void emit(java.util.function.Supplier<TraceEvent> event) {
     LocliTraceEmitter emitter = installed;
@@ -210,7 +221,12 @@ public final class LocliTraceHookup {
       return;
     }
     try {
-      emitter.emit(event.get());
+      // A null event is a seam-level skip (the live state had nothing exact to report), not an
+      // error: drop it silently so a skipped sample never logs a warning per slot.
+      TraceEvent built = event.get();
+      if (built != null) {
+        emitter.emit(built);
+      }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "locli trace emit failed: " + e);
     }
@@ -375,10 +391,10 @@ public final class LocliTraceHookup {
 
   /**
    * The trace half of the admit-seam observer: every verdict becomes one {@code Mempool.*} line
-   * ({@code TraceMempoolAddedTx} on accept, {@code TraceMempoolRejectedTx} otherwise — the
-   * condensed {@code tx} object and {@code err} details are DDetailed-only and omitted, exactly
-   * as a DNormal upstream node omits them). Never throws: the mempool already ignores observer
-   * failures, but the trace must not depend on that.
+   * ({@code TraceMempoolAddedTx} on accept, {@code TraceMempoolRejectedTx} otherwise —
+   * {@code RejectedTx} carries the verdict's reason as {@code errdetails} and {@code tx} as
+   * {@code {txid}}, so the Phase A reject diagnosis can tally reasons). Never throws: the mempool
+   * already ignores observer failures, but the trace must not depend on that.
    */
   private static TxObserver traceObserver(LocliTraceEmitter emitter, Mempool mempool) {
     java.util.HexFormat hex = java.util.HexFormat.of();
@@ -390,7 +406,7 @@ public final class LocliTraceHookup {
         if (obs.verdict() == TxObserver.Verdict.ACCEPTED) {
           emitter.emit(TraceEvents.mempoolAddedTx(txid, numTxs, bytes));
         } else {
-          emitter.emit(TraceEvents.mempoolRejectedTx(txid, numTxs, bytes));
+          emitter.emit(TraceEvents.mempoolRejectedTx(txid, obs.reason(), numTxs, bytes));
         }
       } catch (RuntimeException e) {
         LOG.log(System.Logger.Level.WARNING, "locli trace observer failed: " + e);

@@ -34,9 +34,11 @@ import java.util.TreeMap;
  * are convention-derived, not report-read, and are marked ASSUMED below.
  *
  * <p>Only DNormal fields are rendered: DDetailed-only extras ({@code txIds}, {@code deltaq},
- * {@code err}/{@code errdetails}, the condensed {@code tx} object, the {@code headers} list and
- * tip-block hashes on {@code AddedToCurrentChain}) are omitted, exactly as a DNormal upstream
- * node would omit them.
+ * the condensed {@code tx} object, the {@code headers} list and tip-block hashes on {@code
+ * AddedToCurrentChain}) are omitted, exactly as a DNormal upstream node would omit them. The
+ * one extra is {@code Mempool.RejectedTx.errdetails}: the mempool's rejection reason rides
+ * along because the Phase A reject diagnosis tallies it (the reference stdout renders the key
+ * as {@code errdetails}).
  */
 public final class TraceEvents {
 
@@ -44,6 +46,17 @@ public final class TraceEvents {
 
   private static TraceEvent event(String namespace, Map<String, Object> data) {
     return new TraceEvent(namespace, data);
+  }
+
+  /**
+   * Severity-explicit shape. Severities are read off the reference node stdout: {@code Debug}
+   * for the per-slot forge context ({@code BlockContext}, {@code LedgerState}, {@code
+   * LedgerView}, {@code ForgeTickedLedgerState}, {@code ForgingMempoolSnapshot}) and every
+   * {@code TxSubmission.TxInbound} line; {@code Notice} for {@code AddedToCurrentChain}; {@code
+   * Warning} for {@code Shutdown.Requesting}; {@code Info} everywhere else.
+   */
+  private static TraceEvent event(String namespace, Map<String, Object> data, String sev) {
+    return new TraceEvent(namespace, data, sev);
   }
 
   private static Map<String, Object> data(Object... keysAndValues) {
@@ -94,17 +107,20 @@ public final class TraceEvents {
   }
 
   /**
-   * Separate {@code LedgerMetrics} event: {@code {kind, slot, utxoSize, chainDensity}} — exactly
-   * the fields locli's {@code LedgerMetrics} interpreter reads ({@code slot}, {@code utxoSize}
-   * and {@code chainDensity} are all required there; namespace and kind are both {@code
-   * "LedgerMetrics"}). There is no {@code delegMapSize} upstream — locli never reads it — so it
-   * is not emitted.
+   * Separate {@code LedgerMetrics} event: {@code {kind, slot, utxoSize, chainDensity,
+   * delegMapSize}} — the reference stdout carries all five keys (locli's interpreter reads
+   * {@code slot}, {@code utxoSize} and {@code chainDensity}; namespace and kind are both {@code
+   * "LedgerMetrics"}). Production does not wire this factory: the live ledger reports a UTxO
+   * count but the fragment has no chain-density definition, and a guessed density would
+   * overwrite the MachPerf head.
    */
-  public static TraceEvent ledgerMetrics(long slot, long utxoSize, double chainDensity) {
+  public static TraceEvent ledgerMetrics(
+      long slot, long utxoSize, double chainDensity, long delegMapSize) {
     return event(
         "LedgerMetrics",
         data(
             "chainDensity", chainDensity,
+            "delegMapSize", delegMapSize,
             "kind", "LedgerMetrics",
             "slot", slot,
             "utxoSize", utxoSize));
@@ -145,11 +161,13 @@ public final class TraceEvents {
   }
 
   public static TraceEvent forgeLedgerState(long slot) {
-    return event("Forge.Loop.LedgerState", data("kind", "TraceLedgerState", "slot", slot));
+    return event(
+        "Forge.Loop.LedgerState", data("kind", "TraceLedgerState", "slot", slot), "Debug");
   }
 
   public static TraceEvent forgeLedgerView(long slot) {
-    return event("Forge.Loop.LedgerView", data("kind", "TraceLedgerView", "slot", slot));
+    return event(
+        "Forge.Loop.LedgerView", data("kind", "TraceLedgerView", "slot", slot), "Debug");
   }
 
   /**
@@ -163,7 +181,8 @@ public final class TraceEvents {
             "current slot", currentSlot,
             "kind", "TraceBlockContext",
             "tip", tipHashAtSlot,
-            "tipBlockNo", tipBlockNo));
+            "tipBlockNo", tipBlockNo),
+        "Debug");
   }
 
   public static TraceEvent forgeNodeIsLeader(long slot) {
@@ -181,7 +200,8 @@ public final class TraceEvents {
   public static TraceEvent forgeTickedLedgerState(long slot, String prev) {
     return event(
         "Forge.Loop.ForgeTickedLedgerState",
-        data("kind", "TraceForgeTickedLedgerState", "prev", prev, "slot", slot));
+        data("kind", "TraceForgeTickedLedgerState", "prev", prev, "slot", slot),
+        "Debug");
   }
 
   /** {@code ForgingMempoolSnapshot {slot, prev, mempoolHash, mempoolSlot}}. */
@@ -194,7 +214,8 @@ public final class TraceEvents {
             "mempoolHash", mempoolHash,
             "mempoolSlot", mempoolSlot,
             "prev", prev,
-            "slot", slot));
+            "slot", slot),
+        "Debug");
   }
 
   public static TraceEvent forgedBlock(long slot, String block, long blockNo, String blockPrev) {
@@ -414,7 +435,7 @@ public final class TraceEvents {
     if (ledgerEvents != null && !ledgerEvents.isEmpty()) {
       payload.put("events", ledgerEvents);
     }
-    return event("ChainDB.AddBlockEvent.AddedToCurrentChain", payload);
+    return event("ChainDB.AddBlockEvent.AddedToCurrentChain", payload, "Notice");
   }
 
   /** {@link #addedToCurrentChain(String, Map, Map, List)} without optional keys. */
@@ -431,7 +452,8 @@ public final class TraceEvents {
   public static TraceEvent addedToCurrentChain(String newTipHashAtSlot) {
     return event(
         "ChainDB.AddBlockEvent.AddedToCurrentChain",
-        data("kind", "AddedToCurrentChain", "newtip", newTipHashAtSlot));
+        data("kind", "AddedToCurrentChain", "newtip", newTipHashAtSlot),
+        "Notice");
   }
 
   /**
@@ -446,19 +468,53 @@ public final class TraceEvents {
   }
 
   /**
-   * N2N {@code ChainSync.ServerHeader.Update}. {@code addBlock} is {@code <64 hex>@<slot>}.
-   * {@code blockingRead} is true only for a header taken from {@code awaitNextHeader} after
-   * {@code AwaitReply}. {@code tip} is the slot/block/blockNo object. {@code risingEdge} is
-   * omitted: a false value is dropped by locli, and an absent value is kept.
+   * N2N {@code ChainSync.ServerHeader.Update}, rising edge. {@code addBlock} is {@code <64
+   * hex>@<slot>}. {@code blockingRead} is true only for a header taken from {@code
+   * awaitNextHeader} after {@code AwaitReply}. {@code tip} is the slot/block/blockNo object.
+   * {@code risingEdge: true} is what locli's interpreter requires for the announce ({@code
+   * bench/locli/src/Cardano/Unlog/LogObject.hs}: anything else is {@code LAFallingEdge}); the
+   * falling-edge twin omits the key (see {@link #serverHeaderFallingEdge}). {@code peer} is
+   * {@code {"connectionId": ...}} like every other N2N event (locli ignores it here, but the
+   * upstream node always carries it).
    */
   public static TraceEvent serverHeaderUpdate(
-      String addBlock, boolean blockingRead, long tipSlot, String tipBlock, long tipBlockNo) {
+      String addBlock,
+      boolean blockingRead,
+      long tipSlot,
+      String tipBlock,
+      long tipBlockNo,
+      Map<String, Object> peer) {
     return event(
         "ChainSync.ServerHeader.Update",
         data(
             "addBlock", addBlock,
             "blockingRead", blockingRead,
             "kind", "ChainSyncServer.Update",
+            "peer", peer,
+            "risingEdge", true,
+            "tip", tipKeys(tipSlot, tipBlock, tipBlockNo)));
+  }
+
+  /**
+   * The falling-edge twin of {@link #serverHeaderUpdate}: the same update without {@code
+   * risingEdge}, exactly as the upstream node traces each update twice (rising edge at Info, the
+   * twin without the key at Debug). locli maps this to {@code LAFallingEdge} and ignores it, but
+   * the twin keeps bean's shape identical to the reference trace.
+   */
+  public static TraceEvent serverHeaderFallingEdge(
+      String addBlock,
+      boolean blockingRead,
+      long tipSlot,
+      String tipBlock,
+      long tipBlockNo,
+      Map<String, Object> peer) {
+    return event(
+        "ChainSync.ServerHeader.Update",
+        data(
+            "addBlock", addBlock,
+            "blockingRead", blockingRead,
+            "kind", "ChainSyncServer.Update",
+            "peer", peer,
             "tip", tipKeys(tipSlot, tipBlock, tipBlockNo)));
   }
 
@@ -471,7 +527,8 @@ public final class TraceEvents {
   public static TraceEvent txInboundCollected(Map<String, Object> peer, long count) {
     return event(
         "TxSubmission.TxInbound.Collected",
-        data("count", count, "kind", "Collected", "peer", peer));
+        data("count", count, "kind", "TraceTxSubmissionCollected", "peer", peer),
+        "Debug");
   }
 
   /** {@code TxSubmission.TxInbound.Processed {peer, accepted, rejected}}. */
@@ -479,7 +536,12 @@ public final class TraceEvents {
       Map<String, Object> peer, long accepted, long rejected) {
     return event(
         "TxSubmission.TxInbound.Processed",
-        data("accepted", accepted, "kind", "Processed", "peer", peer, "rejected", rejected));
+        data(
+            "accepted", accepted,
+            "kind", "TraceTxSubmissionProcessed",
+            "peer", peer,
+            "rejected", rejected),
+        "Debug");
   }
 
   /** {@code AddedToMempool}/{@code RejectedFromMempool {peer, count, dt}} (dt in seconds). */
@@ -488,28 +550,34 @@ public final class TraceEvents {
     String leaf = added ? "AddedToMempool" : "RejectedFromMempool";
     return event(
         "TxSubmission.TxInbound." + leaf,
-        data("count", count, "dt", dtSeconds, "kind", leaf, "peer", peer));
+        data("count", count, "dt", dtSeconds, "kind", leaf, "peer", peer),
+        "Debug");
   }
 
   /** {@code CanRequestMoreTxs}/{@code CannotRequestMoreTxs {count}}. */
   public static TraceEvent txInboundRequestMore(boolean canRequest, long count) {
     String leaf = canRequest ? "CanRequestMoreTxs" : "CannotRequestMoreTxs";
-    return event("TxSubmission.TxInbound." + leaf, data("count", count, "kind", leaf));
+    return event(
+        "TxSubmission.TxInbound." + leaf, data("count", count, "kind", leaf), "Debug");
   }
 
   /** {@code TxSubmission.TxInbound.Error {error}}. */
   public static TraceEvent txInboundError(String error) {
-    return event("TxSubmission.TxInbound.Error", data("error", error, "kind", "Error"));
+    return event(
+        "TxSubmission.TxInbound.Error", data("error", error, "kind", "Error"), "Debug");
   }
 
   /** {@code TxSubmission.TxInbound.Decision {decision}} (decision rendered as text). */
   public static TraceEvent txInboundDecision(String decision) {
-    return event("TxSubmission.TxInbound.Decision", data("decision", decision, "kind", "Decision"));
+    return event(
+        "TxSubmission.TxInbound.Decision",
+        data("decision", decision, "kind", "Decision"),
+        "Debug");
   }
 
   /** {@code TxSubmission.TxInbound.Terminated} (no fields). */
   public static TraceEvent txInboundTerminated() {
-    return event("TxSubmission.TxInbound.Terminated", data("kind", "Terminated"));
+    return event("TxSubmission.TxInbound.Terminated", data("kind", "Terminated"), "Debug");
   }
 
   // --- Mempool (§3.9) ---
@@ -528,29 +596,39 @@ public final class TraceEvents {
   }
 
   /**
-   * {@code Mempool.RejectedTx}: {@code {tx, mempoolSize}} at DNormal (ASSUMED {@code tx} is the
-   * bare txid text; {@code err}/{@code errdetails} are DDetailed-only and omitted).
+   * {@code Mempool.RejectedTx}: {@code {tx, errdetails, mempoolSize}}. {@code tx} is {@code
+   * {txid}} like {@code AddedTx}; {@code errdetails} carries the mempool's rejection reason text
+   * (read off the reference stdout — the key is {@code errdetails}, not {@code err}). Upstream
+   * renders the full {@code ApplyTxErr} here; bean has only the reason string, which is what the
+   * Phase A diagnosis needs. locli's {@code Mempool.RejectedTx} interpreter ignores the body
+   * either way.
    */
-  public static TraceEvent mempoolRejectedTx(String txid, long numTxs, long bytes) {
+  public static TraceEvent mempoolRejectedTx(String txid, String reason, long numTxs, long bytes) {
     return event(
         "Mempool.RejectedTx",
         data(
+            "errdetails", reason,
             "kind", "TraceMempoolRejectedTx",
             "mempoolSize", mempoolSize(numTxs, bytes),
-            "tx", txid));
+            "tx", Map.of("txid", txid)));
   }
 
   /**
-   * {@code Mempool.RemoveTxs}: {@code {txs, mempoolSize}} at DNormal (ASSUMED {@code txs} is the
-   * bare txid list; per-entry {@code err} is DDetailed-only and omitted).
+   * {@code Mempool.RemoveTxs}: {@code {txs, mempoolSize}} at DNormal. {@code txs} is the list of
+   * {@code {"tx":{"txid"}}} objects exactly as the reference stdout renders it (the earlier bare
+   * hex-string list was an assumption the reference disproves).
    */
   public static TraceEvent mempoolRemoveTxs(List<String> txids, long numTxs, long bytes) {
+    List<Map<String, Object>> txs = new java.util.ArrayList<>(txids.size());
+    for (String txid : txids) {
+      txs.add(Map.of("tx", Map.of("txid", txid)));
+    }
     return event(
         "Mempool.RemoveTxs",
         data(
             "kind", "TraceMempoolRemoveTxs",
             "mempoolSize", mempoolSize(numTxs, bytes),
-            "txs", List.copyOf(txids)));
+            "txs", List.copyOf(txs)));
   }
 
   /** {@code Mempool.ManuallyRemovedTxs {txsRemoved, txsInvalidated, mempoolSize}}. */
@@ -585,5 +663,20 @@ public final class TraceEvents {
   public static TraceEvent mempoolTipMovedBetweenSTMBlocks() {
     return event(
         "Mempool.TipMovedBetweenSTMBlocks", data("kind", "TraceMempoolTipMovedBetweenSTMBlocks"));
+  }
+
+  // --- Shutdown (healthcheck) ---
+
+  /**
+   * {@code Shutdown.Requesting {kind RequestingShutdown, reason}}: the healthcheck's {@code
+   * last_shutdown_requesting} matches on namespace plus {@code kind}; {@code reason} is the
+   * real trigger text (signal, sync-target hit, operator stop). Severity is {@code Warning} as
+   * in the reference workbench runs.
+   */
+  public static TraceEvent shutdownRequesting(String reason) {
+    return event(
+        "Shutdown.Requesting",
+        data("kind", "RequestingShutdown", "reason", reason),
+        "Warning");
   }
 }

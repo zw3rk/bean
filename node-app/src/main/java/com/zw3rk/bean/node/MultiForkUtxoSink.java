@@ -610,6 +610,12 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     if (point == null) {
       return Optional.empty();
     }
+    if (LedgerPoint.ORIGIN.equals(point)) {
+      // H2: an ORIGIN anchor on a genesis-based sink (nothing settled since a from-genesis boot)
+      // is the genesis base handle — the same state pin(ORIGIN) pins via genesisBase().
+      // Snapshot-seeded sinks stay empty, so the gate holds instead of judging the wrong state.
+      return genesisBase() ? Optional.ofNullable(settledHandle) : Optional.empty();
+    }
     if (point.equals(currentPoint) && currentHandleExact) {
       return Optional.of(forks.handle(mainId));
     }

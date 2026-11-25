@@ -48,8 +48,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tx-inbound pairing and mempool size lines. Collected and Processed stay on the calling thread.
- * RemoveTxs follows a removal that is not already an AddedTx. A rollback re-admit is AddedTx.
- * With the emitter uninstalled, neither seam writes a line.
+ * Every removal batch — including a capacity eviction, which the admitted candidate's AddedTx
+ * then follows — is RemoveTxs. A rollback re-admit is AddedTx. With the emitter uninstalled,
+ * neither seam writes a line.
  */
 final class LocliTxInboundTraceTest {
 
@@ -304,7 +305,7 @@ final class LocliTxInboundTraceTest {
   }
 
   @Test
-  void capacityEvictionEndsInAddedTxWithoutRemoveTxs() {
+  void capacityEvictionEmitsRemoveTxsThenAddedTx() {
     byte[] txA = standaloneTx(filled(32, 0x51), 1000);
     byte[] txB = standaloneTx(filled(32, 0x52), 1000);
     Mempool mempool = Mempool.witnessesValid(txA.length);
@@ -317,9 +318,40 @@ final class LocliTxInboundTraceTest {
       assertInstanceOf(Mempool.Accepted.class, mempool.admit(txB));
       String out = sink.toString();
       assertEquals(2, count(out, "\"ns\":\"Mempool.AddedTx\""), out);
-      assertFalse(out.contains("RemoveTxs"), out);
+      assertEquals(1, count(out, "\"ns\":\"Mempool.RemoveTxs\""), out);
+      assertTrue(out.contains(hex(Mempool.Tx.decode(txA).transaction().txId())), out);
       assertEquals(1, mempool.size());
       assertFalse(mempool.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
+    } finally {
+      clear(mempool);
+    }
+  }
+
+  @Test
+  void fullModeByteEvictionEmitsRemoveTxsThenAddedTx() {
+    Transaction.Input inA = new Transaction.Input(filled(32, 0x53), 0);
+    Transaction.Input inB = new Transaction.Input(filled(32, 0x54), 0);
+    byte[] txA = standaloneTx(filled(32, 0x53), 1000);
+    byte[] txB = standaloneTx(filled(32, 0x54), 1000);
+    Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
+    utxo.put(inA, UtxoEntry.ofCoin(1000));
+    utxo.put(inB, UtxoEntry.ofCoin(1000));
+    Mempool mempool = new Mempool(utxo, null, -1, txA.length);
+    StringBuilder sink = new StringBuilder();
+    LocliTraceEmitter emitter = new LocliTraceEmitter(sink);
+    LocliTraceHookup.setInstalledForTests(emitter);
+    try {
+      LocliTraceHookup.attachMempool(mempool, emitter, null);
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(txA));
+      assertInstanceOf(Mempool.Accepted.class, mempool.admit(txB));
+      String out = sink.toString();
+      assertEquals(1, count(out, "\"ns\":\"Mempool.RemoveTxs\""), out);
+      assertTrue(out.contains(hex(Mempool.Tx.decode(txA).transaction().txId())), out);
+      assertTrue(out.contains("\"numTxs\":1"), out);
+      assertEquals(2, count(out, "\"ns\":\"Mempool.AddedTx\""), out);
+      assertEquals(1, mempool.size());
+      assertFalse(mempool.hasTx(Mempool.Tx.decode(txA).transaction().txId()));
+      assertTrue(mempool.hasTx(Mempool.Tx.decode(txB).transaction().txId()));
     } finally {
       clear(mempool);
     }
@@ -426,11 +458,11 @@ final class LocliTxInboundTraceTest {
 
   private static void assertPair(String collected, String processed, boolean accepted) {
     assertTrue(collected.contains("\"ns\":\"TxSubmission.TxInbound.Collected\""), collected);
-    assertTrue(collected.contains("\"kind\":\"Collected\""), collected);
+    assertTrue(collected.contains("\"kind\":\"TraceTxSubmissionCollected\""), collected);
     assertTrue(collected.contains("\"count\":1"), collected);
     assertTrue(collected.contains("\"peer\":{}"), collected);
     assertTrue(processed.contains("\"ns\":\"TxSubmission.TxInbound.Processed\""), processed);
-    assertTrue(processed.contains("\"kind\":\"Processed\""), processed);
+    assertTrue(processed.contains("\"kind\":\"TraceTxSubmissionProcessed\""), processed);
     assertTrue(processed.contains("\"peer\":{}"), processed);
     if (accepted) {
       assertTrue(processed.contains("\"accepted\":1"), processed);

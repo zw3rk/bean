@@ -102,6 +102,8 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.mempool.atCapReject` | `Mempool.java:546` (`atCapReject`) | INSTANCE | (ii) | at-cap admission policy |
 | `cardano.bean.mempool.atCapShedOldest` | `Mempool.java:587` (`atCapShedOldest`) | INSTANCE | (ii) | I6, default off |
 | `cardano.bean.mempool.atCapShedLeafFallback` | `Mempool.java:611` (`atCapShedLeafFallback`) | INSTANCE | (ii) | I8, default off |
+| `cardano.bean.mempool.capacityBackpressure` | `FullNodeMain.java:379` (`overriddenMempoolCapacityBackpressure()`, the one resolver), called by `MempoolBoot.java:93` and per ingest by `MempoolTxConsumer.java:198` (via `configuredCapacityBackpressure()`, :96) | LIVE | (ii) | at-cap admission policy: park submitters until space instead of evicting (upstream's blocking addTx); default off |
+| `cardano.bean.mempool.backpressureWaitMillis` | `FullNodeMain.java:403` (`overriddenMempoolBackpressureWaitMillis()`), called by `MempoolBoot.java:104` | LIVE (boot-time) | (ii) | park budget for capacity back-pressure; default 0 = no time limit (as upstream), negative rejected at boot; only meaningful with `capacityBackpressure` on |
 | `cardano.bean.mempool.reval.noop` | `Mempool.java:679` (`revalNoopDetector`) | INSTANCE | (iii) | a "noop detector" — dev diagnostic |
 | `cardano.bean.mempool.reval.shadow` | `Mempool.java:686` (`revalShadowEvery`) | INSTANCE | (iii) | shadow-revalidation sampling, diagnostic |
 | `cardano.bean.phase2.enforce` | `Mempool.java:3495` (`phase2Enforce`, has a `setPhase2Enforce` mutator too) | INSTANCE (mutable) | (ii) | see also the 3 independent `FullNodeMain` reads of the same key below — 4 total readers of one key |

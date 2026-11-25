@@ -400,6 +400,15 @@ public final class ForgeLoop {
   private volatile ForgeTrace forgeTrace = ForgeTrace.NONE;
 
   /**
+   * Live mempool sync-point source for the snapshot trace. Default empty (no trace). Set once at
+   * wiring; read once per forge attempt before the ticked trace, so an unknown point skips both
+   * lines for the attempt.
+   */
+  private volatile java.util.function.Supplier<Optional<ForgeTrace.MempoolSyncPoint>>
+      mempoolSyncPoint =
+          Optional::empty;
+
+  /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> — in
    * its unsynchronized bridge between the leadership/KES phase and the signing phase, so a gate
    * that blocks (the producer's ENFORCE late-spin) never holds the ForgeLoop monitor — and hands it
@@ -910,6 +919,18 @@ public final class ForgeLoop {
    */
   public void setForgeTrace(ForgeTrace trace) {
     this.forgeTrace = trace == null ? ForgeTrace.NONE : trace;
+  }
+
+  /**
+   * Install the live mempool sync-point source the {@code ForgingMempoolSnapshot} trace reads:
+   * the tip the held set was reconciled with and the slot it was judged for. {@code null}
+   * restores the default (empty — unwired loops and tests emit no snapshot trace). Set once at
+   * wiring; never per slot. Read once per forge attempt, before the ticked trace, so the trace
+   * names the state the attempt packed from (the snapshot itself is acquired just below).
+   */
+  public void setMempoolSyncPointSupplier(
+      java.util.function.Supplier<Optional<ForgeTrace.MempoolSyncPoint>> sync) {
+    this.mempoolSyncPoint = sync == null ? Optional::empty : sync;
   }
 
   /**
@@ -1495,6 +1516,14 @@ public final class ForgeLoop {
     Optional<StoredBlock> tip = verdict.tip();
     long blockNo = tip.map(b -> b.blockNo() + 1).orElse(0L);
     byte[] parentHash = tip.map(StoredBlock::hash).orElse(null);
+    // The ledger is fixed for this attempt (upstream's post-tick trace point): the predecessor
+    // the new block connects to. The mempool sync point is read first: when it is unknown the
+    // value cannot be computed exactly, so BOTH traces are skipped for the attempt — never
+    // half-emitted. The snapshot trace itself follows once the body is acquired below.
+    Optional<ForgeTrace.MempoolSyncPoint> syncPoint = mempoolSyncPoint.get();
+    if (syncPoint.isPresent()) {
+      forgeTrace.tickedLedgerState(slot, tip);
+    }
     // Tip-gap: slots between our adopted tip and this (led) slot. A large gap ⇒ we are forging on a
     // stale tip (our chainDb trails the canonical chain) ⇒ the block is born on a losing fork and
     // is
@@ -1550,6 +1579,10 @@ public final class ForgeLoop {
         (respinCert.isPresent() || verdict.emptyBody())
             ? List.of()
             : bodyTxsSupplier.bodyOn(parentHash);
+    // Upstream's post-snapshot trace point: the snapshot was acquired above (bean's snapshot and
+    // pack are one call). Fires on every forge attempt with a known sync point, whatever the
+    // body holds — even empty — exactly like upstream.
+    syncPoint.ifPresent(sync -> forgeTrace.mempoolSnapshot(slot, tip, sync));
     BlockBody body = forgeLeiosHeader ? null : BlockForge.body(bodyTxs);
     // Respin announce: every v2 forge asks the announce source for this slot's EB announcement —
     // consulted AFTER the body snapshot. A non-certifying RB carries a FULL body and its EB the

@@ -196,7 +196,7 @@ final class LocliN2nTraceTest {
           throw new AssertionError(failure.get());
         }
         List<String> immediate = lines(sink, "ChainSync.ServerHeader.Update");
-        assertEquals(1, immediate.size(), sink.toString());
+        assertEquals(2, immediate.size(), "rising edge plus falling-edge twin, got: " + sink);
         String hex0 = HexFormat.of().formatHex(scripted.point(0).hash());
         String hex1 = HexFormat.of().formatHex(scripted.point(1).hash());
         String first = immediate.getFirst();
@@ -206,7 +206,11 @@ final class LocliN2nTraceTest {
             first.contains(
                 "\"tip\":{\"block\":\"" + hex1 + "\",\"blockNo\":1,\"slot\":200}"),
             first);
-        assertFalse(first.contains("risingEdge"), first);
+        assertTrue(first.contains("\"risingEdge\":true"), first);
+        assertTrue(first.contains("\"connectionId\":\"peer-1\""), first);
+        String firstTwin = immediate.get(1);
+        assertTrue(firstTwin.contains("\"addBlock\":\"" + hex0 + "@100\""), firstTwin);
+        assertFalse(firstTwin.contains("risingEdge"), firstTwin);
         assertFalse(hex0.equals(hex1));
         holdImmediate.countDown();
         assertTrue(parked.await(5, TimeUnit.SECONDS), "peer did not park at the tip");
@@ -219,12 +223,16 @@ final class LocliN2nTraceTest {
           throw new AssertionError(failure.get());
         }
         List<String> headers = lines(sink, "ChainSync.ServerHeader.Update");
-        assertEquals(3, headers.size(), sink.toString());
-        String parkedLine = headers.get(2);
+        assertEquals(6, headers.size(), "three headers, each a rising edge plus twin: " + sink);
+        String parkedLine = headers.get(4);
         String hex2 = HexFormat.of().formatHex(scripted.point(2).hash());
         assertTrue(parkedLine.contains("\"blockingRead\":true"), parkedLine);
         assertTrue(parkedLine.contains("\"addBlock\":\"" + hex2 + "@300\""), parkedLine);
-        assertFalse(parkedLine.contains("risingEdge"), parkedLine);
+        assertTrue(parkedLine.contains("\"risingEdge\":true"), parkedLine);
+        assertTrue(parkedLine.contains("\"connectionId\":\"peer-1\""), parkedLine);
+        String parkedTwin = headers.get(5);
+        assertTrue(parkedTwin.contains("\"addBlock\":\"" + hex2 + "@300\""), parkedTwin);
+        assertFalse(parkedTwin.contains("risingEdge"), parkedTwin);
       } finally {
         holdImmediate.countDown();
       }
@@ -292,12 +300,17 @@ final class LocliN2nTraceTest {
     LocliTraceHookup.setInstalledForTests(fixedEmitter(sink));
     new LoggingChainReader(chain, "peer-1", DiffusionObserver.NOOP)
         .onServedForward(Point.at(100, hash), true);
-    assertEquals(1, tips.get());
-    String line = lines(sink, "ChainSync.ServerHeader.Update").getFirst();
+    assertEquals(2, tips.get(), "rising edge plus falling-edge twin each read the tip");
+    List<String> updates = lines(sink, "ChainSync.ServerHeader.Update");
+    assertEquals(2, updates.size(), "rising edge plus falling-edge twin, got: " + sink);
+    String line = updates.getFirst();
     assertTrue(line.contains("\"blockingRead\":true"), line);
     assertTrue(line.contains("\"block\":\"genesis\""), line);
     assertTrue(line.contains("\"addBlock\":\"" + HexFormat.of().formatHex(hash) + "@100\""), line);
-    assertFalse(line.contains("risingEdge"), line);
+    assertTrue(line.contains("\"risingEdge\":true"), line);
+    assertTrue(line.contains("\"connectionId\":\"peer-1\""), line);
+    String twin = updates.get(1);
+    assertFalse(twin.contains("risingEdge"), twin);
     assertFalse(line.contains("GenesisHash"), line);
   }
 

@@ -43,7 +43,9 @@
 #     magic-only form bean-bwrap.sh emits unseeded, never a self-dial), so a
 #     bare devnet label never boots into NetworkTarget's unknown-network
 #     throw. Genesis pointers resolve relative to the CONFIG FILE dir, and
-#     +RTS spans are consumed + ignored with a warning (bean is JVM).
+#     +RTS spans are consumed (bean is JVM): -N<X> maps to
+#     -XX:ActiveProcessorCount=X, everything else ignored, with exactly one
+#     warning line.
 #
 # Sources:
 #   https://raw.githubusercontent.com/IntersectMBO/cardano-node/master/nix/workbench/service/nodes.nix
@@ -71,10 +73,10 @@
 set -euo pipefail
 
 WRAP="$(cd "$(dirname "$0")" && pwd)/cardano-node.sh"
-PASS=0; FAIL=0
+PASS=0; FAIL=0; FAILED_NAMES=()
 
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$1"; }
-bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n%s\n' "$1" "$2"; }
+bad() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); printf 'FAIL %s\n%s\n' "$1" "$2"; }
 
 # expect_argv <name> <expected> <wrapper-args...>: dry-run must print exactly
 # <expected> on stdout (after normalizing the fixture dir to @T), exit 0.
@@ -314,11 +316,13 @@ expect_argv "testnet-magic-match" \
   --socket-path node.socket --testnet-magic 42 --bulk-credentials-file "$T/bulk.json"
 
 # 7. +RTS args (real workbench appends rtsArgs AFTER every flag; here the
-# defaults from cardano-node-service.nix) are consumed + IGNORED with a
-# warning (bean runs on the JVM: no GHC runtime) — same peered-producer argv
-# as the other keyed goldens.
+# defaults from cardano-node-service.nix) are consumed: -N2 maps to the JVM
+# -XX:ActiveProcessorCount=2 (an `env BEAN_JAVA_OPTS=...` prefix on the same
+# peered-producer argv as the other keyed goldens); every other flag is
+# IGNORED with exactly one warning line (bean runs on the JVM: no GHC
+# runtime).
 expect_argv "rts-args-ignored" \
-  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
   --config config.json --database-path db --topology topology.json --port 3001 \
   --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
   +RTS -N2 -I0 -A16m -qg1 -qb1 --disable-delayed-os-memory-return -RTS
@@ -326,6 +330,123 @@ if grep -qF "+RTS ... -RTS ignored" "$T/stderr.log"; then
   ok "rts-ignored-warning"
 else
   bad "rts-ignored-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=2" "$T/stderr.log"; then
+  ok "rts-single-warning-line (names the mapped value)"
+else
+  bad "rts-single-warning-line (names the mapped value)" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7b. -N<X> for X != 2 maps the same way (here -N4).
+expect_argv "rts-N4-maps-jvm" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=4 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N4 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=4" "$T/stderr.log"; then
+  ok "rts-N4-warning-single-line"
+else
+  bad "rts-N4-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7b2. L3: -N08 is decimal 8, not octal (bare (( 08 )) is an invalid-octal
+# arithmetic error that silently ignored the flag).
+expect_argv "rts-N08-decimal" \
+  "exec env BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=8 cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N08 -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "ActiveProcessorCount=8" "$T/stderr.log"; then
+  ok "rts-N08-decimal-single-line"
+else
+  bad "rts-N08-decimal-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7c. bare -N means all cores: NO env prefix (same argv as an RTS-free run)
+# and the single warning line says so.
+expect_argv "rts-bare-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -N -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "bare -N (all cores" "$T/stderr.log"; then
+  ok "rts-bare-N-warning-single-line"
+else
+  bad "rts-bare-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7d. no -N at all: NO env prefix, and the single warning line says all cores.
+expect_argv "rts-no-N-all-cores" \
+  "exec cardano-bean run-node --network devnet --shelley-genesis db/bean/shelley-genesis.json --db-dir db/bean --listen 3001 --socket node.socket --peers 10.0.0.1:3001\\,10.0.0.2:3002 --target 10.0.0.1:3001:42 --producer --pool-keys db/bean/pool-keys/p0\\,db/bean/pool-keys/p1" \
+  --config config.json --database-path db --topology topology.json --port 3001 \
+  --socket-path node.socket --bulk-credentials-file "$T/bulk.json" \
+  +RTS -I0 -A16m -RTS
+if (( $(grep -cF "+RTS ... -RTS ignored" "$T/stderr.log") == 1 )) \
+  && grep -qF "no -N given, so all cores" "$T/stderr.log"; then
+  ok "rts-no-N-warning-single-line"
+else
+  bad "rts-no-N-warning-single-line" "stderr was: $(cat "$T/stderr.log")"
+fi
+
+# 7e. the REAL (non-dry-run) path exports BEAN_JAVA_OPTS into the bean
+# process environment: a fake bean echoes it. Also pins that a pre-existing
+# BEAN_JAVA_OPTS is preserved after the mapped flag, and that bare -N sets
+# nothing.
+cat >"$T/fake-bean-env.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_JAVA_OPTS=%s\n' "${BEAN_JAVA_OPTS-}"
+EOF
+chmod +x "$T/fake-bean-env.sh"
+env_rc=0
+env_out="$(BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db" --port 3001 \
+  +RTS -N2 -I0 -RTS 2>"$T/env.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=2" ]] \
+  && (( $(grep -cF "+RTS ... -RTS ignored" "$T/env.err") == 1 )); then
+  ok "rts-N2-reaches-bean-env"
+else
+  bad "rts-N2-reaches-bean-env" "exit=$env_rc out=$env_out stderr: $(cat "$T/env.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS=-Xmx1g BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-merge" --port 3001 \
+  +RTS -N3 -RTS 2>"$T/env-merge.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=-XX:ActiveProcessorCount=3 -Xmx1g" ]]; then
+  ok "rts-N3-merges-with-operator-BEAN_JAVA_OPTS"
+else
+  bad "rts-N3-merges-with-operator-BEAN_JAVA_OPTS" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-merge.err")"
+fi
+env_rc=0
+env_out="$(BEAN_JAVA_OPTS= BEAN_BIN="$T/fake-bean-env.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/env-db-bare" --port 3001 \
+  +RTS -N -RTS 2>"$T/env-bare.err")" || env_rc=$?
+if (( env_rc == 0 )) && [[ "$env_out" == "BEAN_JAVA_OPTS=" ]] \
+  && grep -qF "bare -N (all cores" "$T/env-bare.err"; then
+  ok "rts-bare-N-sets-no-flag"
+else
+  bad "rts-bare-N-sets-no-flag" "exit=$env_rc out=$env_out stderr: $(cat "$T/env-bare.err")"
+fi
+
+# 7f. the tracer-socket flags map to the workbench stdout contract: the JSON
+# trace lines go to fd 1 (BEAN_LOCLI_TRACE=stdout for the bean emitter), never
+# a sidecar file; the human log stays on fd 2.
+cat >"$T/fake-bean-trace.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'BEAN_LOCLI_TRACE=%s\n' "${BEAN_LOCLI_TRACE-}"
+EOF
+chmod +x "$T/fake-bean-trace.sh"
+trace_out="$(BEAN_BIN="$T/fake-bean-trace.sh" BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config config.json --database-path "$T/trace-db" --port 3001 \
+  --tracer-socket-path-accept /tmp/tracer.sock 2>"$T/trace.err")" || true
+if [[ "$trace_out" == "BEAN_LOCLI_TRACE=stdout" ]] \
+  && grep -qF "BEAN_LOCLI_TRACE=stdout" "$T/trace.err"; then
+  ok "tracer-socket-maps-to-stdout-sink"
+else
+  bad "tracer-socket-maps-to-stdout-sink" "out=$trace_out stderr: $(cat "$T/trace.err")"
 fi
 
 # 8-12. clean rejects (exit 2)
@@ -494,6 +615,7 @@ cat >"$T/fake-bean-term.sh" <<'EOF'
 #!/usr/bin/env bash
 sleep 15 & SLEEP_PID=$!
 trap 'touch "$MARKER"; kill "$SLEEP_PID" 2>/dev/null; exit 143' TERM
+touch "$ARMED"
 wait "$SLEEP_PID"
 EOF
 cat >"$T/fake-bean-nap.sh" <<'EOF'
@@ -501,6 +623,15 @@ cat >"$T/fake-bean-nap.sh" <<'EOF'
 sleep 4
 EOF
 chmod +x "$T/fake-bean-fire.sh" "$T/fake-bean-term.sh" "$T/fake-bean-nap.sh"
+
+# await_armed <file>: wait (up to 15 s) until the fake bean has armed its TERM
+# trap. A fixed `sleep 1` after the manifest flaked under host load: a TERM in
+# the gap killed the un-trapped fake bean and the shim exited early.
+await_armed() {
+  local _j
+  for _j in $(seq 1 150); do [[ -f "$1" ]] && return 0; sleep 0.1; done
+  return 1
+}
 
 # 20. the tip watcher firing the stop exits 0, not 143 (bean dies of SIGTERM).
 rc20=0
@@ -514,20 +645,20 @@ if (( rc20 == 0 )); then ok "tip-watcher-exit-0"; else bad "tip-watcher-exit-0" 
 export MARKER="$T/bean-got-term"
 rm -f "$MARKER"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-term.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 MARKER="$MARKER" ARMED="$T/armed-21" \
   "$WRAP" --config config.json --database-path "$T/sig-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/sig.out" 2>"$T/sig.err" &
 WPID=$!
 # Wait for the wrapper to reach launch (the manifest is written just before
-# bean starts), then give bean a moment to arm its SIGTERM trap — a fixed
-# sleep flakes under load.
+# bean starts), then until the fake bean reports its SIGTERM trap armed
+# (await_armed; a fixed sleep flaked under load).
 launched=0
 for _i in $(seq 1 150); do
   if [[ -f "$T/sig-db/bean/manifest.json" ]]; then launched=1; break; fi
   kill -0 "$WPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21" || launched=0
 if (( launched )) && kill -0 "$WPID" 2>/dev/null; then kill -TERM "$WPID" || true; fi
 if (( ! launched )); then bad "sigterm-forwarded" "wrapper never reached launch"; fi
 rc21=0; wait "$WPID" || rc21=$?
@@ -544,6 +675,7 @@ unset MARKER
 cat >"$T/fake-bean-slow.sh" <<'EOF'
 #!/usr/bin/env bash
 trap 'sleep 3; kill "$SLEEP_PID" 2>/dev/null; touch "$DONE"; exit 143' TERM
+touch "$ARMED"
 sleep 15 & SLEEP_PID=$!
 wait "$SLEEP_PID"
 EOF
@@ -551,7 +683,7 @@ chmod +x "$T/fake-bean-slow.sh"
 export DONE="$T/bean-stopped"
 rm -f "$DONE"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-slow.sh" PATH="$T/fakes:$PATH" \
-  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" \
+  BEAN_COMPAT_TIP_POLL_SECONDS=1 DONE="$DONE" ARMED="$T/armed-21a" \
   "$WRAP" --config config.json --database-path "$T/slow-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/slow.out" 2>"$T/slow.err" &
 SPID=$!
@@ -561,7 +693,7 @@ for _i in $(seq 1 150); do
   kill -0 "$SPID" 2>/dev/null || break
   sleep 0.1
 done
-sleep 1
+(( ! launched )) || await_armed "$T/armed-21a" || launched=0
 if (( launched )) && kill -0 "$SPID" 2>/dev/null; then kill -TERM "$SPID" || true; fi
 if (( ! launched )); then bad "slow-term-shim-outlives-bean" "wrapper never reached launch"; fi
 rc21b=0; START="$SECONDS"; wait "$SPID" || rc21b=$?
@@ -588,6 +720,7 @@ cat >"$T/fake-bean-deaf.sh" <<'EOF'
 # until the sleeper is gone: the bean genuinely keeps sleeping past the grace
 # period, which is the oracle this case pins.
 trap 'touch "$GOTTERM"' TERM
+touch "$ARMED"
 sleep 30 & SLEEP_PID=$!
 while kill -0 "$SLEEP_PID" 2>/dev/null; do wait "$SLEEP_PID" || true; done
 EOF
@@ -596,6 +729,7 @@ export GOTTERM="$T/bean-got-term"
 rm -f "$GOTTERM"
 FAKE_TIP_SLOT=0 BEAN_BIN="$T/fake-bean-deaf.sh" PATH="$T/fakes:$PATH" \
   BEAN_COMPAT_TERM_GRACE_SECONDS=4 BEAN_COMPAT_TIP_POLL_SECONDS=1 GOTTERM="$GOTTERM" \
+  ARMED="$T/armed-21c" \
   "$WRAP" --config config.json --database-path "$T/deaf-db" --port 3001 \
   --shutdown-on-block-synced 999999 >"$T/deaf.out" 2>"$T/deaf.err" &
 DSPID=$!
@@ -608,7 +742,7 @@ done
 # The manifest proves the wrapper reached launch, not that the bean armed its
 # TERM trap yet (same arming delay as case 21): without it a TERM in the gap
 # kills the un-trapped bean and the escalation path is never exercised.
-sleep 1
+(( ! dlaunched )) || await_armed "$T/armed-21c" || dlaunched=0
 if (( dlaunched )) && kill -0 "$DSPID" 2>/dev/null; then kill -TERM "$DSPID" || true; fi
 if (( ! dlaunched )); then bad "term-grace-kill-escalation" "wrapper never reached launch"; fi
 rc21c=0; START=$SECONDS; wait "$DSPID" || rc21c=$?
@@ -805,4 +939,9 @@ bwrap: $bwrap_peerless (want peerless:42 from both)"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+# The summary repeats the failed case names, so a capture that keeps only the tail still
+# names them (a 68/2 flake once went unnamed).
+if (( FAIL > 0 )); then
+  printf 'failed: %s\n' "${FAILED_NAMES[@]}"
+fi
 (( FAIL == 0 ))

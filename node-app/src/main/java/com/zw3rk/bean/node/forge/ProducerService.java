@@ -27,8 +27,10 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.ForgeAdoptionLedger;
+import com.zw3rk.bean.node.LocliTraceHookup;
 import com.zw3rk.bean.node.StrayInterrupt;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
@@ -1277,6 +1279,10 @@ public final class ProducerService {
                         scheduled.isPresent()
                             ? produceScheduledForLocalSlot(pools, scheduled.get(), clock, mayForge)
                             : produceAllForLocalSlot(pools, clock, mayForge);
+                    // A2: the schedule's per-pool verdict for this slot (null on the
+                    // no-schedule fallback, where every pool went through produce()).
+                    boolean[] scheduledElected =
+                        scheduled.map(ids -> scheduledLeaders(pools.size(), ids)).orElse(null);
                     // #165 (FT2): the ANNOUNCE instant — sampled the moment produce() (which
                     // announces first, #141) returns, BEFORE the per-outcome bookkeeping below.
                     // This
@@ -1295,6 +1301,8 @@ public final class ProducerService {
                           // bean.forge.* (live-perf D9): a per-slot, per-pool leadership outcome
                           // (the same one event each pool's own thread used to emit), and the forge
                           // metrics when led.
+                          maybeEmitScheduleSkippedLeadership(
+                              currentSlot, scheduledElected, pools, pf);
                           emitLeadership(currentSlot, pf);
                           String tsIso = now.toString();
                           // #165 (FT2): off the forge thread — the synchronized led-slot disk write
@@ -1688,6 +1696,39 @@ public final class ProducerService {
   private static PoolForge suppressed(PoolProducer pool, Boolean eligibleLed) {
     return new PoolForge(
         pool, Optional.empty(), 0L, BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, eligibleLed);
+  }
+
+  /**
+   * A2: the locli per-slot leadership trace for a pool the schedule-driven pass did not send
+   * through {@code produce()}. A pool that went through {@code produce()} already emitted its
+   * {@code StartLeadershipCheck} plus the verdict from {@code ForgeLoop} — re-emitting here
+   * would double-count the slot in locli — so this only fires when the pool's producer did not
+   * run this slot ({@code lastSlot} is older) and forged nothing. The verdict is the
+   * precomputed schedule's: the consolidated loop only elects the pools the schedule names,
+   * and the schedule's election is bit-identical to the live forge's, so the check the forge
+   * skipped is exactly this lookup. A no-schedule pass ({@code electedOrNull} null) emits
+   * nothing: every pool ran the live VRF check there (or its leadership is unknown).
+   * Public for tests (the consolidated loop is its only production caller).
+   */
+  public static void maybeEmitScheduleSkippedLeadership(
+      long slot, boolean[] electedOrNull, List<PoolProducer> pools, PoolForge outcome) {
+    if (electedOrNull == null || outcome.forged().isPresent()) {
+      return;
+    }
+    if (outcome.pool().producer().lastSlot() == slot) {
+      return;
+    }
+    int idx = pools.indexOf(outcome.pool());
+    if (idx < 0 || idx >= electedOrNull.length) {
+      return;
+    }
+    boolean elected = electedOrNull[idx];
+    LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+    LocliTraceHookup.emit(
+        () ->
+            elected
+                ? TraceEvents.forgeNodeIsLeader(slot)
+                : TraceEvents.forgeNodeNotLeader(slot));
   }
 
   /**

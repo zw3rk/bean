@@ -35,6 +35,11 @@ secrets.*
 *.skey
 *.vkey.enc
 
+# Local nix distribution-test override (round 8 item 3.1): the conventional fragment
+# $BEAN_RELEASE_LOCAL points at. Merged over the tracked nix/bean-release.json when the
+# variable is set (needs --impure). Never committed (it names laptop-local paths).
+/nix/bean-release.local.json
+
 # Local runtime state and generated evidence. Not source; never committed.
 /.cache/
 /snapshots

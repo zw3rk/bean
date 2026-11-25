@@ -356,6 +356,67 @@ public final class FullNodeMain {
     return v;
   }
 
+  /**
+   * F4 system property (opt-in admission back-pressure): when {@code true} a full mempool never
+   * evicts and never refuses for space — an admission that would exceed capacity waits until
+   * space frees (block drain or revalidation removal) and then re-judges. Default OFF
+   * (today's evict/refuse behaviour byte for byte). Wired into the mempool at boot (see {@code
+   * MempoolBoot}); the N2N ingest gate ({@link
+   * com.zw3rk.bean.node.relay.MempoolTxConsumer#configuredCapacityBackpressure()}) and the
+   * N2C submit path both honour it by waiting rather than shedding.
+   */
+  static final String MEMPOOL_CAPACITY_BACKPRESSURE_PROP =
+      "cardano.bean.mempool.capacityBackpressure";
+
+  /**
+   * Resolve the F4 capacity-back-pressure flag, honoring {@link
+   * #MEMPOOL_CAPACITY_BACKPRESSURE_PROP}. Returns {@code false} (today's evict/refuse behaviour,
+   * byte for byte) when the property is unset/blank; otherwise parses it as a boolean. Pure
+   * (no logging): the single resolver both the boot path and the per-tx N2N ingest gate call —
+   * L2 — with the boot log owned by {@code MempoolBoot}.
+   */
+  public static boolean overriddenMempoolCapacityBackpressure() {
+    String override = System.getProperty(MEMPOOL_CAPACITY_BACKPRESSURE_PROP);
+    if (override == null || override.isBlank()) {
+      return false;
+    }
+    return Boolean.parseBoolean(override.trim());
+  }
+
+  /**
+   * M3 system property (back-pressure park budget): how long one parked admission waits for
+   * space in total, across wakes. {@code 0} (the default: unset, blank, or explicit) means no
+   * time limit — the park ends only on a wake (re-judge) or shutdown, which matches upstream's
+   * blocking {@code addTxs}. Wired into the mempool at boot (see {@code MempoolBoot}); a set
+   * budget ends the park with a {@code RESOURCE} reject naming the timeout.
+   */
+  static final String MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP =
+      "cardano.bean.mempool.backpressureWaitMillis";
+
+  /**
+   * Resolve the F4 back-pressure park budget, honoring {@link
+   * #MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP}. Returns {@code 0} (no time limit) when the property
+   * is unset/blank or explicitly {@code 0}; otherwise parses it as millis, failing loudly on a
+   * negative or non-numeric value.
+   */
+  static long overriddenMempoolBackpressureWaitMillis() {
+    String override = System.getProperty(MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP);
+    if (override == null || override.isBlank()) {
+      return 0;
+    }
+    long v = Long.parseLong(override.trim());
+    if (v < 0) {
+      throw new IllegalArgumentException(
+          MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP + " must be non-negative, got " + v);
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🧪 mempool back-pressure park budget: %d ms via -D%s",
+            v, MEMPOOL_BACKPRESSURE_WAIT_MILLIS_PROP));
+    return v;
+  }
+
   /** {@code -Dcardano.bean.leios.vote.validate}: selects the vote-time closure check's mode. */
   static final String VOTE_VALIDATE_PROP = "cardano.bean.leios.vote.validate";
 

@@ -59,6 +59,17 @@ final class ServeStage {
 
   private ServeStage() {}
 
+  /**
+   * Emits {@code Shutdown.Requesting} with the real trigger as the reason (the JVM shutdown
+   * sequence — SIGTERM or an in-process {@code System.exit}). Called first in the shutdown hook,
+   * while the trace sink is still open; a no-op when the locli trace is off. Package-visible so
+   * the healthcheck predicate match (namespace plus {@code kind}) is pinned by test.
+   */
+  static void emitShutdownRequesting(String reason) {
+    LocliTraceHookup.emit(
+        () -> com.zw3rk.bean.observability.trace.TraceEvents.shutdownRequesting(reason));
+  }
+
   /** The context this stage hands to the stages after it. */
   record Serving(java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
 
@@ -77,6 +88,52 @@ final class ServeStage {
         new ShutdownStep("drain demo-mirror observer", drainDemoObserver),
         new ShutdownStep("close EB tx sidecar", closeEbTxSidecar),
         new ShutdownStep("close chain db", closeChainDb));
+  }
+
+  /**
+   * M3: the shutdown hook's non-blocking pre-steps, in the order the hook runs them.
+   * Package-visible so the mempool-shutdown regression test drives the production order instead
+   * of a mirror. The mempool step runs first: parked back-pressure submitters (N2N
+   * TxSubmission2 and N2C submit threads) wake at once with a SHUT_DOWN reject instead of
+   * waiting for a drain that never comes.
+   *
+   * @param mempool the node's mempool, or null on paths without one; a null mempool is a no-op
+   */
+  static List<ShutdownStep> shutdownPreSteps(
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop,
+      MetricsServer metricsServer,
+      LiveMetrics liveMetrics,
+      Mempool mempool) {
+    return List.of(
+        new ShutdownStep(
+            "shut down mempool admission waits",
+            () -> {
+              if (mempool != null) {
+                mempool.shutdown();
+              }
+            }),
+        new ShutdownStep(
+            "stop mithril signer",
+            () -> {
+              Runnable stop = mithrilSignerStop == null ? null : mithrilSignerStop.get();
+              if (stop != null) {
+                stop.run();
+              }
+            }),
+        new ShutdownStep(
+            "close metrics server",
+            () -> {
+              if (metricsServer != null) {
+                metricsServer.close();
+              }
+            }),
+        new ShutdownStep(
+            "close live metrics",
+            () -> {
+              if (liveMetrics != null) {
+                liveMetrics.close();
+              }
+            }));
   }
 
   /**
@@ -374,6 +431,10 @@ final class ServeStage {
             new Thread(
                 () -> {
                   running.set(false);
+                  // The workbench healthcheck's last_shutdown_requesting reads
+                  // Shutdown.Requesting/RequestingShutdown off stdout: emit first, while the
+                  // trace sink is still open.
+                  emitShutdownRequesting("JVM shutdown hook");
                   // Round-2 C discriminator, before any step runs (all reads lock-free).
                   logShutdownBacklog(chainDb);
                   // A-MED-22: every step is ISOLATED. These are all failure-capable (persistUpTo
@@ -388,9 +449,11 @@ final class ServeStage {
                   // re-write is interrupted and abandoned (every checkpoint file is an atomic
                   // tmp+rename, so the bundle stays the last complete one); the store closes after
                   // it stay unbounded — those are durability and must complete.
-                  // Round-2 C worst case against the 180 s grace: all six bounded steps can
-                  // each take the full 30 s bound — 6 × 30 s = 180 s in the pathological case
+                  // Round-2 C worst case against the 180 s grace: all seven bounded steps can
+                  // each take the full 30 s bound — 7 × 30 s = 210 s in the pathological case
                   // where every step times out, before the unbounded store closes even start.
+                  // In practice the mempool shutdown pre-step returns at once (it only takes
+                  // spaceLock and wakes parked submitters), so the bound is rarely approached.
                   // In practice the three checkpoint re-writes (seal, overlay, ledger) are the
                   // ones that can take the full bound (90 s), while the signer/metrics pre-steps
                   // are non-blocking stop/close calls that return at once — so a SIGINT that
@@ -398,31 +461,8 @@ final class ServeStage {
                   // (its entry/exit lines name the stuck close), provided the pre-steps returned
                   // at once as usual.
                   List<ShutdownStep> checkpointSteps = new ArrayList<>();
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "stop mithril signer",
-                          () -> {
-                            Runnable stop = mithrilSignerStop.get();
-                            if (stop != null) {
-                              stop.run();
-                            }
-                          }));
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "close metrics server",
-                          () -> {
-                            if (metricsServer != null) {
-                              metricsServer.close();
-                            }
-                          }));
-                  checkpointSteps.add(
-                      new ShutdownStep(
-                          "close live metrics",
-                          () -> {
-                            if (liveMetrics != null) {
-                              liveMetrics.close();
-                            }
-                          }));
+                  checkpointSteps.addAll(
+                      shutdownPreSteps(mithrilSignerStop, metricsServer, liveMetrics, mempool));
                   checkpointSteps.addAll(
                       shutdownAlignmentSteps(
                           nonceSeal,

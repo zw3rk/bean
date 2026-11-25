@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.forge;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,10 +27,14 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.node.LocliTraceHookup;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
@@ -289,6 +294,125 @@ final class ProducerServiceTest {
         outcomes.stream().allMatch(o -> o.reason() == BlockProducer.OutcomeReason.FORGE_VETO));
     assertTrue(outcomes.stream().allMatch(o -> Boolean.TRUE.equals(o.eligibleLed())));
     assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
+  }
+
+  /**
+   * A2: a slot no pool leads runs no produce()/VRF, so {@code ForgeLoop} emits nothing — the
+   * consolidated loop emits the check plus the schedule's not-leader verdict per pool instead,
+   * so locli sees every checked slot.
+   */
+  @Test
+  void scheduleSkippedPoolsEmitLeadershipCheckAndNotLeader(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {}, CLOCK, () -> true);
+    assertEquals(0, produceCalls.get(), "a non-led slot runs no produce()/VRF for any pool");
+
+    String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {false, false}, pools);
+
+    List<String> updates =
+        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(4, updates.size(), "one check plus one verdict per skipped pool, got: " + content);
+    assertEquals(
+        2,
+        updates.stream()
+            .filter(line -> line.contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""))
+            .count(),
+        "every skipped pool checks, got: " + content);
+    assertEquals(
+        2,
+        updates.stream()
+            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeNotLeader\""))
+            .count(),
+        "every skipped pool is not leader, got: " + content);
+  }
+
+  /**
+   * A2: an elected pool that never reaches {@code ForgeLoop} (suppressed behind another pool's
+   * forge here) gets its check plus the schedule's leader verdict from the consolidated loop —
+   * never from the live VRF path, which did not run.
+   */
+  @Test
+  void scheduleElectedButSuppressedPoolEmitsLeaderVerdict(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduledForLocalSlot(pools, new int[] {0, 1}, CLOCK, () -> true);
+    assertEquals(1, produceCalls.get(), "only the first elected pool forges");
+    assertTrue(outcomes.get(0).forged().isPresent());
+    assertEquals(BlockProducer.OutcomeReason.LOCAL_SLOT_SUPPRESSED, outcomes.get(1).reason());
+
+    String content = emitSkippedVerdicts(dir, outcomes, 0L, new boolean[] {true, true}, pools);
+
+    List<String> updates =
+        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(2, updates.size(), "only the suppressed pool emits, got: " + content);
+    assertTrue(
+        updates.get(0).contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""),
+        "check first, got: " + updates.get(0));
+    assertTrue(
+        updates.get(1).contains("\"ns\":\"Forge.Loop.NodeIsLeader\""),
+        "schedule-elected means leader, got: " + updates.get(1));
+  }
+
+  /**
+   * A2: a chain-vetoed slot runs no produce() either, but the schedule still decided
+   * leadership — the loop emits the check plus the schedule's verdict per pool.
+   */
+  @Test
+  void vetoedScheduledSlotStillEmitsScheduleVerdicts(@TempDir Path dir) throws Exception {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> false);
+    assertEquals(0, produceCalls.get(), "produce() never runs under a veto");
+
+    String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {true, false}, pools);
+
+    List<String> updates =
+        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(4, updates.size(), "check plus verdict per vetoed pool, got: " + content);
+    assertEquals(
+        1,
+        updates.stream()
+            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeIsLeader\""))
+            .count(),
+        "the elected pool led, got: " + content);
+    assertEquals(
+        1,
+        updates.stream()
+            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeNotLeader\""))
+            .count(),
+        "the non-elected pool did not, got: " + content);
+  }
+
+  /**
+   * Runs the consolidated loop's schedule-verdict emit over {@code outcomes} with the trace
+   * installed on a file sink, returning the file content.
+   */
+  private static String emitSkippedVerdicts(
+      Path dir,
+      List<ProducerService.PoolForge> outcomes,
+      long slot,
+      boolean[] elected,
+      List<ProducerService.PoolProducer> pools)
+      throws Exception {
+    Mempool mempool = Mempool.witnessesValid(1 << 20);
+    Path trace = dir.resolve("node.jsonl");
+    try (var install = LocliTraceHookup.maybeInstall(mempool, trace.toString())) {
+      assertNotNull(install, "a file spec installs the hookup");
+      for (ProducerService.PoolForge outcome : outcomes) {
+        ProducerService.maybeEmitScheduleSkippedLeadership(slot, elected, pools, outcome);
+      }
+    }
+    return Files.readString(trace, StandardCharsets.UTF_8);
   }
 
   @Test

@@ -2004,6 +2004,15 @@ public final class LedgerStateTracker
   }
 
   /**
+   * The live delegation-map size for the {@code LedgerMetrics} trace, read under the tracker's
+   * monitor so it belongs to exactly one applied block (upstream reads its current ledger
+   * atomically the same way).
+   */
+  public synchronized int delegationCount() {
+    return ledgerState.delegationCount();
+  }
+
+  /**
    * CKD (owner decision 2026-11-23) + CKD-cred (owner decision 2026-11-24): let the settled
    * checkpointer's tracker share this tracker's per-output stake entries <b>and</b> its
    * credential-keyed accounting maps (delegations + registered stake, stake deposits, bootstrap
