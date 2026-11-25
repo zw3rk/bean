@@ -25,14 +25,18 @@
 #                 BEAN_BIN defaults to this flake's bean-node by absolute store path (no PATH
 #                 lookup); python3 is prepended to PATH for the config/topology parsing.
 #
-# Distribution source: nix/bean-release.json pins {version, url, sha256} per system (the
-# published https://bean.zw3rk.com/dist/ tarballs). A per-system "local" entry
+# Distribution source: the `release` attrset this file receives — the tracked
+# nix/bean-release.json pins {version, url, sha256} per system (the published
+# https://bean.zw3rk.com/dist/ tarballs), merged in flake.nix with $BEAN_RELEASE_LOCAL
+# when set (conventionally the untracked, gitignored nix/bean-release.local.json; needs
+# --impure). A per-system "local" entry
 # (path:/abs/tarball or file:///abs/tarball) overrides the URL for testing; the published
 # bytes are deterministic, so uploading the same tarball keeps the pinned sha256 valid.
 # The local file is fetched with builtins.fetchurl, which copies it into the store at
 # evaluation time: unlike pkgs.fetchurl (a sandboxed build step that cannot read outside
-# the sandbox), this also works under a sandboxed nix such as x86_64-linux.
-# Only systems present in bean-release.json get packages.
+# the sandbox), this also works under a sandboxed nix such as x86_64-linux. With no
+# "local" entry the spec falls through to pkgs.fetchurl (lazy: plain evaluation needs no
+# network). Only systems present in the merged release get packages.
 { pkgs, lib, release, portableNatives }:
 
 let

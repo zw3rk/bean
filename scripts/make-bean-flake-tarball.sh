@@ -18,7 +18,8 @@
 # Build the deterministic flake tarball served at
 #   https://bean.zw3rk.com/flake/bean-<version>.tar.gz
 # containing exactly: flake.nix, flake.lock, nix/bean-release.json (with every
-# `local` override stripped — `local` belongs only to the worktree copy),
+# `local` override stripped as a safety net — the tracked file carries none; local
+# overrides live in the untracked nix/bean-release.local.json, never staged),
 # nix/bean-packages.nix, nix/cardano-node-wrapper.sh, plus the vendored
 # cardano-node compatibility shim (nix/compat/) so the published flake's
 # cardano-node package builds without the full worktree.
@@ -72,8 +73,9 @@ cp "$ROOT/nix/bean-release.json" "$ROOT/nix/bean-packages.nix" \
 chmod 0444 "$STAGE/nix/bean-packages.nix" "$STAGE/nix/cardano-node-wrapper.sh"
 # The published flake must never ship laptop `local` overrides: they point at
 # file paths that do not exist on any other machine, and the flake prefers
-# `local` over `url`. Strip every `local` key from the staged copy only — the
-# worktree copy keeps its `local` entries for testing.
+# `local` over `url`. Strip every `local` key from the staged copy only as a safety
+# net — the tracked worktree copy carries none (local overrides live in the untracked,
+# gitignored nix/bean-release.local.json, which is never staged).
 python3 - "$STAGE/nix/bean-release.json" <<'EOF'
 import json, sys
 path = sys.argv[1]

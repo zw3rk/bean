@@ -52,12 +52,36 @@
             else if system == "aarch64-linux" then
               import ./nix/linux-aarch64-portable-natives.nix { }
             else null;
-          # The pinned distribution release (work-order A1). Absent until the first
-          # scripts/make-bean-dist-tarball.sh run writes nix/bean-release.json; the
-          # devShell below must keep evaluating either way.
+          # The pinned distribution release (work-order A1): nix/bean-release.json
+          # carries url + sha256 only (no `local` keys — they would break every other
+          # machine at eval time). Absent until the first scripts/make-bean-dist-tarball.sh
+          # run writes it; the devShell below must keep evaluating either way. Local test
+          # overrides come from $BEAN_RELEASE_LOCAL — a same-shaped JSON fragment
+          # ({systems = {<system> = {local = "path:/abs/tarball";};};}, conventionally the
+          # untracked, gitignored nix/bean-release.local.json) merged over the tracked pins
+          # when the variable is set, so testing never dirties the committed file. Reading
+          # the variable needs --impure; plain pure evaluation without it sees the tracked
+          # pins only (and stays lazy/offline). The flake-tarball builder keeps stripping
+          # `local` as a safety net (a no-op now that the tracked file carries none).
           release =
             if builtins.pathExists ./nix/bean-release.json then
-              builtins.fromJSON (builtins.readFile ./nix/bean-release.json)
+              let
+                base = builtins.fromJSON (builtins.readFile ./nix/bean-release.json);
+                localPath = builtins.getEnv "BEAN_RELEASE_LOCAL";
+                local =
+                  if localPath != "" then
+                    builtins.fromJSON (builtins.readFile localPath)
+                  else
+                    { systems = { }; };
+                localSystems = local.systems or { };
+              in
+              base
+              // {
+                systems =
+                  builtins.mapAttrs
+                    (name: spec: spec // (localSystems.${name} or { }))
+                    (base.systems or { });
+              }
             else
               null;
           distPackages =

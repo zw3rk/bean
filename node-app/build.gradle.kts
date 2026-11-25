@@ -99,8 +99,10 @@ tasks.jar {
 // #61: embed the build's git short hash (the same identity the deploy bundle carries,
 // cardano-bean-<git-short-hash>) as a classpath resource so the running producer can stamp its
 // version into forge-restarts-<net>.csv for the forge PDF — replacing the manual append in the
-// deploy swap script. Reproducible: `git rev-parse --short HEAD`, degrading to "unknown" when git or
-// a .git dir is unavailable at build time (e.g. a source tarball), so the build never breaks.
+// deploy swap script. Reproducible: `git rev-parse --short=12 HEAD` (fixed length — a bare
+// --short varies with the repo's object count, so dists built on different hosts were not
+// byte-identical), degrading to "unknown" when git or a .git dir is unavailable at build time
+// (e.g. a source tarball), so the build never breaks.
 // BuildVersion reads it from /build-info.properties at runtime.
 val buildInfoDir = layout.buildDirectory.dir("generated/build-info")
 val generateBuildInfo by tasks.registering {
@@ -112,7 +114,7 @@ val generateBuildInfo by tasks.registering {
         val gitShort =
             runCatching {
                 val proc =
-                    ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+                    ProcessBuilder("git", "rev-parse", "--short=12", "HEAD")
                         .directory(repoDir)
                         .redirectError(ProcessBuilder.Redirect.DISCARD)
                         .start()
