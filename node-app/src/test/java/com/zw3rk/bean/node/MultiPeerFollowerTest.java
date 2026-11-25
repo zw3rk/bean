@@ -61,6 +61,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
@@ -1240,6 +1241,50 @@ final class MultiPeerFollowerTest {
     assertEquals(0, MultiPeerFollower.nextQuickFailures(5_000L, 5_000L, 7));
     assertEquals(8, MultiPeerFollower.nextQuickFailures(100L, 5_000L, 7));
     assertEquals(0, MultiPeerFollower.nextQuickFailures(0L, 0L, 3));
+  }
+
+  /**
+   * M1 (round-9 review): the early-redial backoff reset every fourth redial — the session's
+   * "lived" time was read after the backoff sleep, so the sleep counted as lived time and a
+   * bound-length sleep reset the growth. Against an always-instantly-failing peer the delays now
+   * go 1, 2, 4, 5, 5… s, never resetting.
+   *
+   * <p>The sleeper parks for real: with a no-op sleep the ordering bug is unobservable (nothing
+   * accrues lived time either way). Five iterations park 1+2+4+5+5 = 17 s.
+   */
+  @Test
+  @Timeout(120)
+  void earlyRedialDelaysGrowToTheBoundWithoutResetting(@TempDir java.nio.file.Path dir) {
+    ChainDb db = emptyChain(dir);
+    List<Long> delays = Collections.synchronizedList(new ArrayList<>());
+    MultiPeerFollower f =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            validatorFactory(false),
+            8,
+            peer -> {
+              throw new RuntimeException("test: the peer always fails instantly");
+            },
+            null,
+            5_000L);
+    // Record each delay, then park for real — the lived-time bug needs real sleeping to show.
+    f.setRedialSleeperForTest(
+        millis -> {
+          delays.add(millis);
+          try {
+            Thread.sleep(millis);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        });
+    f.runPeer("peerA", () -> delays.size() < 5);
+
+    assertEquals(
+        List.of(1_000L, 2_000L, 4_000L, 5_000L, 5_000L),
+        delays,
+        "instant failures back off to the bound and stay there — the sleep never resets");
   }
 
   /**

@@ -893,6 +893,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   private final PeerSessionFactory factory;
   private final Point fallbackStart;
   private final long reconnectBackoffMillis;
+
+  /** M1 test seam: the redial backoff sleeper. Production parks the follow thread for real. */
+  @FunctionalInterface
+  interface RedialSleeper {
+    void sleep(long millis);
+  }
+
+  private volatile RedialSleeper redialSleeper = MultiPeerFollower::sleep;
+
+  /** M1: install a recording or no-op sleeper for the redial delay-sequence test. */
+  void setRedialSleeperForTest(RedialSleeper sleeper) {
+    redialSleeper = java.util.Objects.requireNonNull(sleeper, "sleeper");
+  }
   // FOLLOW-9 (2026-07-13 review §A): the dynamic reconcile loop's liveness heartbeat — incremented
   // once per tick. It is the monotonic proof that the loop carrying ALL the recovery machinery
   // (the #69/#88/#136/#177 stall watchdogs + health-tick eviction + reconnect) is actually running;
@@ -4416,12 +4429,14 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (registry.isBanned(peer)) {
         return; // never reconnect to a banned peer
       }
-      sleep(reconnectDelayMillis(consecutiveQuickFailures, reconnectBackoffMillis));
+      // M1: the session's lived time is read BEFORE the backoff sleep, so the sleep never feeds
+      // the reset below. Reading it after the sleep counted the backoff as lived time: after a
+      // bound-length sleep the counter reset and the delays cycled 1/2/4/5 s against a dead peer
+      // instead of holding the bound.
+      long livedMillis = watchdogNowMillis() - sessionStartMillis;
+      redialSleeper.sleep(reconnectDelayMillis(consecutiveQuickFailures, reconnectBackoffMillis));
       consecutiveQuickFailures =
-          nextQuickFailures(
-              watchdogNowMillis() - sessionStartMillis,
-              reconnectBackoffMillis,
-              consecutiveQuickFailures);
+          nextQuickFailures(livedMillis, reconnectBackoffMillis, consecutiveQuickFailures);
     }
   }
 
