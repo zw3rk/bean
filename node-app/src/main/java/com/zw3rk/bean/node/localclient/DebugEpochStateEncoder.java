@@ -158,13 +158,14 @@ final class DebugEpochStateEncoder {
     for (Map.Entry<String, GenesisDelegations.Delegate> e : current.entrySet()) {
       sorted.put(HEX.parseHex(e.getKey()), e.getValue());
     }
-    w.writeMapHeader(sorted.size());
+    writeMapHeader(w, sorted.size());
     for (Map.Entry<byte[], GenesisDelegations.Delegate> e : sorted.entrySet()) {
       w.writeBytes(e.getKey());
       w.writeArrayHeader(2)
           .writeBytes(HEX.parseHex(e.getValue().keyHash()))
           .writeBytes(HEX.parseHex(e.getValue().vrfHash()));
     }
+    finishMap(w, sorted.size());
   }
 
   /**
@@ -189,11 +190,12 @@ final class DebugEpochStateEncoder {
     List<Credential> keys = new ArrayList<>(accounts.keySet());
     keys.sort(SCRIPT_FIRST);
     CborWriter w = new CborWriter().writeArrayHeader(4);
-    w.writeMapHeader(keys.size());
+    writeMapHeader(w, keys.size());
     for (Credential key : keys) {
       writeCredential(w, key);
       w.writeEncoded(accounts.get(key));
     }
+    finishMap(w, keys.size());
     writeEmptyFutureGenDelegs(w);
     writeGenDelegs(w, genDelegs);
     writeEmptyInstantaneousRewards(w);
@@ -282,11 +284,11 @@ final class DebugEpochStateEncoder {
     }
     sortedOwners.sort(DebugEpochStateEncoder::compareUnsigned);
     // Owners ride the tag-258 set instance (like every CBOR Set on the wire).
-    w.writeTag(258);
-    w.writeArrayHeader(sortedOwners.size());
+    List<byte[]> ownerItems = new ArrayList<>(sortedOwners.size());
     for (byte[] owner : sortedOwners) {
-      w.writeBytes(owner);
+      ownerItems.add(new CborWriter().writeBytes(owner).toByteArray());
     }
+    writeSet258(w, ownerItems);
     w.writeEncoded(relaysVerbatim);
   }
 
@@ -362,11 +364,13 @@ final class DebugEpochStateEncoder {
     List<Credential> sortedDelegators = new ArrayList<>(delegators);
     sortedDelegators.sort(SCRIPT_FIRST);
     // Delegators ride the tag-258 set instance (like every CBOR Set on the wire).
-    w.writeTag(258);
-    w.writeArrayHeader(sortedDelegators.size());
+    List<byte[]> delegatorItems = new ArrayList<>(sortedDelegators.size());
     for (Credential delegator : sortedDelegators) {
-      writeCredential(w, delegator);
+      CborWriter one = new CborWriter();
+      writeCredential(one, delegator);
+      delegatorItems.add(one.toByteArray());
     }
+    writeSet258(w, delegatorItems);
   }
 
   /**
@@ -466,7 +470,7 @@ final class DebugEpochStateEncoder {
     writeVrfKeyHashes(w, vrfCounts);
     List<byte[]> poolIds = new ArrayList<>(pools.keySet());
     poolIds.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(poolIds.size());
+    writeMapHeader(w, poolIds.size());
     for (byte[] poolId : poolIds) {
       PoolRowView v = pools.get(poolId);
       w.writeBytes(poolId);
@@ -485,9 +489,10 @@ final class DebugEpochStateEncoder {
           v.deposit(),
           v.delegators());
     }
+    finishMap(w, poolIds.size());
     List<byte[]> futureIds = new ArrayList<>(future.keySet());
     futureIds.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(futureIds.size());
+    writeMapHeader(w, futureIds.size());
     for (byte[] poolId : futureIds) {
       FuturePoolRowView v = future.get(poolId);
       w.writeBytes(poolId);
@@ -507,13 +512,15 @@ final class DebugEpochStateEncoder {
           v.relaysVerbatim(),
           v.metadataVerbatim());
     }
+    finishMap(w, futureIds.size());
     List<byte[]> retiringIds = new ArrayList<>(retiring.keySet());
     retiringIds.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(retiringIds.size());
+    writeMapHeader(w, retiringIds.size());
     for (byte[] poolId : retiringIds) {
       w.writeBytes(poolId);
       w.writeUInt(retiring.get(poolId));
     }
+    finishMap(w, retiringIds.size());
     return w.toByteArray();
   }
 
@@ -613,11 +620,13 @@ final class DebugEpochStateEncoder {
     List<Credential> sorted = new ArrayList<>(view.delegators());
     sorted.sort(SCRIPT_FIRST);
     // Delegators ride the tag-258 set instance (like every CBOR Set on the wire).
-    w.writeTag(258);
-    w.writeArrayHeader(sorted.size());
+    List<byte[]> delegatorItems = new ArrayList<>(sorted.size());
     for (Credential delegator : sorted) {
-      writeCredential(w, delegator);
+      CborWriter one = new CborWriter();
+      writeCredential(one, delegator);
+      delegatorItems.add(one.toByteArray());
     }
+    writeSet258(w, delegatorItems);
   }
 
   /**
@@ -652,16 +661,18 @@ final class DebugEpochStateEncoder {
     List<Credential> coldKeys = new ArrayList<>(committee.keySet());
     coldKeys.sort(SCRIPT_FIRST);
     CborWriter w = new CborWriter().writeArrayHeader(3);
-    w.writeMapHeader(drepKeys.size());
+    writeMapHeader(w, drepKeys.size());
     for (Credential key : drepKeys) {
       writeCredential(w, key);
       writeDRepState(w, dreps.get(key));
     }
-    w.writeMapHeader(coldKeys.size());
+    finishMap(w, drepKeys.size());
+    writeMapHeader(w, coldKeys.size());
     for (Credential cold : coldKeys) {
       writeCredential(w, cold);
       writeCommitteeAuthorization(w, committee.get(cold));
     }
+    finishMap(w, coldKeys.size());
     w.writeUInt(dormantEpochs);
     return w.toByteArray();
   }
@@ -674,7 +685,7 @@ final class DebugEpochStateEncoder {
   static void writeVrfKeyHashes(CborWriter w, Map<byte[], Long> vrfCounts) {
     List<byte[]> vrfs = new ArrayList<>(vrfCounts.keySet());
     vrfs.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(vrfs.size());
+    writeMapHeader(w, vrfs.size());
     for (byte[] vrf : vrfs) {
       long count = vrfCounts.get(vrf);
       if (count < 1) {
@@ -683,6 +694,7 @@ final class DebugEpochStateEncoder {
       w.writeBytes(vrf);
       w.writeUInt(count);
     }
+    finishMap(w, vrfs.size());
   }
 
   // ---- SnapShots --------------------------------------------------------------------
@@ -737,7 +749,7 @@ final class DebugEpochStateEncoder {
     List<byte[]> poolIds = new ArrayList<>(pools.keySet());
     poolIds.sort(DebugEpochStateEncoder::compareUnsigned);
     CborWriter w = new CborWriter().writeArrayHeader(2);
-    w.writeMapHeader(creds.size());
+    writeMapHeader(w, creds.size());
     for (Credential cred : creds) {
       StakeWithDelegationView v = active.get(cred);
       if (v.stake() <= 0) {
@@ -746,7 +758,8 @@ final class DebugEpochStateEncoder {
       writeCredential(w, cred);
       w.writeArrayHeader(2).writeUInt(v.stake()).writeBytes(v.poolId());
     }
-    w.writeMapHeader(poolIds.size());
+    finishMap(w, creds.size());
+    writeMapHeader(w, poolIds.size());
     for (byte[] poolId : poolIds) {
       StakePoolSnapShotView v = pools.get(poolId);
       w.writeBytes(poolId);
@@ -756,11 +769,11 @@ final class DebugEpochStateEncoder {
       List<byte[]> owners = new ArrayList<>(v.selfOwners());
       owners.sort(DebugEpochStateEncoder::compareUnsigned);
       // Self-owners ride the tag-258 set instance (like every CBOR Set on the wire).
-      w.writeTag(258);
-      w.writeArrayHeader(owners.size());
+      List<byte[]> ownerItems = new ArrayList<>(owners.size());
       for (byte[] owner : owners) {
-        w.writeBytes(owner);
+        ownerItems.add(new CborWriter().writeBytes(owner).toByteArray());
       }
+      writeSet258(w, ownerItems);
       w.writeUInt(v.selfOwnersStake())
           .writeBytes(v.vrf());
       writeMaybeItem(w, v.blsOrNull());
@@ -770,15 +783,132 @@ final class DebugEpochStateEncoder {
       w.writeUInt(v.numDelegators());
       writeCredential(w, v.accountId());
     }
+    finishMap(w, poolIds.size());
     return w.toByteArray();
   }
 
   /**
-   * {@code SnapShots = [ssStakeMark, ssStakeSet, ssStakeGo, ssFee]} (cardano-ledger {@code
-   * a8202cd7f3} {@code State/SnapShots.hs:377-382}): the redundant {@code ssStakeMarkPoolDistr}
-   * is deliberately not serialised (it is the F1 query value, served separately).
+   * One {@code LeiosSeat = [weight, key]} (cardano-ledger prototype {@code 9df9f98} {@code
+   * Binary/Encoding/EncCBOR.hs:487-493}): the seat weight is the pool's snapshot ratio (tag 30
+   * {@code [num, den]}), and the key rides the default {@code StrictMaybe} instance (absent =
+   * {@code 80}, present = {@code 81} + the 96-byte BLS verification key as a byte string —
+   * seats never carry proofs of possession).
    *
-   * @param mark the {@code SnapShot} item bytes for mark/set/go (already encoded)
+   * @param verificationKeyOrNull the raw 96-byte BLS verification key, or null for keyless
+   */
+  record LeiosSeatView(long weightNum, long weightDen, byte[] verificationKeyOrNull) {
+    LeiosSeatView {
+      if (verificationKeyOrNull != null && verificationKeyOrNull.length != 96) {
+        throw new IllegalArgumentException("Leios seat key must be 96 bytes");
+      }
+    }
+  }
+
+  /** Writes one {@code LeiosSeat} (see {@link LeiosSeatView}). */
+  static void writeLeiosSeat(CborWriter w, LeiosSeatView seat) {
+    w.writeArrayHeader(2);
+    writeUnitInterval(w, seat.weightNum(), seat.weightDen());
+    byte[] key = seat.verificationKeyOrNull();
+    if (key == null) {
+      w.writeArrayHeader(0);
+    } else {
+      w.writeArrayHeader(1).writeBytes(key);
+    }
+  }
+
+  /**
+   * {@code MarkSnapShot = [snapShot, epochNo, leiosCommitteeSize, leiosMaxKeyAge]} (cardano-ledger
+   * prototype {@code 9df9f98} {@code State/SnapShots.hs:414-428}): the pool distribution and the
+   * Leios committee are deliberately not serialised (both derive from the snapshot). The epoch is
+   * the boundary the mark was frozen at; the size is {@code ppLeiosCommitteeSize} as enacted at
+   * that boundary; the age bound derives from the immutable genesis KES constants.
+   *
+   * @param snapshot the {@code SnapShot} item bytes (already encoded)
+   */
+  static byte[] encodeMarkSnapShot(byte[] snapshot, long epochNo, long committeeSize, long maxKeyAge) {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(snapshot)
+        .writeUInt(epochNo)
+        .writeUInt(committeeSize)
+        .writeUInt(maxKeyAge)
+        .toByteArray();
+  }
+
+  /**
+   * {@code SetSnapShot = [snapShot, leiosCommittee]} (cardano-ledger prototype {@code 9df9f98}
+   * {@code State/SnapShots.hs:485-494}): the pool distribution is deliberately not serialised
+   * (it derives from the snapshot). The committee is the seat list ({@code EncCBOR
+   * LeiosCommittee = encCBOR . toList}: the variable-length list convention, indefinite past 23
+   * seats), already in seat-index order.
+   *
+   * @param snapshot the {@code SnapShot} item bytes (already encoded)
+   * @param seats the committee seats in index order
+   */
+  static byte[] encodeSetSnapShot(byte[] snapshot, List<LeiosSeatView> seats) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeEncoded(snapshot);
+    writeSeqHeader(w, seats.size());
+    for (LeiosSeatView seat : seats) {
+      writeLeiosSeat(w, seat);
+    }
+    finishSeq(w, seats.size());
+    return w.toByteArray();
+  }
+
+  /**
+   * {@code GoSnapShot = [snapShot]} (cardano-ledger prototype {@code 9df9f98} {@code
+   * State/SnapShots.hs:523-525}).
+   *
+   * @param snapshot the {@code SnapShot} item bytes (already encoded)
+   */
+  static byte[] encodeGoSnapShot(byte[] snapshot) {
+    return new CborWriter().writeArrayHeader(1).writeEncoded(snapshot).toByteArray();
+  }
+
+  /**
+   * The set snapshot's Leios committee over frozen snapshot rows, for the all-keyless case only
+   * (cardano-ledger prototype {@code 9df9f98} {@code State/SnapShots.hs:545-556} {@code
+   * mkSetSnapShot} + {@code State/LeiosCommittee.hs:62-101} {@code selectLeiosCommittee}): seat
+   * the {@code min(size, n)} highest-stake pools, largest first, ties by ascending pool id. Every
+   * seat is keyless — the caller proves no snapshot pool carries a BLS key (frozen or live)
+   * before calling, so the registration-age honouring has nothing to honour and the proof check
+   * nothing to verify. The weight is the row's own reduced ratio (no recomputation).
+   *
+   * @param pools the set snapshot's pool rows, in any order (sorted here stake-desc, pool-id-asc)
+   * @param size the captured committee size (seats seated)
+   * @return the seats in index order
+   */
+  static List<LeiosSeatView> selectSnapshotSeats(
+      Map<byte[], StakePoolSnapShotView> pools, long size) {
+    if (size < 0) {
+      throw new IllegalArgumentException("committee size must not be negative: " + size);
+    }
+    List<Map.Entry<byte[], StakePoolSnapShotView>> rows = new ArrayList<>(pools.entrySet());
+    rows.sort(
+        (a, b) -> {
+          int byStake = Long.compare(b.getValue().stake(), a.getValue().stake());
+          return byStake != 0
+              ? byStake
+              : compareUnsigned(a.getKey(), b.getKey());
+        });
+    int seated = (int) Math.min(size, rows.size());
+    List<LeiosSeatView> seats = new ArrayList<>(seated);
+    for (int i = 0; i < seated; i++) {
+      StakePoolSnapShotView v = rows.get(i).getValue();
+      seats.add(new LeiosSeatView(v.ratioNum(), v.ratioDen(), null));
+    }
+    return List.copyOf(seats);
+  }
+
+  /**
+   * {@code SnapShots = [ssStakeMark, ssStakeSet, ssStakeGo, ssFee]} (cardano-ledger prototype
+   * {@code 9df9f98} {@code State/SnapShots.hs:580-587}): the redundant {@code
+   * ssStakeMarkPoolDistr} is deliberately not serialised (it is the F1 query value, served
+   * separately). On Dijkstra each position carries its wrapper ({@link #encodeMarkSnapShot},
+   * {@link #encodeSetSnapShot}, {@link #encodeGoSnapShot}); on Conway each is the bare {@code
+   * SnapShot} item.
+   *
+   * @param mark the mark/set/go item bytes for this era (already encoded)
    */
   static byte[] encodeSnapShots(byte[] mark, byte[] set, byte[] go, long fee) {
     return new CborWriter()
@@ -857,11 +987,12 @@ final class DebugEpochStateEncoder {
     List<Credential> members = new ArrayList<>(committeeOrNull.members().keySet());
     members.sort(SCRIPT_FIRST);
     w.writeArrayHeader(2);
-    w.writeMapHeader(members.size());
+    writeMapHeader(w, members.size());
     for (Credential cold : members) {
       writeCredential(w, cold);
       w.writeUInt(committeeOrNull.members().get(cold));
     }
+    finishMap(w, members.size());
     writeUnitInterval(w, committeeOrNull.thresholdNum(), committeeOrNull.thresholdDen());
   }
 
@@ -915,11 +1046,12 @@ final class DebugEpochStateEncoder {
     w.writeUInt(treasury);
     List<Credential> creditors = new ArrayList<>(withdrawals.keySet());
     creditors.sort(SCRIPT_FIRST);
-    w.writeMapHeader(creditors.size());
+    writeMapHeader(w, creditors.size());
     for (Credential creditor : creditors) {
       writeCredential(w, creditor);
       w.writeUInt(withdrawals.get(creditor));
     }
+    finishMap(w, creditors.size());
     writeGovRelation(w, prevGovActionIds);
     return w.toByteArray();
   }
@@ -945,15 +1077,17 @@ final class DebugEpochStateEncoder {
     List<byte[]> pools = new ArrayList<>(likelihoods.keySet());
     pools.sort(DebugEpochStateEncoder::compareUnsigned);
     CborWriter w = new CborWriter().writeArrayHeader(2);
-    w.writeMapHeader(pools.size());
+    writeMapHeader(w, pools.size());
     for (byte[] pool : pools) {
       List<Float> weights = likelihoods.get(pool);
       w.writeBytes(pool);
-      w.writeArrayHeader(weights.size());
+      writeSeqHeader(w, weights.size());
       for (float weight : weights) {
         w.writeFloat(weight);
       }
+      finishSeq(w, weights.size());
     }
+    finishMap(w, pools.size());
     w.writeUInt(rewardPot);
     return w.toByteArray();
   }
@@ -1013,6 +1147,28 @@ final class DebugEpochStateEncoder {
 
   /** Closes a {@link #writeSeqHeader} sequence (break only for the indefinite form). */
   static void finishSeq(CborWriter w, long size) {
+    if (size > 23) {
+      w.writeBreak();
+    }
+  }
+
+  /**
+   * The variable-length map convention both {@code encodeMap} and {@code encodeVMap} share
+   * (cardano-ledger prototype {@code 9df9f98} {@code Binary/Encoding/Encoder.hs:433-438}
+   * {@code variableMapLenEncoding}): a definite map at 23 or fewer pairs, otherwise indefinite
+   * with a break. The threshold is version-independent from v2 up, so it holds for Conway (v9)
+   * and Dijkstra (v12) alike.
+   */
+  static void writeMapHeader(CborWriter w, long size) {
+    if (size <= 23) {
+      w.writeMapHeader(size);
+    } else {
+      w.beginIndefiniteMap();
+    }
+  }
+
+  /** Closes a {@link #writeMapHeader(CborWriter, long)} map (break only for the indefinite form). */
+  static void finishMap(CborWriter w, long size) {
     if (size > 23) {
       w.writeBreak();
     }
@@ -1107,25 +1263,28 @@ final class DebugEpochStateEncoder {
     finishSeq(w, proposals.size());
     List<DelegationCerts.DRep> dreps = new ArrayList<>(drepDistr.keySet());
     dreps.sort(DREP_ORDER);
-    w.writeMapHeader(dreps.size());
+    writeMapHeader(w, dreps.size());
     for (DelegationCerts.DRep drep : dreps) {
       writeDRep(w, drep);
       w.writeUInt(drepDistr.get(drep));
     }
+    finishMap(w, dreps.size());
     List<Credential> keys = new ArrayList<>(drepState.keySet());
     keys.sort(SCRIPT_FIRST);
-    w.writeMapHeader(keys.size());
+    writeMapHeader(w, keys.size());
     for (Credential key : keys) {
       writeCredential(w, key);
       writeDRepState(w, drepState.get(key));
     }
+    finishMap(w, keys.size());
     List<byte[]> pools = new ArrayList<>(poolDistr.keySet());
     pools.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(pools.size());
+    writeMapHeader(w, pools.size());
     for (byte[] pool : pools) {
       w.writeBytes(pool);
       w.writeUInt(poolDistr.get(pool));
     }
+    finishMap(w, pools.size());
     return w.toByteArray();
   }
 
@@ -1277,11 +1436,12 @@ final class DebugEpochStateEncoder {
   static void writeInstantStake(CborWriter w, Map<Credential, Long> stake) {
     List<Credential> creds = new ArrayList<>(stake.keySet());
     creds.sort(SCRIPT_FIRST);
-    w.writeMapHeader(creds.size());
+    writeMapHeader(w, creds.size());
     for (Credential cred : creds) {
       writeCredential(w, cred);
       w.writeUInt(stake.get(cred));
     }
+    finishMap(w, creds.size());
   }
 
   /**
@@ -1362,10 +1522,11 @@ final class DebugEpochStateEncoder {
   static void writeRetiring(CborWriter w, Map<byte[], Long> retiring) {
     List<byte[]> pools = new ArrayList<>(retiring.keySet());
     pools.sort(DebugEpochStateEncoder::compareUnsigned);
-    w.writeMapHeader(pools.size());
+    writeMapHeader(w, pools.size());
     for (byte[] pool : pools) {
       w.writeBytes(pool);
       w.writeUInt(retiring.get(pool));
     }
+    finishMap(w, pools.size());
   }
 }

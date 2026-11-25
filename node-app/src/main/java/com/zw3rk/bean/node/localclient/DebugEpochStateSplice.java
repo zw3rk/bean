@@ -139,7 +139,18 @@ public final class DebugEpochStateSplice {
       long deposited,
       long fees,
       long donation,
-      Map<Credential, Long> instantStake) {}
+      Map<Credential, Long> instantStake,
+      DijkstraSnapshotsView dijkstraView) {}
+
+  /**
+   * The Dijkstra snapshot-wrapper inputs: the mark's size and age bound plus the set's seats.
+   * Null on Conway (bare {@code SnapShot} items). The sizes are schedule reads, not live
+   * pparams: the mark froze after enactment at the epoch's start boundary, so the in-force size
+   * then is the schedule's serve-epoch entry, and the set's memoized committee was seated with
+   * the captured (serve-epoch − 1) size.
+   */
+  public record DijkstraSnapshotsView(
+      long markSize, long maxKeyAge, List<DebugEpochStateEncoder.LeiosSeatView> setSeats) {}
 
   /** Refuse with the missing source named. */
   private static <T> T required(T value, String name) {
@@ -277,6 +288,9 @@ public final class DebugEpochStateSplice {
 
     Live live = state.tag8Read(ls -> readLive(ls, tipEpoch, voteDelegations, liveGov));
 
+    DijkstraSnapshotsView dijkstraView =
+        dijkstra ? dijkstraSnapshotsView(state, tipEpoch, live.set()) : null;
+
     CommitteeStateView committeeView =
         membership.present()
             ? new CommitteeStateView(
@@ -360,7 +374,42 @@ public final class DebugEpochStateSplice {
         live.deposited(),
         live.fees(),
         live.donation(),
-        live.instantStake());
+        live.instantStake(),
+        dijkstraView);
+  }
+
+  /**
+   * The Dijkstra snapshot-wrapper inputs over the set snapshot's frozen rows. The mark epoch is
+   * the serve epoch (the mark froze at its start boundary); the mark size is the schedule's
+   * in-force entry for the serve epoch (enactment precedes the freeze at every boundary, so no
+   * mid-epoch change can separate them); the set seats run the upstream top-by-count selection
+   * over the set rows with the captured (serve-epoch − 1) size. Every gap refuses: an unbound
+   * schedule, a missing epoch entry, or a non-positive age bound. Keyless seats are exact here
+   * because {@code toSnapInput} already refused any frozen-or-live BLS key on the set pools
+   * before this runs (registration-age honouring needs the key's registration epoch, which the
+   * snapshot does not retain — keyed seats cannot be seated exactly).
+   */
+  static DijkstraSnapshotsView dijkstraSnapshotsView(
+      SnapshotNodeQueryState state, long tipEpoch, SnapInput set) {
+    var paramsForEpoch = required(state.tag8LeiosParamsForEpoch(), "Leios parameter schedule");
+    long maxKeyAge = state.tag8LeiosMaxKeyAgeEpochs();
+    if (maxKeyAge <= 0) {
+      throw new Unservable("Leios key-age bound is not bound");
+    }
+    com.zw3rk.bean.consensus.leios.LeiosParams inForce = paramsForEpoch.apply(tipEpoch);
+    if (inForce == null) {
+      throw new Unservable("Leios parameter schedule has no entry for epoch " + tipEpoch);
+    }
+    com.zw3rk.bean.consensus.leios.LeiosParams seating;
+    try {
+      seating =
+          com.zw3rk.bean.node.leios.LeiosProducerService.seatingParamsFor(paramsForEpoch, tipEpoch);
+    } catch (NullPointerException missing) {
+      throw new Unservable("Leios parameter schedule has no entry for epoch " + (tipEpoch - 1));
+    }
+    List<DebugEpochStateEncoder.LeiosSeatView> seats =
+        DebugEpochStateEncoder.selectSnapshotSeats(set.pools(), seating.committeeSize());
+    return new DijkstraSnapshotsView(inForce.committeeSize(), maxKeyAge, List.copyOf(seats));
   }
 
   /** The enact-state bytes the ratify section re-emits (verbatim snapshot values). */
@@ -608,7 +657,7 @@ public final class DebugEpochStateSplice {
    * would silently serve a re-registration. Zero-stake entries are skipped (upstream's {@code
    * ActiveStake} holds no zeros); a negative entry refuses.
    */
-  private static SnapInput toSnapInput(
+  static SnapInput toSnapInput(
       StakeSnapshot snap, Map<String, LedgerState.LeiosKeyState> leiosKeys) {
     Map<String, PoolParameters> frozen = snap.poolParams();
     Map<String, byte[]> vrfs = snap.poolVrfs();
@@ -651,6 +700,10 @@ public final class DebugEpochStateSplice {
         throw new Unservable("snapshot pool " + hex + " may carry a BLS key");
       }
       PoolParameters p = frozen.get(hex);
+      if (p.rawLeiosKey().isPresent()) {
+        throw new Unservable(
+            "snapshot pool " + hex + " carries a frozen BLS key bean cannot encode exactly");
+      }
       List<Credential> delegators = delegatorsByPool.getOrDefault(hex, List.of());
       List<byte[]> selfOwners = new ArrayList<>();
       long selfOwnersStake = 0;
@@ -713,9 +766,22 @@ public final class DebugEpochStateSplice {
     byte[] pstate =
         DebugEpochStateEncoder.encodePState(
             in.vrfCounts(), in.pools(), in.future(), in.retiring(), in.networkId(), in.dijkstra());
-    byte[] mark = DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
-    byte[] set = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
-    byte[] go = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
+    byte[] markSnap = DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
+    byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
+    byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
+    byte[] mark;
+    byte[] set;
+    byte[] go;
+    if (in.dijkstra()) {
+      DijkstraSnapshotsView view = required(in.dijkstraView(), "Dijkstra snapshot wrappers");
+      mark = DebugEpochStateEncoder.encodeMarkSnapShot(markSnap, in.epochNo(), view.markSize(), view.maxKeyAge());
+      set = DebugEpochStateEncoder.encodeSetSnapShot(setSnap, view.setSeats());
+      go = DebugEpochStateEncoder.encodeGoSnapShot(goSnap);
+    } else {
+      mark = markSnap;
+      set = setSnap;
+      go = goSnap;
+    }
     byte[] snapshots = DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
     byte[] nonMyopic =
         DebugEpochStateEncoder.encodeNonMyopic(in.likelihoods(), in.rewardPot());

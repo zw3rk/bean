@@ -167,7 +167,8 @@ class DebugEpochStateSpliceTest {
         0L,
         0L,
         0L,
-        Map.of());
+        Map.of(),
+        null);
   }
 
   private static CborReader readerOf(byte[] bytes) {

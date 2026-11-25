@@ -669,6 +669,24 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return slotToEpoch;
   }
 
+  /**
+   * The tag-8 sources, for the splice: the per-epoch Leios parameter schedule, or null when
+   * unbound. The splice reads the in-force size (serve epoch) and the captured size (serve epoch
+   * − 1) off it for the Dijkstra snapshot wrappers.
+   */
+  java.util.function.LongFunction<com.zw3rk.bean.consensus.leios.LeiosParams>
+      tag8LeiosParamsForEpoch() {
+    return leiosParamsForEpoch;
+  }
+
+  /**
+   * The tag-8 sources, for the splice: the Leios key-age bound in epochs, or ≤ 0 when unbound.
+   * The splice stamps the Dijkstra mark snapshot's age bound with it.
+   */
+  long tag8LeiosMaxKeyAgeEpochs() {
+    return leiosMaxKeyAgeEpochs;
+  }
+
   /** The tag-8 sources, for the splice: the network id (0 testnet / 1 mainnet). */
   int tag8NetworkId() {
     return networkId;
