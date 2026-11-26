@@ -877,7 +877,11 @@ public final class DebugEpochStateSplice {
     Map<Credential, byte[]> accounts = new LinkedHashMap<>();
     for (Credential cred : ls.registeredStakeCredentials()) {
       long balance = ls.rewardBalanceOf(cred);
-      Long deposit = ls.stakeDepositOf(cred).orElse(ls.bootstrapStakeDeposits().get(cred));
+      // stakeDepositOf already falls back to the bootstrap snapshot map (LedgerStateTest
+      // seededBootstrapDepositServedForPreSnapshotCredential pins this). The old orElse argument
+      // copied the whole multi-million-entry bootstrap map on EVERY account — O(n^2) gather that
+      // stalled a mainnet tag-8 serve for over an hour — and could only ever evaluate to null.
+      Long deposit = ls.stakeDepositOf(cred).orElse(null);
       if (deposit == null) {
         throw new Unservable("account " + cred + " carries no deposit");
       }
