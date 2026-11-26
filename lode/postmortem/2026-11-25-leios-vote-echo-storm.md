@@ -12,10 +12,15 @@ title: "Postmortem: Leios vote echo storm — relay gossip re-admitted evicted v
   certified EBs at IOG's `leios1-rel-a-1` (epochs 152–154, 608 certifiable
   EBs, 173 missed quorum). 46 of 83 uncertified EBs we voted on would
   plausibly have crossed τ=0.75 with our votes.
-- **Status:** Mitigated (gossip off 21:00–21:07Z, storm gone; guard-image
-  rollout in progress on gru+sjc with gossip re-enabled). Root cause
-  established from code + relay heartbeats; ignition order still open. Fix
-  shipped by the votestorm worker (Fable APPROVE x3); monitors land here.
+- **Status:** Mitigated and VALIDATED (round 4, window closed): gossip off
+  fleet-wide since 01:42:54Z 11-26 (re-affirmed after the gru+sjc canary
+  re-ignition); delivery 99.2% ever / 97.1% before-cert over the full ≥6 h
+  window. Owner policy: gossip stays OFF — re-enable only if a controlled
+  A/B beats the gossip-off baseline (~98.8% ever-arrived). Relay guard
+  decision: "Bloom + exact hybrid", in review. Root cause established from
+  code + relay heartbeats; ignition order still open. Fix shipped by the
+  votestorm worker (Fable APPROVE x3); monitors land here. Final relay
+  outcome pending coordinator canary/A-B — see the placeholder under A1.
 - **Components:** cardano-bean `LeiosVoteBuffer` (ring eviction forgets dedup),
   bean-ops `SwarmVoteGossip` (sibling re-admit; `LEIOS_VOTE_GOSSIP=1`), relay
   vote-ingest seam. Producer casting is exonerated.
@@ -207,18 +212,29 @@ cheapest injection point into the vote path.
   coordinator AFTER run (same ~212-RB sample): ever 97.8% vs 98.8%,
   before 94.2% vs 95.1%, zero-at-quorum 1.7% vs 3.8% — independent method,
   same conclusion.
-- Full ≥6 h rerun, 21:15Z 11-25 → 03:16Z 11-26 (same method, same 19-seat
-  set, d5 clock +2.02 s; d2 went dark ~03:07–03:18Z so the cast side is the
-  dashboard `d2.log` mirror ending 02:54:43Z, 8860 cast lines): 8417
-  ours-cast votes / 443 joined RBs — ever-arrived 98.7%, before-cert 96.6%,
-  per-RB {0:5, 9:1, 18:1, 19:436}, zero-at-quorum 3/378 = 0.8%, all-ours
-  98.7%. All 5 zero-arrival RBs are storm-tail (certs 21:16:43, 21:18:05,
-  21:34:41Z) or uncertified; post-stall (324 RBs) has ZERO zero-at-quorum.
-  Hourly: 21:xx 95.7%/89.2% (storm tail) → 22:xx, 00:xx, 01:xx, 02:xx all
-  99–100% ever. The 01:17–01:43Z canary re-ignition leaves NO trace in our
-  delivery (no RB cert 01:10–01:50Z under 19 arrivals). Verdict: CONFIRM,
-  window closed. Turnkey: `python3 /tmp/votes-postfix/analyze2.py` on
-  `d2b-votecast.txt` + `d5-votes.jsonl`.
+- Full ≥6 h rerun, 21:15Z 11-25 → 03:15Z 11-26, window closed (round 4,
+  same method, same 19-seat set, d5 clock +2.02 s; surviving turnkey on
+  darwin-1 `/tmp/r4`: `bash /tmp/pull-d2.sh`, `bash /tmp/pull-d5.sh`,
+  `bash /tmp/r2/pull-nt2.sh`, `python3 /tmp/r2/analyze.py`; d2 rotation
+  ruled out, d5 has no archive — single live log): 8860 cast lines (span
+  21:16:06Z → 02:54:43Z — producer silent after, d2 host recovered ~03:34Z
+  with status flowing but no new casts; tail gap stands, owner track) →
+  8189 ours-votes / 431 joined EBs — ever-arrived 99.2%, before-cert 97.1%,
+  per-RB {0:3, 9:1, 18:1, 19:426}, zero-at-quorum 7/371 = 1.9%, delays p50
+  2.27 / p90 2.54 / p99 6.58 s. The 3 zero-arrival EBs: 1 certified
+  storm-tail (`c42bf74…`, cert 21:16:47Z, 112 other pools' votes present) +
+  2 uncertified orphans (21:39Z storm-tail edge, 01:37Z canary window) with
+  NO d5 votes from ANY pool — never propagated, not a delivery failure.
+  Overlap 21:15–00:35Z vs the coordinator AFTER run (same ~206-RB sample):
+  ever 98.75% vs 98.8%, before 94.8% vs 95.1%, hist {0:2, 9:1, 18:1,
+  19:202} vs {0:2, 9:1, 18:1, 19:207}, zero-at-quorum 7/177 vs 7/182 (the
+  SAME 7 storm-tail RBs, all cert 21:16–21:36Z), delays agree to the
+  decimal — independent method, same conclusion (d99 is tail-noisy: the
+  known ~130 s post-stall-recovery late vote). SUPERSEDES the interim
+  figure (8417/443, 3/378 via the non-reproducible `analyze2.py` variant):
+  AFTER, round-2, and round-4 reruns all agree on the 7 zero-quorum RBs.
+  Post-stall zero-at-quorum is ZERO. Hourly ever: 21:xx 97.5% (storm tail)
+  → 22/00/01/02:xx 99.3–100%. Verdict: CONFIRM, validation closed.
 - Alarm proof: `--self-test` 58/58 green (positive: pre-21:07Z storm,
   freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays, plus the
   11-26 canary re-ignition onset — all three storm rules — and its saturated
@@ -257,9 +273,13 @@ cheapest injection point into the vote path.
   image sha256:55ae4059…) was quiet 01:03–01:17Z but re-ignited ~01:17–01:43Z
   (fail-open on full generation + ~7x sizing error; gossip off 01:42:54Z).
   Round-5 fix direction: fail-closed sibling seam (`sib_refused`), early
-  rotation while retention allows (`early_rot`). Closes when the fleet
+  rotation while retention allows (`early_rot`). Owner guard decision
+  (round 4): "Bloom + exact hybrid", in review. Closes when the fleet
   is deployed + measured.
-- A2 (coordinator; open): relay version/env history (`flyctl releases -a
+- [PLACEHOLDER — coordinator fills after the canary/A-B: FINAL RELAY
+  OUTCOME (guard image, fleet-wide deployment state, gossip on/off per
+  machine, measured delivery vs the ~98.8% gossip-off baseline).]
+- A2 (coordinator; OPEN, confirmed round 4): relay version/env history (`flyctl releases -a
   bean-relays`, per-machine env) to pin the storm's start; retained-history
   source for before/after heartbeats (sentry/ClickHouse ingest or dashboard
   scrape history on darwin-1).
@@ -272,7 +292,7 @@ cheapest injection point into the vote path.
   only). Fable reviews before dcw/ci.
 - A4 (worker; done): freeze alarm (tip >180 s while casting ALERT,
   overlay-stall signature WARN) with 11-24 replay fixture.
-- A5 (worker; open): on-chain inclusion decode per day since 2026-08-25
+- A5 (worker; OPEN, confirmed round 4): on-chain inclusion decode per day since 2026-08-25
   (cert voter sets via KleioScan or d5 chain DB) → exact onset date + our
   cert-weight share; continuous TSV feed for `check_onchain_inclusion`.
 - A6 (owner DECIDED + implemented 11-26): alert route = ntfy.sh.
@@ -280,10 +300,10 @@ cheapest injection point into the vote path.
   only, never in git/logs/JSON/panel). POST only on level transitions
   (OK→WARN, →ALERT, ALERT→OK) with per-check 30 min cooldown and a hard
   6/hour cap; body aggregate numbers only. Test notice returned HTTP 200.
-- A8 (backlog): verify peer votes (BLS) at the producer before relaying
+- A8 (BACKLOG, confirmed round 4): verify peer votes (BLS) at the producer before relaying
   them (`LeiosFollowMain.java:709` forwards unverified today); the relay
   seen-cache is keyed on the signature digest so a forged vote cannot evict
   a real one, but injection at the producer intake stays open.
-- A7 (process, write-no-enforce): design-claim tests (the gossip "no
+- A7 (process, write-no-enforce; confirmed round 4): design-claim tests (the gossip "no
   amplification" javadoc ships with an amplification regression next time);
   canary metrics are rates with alerts; owner-visible weekly inclusion line.
