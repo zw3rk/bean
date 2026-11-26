@@ -175,6 +175,13 @@ public final class DebugEpochStateSplice {
     return StakingQueryCodec.wrapCbor(epochState);
   }
 
+  /**
+   * R4 forge yield: the UTxO scan is the long pole of a tag-8 (millions of entries on mainnet).
+   * Every this many scanned entries the worker yields, so the host scheduler can run the forge
+   * thread even where thread priorities are ignored. Best-effort and output-neutral.
+   */
+  static final int UTXO_SCAN_YIELD_EVERY = 8192;
+
   /** The UTxO section cap: the whole-UTxO precedent (heap-relative, 256 MB ceiling). */
   static long maxUtxoSectionBytes() {
     Long configured = Long.getLong("cardano.bean.n2c.maxDebugEpochStateBytes");
@@ -862,6 +869,9 @@ public final class DebugEpochStateSplice {
                       + e.getMessage());
             }
             count[0]++;
+            if ((count[0] & (UTXO_SCAN_YIELD_EVERY - 1)) == 0) {
+              Thread.yield();
+            }
             if (!indefinite[0] && buffered.size() < 24) {
               buffered.add(new byte[][] {packedKey, packedValue});
               return;

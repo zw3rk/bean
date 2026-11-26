@@ -41,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -1029,12 +1030,41 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code Unservable} naming the first missing input) instead of fabricating a partial epoch
    * state; the refusal propagates like the previous unwired arm.
    */
+  /**
+   * R4 admission: one tag-8 assembly at a time per process. Sessions arrive on fresh
+   * dispatcher instances ({@link #snapshotForSession}), so the flag is static — a second
+   * concurrent tag-8 (another connection, or a retrying client) refuses fail-closed instead
+   * of doubling a GB-scale assembly next to the forging thread. Released in {@code finally},
+   * so a refusal or a crash never wedges later queries.
+   */
+  private static final AtomicBoolean TAG8_IN_FLIGHT = new AtomicBoolean();
+
   private byte[] debugEpochState(boolean dijkstra) {
-    byte[] out = state.debugEpochStateCbor(dijkstra);
-    if (out == null) {
-      throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
+    if (!TAG8_IN_FLIGHT.compareAndSet(false, true)) {
+      throw new DebugEpochStateSplice.Unservable("tag 8 already running (single-flight)");
     }
-    return out;
+    // R4 forge yield: the assembly walks the whole UTxO on this N2C worker; run it at the
+    // lowest priority (best-effort — the host scheduler decides) and restore afterwards, so a
+    // tag-8 cannot starve block production on a forging node.
+    Thread self = Thread.currentThread();
+    int savedPriority = self.getPriority();
+    boolean lowered = false;
+    if (savedPriority > Thread.MIN_PRIORITY) {
+      self.setPriority(Thread.MIN_PRIORITY);
+      lowered = true;
+    }
+    try {
+      byte[] out = state.debugEpochStateCbor(dijkstra);
+      if (out == null) {
+        throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
+      }
+      return out;
+    } finally {
+      if (lowered) {
+        self.setPriority(savedPriority);
+      }
+      TAG8_IN_FLIGHT.set(false);
+    }
   }
 
   /**

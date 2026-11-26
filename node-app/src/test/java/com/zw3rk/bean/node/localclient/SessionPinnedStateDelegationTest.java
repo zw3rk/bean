@@ -31,6 +31,9 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -233,6 +236,103 @@ final class SessionPinnedStateDelegationTest {
     org.junit.jupiter.api.Assertions.assertThrows(
         DebugEpochStateSplice.Unservable.class,
         () -> d.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08")));
+  }
+
+  /**
+   * R4 admission (+): a second concurrent tag-8 refuses fail-closed while one assembly runs; a
+   * later sequential one serves. The latch-blocked stub holds the first assembly inside the
+   * splice call so the overlap is deterministic.
+   */
+  @Test
+  void concurrentTag8RefusesSingleFlight() throws Exception {
+    byte[] live = StakingQueryCodec.wrapCbor(hex("82 a0 01"));
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    NodeQueryState stub =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.ORIGIN, 0));
+          }
+
+          @Override
+          public byte[] protocolParametersCbor() {
+            return new byte[] {(byte) 0x80};
+          }
+
+          @Override
+          public byte[] debugEpochStateCbor(boolean dijkstra) {
+            entered.countDown();
+            try {
+              assertTrue(release.await(30, TimeUnit.SECONDS), "test latch released");
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+            }
+            return live;
+          }
+        };
+    LocalStateQueryDispatcher first = new LocalStateQueryDispatcher(2, stub);
+    LocalStateQueryDispatcher second = new LocalStateQueryDispatcher(2, stub);
+    AtomicReference<Throwable> secondFailure = new AtomicReference<>();
+    Thread holder =
+        new Thread(
+            () -> first.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08")));
+    Thread contender =
+        new Thread(
+            () -> {
+              try {
+                second.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08"));
+              } catch (Throwable t) {
+                secondFailure.set(t);
+              }
+            });
+    holder.start();
+    assertTrue(entered.await(30, TimeUnit.SECONDS), "first assembly entered");
+    contender.start();
+    contender.join(30000);
+    Throwable refused = secondFailure.get();
+    assertTrue(
+        refused instanceof DebugEpochStateSplice.Unservable,
+        "concurrent tag-8 must refuse, got " + refused);
+    assertTrue(
+        refused.getMessage().contains("already running"),
+        "refusal names single-flight, got " + refused.getMessage());
+    release.countDown();
+    holder.join(30000);
+    // The flag is released: a later sequential tag-8 serves.
+    byte[] out = second.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader());
+    assertArrayEquals(
+        live, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /** R4 forge yield: the worker's priority is restored after the assembly. */
+  @Test
+  void tag8RestoresWorkerPriority() {
+    byte[] live = StakingQueryCodec.wrapCbor(hex("82 a0 01"));
+    NodeQueryState stub =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.ORIGIN, 0));
+          }
+
+          @Override
+          public byte[] protocolParametersCbor() {
+            return new byte[] {(byte) 0x80};
+          }
+
+          @Override
+          public byte[] debugEpochStateCbor(boolean dijkstra) {
+            return live;
+          }
+        };
+    int before = Thread.currentThread().getPriority();
+    new LocalStateQueryDispatcher(2, stub)
+        .snapshotForSession()
+        .answer(hex("82 00 82 00 82 06 82 09 81 08"));
+    assertEquals(before, Thread.currentThread().getPriority());
   }
 
   private static byte[] filled(byte b) {
