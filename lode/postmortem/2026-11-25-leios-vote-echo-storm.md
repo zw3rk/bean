@@ -17,10 +17,12 @@ title: "Postmortem: Leios vote echo storm — relay gossip re-admitted evicted v
   re-ignition); delivery 99.2% ever / 97.1% before-cert over the full ≥6 h
   window. Owner policy: gossip stays OFF — re-enable only if a controlled
   A/B beats the gossip-off baseline (~98.8% ever-arrived). Relay guard
-  decision: "Bloom + exact hybrid", in review. Root cause established from
-  code + relay heartbeats; ignition order still open. Fix shipped by the
-  votestorm worker (Fable APPROVE x3); monitors land here. Final relay
-  outcome pending coordinator canary/A-B — see the placeholder under A1.
+  (owner design "Bloom + exact hybrid"): Fable APPROVE r7, shipped
+  fleet-wide as image sha256:26d2c703… with gossip OFF (kill switch
+  05:49:44Z 11-26; see A1). Root cause established from code + relay
+  heartbeats; ignition order still open. Guarded gossip-off validation
+  measured ~11:47Z by the coordinator — numbers pending, see the
+  placeholder under Validation.
 - **Components:** cardano-bean `LeiosVoteBuffer` (ring eviction forgets dedup),
   bean-ops `SwarmVoteGossip` (sibling re-admit; `LEIOS_VOTE_GOSSIP=1`), relay
   vote-ingest seam. Producer casting is exonerated.
@@ -133,6 +135,15 @@ cheapest injection point into the vote path.
    gate; the unambiguous storm signature (`unrec` marginal > 0,
    admitted/network ≥ 20, admitted≈drop > 50/s, two consecutive ticks)
    now ALERTs with no baseline gating (round 3; 58-fixture `--self-test`).
+6. ntfy delivery was dead 01:34–03:59Z 11-26: every daemon send failed —
+   `/usr/bin/curl` spawned from the launchd-run dashboard process dies
+   with SIGABRT (rc -6) — while the route had been tested only from an ssh
+   session, where curl works. Fixed on darwin-1 (in-process urllib POST,
+   plus a one-shot `data/ntfy-test.flag` daemon-context test that returned
+   sent-http-200 at ~04:04Z). Lesson: test an alert route from the process
+   that sends it, not from a shell next to it. An `alert-route` health
+   check now rides the snapshot (failed sends → panel WARN, retry next
+   tick) with a fixture self-test of the send path.
 
 ## What was done
 
@@ -152,8 +163,10 @@ cheapest injection point into the vote path.
   `seen_size` hit the 5000 cap with `unrec`=267 (sizing assumed our votes
   only vs the real ~4.5 distinct committee votes/s). Stage 2 HELD for
   re-sizing (target ~60 min retention, ≥2x headroom); gru+sjc keep gossip
-  on. Remaining machines (sin, nrt, iad, fra) pending at postmortem
-  writing — see the ops log for the latest state.
+  on. Round 5 rebuilt the guard fail-closed (sibling seam) per the owner
+  hybrid direction; rounds 6–7 folded Fable's round-6 review in (notably
+  the policy catch: the hand-written SipHash-2-4 replaced by JDK
+  HmacSHA256). Final rollout state under A1 below.
 - 2026-11-26 ~01:17–01:43Z: STAGE-1 CANARY RE-IGNITION (the incident this
   round records). Between the two gossiping relays the echo loop restarted:
   01:21–01:22Z admitted≈drop≈500→4500/s on gru (sjc mirroring),
@@ -266,19 +279,33 @@ cheapest injection point into the vote path.
 
 ## Action items
 
-- A1 (votestorm worker; Fable APPROVE x3; IN ROLLOUT, RE-IGNITED): relay-side fix
+- A1 (votestorm worker; Fable APPROVE r7; DEPLOYED, GOSSIP OFF): relay-side fix
   shipped as `70e3d8dd` → `3af40942`+`ece6b7b2` → `5997e2eb`+`250361e6`
   (sig-digest seen cache, per-generation cap, chunked ingest, `leios-guard`
   counters) with storm regression; stage 1 (gru+sjc, gossip re-enabled,
   image sha256:55ae4059…) was quiet 01:03–01:17Z but re-ignited ~01:17–01:43Z
   (fail-open on full generation + ~7x sizing error; gossip off 01:42:54Z).
-  Round-5 fix direction: fail-closed sibling seam (`sib_refused`), early
-  rotation while retention allows (`early_rot`). Owner guard decision
-  (round 4): "Bloom + exact hybrid", in review. Closes when the fleet
-  is deployed + measured.
-- [PLACEHOLDER — coordinator fills after the canary/A-B: FINAL RELAY
-  OUTCOME (guard image, fleet-wide deployment state, gossip on/off per
-  machine, measured delivery vs the ~98.8% gossip-off baseline).]
+  Rounds 5–7 rebuilt the guard per the owner "Bloom + exact hybrid"
+  direction (exact sig-digest tier + 2 rotating keyed Bloom tiers, sibling
+  seam fail-closed with `sib_refused`, early rotation `early_rot`) and
+  folded Fable's round-6 review (`7badbc83`+`c372ed2c` on bean-ops
+  `fix/relay-vote-storm`: JDK HmacSHA256 keying, producer Bloom-hit admit,
+  re-based rotation window, honest reclaim, `prod_bloom_admit` gauge).
+  Image `registry.fly.io/bean-relays@sha256:26d2c703…` rolled to all 6
+  relays 05:25–05:32Z 11-26 via guarded Machines API posts. Canaries: gru
+  alone 15 min clean; gru+sjc run 1 tripped on a single lag-out (stop rule
+  too strict — recalibrated against the fra gossip-off baseline); run 2
+  30 min clean (adm==new 7087/7087 each, ~29k repeats caught, all guard
+  counters 0, fill 62‰). Fleet-wide gossip on 05:32Z → kill switch tripped
+  05:49:44Z on fra lag-outs (11 in ~15 min vs ~7.8 allowed) with NO
+  amplification (adm==new on all six, unrec/sib_refused/early_rot 0, fill
+  ≤ 72‰). By then the distinct vote rate had risen to ~16/s/relay, i.e.
+  ring lifetime ~50 s at 131072 B — the lag-outs are ring-capacity bound,
+  not gossip. Final state: guarded image fleet-wide, gossip OFF (owner
+  rule: keep gossip only if a controlled A/B beats gossip-off delivery).
+- [PLACEHOLDER — coordinator fills after the ~11:47Z run: guarded-image
+  gossip-off delivery (ever-arrived / before-cert / zero-at-quorum) vs the
+  99.2% / 97.1% / 1.9% old-image gossip-off baseline.]
 - A2 (coordinator; OPEN, confirmed round 4): relay version/env history (`flyctl releases -a
   bean-relays`, per-machine env) to pin the storm's start; retained-history
   source for before/after heartbeats (sentry/ClickHouse ingest or dashboard
@@ -304,6 +331,24 @@ cheapest injection point into the vote path.
   them (`LeiosFollowMain.java:709` forwards unverified today); the relay
   seen-cache is keyed on the signature digest so a forged vote cannot evict
   a real one, but injection at the producer intake stays open.
+- A9 (owner decision pending): measured ring-capacity increase. The
+  05:49:44Z kill-switch trip was ring-capacity bound, not gossip: at the
+  ~16 distinct votes/s/relay then observed, the 131072 B ring
+  (`LEIOS_VOTE_CARRY_MAX_BYTES`, ~819 votes) holds ~50 s of votes, and
+  lag-outs follow. Size the next increase from measured distinct-vote
+  rates with headroom, not from our own cast rate.
+- A10 (owner rule): any future gossip re-enable runs as a controlled A/B
+  with a gossip-off control relay, and keeps gossip only if it beats the
+  gossip-off delivery baseline (this round: no win — kill switch, gossip
+  stays OFF on the guarded image).
+- A11 (from the darwin-2 02:54–04:01Z outage RCA, coordinator-held): enable
+  `--forge-veto` monitor at the next producer restart, flip to enforce
+  after ~24 h with zero wrong vetoes vs d5; relay-egress DOWN 03:09–03:31Z
+  (fan-out half of the partition) still needs an ops investigation; fixes
+  (a) rejoin window + (b) no-delivery forge gate are in progress on
+  `fix/forge-partition-guards`; the network-wide EB-announcement droughts
+  (02:55–03:08, 03:17–04:00Z with healthy Praos) need upstream (Haskell
+  announcer) follow-up if recurrent.
 - A7 (process, write-no-enforce; confirmed round 4): design-claim tests (the gossip "no
   amplification" javadoc ships with an amplification regression next time);
   canary metrics are rates with alerts; owner-visible weekly inclusion line.
