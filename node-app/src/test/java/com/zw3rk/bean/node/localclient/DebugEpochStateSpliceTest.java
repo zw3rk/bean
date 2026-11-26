@@ -121,7 +121,7 @@ class DebugEpochStateSpliceTest {
         new GovRelationView(
             Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     DebugEpochStateSplice.SnapInput emptySnap =
-        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of());
+        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
     byte[] ratifyEnact =
         DebugEpochStateEncoder.encodeEnactState(
             null, constitution, HEX.parseHex("a0"), HEX.parseHex("a10102"), 0L, Map.of(),
@@ -214,7 +214,7 @@ class DebugEpochStateSpliceTest {
     byte[] nonMyopic = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
     assertEquals("820000", HEX.formatHex(account));
     assertEquals("82a000", HEX.formatHex(nonMyopic));
-    assertEquals("8482a0a082a0a082a0a000", HEX.formatHex(snapshots));
+    assertEquals("8483a0a0a083a0a0a083a0a0a000", HEX.formatHex(snapshots));
     // The pool id wired into PState lands in the ledger section under its map key, its
     // params id, and its reward-account address — three times, nowhere else duplicated
     // (the 2025 params carry the id explicitly, unlike the state rows).

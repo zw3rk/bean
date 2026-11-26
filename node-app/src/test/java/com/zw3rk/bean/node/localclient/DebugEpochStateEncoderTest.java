@@ -522,7 +522,10 @@ final class DebugEpochStateEncoderTest {
                 1L,
                 50L,
                 2L,
-                Credential.keyHash(pool)));
+                Credential.keyHash(pool),
+                List.of(),
+                null,
+                null));
 
     assertEquals(
         "82" // [2]
@@ -545,6 +548,68 @@ final class DebugEpochStateEncoderTest {
             + "8200" + "581c" + "22".repeat(28),
         HEX.formatHex(
             DebugEpochStateEncoder.encodeSnapShot(active, pools)));
+  }
+
+  /**
+   * (+) the ledger-core 1.17 {@code SnapShot} served to cardano-cli 10.11: the 3-list {@code
+   * [stake, delegations, poolParams]}. Stake values are bare coins (not the Dijkstra {@code
+   * [stake, poolId]} pair — that pair breaks the 10.11 decode with {@code expected word}),
+   * delegations ride whole, and pool rows are the flat 9-field {@code StakePoolParams}. Shapes
+   * hand-derived from {@code State/SnapShots.hs} + {@code State/StakePool.hs} at ledger-core
+   * 1.17 (Oct-2025): {@code encCBOR SnapShot} is {@code encodeListLen 3}, {@code Stake} values
+   * are {@code CompactForm Coin} (a bare word), pool rows derive {@code EncCBOR via CBORGroup}
+   * ({@code id, vrf, pledge, cost, margin, account, owners, relays, metadata}).
+   */
+  @Test
+  void snapShotConwayIsThreeFieldsWithCoinStakeAndNineFieldPools() {
+    Credential staker = Credential.keyHash(filled(28, 0x00));
+    byte[] pool = filled(28, 0x22);
+    Map<Credential, DebugEpochStateEncoder.StakeWithDelegationView> active =
+        Map.of(staker, new DebugEpochStateEncoder.StakeWithDelegationView(100L, pool));
+    Map<Credential, byte[]> delegations = Map.of(staker, pool);
+    Map<byte[], DebugEpochStateEncoder.StakePoolSnapShotView> pools =
+        Map.of(
+            pool,
+            new DebugEpochStateEncoder.StakePoolSnapShotView(
+                5000L,
+                1L,
+                3L,
+                List.of(filled(28, 0x33)),
+                500L,
+                filled(32, 0x11),
+                null, // BLS slot absent on the 1.17 row
+                1000L,
+                340_000_000L,
+                1L,
+                50L,
+                2L,
+                Credential.keyHash(pool),
+                List.of(Credential.keyHash(filled(28, 0x33))),
+                HEX.parseHex("80"), // no relays
+                null)); // no metadata
+
+    assertEquals(
+        "83" // [3]
+            + "a1" // {1 stake entry}
+            + "8200" + "581c" + "00".repeat(28)
+            + "1864" // the bare 100-coin stake
+            + "a1" // {1 delegation}
+            + "8200" + "581c" + "00".repeat(28)
+            + "581c" + "22".repeat(28)
+            + "a1" // {1 pool snapshot}
+            + "581c" + "22".repeat(28)
+            + "89" // [9]
+            + "581c" + "22".repeat(28)
+            + "5820" + "11".repeat(32)
+            + "1903e8" // 1000
+            + "1a1443fd00" // 340000000
+            + "d81e82011832" // 1/50
+            + "581d" + "e0" + "22".repeat(28)
+            + "d90102" + "81" + "581c" + "33".repeat(28)
+            + "80" // relays
+            + "f6", // no metadata
+        HEX.formatHex(
+            DebugEpochStateEncoder.encodeSnapShotConway(active, delegations, pools, 0)));
   }
 
   /** (+) {@code SnapShots = [mark, set, go, fee]}: the mark pool distr is not serialised. */

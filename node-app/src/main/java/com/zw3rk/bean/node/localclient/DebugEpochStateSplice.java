@@ -96,10 +96,11 @@ public final class DebugEpochStateSplice {
     }
   }
 
-  /** One snapshot's inputs: the active stake and the pool rows. */
+  /** One snapshot's inputs: the active stake, the pool rows, and the full delegation map. */
   public record SnapInput(
       Map<Credential, StakeWithDelegationView> active,
-      Map<byte[], StakePoolSnapShotView> pools) {}
+      Map<byte[], StakePoolSnapShotView> pools,
+      Map<Credential, byte[]> delegations) {}
 
   /**
    * Every section input, gathered under one ledger-gate hold (live parts) plus snapshot decodes
@@ -443,27 +444,22 @@ public final class DebugEpochStateSplice {
                 in.ratifyEnactState(), in.ratifyEnacted(), in.ratifyExpired(), in.ratifyDelayed())));
   }
 
-  /** The snapshots section (same encoders {@link #assemble} uses). */
+  /**
+   * The snapshots section (same encoders {@link #assemble} uses): the ledger-core 1.17 bare
+   * {@code SnapShot} 3-lists (cardano-cli 10.11 vintage). The Dijkstra {@code Mark/Set/Go}
+   * wrappers are never served — no 10.11-era decoder reads them, and one client decodes the
+   * whole reply, so every section shares the PState/DState vintage.
+   */
   private static byte[] assembleSnapshotsSection(Inputs in) {
-    byte[] markSnap =
-        DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
-    byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
-    byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
-    byte[] mark;
-    byte[] set;
-    byte[] go;
-    if (in.dijkstra()) {
-      DijkstraSnapshotsView view = required(in.dijkstraView(), "Dijkstra snapshot wrappers");
-      mark =
-          DebugEpochStateEncoder.encodeMarkSnapShot(
-              markSnap, in.epochNo(), view.markSize(), view.maxKeyAge());
-      set = DebugEpochStateEncoder.encodeSetSnapShot(setSnap, view.setSeats());
-      go = DebugEpochStateEncoder.encodeGoSnapShot(goSnap);
-    } else {
-      mark = markSnap;
-      set = setSnap;
-      go = goSnap;
-    }
+    byte[] mark =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.mark().active(), in.mark().delegations(), in.mark().pools(), in.networkId());
+    byte[] set =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.set().active(), in.set().delegations(), in.set().pools(), in.networkId());
+    byte[] go =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.go().active(), in.go().delegations(), in.go().pools(), in.networkId());
     return DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
   }
 
@@ -1111,9 +1107,17 @@ public final class DebugEpochStateSplice {
               p.margin().numerator().longValueExact(),
               p.margin().denominator().longValueExact(),
               delegators.size(),
-              p.rewardAccount()));
+              p.rewardAccount(),
+              p.owners(),
+              p.rawRelays()
+                  .orElseThrow(() -> new Unservable("snapshot pool " + hex + " has no relay bytes")),
+              p.rawMetadata().orElse(null)));
     }
-    return new SnapInput(active, pools);
+    Map<Credential, byte[]> delegations = new LinkedHashMap<>();
+    for (Map.Entry<Credential, byte[]> e : snap.delegations().entrySet()) {
+      delegations.put(e.getKey(), e.getValue().clone());
+    }
+    return new SnapInput(active, pools, delegations);
   }
 
   private static long gcd(long a, long b) {
@@ -1284,22 +1288,15 @@ public final class DebugEpochStateSplice {
     byte[] pstate =
         DebugEpochStateEncoder.encodePState(
             in.pools(), in.future(), in.retiring(), in.deposits(), in.networkId(), in.dijkstra());
-    byte[] markSnap = DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
-    byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
-    byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
-    byte[] mark;
-    byte[] set;
-    byte[] go;
-    if (in.dijkstra()) {
-      DijkstraSnapshotsView view = required(in.dijkstraView(), "Dijkstra snapshot wrappers");
-      mark = DebugEpochStateEncoder.encodeMarkSnapShot(markSnap, in.epochNo(), view.markSize(), view.maxKeyAge());
-      set = DebugEpochStateEncoder.encodeSetSnapShot(setSnap, view.setSeats());
-      go = DebugEpochStateEncoder.encodeGoSnapShot(goSnap);
-    } else {
-      mark = markSnap;
-      set = setSnap;
-      go = goSnap;
-    }
+    byte[] mark =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.mark().active(), in.mark().delegations(), in.mark().pools(), in.networkId());
+    byte[] set =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.set().active(), in.set().delegations(), in.set().pools(), in.networkId());
+    byte[] go =
+        DebugEpochStateEncoder.encodeSnapShotConway(
+            in.go().active(), in.go().delegations(), in.go().pools(), in.networkId());
     byte[] snapshots = DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
     byte[] nonMyopic =
         DebugEpochStateEncoder.encodeNonMyopic(in.likelihoods(), in.rewardPot());

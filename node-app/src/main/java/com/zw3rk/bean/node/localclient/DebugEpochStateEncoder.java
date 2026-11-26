@@ -737,9 +737,13 @@ final class DebugEpochStateEncoder {
       long marginNum,
       long marginDen,
       long numDelegators,
-      Credential accountId) {
+      Credential accountId,
+      List<Credential> owners,
+      byte[] relaysVerbatim,
+      byte[] metadataVerbatim) {
     StakePoolSnapShotView {
       selfOwners = List.copyOf(selfOwners);
+      owners = List.copyOf(owners);
     }
   }
 
@@ -789,6 +793,70 @@ final class DebugEpochStateEncoder {
       writeUnitInterval(w, v.marginNum(), v.marginDen());
       w.writeUInt(v.numDelegators());
       writeCredential(w, v.accountId());
+    }
+    finishMap(w, poolIds.size());
+    return w.toByteArray();
+  }
+
+  /**
+   * {@code SnapShot = [stake, delegations, poolParams]} at ledger-core 1.17 (the shape
+   * cardano-cli 10.11 decodes; {@code State/SnapShots.hs} {@code encCBOR SnapShot}): the stake
+   * map is credential → bare coin (no pool id — the Dijkstra {@code [stake, poolId]} pair
+   * breaks the decode with {@code expected word}), the delegations map is credential → pool
+   * id, and the pool map carries the flat 9-field {@code StakePoolParams} rows (no BLS slot,
+   * no stake/ratio/delegator columns). Credentials sort script-first, pool ids unsigned —
+   * same order convention as the Dijkstra writer.
+   *
+   * @param active the non-zero delegated stake (keys also feed the stake map; the pool id in
+   *     each value is ignored here and read from {@code delegations} instead)
+   * @param delegations the full credential → pool-id delegation map (including zero-stake
+   *     entries, which carry no stake row but still delegate)
+   * @param pools the snapshot pool rows keyed by pool id
+   * @param networkId the node's network (for the reward-account address bytes)
+   */
+  static byte[] encodeSnapShotConway(
+      Map<Credential, StakeWithDelegationView> active,
+      Map<Credential, byte[]> delegations,
+      Map<byte[], StakePoolSnapShotView> pools,
+      int networkId) {
+    List<Credential> stakeCreds = new ArrayList<>(active.keySet());
+    stakeCreds.sort(SCRIPT_FIRST);
+    List<Credential> delegCreds = new ArrayList<>(delegations.keySet());
+    delegCreds.sort(SCRIPT_FIRST);
+    List<byte[]> poolIds = new ArrayList<>(pools.keySet());
+    poolIds.sort(DebugEpochStateEncoder::compareUnsigned);
+    CborWriter w = new CborWriter().writeArrayHeader(3);
+    writeMapHeader(w, stakeCreds.size());
+    for (Credential cred : stakeCreds) {
+      writeCredential(w, cred);
+      w.writeUInt(active.get(cred).stake());
+    }
+    finishMap(w, stakeCreds.size());
+    writeMapHeader(w, delegCreds.size());
+    for (Credential cred : delegCreds) {
+      writeCredential(w, cred);
+      w.writeBytes(delegations.get(cred));
+    }
+    finishMap(w, delegCreds.size());
+    writeMapHeader(w, poolIds.size());
+    for (byte[] poolId : poolIds) {
+      StakePoolSnapShotView v = pools.get(poolId);
+      w.writeBytes(poolId);
+      writeStakePoolParams(
+          w,
+          poolId,
+          v.vrf(),
+          null,
+          false,
+          v.pledge(),
+          v.cost(),
+          v.marginNum(),
+          v.marginDen(),
+          v.accountId(),
+          networkId,
+          v.owners(),
+          v.relaysVerbatim(),
+          v.metadataVerbatim());
     }
     finishMap(w, poolIds.size());
     return w.toByteArray();

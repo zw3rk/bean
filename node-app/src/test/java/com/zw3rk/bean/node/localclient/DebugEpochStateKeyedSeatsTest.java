@@ -86,7 +86,10 @@ final class DebugEpochStateKeyedSeatsTest {
         1L,
         50L,
         0L,
-        Credential.keyHash(h(28, 0x22)));
+        Credential.keyHash(h(28, 0x22)),
+        List.of(),
+        null,
+        null);
   }
 
   private static DebugEpochStateEncoder.StakePoolSnapShotView keylessRow(long stake) {

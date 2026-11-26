@@ -78,7 +78,10 @@ final class DebugEpochStateSnapshotOracleTest {
         1L,
         50L,
         0L,
-        Credential.keyHash(h(28, 0x22)));
+        Credential.keyHash(h(28, 0x22)),
+        List.of(),
+        null,
+        null);
   }
 
   /** One active-stake entry pointing at pool {@code 0x33 * 28}. */
@@ -417,7 +420,7 @@ final class DebugEpochStateSnapshotOracleTest {
     ChainReaderForTest reader = new ChainReaderForTest();
     SnapshotNodeQueryState unbound = new SnapshotNodeQueryState(null, null, reader);
     DebugEpochStateSplice.SnapInput empty =
-        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of());
+        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
     DebugEpochStateSplice.Unservable e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
@@ -451,7 +454,7 @@ final class DebugEpochStateSnapshotOracleTest {
     pools.put(h(28, 0x03), row(100L, 1L, 10L));
     pools.put(h(28, 0x01), row(300L, 3L, 10L));
     DebugEpochStateSplice.SnapInput set =
-        new DebugEpochStateSplice.SnapInput(Map.of(), pools);
+        new DebugEpochStateSplice.SnapInput(Map.of(), pools, Map.of());
     SnapshotNodeQueryState state =
         new SnapshotNodeQueryState(null, null, new ChainReaderForTest());
     // The schedule changes the size at epoch 10: in force 5, captured (epoch 9) 1.
@@ -465,13 +468,15 @@ final class DebugEpochStateSnapshotOracleTest {
   }
 
   /**
-   * (+) a Dijkstra assemble wraps mark/set/go: the snapshots section is {@code 84 [84 …] [82
-   * …] [81 …] fee}.
+   * (+) even a Dijkstra assemble serves bare ledger-core 1.17 snapshots: the snapshots section
+   * is {@code 84 [83 …] [83 …] [83 …] fee} — no Mark/Set/Go wrappers, which no 10.11-era
+   * decoder reads. One client decodes the whole reply, so snapshots share the PState/DState
+   * vintage on every era.
    */
   @Test
-  void assembleWrapsSnapshotsOnDijkstra() {
+  void assembleServesBareSnapshotsOnDijkstra() {
     DebugEpochStateSplice.SnapInput empty =
-        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of());
+        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
     DebugEpochStateSplice.DijkstraSnapshotsView view =
         new DebugEpochStateSplice.DijkstraSnapshotsView(900L, 374L, List.of());
     DebugEpochStateSplice.Inputs in =
@@ -550,16 +555,11 @@ final class DebugEpochStateSnapshotOracleTest {
     byte[] mark = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
     byte[] set = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
     byte[] go = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-    assertEquals(4L, readerOf(mark).readArrayHeader(), "mark is the 4-list wrapper");
-    assertEquals(2L, readerOf(set).readArrayHeader(), "set is the 2-list wrapper");
-    assertEquals(1L, readerOf(go).readArrayHeader(), "go is the 1-list wrapper");
+    assertEquals(3L, readerOf(mark).readArrayHeader(), "mark is the bare 3-list SnapShot");
+    assertEquals(3L, readerOf(set).readArrayHeader(), "set is the bare 3-list SnapShot");
+    assertEquals(3L, readerOf(go).readArrayHeader(), "go is the bare 3-list SnapShot");
     long fee = s.readUInt();
     assertEquals(7L, fee);
-    assertArrayEquals(
-        HEX.parseHex("189b190384190176"),
-        java.util.Arrays.copyOfRange(
-            mark, mark.length - 8, mark.length),
-        "the mark tail stamps epoch 155, size 900, age 374");
   }
 
   /** A minimal {@link ChainReader} for state construction (tip at origin: unbound tip). */

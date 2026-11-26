@@ -140,7 +140,7 @@ final class DebugEpochStateStreamedTest {
         new GovRelationView(
             Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     DebugEpochStateSplice.SnapInput emptySnap =
-        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of());
+        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
     byte[] ratifyEnact =
         DebugEpochStateEncoder.encodeEnactState(
             null, constitution, HEX.parseHex("a0"), HEX.parseHex("a10102"), 0L, Map.of(),
