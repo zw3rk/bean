@@ -38,8 +38,10 @@ import java.util.Comparator;
  *       28-byte hash), an {@code Addr28Extra} (the packed payment hash) and a {@code CompactForm
  *       Coin}; tag 3 also a datum hash, packed as {@code DataHash32} (four host-endian words).
  *   <li>6 — the branch extension for bootstrap (Byron) addresses (see {@link
- *       MemPackTxOutPacker}): VarLen-prefixed full Byron address envelope, then an ada-only
- *       {@code CompactValue}. No datum or script follows.
+ *       MemPackTxOutPacker}): VarLen-prefixed full Byron address envelope, then the {@code
+ *       CompactValue}. No datum or script follows.
+ *   <li>7 — bootstrap address with datum and/or reference script: the envelope, the {@code
+ *       CompactValue}, the datum sum, a script-presence byte, then the script.
  * </ul>
  *
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
@@ -97,7 +99,7 @@ public final class MemPackTxOut {
     long[] pos = {0};
     int tag = u8(v, pos);
     return switch (tag) {
-      case 0, 1, 4, 5, 6 -> {
+      case 0, 1, 4, 5, 6, 7 -> {
         int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
         yield slice(v, pos[0], addrLen);
       }
@@ -123,6 +125,8 @@ public final class MemPackTxOut {
     int tag = u8(v, pos);
     byte[] address;
     Transaction.Value value;
+    byte[] datumOption = null;
+    byte[] scriptRef = null;
     switch (tag) {
       case 0, 1, 4, 5 -> {
         int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
@@ -141,15 +145,26 @@ public final class MemPackTxOut {
       }
       case 6 -> {
         // Branch Byron extension: the VarLen-framed full Byron address envelope, then the
-        // ada-only CompactValue (tag 0 + coin). No datum or script follows.
+        // CompactValue. No datum or script follows.
         int addrLen = MemPackVarLen.length(v, pos, "ByronAddr");
         address = slice(v, pos[0], addrLen);
         pos[0] += addrLen;
-        int coinTag = u8(v, pos);
-        if (coinTag != 0) {
-          throw new IllegalStateException("unknown Byron CompactValue tag " + coinTag);
+        value = MaryCompactValue.decodeValue(v, pos);
+      }
+      case 7 -> {
+        // Branch Byron extension with datum and/or reference script: the envelope, the
+        // CompactValue, the datum sum, a script-presence byte, then the script.
+        int addrLen = MemPackVarLen.length(v, pos, "ByronAddr");
+        address = slice(v, pos[0], addrLen);
+        pos[0] += addrLen;
+        value = MaryCompactValue.decodeValue(v, pos);
+        datumOption = readDatum(v, pos);
+        int hasScript = u8(v, pos);
+        if (hasScript == 1) {
+          scriptRef = readReferenceScript(v, pos, era);
+        } else if (hasScript != 0) {
+          throw new IllegalStateException("unknown Byron script-presence byte " + hasScript);
         }
-        value = Transaction.Value.ada(MemPackVarLen.word63(v, pos, "Byron CompactValue"));
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }
@@ -165,8 +180,8 @@ public final class MemPackTxOut {
     // Tag 4's field is a bare BinaryData (no sum tag, the constructor already says "inline"); tag
     // 5's is the Datum sum NoDatum(0)/DatumHash(1)/Datum-inline(2). Tag 5's DatumHash is a raw
     // DataHash, not a DataHash32. The tag-5 Script is an AlonzoScript (see readReferenceScript).
-    byte[] datumOption;
-    byte[] scriptRef = null;
+    // Tags 6/7 already read their own appendix in the first switch (tag 6 has none; tag 7 the
+    // datum sum, presence byte and script): nothing left to consume here.
     switch (tag) {
       case 1 -> datumOption = datumHashOption(slice(v, pos[0], 32));
       case 3 -> datumOption = datumHashOption(decodeDataHash32(v, pos[0]));
@@ -175,7 +190,11 @@ public final class MemPackTxOut {
         datumOption = readDatum(v, pos);
         scriptRef = readReferenceScript(v, pos, era);
       }
-      default -> datumOption = null;
+      case 6, 7 -> {}
+      default -> {
+        datumOption = null;
+        scriptRef = null;
+      }
     }
     int mapSize = 2 + (datumOption != null ? 1 : 0) + (scriptRef != null ? 1 : 0);
     CborWriter w = new CborWriter();

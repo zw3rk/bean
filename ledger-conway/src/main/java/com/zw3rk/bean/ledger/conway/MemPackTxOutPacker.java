@@ -22,16 +22,15 @@ import java.util.zip.CRC32;
  * Addr28Extra}, {@code DataHash32}, the datum sum and the reference script). The tag choice
  * mirrors {@code mkTxOut} ({@code Babbage/TxOut.hs:411-455}, extending the Alonzo pattern at
  * {@code Alonzo/TxOut.hs:307-331}): a base address with ada-only value and no datum/script
- * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5). Tag
- * 6 is the branch extension for bootstrap (Byron) addresses, which upstream {@code mkTxOut}
- * cannot represent: the full Byron address envelope (root, verbatim attributes, type, CRC)
- * VarLen-framed exactly as the CompactAddr address field is, then an ada-only {@code
- * CompactValue}. Byron outputs are ada-only with no datum or script, so any other shape still
- * refuses.
+ * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5).
+ * Tags 6/7 are the branch extension for bootstrap (Byron) addresses, which upstream {@code
+ * mkTxOut} cannot represent: the full Byron address envelope (root, verbatim attributes, type,
+ * CRC) VarLen-framed exactly as the CompactAddr address field is, then the value. Tag 6
+ * carries the value only; tag 7 additionally carries the datum sum, a script-presence byte,
+ * and the script (for the rare Byron-address output with a datum or reference script).
  *
  * <p>Fail-closed: malformed/unknown addresses, negative or oversized quantities, out-of-range
- * indices, a native reference script without retained raw bytes, and any non-ada-only,
- * datum-carrying or script-carrying bootstrap entry all throw {@link
+ * indices, and a native reference script without retained raw bytes all throw {@link
  * UnsupportedOperationException} instead of emitting approximated bytes. Serving a tag-8 reply
  * requires every live entry to pack; a single refusal fails the serve, it never substitutes.
  */
@@ -48,7 +47,16 @@ public final class MemPackTxOutPacker {
       throw new IllegalArgumentException("network id must fit a nibble: " + networkId);
     }
     if (entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap) {
-      return packByron(entry, bootstrap);
+      boolean byronAdaOnly = entry.assets() == null || entry.assets().quantities().isEmpty();
+      boolean byronNoDatum =
+          entry.datum() == null
+              || (entry.datum().hash() == null && entry.datum().inline() == null);
+      boolean byronNoScript =
+          entry.referenceScript() == null && entry.referenceNativeScript() == null;
+      if (byronNoDatum && byronNoScript) {
+        return packByron(entry, bootstrap, byronAdaOnly);
+      }
+      return packByronDatumScript(entry, bootstrap, byronAdaOnly);
     }
     boolean adaOnly = entry.assets() == null || entry.assets().quantities().isEmpty();
     boolean noDatum =
@@ -63,9 +71,11 @@ public final class MemPackTxOutPacker {
     return packCompactAddr(entry, networkId, adaOnly);
   }
 
-  // ---- tag 6: bootstrap (Byron) address, ada-only ---------------------------------------------
+  // ---- tags 6/7: bootstrap (Byron) addresses --------------------------------------------------
   //
   // Upstream mkTxOut cannot represent Byron addresses, so the branch extends the tag space.
+  // Tag 6 carries the value only (any CompactValue); tag 7 additionally carries the datum sum,
+  // a script-presence byte, and the script.
   // Layout mirrors the CompactAddr framing (tag, VarLen address length, address bytes, then the
   // value): the address is the full Byron envelope — a definite 2-array of tag-24
   // CBOR-in-CBOR payload plus CRC32 — whose payload is the definite 3-array [28-byte root,
@@ -75,24 +85,43 @@ public final class MemPackTxOutPacker {
   // the rebuilt payload, matching the ledger's own envelope exactly when the ledger's encoding
   // was canonical (and parsing identically either way).
 
+  /**
+   * Tag 6: bootstrap address, any value, no datum or script. Byron outputs are overwhelmingly
+   * plain ada-only entries; multi-asset-carrying ones ride the same form with a tag-1 {@code
+   * CompactValue}.
+   */
   private static byte[] packByron(
-      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap) {
-    if (entry.assets() != null && !entry.assets().quantities().isEmpty()) {
-      throw new UnsupportedOperationException("bootstrap entry carries multi-assets");
-    }
-    if (entry.datum() != null
-        && (entry.datum().hash() != null || entry.datum().inline() != null)) {
-      throw new UnsupportedOperationException("bootstrap entry carries a datum");
-    }
-    if (entry.referenceScript() != null || entry.referenceNativeScript() != null) {
-      throw new UnsupportedOperationException("bootstrap entry carries a reference script");
-    }
+      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap, boolean adaOnly) {
     byte[] address = byronAddressBytes(bootstrap);
     Buf out = new Buf();
     out.u8(6);
     writeVarLen(out, address.length);
     out.raw(address);
-    packValue(out, entry, true);
+    packValue(out, entry, adaOnly);
+    return out.bytes();
+  }
+
+  /**
+   * Tag 7: bootstrap address carrying a datum and/or a reference script (possible in a Conway
+   * {@code TxOut} to a Byron address even though Byron-era outputs never had them). Layout
+   * mirrors tag 5's appendix — the datum sum, a script-presence byte, then the script — so the
+   * decoder reads the same two steps.
+   */
+  private static byte[] packByronDatumScript(
+      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap, boolean adaOnly) {
+    byte[] address = byronAddressBytes(bootstrap);
+    Buf out = new Buf();
+    out.u8(7);
+    writeVarLen(out, address.length);
+    out.raw(address);
+    packValue(out, entry, adaOnly);
+    packDatumSum(out, entry.datum());
+    boolean hasScript =
+        entry.referenceScript() != null || entry.referenceNativeScript() != null;
+    out.u8(hasScript ? 1 : 0);
+    if (hasScript) {
+      packScript(out, entry);
+    }
     return out.bytes();
   }
 

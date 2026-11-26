@@ -214,14 +214,14 @@ final class MemPackTxOutPackerTest {
     assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
-  /** (-) a bootstrap entry carrying multi-assets still refuses. */
+  /** (+) a bootstrap entry carrying multi-assets packs to tag 6 and round-trips. */
   @Test
-  void bootstrapWithAssetsRefuses() {
+  void bootstrapWithAssetsPacksToTag6() {
     Map<AssetId, BigInteger> quantities =
-        Map.of(new AssetId(filled(28, 0xAA), new byte[] {0x01}), BigInteger.ONE);
+        Map.of(new AssetId(filled(28, 0xAA), new byte[] {0x01}), BigInteger.valueOf(7));
     UtxoEntry entry =
         new UtxoEntry(
-            1L,
+            2_000_000L,
             null,
             null,
             new MultiAsset(quantities),
@@ -231,25 +231,63 @@ final class MemPackTxOutPackerTest {
             null,
             0,
             new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
-    assertThrows(UnsupportedOperationException.class, () -> MemPackTxOutPacker.pack(entry, 1));
+    byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    assertEquals(6, packed[0] & 0xFF, "multi-asset Byron arm is still tag 6");
+    UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
+    assertEquals(2_000_000L, back.coin());
+    assertEquals(quantities, back.assets().quantities());
+    assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
-  /** (-) a bootstrap entry carrying a datum still refuses. */
+  /** (+) a bootstrap entry carrying a datum hash packs to tag 7 and round-trips. */
   @Test
-  void bootstrapWithDatumRefuses() {
+  void bootstrapWithDatumPacksToTag7() {
+    byte[] dataHash = filled(32, 0x03);
     UtxoEntry entry =
         new UtxoEntry(
-            1L,
+            5_000_000L,
             null,
             null,
             new MultiAsset(Map.of()),
             null,
             null,
             null,
-            new Transaction.Output.OutputDatum(filled(32, 0x03), null),
+            new Transaction.Output.OutputDatum(dataHash, null),
             0,
             new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
-    assertThrows(UnsupportedOperationException.class, () -> MemPackTxOutPacker.pack(entry, 1));
+    byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    assertEquals(7, packed[0] & 0xFF, "datum-carrying Byron arm must use tag 7");
+    UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
+    assertEquals(5_000_000L, back.coin());
+    assertArrayEquals(dataHash, back.datum().hash());
+    assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
+  }
+
+  /** (+) a bootstrap entry carrying a native reference script packs to tag 7 and round-trips. */
+  @Test
+  void bootstrapWithNativeScriptPacksToTag7() {
+    byte[] rawScript = HEX.parseHex("820401"); // timelock InvalidBefore(1)
+    WitnessSet.NativeScriptWitness witness =
+        new WitnessSet.NativeScriptWitness(
+            NativeScript.hashOf(rawScript), new NativeScript.InvalidBefore(1), rawScript);
+    UtxoEntry entry =
+        new UtxoEntry(
+            5_000_000L,
+            null,
+            null,
+            new MultiAsset(Map.of()),
+            null,
+            witness,
+            null,
+            null,
+            rawScript.length,
+            new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
+    byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    assertEquals(7, packed[0] & 0xFF, "script-carrying Byron arm must use tag 7");
+    UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
+    assertEquals(5_000_000L, back.coin());
+    assertArrayEquals(rawScript, back.referenceNativeScript().rawScript());
+    assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
   private static UtxoEntry byronEntry(
