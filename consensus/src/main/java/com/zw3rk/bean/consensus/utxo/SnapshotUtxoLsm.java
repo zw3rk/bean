@@ -397,7 +397,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     return head;
   }
 
-  /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
+  /**
+   * Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. Every
+   * convenience overload defaults to {@code countLive = false} (no seed walk, no per-block
+   * counting); only a caller that emits LedgerMetrics opts in via the explicit-flag constructor.
+   */
   public SnapshotUtxoLsm(
       Path tables,
       int networkId,
@@ -407,7 +411,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       int maxHistory,
       int flushEvery,
       Path pointFile) {
-    this(tables, networkId, base, overlay, basePoint, maxHistory, flushEvery, pointFile, true);
+    this(tables, networkId, base, overlay, basePoint, maxHistory, flushEvery, pointFile, false);
   }
 
   /**
@@ -663,8 +667,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /**
    * F2 gate for store builders that cannot see the trace holder (e.g. {@code SnapshotUtxoStores} in
-   * node-diagnostics): a base + overlay + point with the explicit count switch ({@code true} keeps
-   * every existing behaviour; {@code false} is the trace-off boot).
+   * node-diagnostics): a base + overlay + point with the explicit count switch ({@code true} seeds
+   * and maintains the exact count; {@code false}, the default of every other overload, is off).
    */
   public SnapshotUtxoLsm(
       Path tables,

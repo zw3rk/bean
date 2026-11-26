@@ -168,7 +168,7 @@ public final class SnapshotUtxoStores {
         genesisPoint,
         rawBaseFactory,
         ignored -> {},
-        true);
+        false);
   }
 
   /**
@@ -220,7 +220,7 @@ public final class SnapshotUtxoStores {
         genesisPoint,
         rawBaseFactory,
         generationFaults,
-        true);
+        false);
   }
 
   static Stores build(

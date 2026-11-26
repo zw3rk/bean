@@ -831,7 +831,7 @@ class SnapshotUtxoLsmTest {
                     .iterator());
         LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
       SnapshotUtxoLsm utxo =
-          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, null);
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, null, true);
       assertCount(utxo, 2, "seeded from the 2-entry base");
 
       LedgerPoint p1 = pt(51, 1);
@@ -904,6 +904,44 @@ class SnapshotUtxoLsmTest {
       // Reset returns the live view to the snapshot base.
       utxo.reset(basePoint);
       assertCount(utxo, 2, "reset recounts the base");
+    }
+  }
+
+  /**
+   * Counting is opt-in: every convenience constructor leaves {@code countLive} off, so a store built
+   * without the explicit flag (from-genesis scratch store, benchmarks, soaks, plain tests) pays no
+   * seed walk and no per-block lookup and reports the master approximate size.
+   */
+  @Test
+  void defaultConstructorsDoNotCount(@TempDir Path dir) throws Exception {
+    byte[] addr = enterpriseAddr(0xAA);
+    byte[] txA = txId(0xA0);
+    byte[] txC = txId(0xC0);
+    byte[] val = conwayTxOut(addr, 1_000_000);
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txA, 0, val)).iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      // The 8-argument production overload and the 4-argument test overload both default off.
+      SnapshotUtxoLsm full =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, null);
+      assertEquals(1, walkCount(full), "the live set holds the base entry");
+      assertEquals(0, full.liveUtxoCount(), "no seed walk by default");
+      assertEquals(
+          base.size() + overlay.memtableSize(),
+          (long) full.liveView().size(),
+          "size() is master's approximation by default");
+      full.applyDiff(
+          pt(51, 1),
+          diff(key(txA, 0), UtxoLookup.TOMBSTONE, key(txC, 0), new UtxoLookup.Present(val)));
+      assertEquals(0, full.liveUtxoCount(), "no per-block counting by default");
+      assertEquals(
+          base.size() + overlay.memtableSize(), (long) full.liveView().size(), "still approximate");
+
+      SnapshotUtxoLsm minimal = new SnapshotUtxoLsm(null, 0, base, overlay);
+      assertEquals(0, minimal.liveUtxoCount(), "4-argument overload does not seed either");
     }
   }
 
@@ -997,7 +1035,7 @@ class SnapshotUtxoLsmTest {
         RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator())) {
       LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
       SnapshotUtxoLsm utxo =
-          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 8, 10, pointFile);
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 8, 10, pointFile, true);
       assertCount(utxo, 0, "empty base seeds zero");
       for (int i = 0; i < 20; i++) {
         utxo.applyDiff(points.get(i), diffs.get(i));
@@ -1038,7 +1076,7 @@ class SnapshotUtxoLsmTest {
 
       LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
       SnapshotUtxoLsm resumed =
-          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 8, 10, pointFile);
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 8, 10, pointFile, true);
       assertCount(resumed, 16, "restart re-seeds the persisted count");
       assertEquals(
           new LedgerPoint(80, hashFor(30)), resumed.resumePoint(), "resumes at the persist point");
@@ -1071,7 +1109,7 @@ class SnapshotUtxoLsmTest {
                 .iterator())) {
       LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
       SnapshotUtxoLsm impl =
-          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, pointFile);
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 3, 1, pointFile, true);
       applyOrphanedSpendScenario(impl, txidA);
       impl.persist();
       assertEquals(105, impl.resumePoint().slot(), "persisted at 105");
@@ -1085,7 +1123,7 @@ class SnapshotUtxoLsmTest {
 
       LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
       SnapshotUtxoLsm resumed =
-          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 3, 1, pointFile);
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 3, 1, pointFile, true);
       assertEquals(
           new LedgerPoint(105, hashFor(105)),
           resumed.resumePoint(),

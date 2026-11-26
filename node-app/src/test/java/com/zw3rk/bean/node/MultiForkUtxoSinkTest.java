@@ -95,7 +95,7 @@ final class MultiForkUtxoSinkTest {
       // NEW path: a SnapshotUtxoLsm as the live query view, driven by a MultiForkUtxoSink over a
       // MultiForkUtxo rooted on the snapshot's settled backing.
       SnapshotUtxoLsm liveView =
-          new SnapshotUtxoLsm(tablesNew, NET, baseNew, overlayNew, basePoint, k, foldEvery, null);
+          new SnapshotUtxoLsm(tablesNew, NET, baseNew, overlayNew, basePoint, k, foldEvery, null, true);
       MultiForkUtxo forks = new MultiForkUtxo(liveView.settledBacking(), "main");
       MultiForkUtxoSink sink =
           new MultiForkUtxoSink(forks, "main", liveView, basePoint, k, foldEvery);
@@ -103,7 +103,7 @@ final class MultiForkUtxoSinkTest {
       // OLD path (oracle): a SnapshotUtxoLsm driven directly as a BlockSink (the prior composite
       // sink behaviour).
       SnapshotUtxoLsm oracle =
-          new SnapshotUtxoLsm(tablesOld, NET, baseOld, overlayOld, basePoint, k, foldEvery, null);
+          new SnapshotUtxoLsm(tablesOld, NET, baseOld, overlayOld, basePoint, k, foldEvery, null, true);
 
       // The set of live keys we currently believe is unspent (to pick spends from), seeded with the
       // base. Mirrors a real follow: spend an existing input, create new outputs.
