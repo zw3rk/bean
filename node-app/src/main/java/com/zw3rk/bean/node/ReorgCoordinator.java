@@ -22,9 +22,7 @@ import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -242,38 +240,20 @@ public final class ReorgCoordinator {
       boolean traceAdoption) {
     ChainDb.GuardedFork[] store = new ChainDb.GuardedFork[1];
     SwitchStep step =
-        new SwitchStep() {
-          @Override
-          public boolean switchStore(List<ChainDb.Block> stored) {
-            store[0] =
-                chainDb.switchToForkGuarded(
-                    commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
-            return store[0].switched();
+        stored -> {
+          ChainDb.GuardedFork fork =
+              chainDb.switchToForkGuarded(
+                  commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
+          store[0] = fork;
+          if (!fork.switched()) {
+            return ChainDb.ForkSwitch.REFUSED;
           }
-
-          @Override
-          public Optional<Boolean> displacedChain() {
-            // M1 (round-11 review): the displaced suffix snapshotted atomically with the
-            // switch (CON-17) — what the store ACTUALLY displaced, not a pre-read tip. A
-            // genesis-rooted fork off Origin that displaces our own block 0 reports non-empty
-            // here, so the
-            // adoption is traced SwitchedToAFork as upstream does (ChainSel getRollback > 0).
-            ChainDb.GuardedFork fork = store[0];
-            if (fork == null) {
-              return Optional.empty();
-            }
-            List<StoredBlock> displaced = fork.displaced();
-            return Optional.of(displaced != null && !displaced.isEmpty());
-          }
+          return fork.displaced() != null && !fork.displaced().isEmpty()
+              ? ChainDb.ForkSwitch.APPLIED_DISPLACING_BLOCKS
+              : ChainDb.ForkSwitch.APPLIED;
         };
     SwitchResult result =
-        reportingReorg(
-            commonAncestorHash,
-            commonAncestorPoint,
-            newBranch,
-            allowDeepRollback,
-            step,
-            traceAdoption);
+        reportingReorg(commonAncestorHash, commonAncestorPoint, newBranch, step, traceAdoption);
     ChainDb.GuardedFork fork = store[0];
     if (fork == null) {
       return new GuardedSwitch(result, List.of(), false);
@@ -305,25 +285,14 @@ public final class ReorgCoordinator {
         commonAncestorHash,
         commonAncestorPoint,
         newBranch,
-        allowDeepRollback,
-        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback));
+        stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
+        true);
   }
 
   private SwitchResult reportingReorg(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,
-      boolean allowDeepRollback,
-      SwitchStep step) {
-    return reportingReorg(
-        commonAncestorHash, commonAncestorPoint, newBranch, allowDeepRollback, step, true);
-  }
-
-  private SwitchResult reportingReorg(
-      byte[] commonAncestorHash,
-      LedgerPoint commonAncestorPoint,
-      List<ForkBlock> newBranch,
-      boolean allowDeepRollback,
       SwitchStep step,
       boolean traceAdoption) {
     try {
@@ -343,18 +312,9 @@ public final class ReorgCoordinator {
     }
   }
 
-  /**
-   * The store half of a reorg: switch the chain store, report whether it switched. The
-   * guarded step additionally reports whether the switch displaced chain blocks (M1: the
-   * displaced suffix snapshotted atomically with the switch); unguarded steps leave it empty and
-   * the coordinator falls back to the pre-switch tip rule below.
-   */
+  /** Switch the chain store and report the result from inside its commit section. */
   private interface SwitchStep {
-    boolean switchStore(List<ChainDb.Block> stored);
-
-    default Optional<Boolean> displacedChain() {
-      return Optional.empty();
-    }
+    ChainDb.ForkSwitch switchStore(List<ChainDb.Block> stored);
   }
 
   /**
@@ -377,7 +337,7 @@ public final class ReorgCoordinator {
         beforeReadinessPublish,
         restoreConsensusState,
         false,
-        stored -> chainDb.switchToFork(commonAncestorHash, stored, allowDeepRollback),
+        stored -> chainDb.switchToForkReporting(commonAncestorHash, stored, allowDeepRollback),
         true);
   }
 
@@ -432,8 +392,7 @@ public final class ReorgCoordinator {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
-    Optional<StoredBlock> priorTip = chainDb.tip();
-    long priorTipSlot = priorTip.map(StoredBlock::slotNo).orElse(-1L);
+    long priorTipSlot = chainDb.tip().map(StoredBlock::slotNo).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
     // Phase timers (default off; instrumentation only): null unless the flag is on and this
     // thread holds an open bracket. Every mark below is guarded by that null check.
@@ -445,28 +404,14 @@ public final class ReorgCoordinator {
           newBranch.size());
       t.begin(AdoptionPhaseTimers.Phase.STORE_SWITCH);
     }
-    boolean switched = step.switchStore(stored);
+    ChainDb.ForkSwitch switchResult = step.switchStore(stored);
     if (t != null) {
       t.end(AdoptionPhaseTimers.Phase.STORE_SWITCH);
     }
-    if (!switched) {
+    if (!switchResult.switched()) {
       return false; // refused: chain (and therefore derived state) untouched
     }
-    // M1 (round-11 review): the adoption kind comes from what the store ACTUALLY displaced.
-    // The guarded step reports its displaced suffix (snapshotted atomically with the switch,
-    // CON-17); unguarded steps (single-peer) fall back to the pre-switch tip: displaced exactly
-    // when it sat strictly above the ancestor. An empty (Origin) ancestor with a present tip
-    // displaced the whole chain — only a bootstrap (no prior tip) extends without displacing.
-    boolean displacedChain =
-        step.displacedChain()
-            .orElseGet(
-                () ->
-                    priorTip
-                        .map(
-                            prev ->
-                                commonAncestorHash.length == 0
-                                    || !Arrays.equals(prev.hash(), commonAncestorHash))
-                        .orElse(false));
+    boolean displacedChain = switchResult == ChainDb.ForkSwitch.APPLIED_DISPLACING_BLOCKS;
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -704,10 +649,8 @@ public final class ReorgCoordinator {
    * {@code AddedToCurrentChain} when the switch displaced nothing, {@code SwitchedToAFork}
    * otherwise (same {@code hex@slot} payload the follower used to emit post-hoc) — like
    * upstream, whose {@code ChainSel.switchTo} classifies by {@code getRollback chainDiff > 0}.
-   * The caller passes what the store actually displaced (the guarded report's displaced list,
-   * atomic with the switch; the pre-switch tip rule on unguarded single-peer steps). An empty
-   * branch (nothing committed) and a refused switch (which returns before this point) emit
-   * nothing.
+   * Both paths capture displacement under the store monitor. An empty branch and a refused
+   * switch emit nothing.
    */
   private void emitAdoptionEvent(List<ForkBlock> newBranch, boolean displacedChain) {
     if (newBranch.isEmpty()) {

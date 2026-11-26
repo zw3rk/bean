@@ -27,6 +27,7 @@ import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -254,6 +255,56 @@ final class ReorgCoordinatorTest {
           List.of(true),
           adoptVisibleAtBatchClose,
           "the line precedes the batch close (RemoveTxs flush point): " + out);
+    }
+  }
+
+  @Test
+  void singlePeerSwitchClassifiesAForgeAfterTheTipReadAsDisplacement(
+      @TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      applyMainChain(db, sink);
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      List<ReorgCoordinator.ForkBlock> candidate =
+          List.of(fork(4, 1, hash(3)), fork(5, 1, hashV(4, 1)));
+      List<ReorgCoordinator.ForkBlock> branch =
+          new AbstractList<>() {
+            private boolean forged;
+
+            @Override
+            public ReorgCoordinator.ForkBlock get(int index) {
+              if (!forged) {
+                // Materializing the candidate runs after the coordinator's early tip read,
+                // before the store acquires its switch monitor. Pin that interleaving.
+                forged = true;
+                assertTrue(db.addBlock(storedBlock(4, 0, hash(3))), "the local forge linked");
+              }
+              return candidate.get(index);
+            }
+
+            @Override
+            public int size() {
+              return candidate.size();
+            }
+          };
+
+      StringBuilder out = new StringBuilder();
+      LocliTraceEmitter previous =
+          LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      try {
+        assertTrue(coordinator.reorg(hash(3), point(3, 0), branch));
+      } finally {
+        if (previous == null) {
+          LocliTraceHookup.clearInstalledForTests();
+        } else {
+          LocliTraceHookup.setInstalledForTests(previous);
+        }
+      }
+      List<String> lines = out.toString().lines().filter(l -> l.contains("AddBlockEvent")).toList();
+      assertEquals(1, lines.size(), "one event for the committed branch: " + out);
+      assertTrue(
+          lines.get(0).contains("SwitchedToAFork"), "the local forge was displaced: " + lines);
+      assertTrue(lines.get(0).contains(newtip(5, 1)), "the new branch tip: " + lines);
     }
   }
 
