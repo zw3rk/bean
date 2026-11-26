@@ -380,9 +380,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   @Override
   public LocalStateQueryHandler snapshotForSession() {
     Era pinnedEra = currentEra.get();
-    return new LocalStateQueryDispatcher(
+    var tip = state.tip();
+    // The snapshot-less parameter source looks up enacted values by the captured tip's slot.
+    byte[] pparams =
+        state instanceof ChainNodeQueryState
+            ? state.protocolParametersAtSlot(tip.map(t -> t.point().slotNo()).orElse(0L))
+            : state.protocolParametersCbor();
+        return new LocalStateQueryDispatcher(
         networkMagic,
-        new PinnedTipState(state, state.tip(), state.protocolParametersCbor()),
+        new PinnedTipState(state, tip, pparams),
         () -> pinnedEra,
         systemStartMs,
         epochScheduleOverride,

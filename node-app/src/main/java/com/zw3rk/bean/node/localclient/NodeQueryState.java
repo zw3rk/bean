@@ -34,6 +34,11 @@ public interface NodeQueryState {
   /** A genesis/empty state — every answer is the unsynced default. */
   NodeQueryState GENESIS = new NodeQueryState() {};
 
+  /** Protocol parameters in force at the acquired slot when this state keeps history. */
+  default byte[] protocolParametersAtSlot(long slot) {
+    return protocolParametersCbor();
+  }
+
   /** The current chain tip ({@code (slot, hash, blockNo)}), or empty at origin (genesis). */
   default Optional<Tip> tip() {
     return Optional.empty();

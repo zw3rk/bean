@@ -132,6 +132,25 @@ public final class FromGenesisParamFollower {
     }
   }
 
+  /** Conway genesis boots, including the workbench's epoch-zero hard-fork profiles. */
+  static boolean bornInConway(ShelleyGenesis shelley) {
+    return shelley.protocolMajor() >= 9 && shelley.protocolMajor() <= 11;
+  }
+
+  /** Build the Conway seed from the same files the workbench supplies. Never throws. */
+  static Built buildConway(Path shelleyGenesisFile, ShelleyGenesis shelley) {
+    if (!bornInConway(shelley)) {
+      return Built.notBuilt("not a Conway genesis boot");
+    }
+    try {
+      return new Built(
+          new GenesisParamState(GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley)),
+          null);
+    } catch (IOException | RuntimeException e) {
+      return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+  }
+
   /** Whether the override asks for the frozen genesis scalars. */
   static boolean overriddenToGenesisScalars() {
     return GENESIS_SCALARS.equalsIgnoreCase(System.getProperty(PROPERTY, NETWORK).trim());

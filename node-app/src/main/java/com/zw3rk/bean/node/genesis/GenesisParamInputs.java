@@ -68,6 +68,19 @@ public final class GenesisParamInputs {
         read(shelleyGenesisFile, DijkstraGenesis.FILE_NAME));
   }
 
+  /** Build the Conway seed from Shelley and its staged Alonzo and Conway siblings. */
+  public static List<byte[]> readConwaySiblings(Path shelleyGenesisFile, ShelleyGenesis shelley)
+      throws IOException {
+    String alonzo = read(shelleyGenesisFile, ALONZO_FILE);
+    String conway = read(shelleyGenesisFile, ConwayGenesis.FILE_NAME);
+    return GenesisPParams.buildConway(
+        shelleyFields(shelley),
+        alonzoParams(alonzo),
+        extraCostModels(alonzo),
+        conwayParams(conway),
+        conwayExtras(conway));
+  }
+
   private static String read(Path shelleyGenesisFile, String name) throws IOException {
     Path file = shelleyGenesisFile.resolveSibling(name);
     if (!Files.isReadable(file)) {

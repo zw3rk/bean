@@ -889,6 +889,12 @@ final class LedgerStage {
                 + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
+      if (shelleyGenesis.filter(FromGenesisParamFollower::bornInConway).isPresent()) {
+        bindConwayParameters(
+            follower,
+            chainQueryState,
+            FullNodeMain.followEpochSchedule(true, shelleyGenesis, network));
+      }
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
@@ -1181,21 +1187,29 @@ final class LedgerStage {
     };
   }
 
-  /**
-   * B1's state for a from-genesis boot with a governed (W42) dijkstra genesis, or why there is
-   * none. Never throws.
-   */
+  /** Use the same enacted Conway parameters for local queries, validation and block packing. */
+  static void bindConwayParameters(
+      FromGenesisParamFollower follower, ChainNodeQueryState chainQueryState, EpochSchedule epochs) {
+    if (follower != null && chainQueryState != null) {
+      chainQueryState.bindProtocolParameters(follower.state()::enactedArrayFor, epochs::epochOf);
+    }
+  }
+
+  /** The parameter seed for a Conway or governed (W42) Dijkstra genesis boot. Never throws. */
   private static FromGenesisParamFollower.Built genesisParamState(
       BootConfigStage.BootConfig bootConfig) {
     if (bootConfig.shelleyGenesisFile() == null || bootConfig.shelleyGenesis().isEmpty()) {
       return FromGenesisParamFollower.Built.notBuilt("no shelley genesis file");
     }
+    ShelleyGenesis shelleyGenesis = bootConfig.shelleyGenesis().get();
+    if (FromGenesisParamFollower.bornInConway(shelleyGenesis)) {
+      return FromGenesisParamFollower.buildConway(bootConfig.shelleyGenesisFile(), shelleyGenesis);
+    }
     if (bootConfig.leiosParamsSchedule() == null) {
       return FromGenesisParamFollower.Built.notBuilt(
           "no governed (W42) dijkstra genesis on this boot");
     }
-    return FromGenesisParamFollower.build(
-        bootConfig.shelleyGenesisFile(), bootConfig.shelleyGenesis().get());
+    return FromGenesisParamFollower.build(bootConfig.shelleyGenesisFile(), shelleyGenesis);
   }
 
   /**

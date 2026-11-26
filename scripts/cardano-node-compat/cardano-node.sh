@@ -311,6 +311,7 @@ EOF
 )"
 [[ -n "${SHELLEY_GEN-}" ]] || fail "--config names no ShelleyGenesisFile (bean boots from the shelley genesis)"
 [[ -f "$SHELLEY_GEN" ]] || fail "ShelleyGenesisFile not found: $SHELLEY_GEN"
+[[ -z "${ALONZO_GEN-}" || -f "$ALONZO_GEN" ]] || fail "AlonzoGenesisFile not found: $ALONZO_GEN"
 
 # --- byron genesis file: vestigial only when the schedule proves it ---
 if [[ -n "${BYRON_GEN-}" ]]; then
@@ -334,10 +335,6 @@ for _ck in MempoolCapacityBytes TargetNumberOfActivePeers UseLedgerAfterSlot Sna
   fi
 done
 unset _ck
-if [[ -n "${ALONZO_GEN-}" ]]; then
-  warn "--config AlonzoGenesisFile is ignored (bean reads no Alonzo genesis)"
-fi
-
 # --- fork schedule vs bean era inference: mismatch exits 2 ---
 if [[ -n "${GEN_MAJOR-}" ]]; then
   case "${GEN_ERA-}" in
@@ -429,6 +426,9 @@ mkdir -p "$DB_DIR"
 
 # --- genesis siblings (FIXED names beside --shelley-genesis) ---
 cp "$SHELLEY_GEN" "$DB_DIR/shelley-genesis.json"
+if [[ -n "${ALONZO_GEN-}" ]]; then
+  cp "$ALONZO_GEN" "$DB_DIR/alonzo-genesis.json"
+fi
 if [[ -n "${CONWAY_GEN-}" && -f "$CONWAY_GEN" ]]; then
   cp "$CONWAY_GEN" "$DB_DIR/conway-genesis.json"
 else

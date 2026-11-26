@@ -30,7 +30,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * B1: the one from-genesis parameter state. The 54 genesis entries ({@link GenesisPParams}) plus
+ * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}) plus
  * what the RATIFY monitor enacted since, kept as the raw {@code protocol_param_update} maps per
  * ENTERING epoch, as {@link com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link
  * RefScriptCapSchedule} keep theirs. Nothing is mutated in place: the arrays are folds of the base
@@ -146,12 +146,10 @@ public final class GenesisParamState {
   /** Bumped by every change to the enacted history, so a reader can cache a decoded fold. */
   private long generation;
 
-  /**
-   * @param baseEntries the 54 genesis entries
-   */
+  /** @param baseEntries the 31 Conway or 54 W42 Dijkstra genesis entries */
   public GenesisParamState(List<byte[]> baseEntries) {
-    if (baseEntries.size() != GenesisPParams.WIDTH) {
-      throw new IllegalArgumentException("expected 54 entries, got " + baseEntries.size());
+    if (baseEntries.size() != 31 && baseEntries.size() != GenesisPParams.WIDTH) {
+      throw new IllegalArgumentException("expected 31 or 54 entries, got " + baseEntries.size());
     }
     List<byte[]> copy = new ArrayList<>(baseEntries.size());
     for (byte[] e : baseEntries) {
@@ -197,7 +195,9 @@ public final class GenesisParamState {
       try {
         validateCostModels(update);
         for (long key : keysOf(update)) {
-          if (GenesisPParams.indexOfUpdateKey(key) >= 0 && !FOLLOWED_KEYS.contains((int) key)) {
+          if (base.size() == GenesisPParams.WIDTH
+              && GenesisPParams.indexOfUpdateKey(key) >= 0
+              && !FOLLOWED_KEYS.contains((int) key)) {
             reportStale(epoch, (int) key);
           }
         }
@@ -372,7 +372,9 @@ public final class GenesisParamState {
       r.skipValue();
       byte[] value = r.copyBytes(start, r.position());
       int idx = GenesisPParams.indexOfUpdateKey(key);
-      if (idx < 0 || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
+      if (idx < 0
+          || idx >= entries.size()
+          || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
         continue;
       }
       entries.set(

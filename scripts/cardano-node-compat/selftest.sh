@@ -221,17 +221,15 @@ else
   ok "agent-only-no-dropped-wording"
 fi
 
-# 1b. the real-shape AlonzoGenesisFile is accepted with an ignored-warning.
-# Own keyed invocation (the relay case now rejects at argv assembly, after
-# config load — so the warning is printed first — and the keyed run proves it).
+# 1b. Stage the configured Alonzo file beside Shelley for the parameter follower.
 alonzo_rc=0
 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1b "$WRAP" --config config-wb.json \
   --database-path db --topology topology.json --port 3001 --socket-path node.socket \
   --bulk-credentials-file "$T/bulk.json" 2>"$T/alonzo-err.log" >/dev/null || alonzo_rc=$?
-if (( alonzo_rc == 0 )) && grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
-  ok "alonzo-ignored-warning"
+if (( alonzo_rc == 0 )) && cmp -s ../genesis/genesis.alonzo.json db/bean/alonzo-genesis.json; then
+  ok "alonzo-genesis-staged"
 else
-  bad "alonzo-ignored-warning" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+  bad "alonzo-genesis-staged" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
 fi
 
 # 2. producer file triple (workbench ../genesis/pools-keys/poolN layout) -> --producer --pool-keys dir.
