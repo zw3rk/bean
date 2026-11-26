@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayList;
@@ -45,16 +46,29 @@ final class ReorgCoordinatorTest {
   private static final class RecordingSink implements BlockSink {
     final List<Long> applied = new ArrayList<>();
     final List<Long> rolledBackTo = new ArrayList<>();
+    /** Round 11 item 2: observes each apply (and the batch close) for trace-ordering tests. */
+    java.util.function.Consumer<Long> onApply;
+    Runnable onBatchClose;
 
     @Override
     public void applyBlock(LedgerPoint point, byte[] rawBlock) {
       applied.add(point.slot());
+      if (onApply != null) {
+        onApply.accept(point.slot());
+      }
     }
 
     @Override
     public void rollbackTo(LedgerPoint point) {
       rolledBackTo.add(point.slot());
       applied.removeIf(slot -> slot > point.slot());
+    }
+
+    @Override
+    public void endReorgBatch() {
+      if (onBatchClose != null) {
+        onBatchClose.run();
+      }
     }
   }
 
@@ -142,6 +156,118 @@ final class ReorgCoordinatorTest {
       assertEquals(4, db.tip().orElseThrow().blockNo());
       assertTrue(sink.rolledBackTo.isEmpty(), "no sink rollback on a refused switch");
       assertEquals(List.of(0L, 1L, 2L, 3L, 4L).size(), sink.applied.size());
+    }
+  }
+
+  /**
+   * Round 11 item 2 (red first): the adoption event is emitted AT the chain-store switch — before
+   * the sink fold — like upstream (ChainSel.switchTo traces AddedToCurrentChain right after the
+   * writeTVar, before the mempool sync). The sink observes whether the line is already present at
+   * every apply and at the batch close (where the mempool sink flushes RemoveTxs in production),
+   * so the test pins emit-before-fold and transitively emit-before-RemoveTxs.
+   */
+  private static String newtip(int n, int variant) {
+    return LocliTraceHookup.hex(hashV(n, variant)) + "@" + (100L * n);
+  }
+
+  @Test
+  void forwardSwitchEmitsAdoptionBeforeTheSinkFold(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      applyMainChain(db, sink);
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      StringBuilder out = new StringBuilder();
+      List<Boolean> adoptVisibleAtApply = new ArrayList<>();
+      List<Boolean> adoptVisibleAtBatchClose = new ArrayList<>();
+      sink.onApply = slot -> adoptVisibleAtApply.add(out.toString().contains(newtip(4, 0)));
+      sink.onBatchClose = () -> adoptVisibleAtBatchClose.add(out.toString().contains(newtip(4, 0)));
+      LocliTraceEmitter previous =
+          LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      try {
+        // The production multi-peer path: the guarded switch.
+        ReorgCoordinator.GuardedSwitch guarded =
+            coordinator.reorgReportingGuarded(
+                hash(3), point(3, 0), List.of(fork(4, 0, hash(3))), false, () -> true, List::of);
+        assertTrue(guarded.result().switched(), "the forward extension switches");
+      } finally {
+        if (previous == null) {
+          LocliTraceHookup.clearInstalledForTests();
+        } else {
+          LocliTraceHookup.setInstalledForTests(previous);
+        }
+      }
+      List<String> lines = out.toString().lines().filter(l -> l.contains("AddBlockEvent")).toList();
+      assertEquals(1, lines.size(), "one adoption line, at the switch: " + out);
+      assertTrue(
+          lines.get(0).contains("\"kind\":\"AddedToCurrentChain\""), "forward extend: " + lines);
+      assertTrue(lines.get(0).contains(newtip(4, 0)), "the new tip, not the ancestor: " + lines);
+      assertEquals(
+          List.of(true), adoptVisibleAtApply, "the line precedes the branch apply: " + out);
+      assertEquals(
+          List.of(true),
+          adoptVisibleAtBatchClose,
+          "the line precedes the batch close (RemoveTxs flush point): " + out);
+    }
+  }
+
+  @Test
+  void displacingSwitchEmitsSwitchedToAForkBeforeTheSinkFold(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 100)) {
+      RecordingSink sink = new RecordingSink();
+      applyMainChain(db, sink);
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      StringBuilder out = new StringBuilder();
+      List<Boolean> adoptVisibleAtApply = new ArrayList<>();
+      sink.onApply = slot -> adoptVisibleAtApply.add(out.toString().contains(newtip(4, 1)));
+      LocliTraceEmitter previous =
+          LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      try {
+        List<ReorgCoordinator.ForkBlock> branch =
+            List.of(fork(2, 1, hash(1)), fork(3, 1, hashV(2, 1)), fork(4, 1, hashV(3, 1)));
+        assertTrue(coordinator.reorg(hash(1), point(1, 0), branch), "the longer branch switches");
+      } finally {
+        if (previous == null) {
+          LocliTraceHookup.clearInstalledForTests();
+        } else {
+          LocliTraceHookup.setInstalledForTests(previous);
+        }
+      }
+      List<String> lines = out.toString().lines().filter(l -> l.contains("AddBlockEvent")).toList();
+      assertEquals(1, lines.size(), "one adoption line, at the switch: " + out);
+      assertTrue(lines.get(0).contains("SwitchedToAFork"), "displacing switch: " + lines);
+      assertTrue(lines.get(0).contains(newtip(4, 1)), "the new tip, not the ancestor: " + lines);
+      assertTrue(
+          adoptVisibleAtApply.stream().allMatch(b -> b),
+          "the line precedes every branch apply: " + out);
+    }
+  }
+
+  @Test
+  void refusedSwitchEmitsNothing(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = open(dir, 2)) {
+      RecordingSink sink = new RecordingSink();
+      for (int n = 0; n <= 4; n++) {
+        byte[] prev = n == 0 ? new byte[0] : hash(n - 1);
+        db.addBlock(storedBlock(n, 0, prev));
+        sink.applyBlock(point(n, 0), new byte[] {(byte) n});
+      }
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      StringBuilder out = new StringBuilder();
+      LocliTraceEmitter previous =
+          LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      try {
+        // Block 1 is >k deep from tip 4: the switch is refused, nothing is committed.
+        assertFalse(coordinator.reorg(hash(1), point(1, 0), List.of(fork(2, 9, hash(1)))));
+      } finally {
+        if (previous == null) {
+          LocliTraceHookup.clearInstalledForTests();
+        } else {
+          LocliTraceHookup.setInstalledForTests(previous);
+        }
+      }
+      assertTrue(
+          out.toString().lines().noneMatch(l -> l.contains("AddBlockEvent")),
+          "a refused switch emits nothing: " + out);
     }
   }
 

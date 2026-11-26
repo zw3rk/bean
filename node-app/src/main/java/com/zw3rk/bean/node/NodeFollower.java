@@ -1449,8 +1449,9 @@ public final class NodeFollower {
             mempool.revalidate();
           }
           // bean.block.Adopted for each switched-in block comes from the chain store's adoption
-          // seam (FullNodeMain#openChainDb), not from here.
-          traceSinglePeerReorg(r, hdr);
+          // seam (FullNodeMain#openChainDb), not from here. Round 11 item 2: the
+          // ChainDB.AddBlockEvent line was already emitted at the store switch (ReorgCoordinator),
+          // so there is nothing left to trace here.
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
@@ -2241,19 +2242,7 @@ public final class NodeFollower {
                 LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
   }
 
-  /**
-   * {@code SwitchedToAFork} after a single-peer reorg switched. Any other result, including a
-   * refused adopt, emits nothing for that tip.
-   */
-  static void traceSinglePeerReorg(SinglePeerForkReorg.Result result, BlockHeader header) {
-    if (result != SinglePeerForkReorg.Result.SWITCHED || header == null) {
-      return;
-    }
-    LocliTraceHookup.emit(
-        () ->
-            TraceEvents.switchedToAFork(
-                LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
-  }
+
 
   /**
    * Rewind the ledger sink to this block's parent after a failed apply, so it never leads the chain

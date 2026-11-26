@@ -19,9 +19,12 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.observability.trace.TraceEvents;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -333,7 +336,8 @@ public final class ReorgCoordinator {
     // σ-drift instrumentation (#35): a real rollback (the prior tip leads the common ancestor) is
     // the only follow-path event that can drop derived state. Log its depth so a watched-pool stake
     // drop can be correlated with the exact reorg that caused it. Extensions (depth 0) are silent.
-    long priorTipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    Optional<StoredBlock> priorTip = chainDb.tip();
+    long priorTipSlot = priorTip.map(StoredBlock::slotNo).orElse(-1L);
     List<ChainDb.Block> stored = newBranch.stream().map(ForkBlock::stored).toList();
     // Phase timers (default off; instrumentation only): null unless the flag is on and this
     // thread holds an open bracket. Every mark below is guarded by that null check.
@@ -351,6 +355,29 @@ public final class ReorgCoordinator {
     }
     if (!switched) {
       return false; // refused: chain (and therefore derived state) untouched
+    }
+    // Round 11 item 2: the locli adoption event at the chain-store switch — the moment the
+    // selected chain changes — like upstream (ouroboros-consensus ChainSel.switchTo traces
+    // AddedToCurrentChain right after the writeTVar, before the mempool sync). One switch is one
+    // event, for the branch tip: it precedes the sink fold, the batch close (where the mempool
+    // sink flushes RemoveTxs) and the executor bookkeeping. A later BranchBlockRejected rolls the
+    // store back and is traced post-hoc by the follower for its kept prefix; an empty branch
+    // (nothing committed) and a refused switch emit nothing.
+    if (!newBranch.isEmpty()) {
+      ForkBlock tip = newBranch.get(newBranch.size() - 1);
+      String newtip = LocliTraceHookup.hex(tip.stored().hash()) + "@" + tip.stored().slotNo();
+      // Displaced (a rollback) exactly when our pre-switch tip sat strictly above the ancestor:
+      // its hash differs (same-slot sibling forks displace too). The empty (Origin) ancestor
+      // hash is the bootstrap anchor, never a displacement.
+      boolean displacedChain =
+          commonAncestorHash != null
+              && commonAncestorHash.length > 0
+              && priorTip.map(prev -> !Arrays.equals(prev.hash(), commonAncestorHash)).orElse(false);
+      LocliTraceHookup.emit(
+          () ->
+              displacedChain
+                  ? TraceEvents.switchedToAFork(newtip)
+                  : TraceEvents.addedToCurrentChain(newtip));
     }
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
       LOG.log(
