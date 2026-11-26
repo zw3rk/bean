@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 zw3rk pte. ltd.
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
 """Off-box Leios vote-delivery watcher (runs on darwin-1, read-only SSH).
 
 Checks, from bounded log tails (never whole files):
@@ -35,7 +37,6 @@ Usage:
 """
 
 import re
-import subprocess
 import sys
 
 WARN = 1
@@ -111,6 +112,12 @@ GUARD_RE = re.compile(
 )
 SIB_REFUSED_RE = re.compile(r"sib_refused=(\d+)")
 EARLY_ROT_RE = re.compile(r"early_rot=(\d+)")
+# Round-7 guard suffix fields (producer-seam exact tier + keyed Bloom tiers):
+# `prod_bloom_admit=` is present only on round-7+ images, where `unrec` is
+# producer-seam exact-full overflow (linear re-carry), NOT fail-open
+# re-admission. `exact_hit`/`bloom_hit`/`bloom_fill`/`bloom_fp_est` ride the
+# same suffix (`seen_size` is the tier-1 exact size only).
+PROD_BLOOM_RE = re.compile(r"prod_bloom_admit=(\d+)")
 # Producer vote-buffer status: `vote-buffer: received= admitted= dropped=
 # laggedOut= reclaimed= served= ...` (cumulative; marginals only).
 VOTEBUF_RE = re.compile(
@@ -151,6 +158,12 @@ STORM_ADMIT_PER_S = 20.0
 STORM_EQUIV_PER_S = 50.0
 STORM_EQUIV_TOL = 0.25
 STORM_STREAK = 2
+# Re-admission ratio: marginal admitted/s over marginal new/s (both from the
+# guard suffix). Healthy and capacity-bound relays admit ~= new (ratio ~1,
+# e.g. adm==new at the 05:49:44Z kill-switch trip); an echo re-admits every
+# evicted vote, so admitted runs well ahead of first-seen new.
+STORM_ADMIT_NEW_RATIO = 2.0
+MIN_NEW_PER_S = 1.0
 
 # Producer status is stale (dead/silent node, fail-closed) when the newest
 # status line is older than this.
@@ -166,11 +179,6 @@ EXPECTED_RELAYS = ("fra", "iad", "gru", "sjc", "sin", "nrt")
 INCLUSION_MIN_VOTES = 100
 INCLUSION_WARN_SHARE = 0.08
 INCLUSION_ALERT_SHARE = 0.05
-
-
-def run(cmd):
-    p = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=120)
-    return p.stdout
 
 
 def parse_status_lines(text):
@@ -476,13 +484,20 @@ def storm_tick_flags(heartbeat_text, network_per_s=None):
 
     storm is True when ANY unambiguous rule fires:
       (a) guard suffix present at both ends (gossip-capable image) with
-          unrec marginal > 0 (fail-open re-admission), or sib_refused
-          marginal > 0, or early_rot advancing inside a <= 10 min window
-          (provisional: the counter ships after round 5);
+          unrec marginal > 0 (pre-round-7: fail-open re-admission), or
+          sib_refused marginal > 0, or early_rot advancing inside a
+          <= 10 min window;
       (b) admitted/s >= STORM_ADMIT_PER_S with admitted/network >=
           STORM_RATIO (unknown/tiny network skips the rule, never divides);
       (c) admitted/s and drop/s both > STORM_EQUIV_PER_S within
-          STORM_EQUIV_TOL (echo: every admission drops).
+          STORM_EQUIV_TOL (echo: every admission drops);
+      (d) guard suffix present at both ends with marginal admitted/new >
+          STORM_ADMIT_NEW_RATIO (re-admission runs ahead of first-seen
+          votes; healthy relays admit ~= new).
+    On round-7+ images (prod_bloom_admit present) `unrec` is producer-seam
+    exact-full overflow with linear re-carry, NOT fail-open re-admission:
+    a lone unrec advance is WARN-only (see storm_warn_only), while (b),
+    (c), (d) and sib_refused/early_rot still page.
     A counter reset returns (False, [], [reset note]); zero/unknown network
     disables (b) only. Never divides cumulative counters.
     """
@@ -526,7 +541,24 @@ def storm_tick_flags(heartbeat_text, network_per_s=None):
         if (cur_rot is not None and prev_rot is not None
                 and cur_rot - prev_rot > 0 and secs <= 600):
             reasons.append(f"early_rot +{cur_rot - prev_rot} (generation churn)")
+        new_d = guards[-1][1] - guards[-2][1]
+        new_s = new_d / secs
+        admitted_new = (admitted_s / new_s) if new_s > MIN_NEW_PER_S else None
+        if admitted_new is not None and admitted_new > STORM_ADMIT_NEW_RATIO:
+            reasons.append(
+                f"admitted/new {admitted_new:.1f} at {admitted_s:.0f}/s "
+                f"(re-admit ahead of first-seen?)")
         notes.append(f"guard: unrec marginal +{unrec_d} over {secs:.0f}s")
+        if admitted_new is not None:
+            notes.append(f"guard: admitted/new {admitted_new:.2f} "
+                         f"(page > {STORM_ADMIT_NEW_RATIO:.0f})")
+        hb_lines = [ln for ln in heartbeat_text.splitlines()
+                    if HEARTBEAT_RE.search(ln)]
+        if (len(hb_lines) >= 2
+                and PROD_BLOOM_RE.search(hb_lines[-1]) is not None
+                and PROD_BLOOM_RE.search(hb_lines[-2]) is not None):
+            notes.append("note: prod_bloom_admit present (round-7+ image, "
+                         "unrec is producer-seam exact-full overflow)")
     else:
         notes.append("note: no guard suffix (pre-guard image, rule (a) off)")
     if network_per_s is not None and network_per_s > MIN_NETWORK_PER_S:
@@ -544,13 +576,33 @@ def storm_tick_flags(heartbeat_text, network_per_s=None):
     return bool(reasons), reasons, notes
 
 
+def storm_warn_only(heartbeat_text, reasons):
+    """True when the storm case is a lone unrec advance on a round-7+ image.
+
+    On those images (prod_bloom_admit present at both ends) `unrec` is
+    producer-seam exact-full overflow with linear re-carry, not fail-open
+    re-admission, so it pages WARN, never ALERT. Any accompanying rule
+    (sib_refused/early_rot churn, ratio, echo, admitted/new) still pages.
+    """
+    if len(reasons) != 1 or not reasons[0].startswith("unrec +"):
+        return False
+    lines = [ln for ln in heartbeat_text.splitlines()
+             if HEARTBEAT_RE.search(ln)]
+    if len(lines) < 2:
+        return False
+    return (PROD_BLOOM_RE.search(lines[-1]) is not None
+            and PROD_BLOOM_RE.search(lines[-2]) is not None)
+
+
 def update_storm_streak(prev_streak, heartbeat_text, network_per_s=None):
     """Two-tick persistence for the storm signature.
 
     Returns (new_streak, level, msgs): new_streak counts consecutive stormy
     ticks; ALERT only at >= STORM_STREAK (2) regardless of the 48 h
-    baseline. A clean tick (or a counter reset) resets to 0. The driver
-    persists new_streak per relay in vote-watch-state.json.
+    baseline, except a lone unrec advance on a round-7+ image
+    (storm_warn_only), which holds at WARN. A clean tick (or a counter
+    reset) resets to 0. The driver persists new_streak per relay in
+    vote-watch-state.json.
     """
     try:
         prev = int(prev_streak)
@@ -558,8 +610,14 @@ def update_storm_streak(prev_streak, heartbeat_text, network_per_s=None):
         prev = 0
     storm, reasons, notes = storm_tick_flags(heartbeat_text, network_per_s)
     if storm:
+        warn_only = storm_warn_only(heartbeat_text, reasons)
         new = prev + 1
         if new >= STORM_STREAK:
+            if warn_only:
+                return new, WARN, [
+                    f"storm-watch WARN {new}/{STORM_STREAK} ticks "
+                    "(lone unrec on round-7+ image, producer-seam overflow): "
+                    + "; ".join(reasons)]
             return new, ALERT, [
                 f"storm signature {new}/{STORM_STREAK} ticks: " + "; ".join(reasons)]
         return new, 0, [
@@ -711,11 +769,13 @@ def check_onchain_inclusion(tsv_text):
     """Ground-truth check over Part A decode rows: `hour rb n_voters n_ours`.
 
     `hour` is a `YYYY-MM-DDTHH` prefix, `rb` the endorsed-RB hash, n_voters
-    the cert voter-set size, n_ours our seats in it. Healthy: our seats in
-    ~every certified EB at ~10% weight. ALERT on 2 CONSECUTIVE hours with
-    our-cert share < 5% (volume >= 10 certs/h); WARN on one bad hour.
-    The TSV producer (KleioScan/on-chain cert decode cron) is an action item
-    in the postmortem; this function is the continuous consumer.
+    the cert voter-set size, n_ours our seats in it (healthy: all 20 every
+    cert). Share is the fraction of OUR seats present (avg n_ours per cert
+    / 20): WARN below 0.85, ALERT on 2 CONSECUTIVE hours below 0.70
+    (volume >= 10 certs/h); a single bad hour stays WARN. The 2026-11-25
+    shape (12-13 of 20 present) fires. The TSV producer (KleioScan/on-chain
+    cert decode cron) is an action item in the postmortem; this function is
+    the continuous consumer.
     """
     per_hour = {}
     for line in tsv_text.splitlines():
@@ -747,13 +807,13 @@ def check_onchain_inclusion(tsv_text):
         if not consecutive:
             crit_streak = 0
         prev_epoch = epoch
-        if certs >= 10 and share < 0.05:
+        if certs >= 10 and share < 0.70:
             crit_streak += 1
             if crit_streak >= 2:
                 level = ALERT
             else:
                 level = max(level, WARN)
-        elif certs >= 10 and share < 0.08:
+        elif certs >= 10 and share < 0.85:
             crit_streak = 0
             level = max(level, WARN)
         else:
@@ -879,6 +939,37 @@ SELF_TEST_CERT_OK = """\
 SELF_TEST_CERT_NONE = """\
 2026-11-26T01:00:00Z something else in the log
 2026-11-26T01:40:00Z something else in the log
+"""
+
+# On-chain ground truth, 11-25 shape (W3): 12-13 of our 20 seats present in
+# each cert (share 0.60-0.65, must fire); healthy is 20/20 (share 1.0).
+SELF_TEST_ONCHAIN_HEALTHY = "\n".join(
+    [f"2026-11-20T{h:02d} rb{i:04x} 150 20" for h in range(8, 12) for i in range(12)])
+SELF_TEST_ONCHAIN_ONE_BAD = "\n".join(
+    [f"2026-11-25T13 rb{i:04x} 150 12" for i in range(12)])
+SELF_TEST_ONCHAIN_TWO_BAD = "\n".join(
+    [f"2026-11-25T{h:02d} rb{i:04x} 150 {12 if h == 13 else 13}"
+     for h in (13, 14) for i in range(12)])
+SELF_TEST_ONCHAIN_SPLIT = "\n".join(
+    [f"2026-11-25T13 rb{i:04x} 150 12" for i in range(12)]
+    + [f"2026-11-25T14 rb{i:04x} 150 20" for i in range(12)]
+    + [f"2026-11-25T15 rb{i:04x} 150 12" for i in range(12)])
+
+# Round-7 kill-switch window replay, 05:49Z 11-26 shape (W4): adm==new ~16/s
+# (no amplification), drop/lag 0, but unrec still advances (producer-seam
+# exact-full overflow with linear re-carry) on an image reporting
+# prod_bloom_admit. Lone unrec here is WARN-only, never ALERT.
+SELF_TEST_R7_KILLSWITCH_HB = """\
+2026-11-26T05:49:14Z relay leios votes in=200000 admitted=180000 out=180000 drop=200 lagged=0 subs=19 | leios-guard sib_admitted=95000 new=180000 seen_hit=12000 stale_drop=0 seen_size=8000 unrec=5200 prod_bloom_admit=179000 exact_hit=5000 bloom_hit=174000 bloom_fill=68 bloom_fp_est=3
+2026-11-26T05:49:44Z relay leios votes in=200500 admitted=180480 out=180480 drop=200 lagged=0 subs=19 | leios-guard sib_admitted=95480 new=180480 seen_hit=12480 stale_drop=0 seen_size=8000 unrec=5320 prod_bloom_admit=179480 exact_hit=5120 bloom_hit=174360 bloom_fill=68 bloom_fp_est=3
+"""
+
+# Re-admission replay (W4 rule (d)): admitted runs 3x first-seen new
+# (48/s vs 16/s) with unrec flat and no echo/ratio signal — fires only via
+# the admitted/new rule.
+SELF_TEST_READMIT_HB = """\
+2026-11-26T06:10:00Z relay leios votes in=300000 admitted=270000 out=270000 drop=500 lagged=0 subs=19 | leios-guard sib_admitted=140000 new=270000 seen_hit=20000 stale_drop=0 seen_size=8000 unrec=8000 prod_bloom_admit=269000 exact_hit=8000 bloom_hit=261000 bloom_fill=70 bloom_fp_est=3
+2026-11-26T06:10:30Z relay leios votes in=302000 admitted=271440 out=271440 drop=500 lagged=0 subs=19 | leios-guard sib_admitted=141440 new=270480 seen_hit=21440 stale_drop=0 seen_size=8000 unrec=8000 prod_bloom_admit=269480 exact_hit=8480 bloom_hit=261480 bloom_fill=70 bloom_fp_est=3
 """
 
 
@@ -1108,22 +1199,55 @@ def self_test():
     lvl, msgs = check_leios_stall(eb, old, now)
     expect(lvl == WARN and "overlay" in " ".join(msgs),
            f"dead chain+EBs should WARN overlay: {msgs}")
-    # On-chain ground truth: healthy week ok, one bad hour WARN,
-    # two consecutive empty hours ALERT, split bad hours WARN.
-    rows = [f"2026-11-20T{h:02d} rb{i:04x} 150 2" for h in range(8, 12) for i in range(12)]
-    lvl, _msgs = check_onchain_inclusion("\n".join(rows))
+    # On-chain ground truth (W3): share is the fraction of OUR seats present
+    # (healthy: 20/20). One 11-25-shaped hour (12/20) WARNs, two consecutive
+    # 12-13/20 hours ALERT, split bad hours WARN.
+    lvl, _msgs = check_onchain_inclusion(SELF_TEST_ONCHAIN_HEALTHY)
     expect(lvl == 0, f"healthy on-chain week should be ok: {_msgs}")
-    rows = [f"2026-11-25T13 rb{i:04x} 150 1" for i in range(12)]
-    lvl, _msgs = check_onchain_inclusion("\n".join(rows))
-    expect(lvl == WARN, f"one bad on-chain hour should WARN: {_msgs}")
-    rows = [f"2026-11-25T{h:02d} rb{i:04x} 150 0" for h in (13, 14) for i in range(12)]
-    lvl, _msgs = check_onchain_inclusion("\n".join(rows))
-    expect(lvl == ALERT, f"two consecutive empty on-chain hours should ALERT: {_msgs}")
-    rows = ([f"2026-11-25T13 rb{i:04x} 150 0" for i in range(12)]
-            + [f"2026-11-25T14 rb{i:04x} 150 2" for i in range(12)]
-            + [f"2026-11-25T15 rb{i:04x} 150 0" for i in range(12)])
-    lvl, _msgs = check_onchain_inclusion("\n".join(rows))
+    lvl, _msgs = check_onchain_inclusion(SELF_TEST_ONCHAIN_ONE_BAD)
+    expect(lvl == WARN and "60.0% of seats" in " ".join(_msgs),
+           f"one 12/20 on-chain hour should WARN: {_msgs}")
+    lvl, _msgs = check_onchain_inclusion(SELF_TEST_ONCHAIN_TWO_BAD)
+    expect(lvl == ALERT, f"two consecutive 12-13/20 on-chain hours should ALERT: {_msgs}")
+    lvl, _msgs = check_onchain_inclusion(SELF_TEST_ONCHAIN_SPLIT)
     expect(lvl == WARN, f"split bad on-chain hours should WARN, not ALERT: {_msgs}")
+    # Round-7 kill-switch window (W4): adm==new ~16/s, no echo, lone unrec
+    # advance on a prod_bloom_admit image -> stormy but WARN-only.
+    storm, reasons, _notes = storm_tick_flags(
+        SELF_TEST_R7_KILLSWITCH_HB, network_per_s=16.0)
+    joined = " ".join(reasons)
+    expect(storm and "unrec +120" in joined and "admitted/new" not in joined,
+           f"kill-switch window should fire unrec only: {reasons}")
+    expect(storm_warn_only(SELF_TEST_R7_KILLSWITCH_HB, reasons),
+           "kill-switch lone unrec should be WARN-only")
+    streak, lvl, msgs = update_storm_streak(0, SELF_TEST_R7_KILLSWITCH_HB,
+                                            network_per_s=16.0)
+    expect(streak == 1 and lvl == 0,
+           f"kill-switch first tick confirms: {msgs}")
+    streak, lvl, msgs = update_storm_streak(streak, SELF_TEST_R7_KILLSWITCH_HB,
+                                           network_per_s=16.0)
+    expect(streak == 2 and lvl == WARN and "WARN" in " ".join(msgs),
+           f"kill-switch second tick should WARN, never ALERT: {msgs}")
+    # Same lone unrec WITHOUT prod_bloom_admit still ALERTs (pre-round-7).
+    streak, lvl, msgs = update_storm_streak(1, SELF_TEST_STORM_PEAK_HB,
+                                           network_per_s=4.5)
+    expect(streak == 2 and lvl == ALERT,
+           f"pre-round-7 lone unrec second tick should ALERT: {msgs}")
+    # Re-admission (W4 rule (d)): admitted 3x first-seen new fires, and two
+    # consecutive ticks ALERT.
+    storm, reasons, _notes = storm_tick_flags(
+        SELF_TEST_READMIT_HB, network_per_s=16.0)
+    joined = " ".join(reasons)
+    expect(storm and "admitted/new 3.0" in joined,
+           f"re-admit shape should fire admitted/new: {reasons}")
+    streak, lvl, msgs = update_storm_streak(0, SELF_TEST_READMIT_HB,
+                                            network_per_s=16.0)
+    expect(streak == 1 and lvl == 0,
+           f"re-admit first tick confirms: {msgs}")
+    streak, lvl, msgs = update_storm_streak(streak, SELF_TEST_READMIT_HB,
+                                           network_per_s=16.0)
+    expect(streak == 2 and lvl == ALERT and "admitted/new" in " ".join(msgs),
+           f"re-admit second tick should ALERT: {msgs}")
     if failures:
         print("SELF-TEST FAIL:")
         for f in failures:

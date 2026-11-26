@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+# Copyright 2026 zw3rk pte. ltd.
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
 """Dashboard serve.py watchdog hooks (reference extract, darwin-1 deployed).
 
 Provenance: extracted verbatim from darwin-1 `~/leios-dashboard/app/serve.py`
-sha256 04958b7c6e1f69fb7dba9e829e0e80358af1fb9d62ed551 (450 lines): the
+(450 lines): the
 `/api/votewatch` handler (lines 255-279) and `votewatch_loop` (lines
 377-409). serve.py itself is NOT tracked here (the dashboard app lives only
 on darwin-1); this file pins the hook contract so the driver side

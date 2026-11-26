@@ -3,7 +3,7 @@
 Off-box watcher, live on darwin-1 since 2026-11-25, SSHing read-only to
 darwin-2/darwin-5 and tailing the local relay log. Never writes to either
 host. Checks live in `tools/leios-oracle/vote_inclusion_watch.py`
-(`--self-test`, 44 fixture checks green); the 5-minute driver is
+(`--self-test`, 66 fixture checks green); the 5-minute driver is
 `vote_watch_driver.py` + `serve.py votewatch_loop` (in-serve daemon thread —
 there is no cron job) on the dashboard host, snapshot at
 `app/data/vote-watch.json` served by `/api/votewatch` and panel "0.
@@ -56,25 +56,35 @@ Vote-delivery watchdog".
    restart window are negative fixtures.
    PLUS the baseline-independent storm signature (round 3 — this is what
    pages the 01:17–01:43Z canary re-ignition shape that the gated tier
-   missed): per relay/tick, ALERT when ANY of (a) `leios-guard unrec`
-   marginal > 0 on a guard-image (gossip-capable) relay — or `sib_refused`
-   marginal > 0, or `early_rot` advancing inside a 10 min window; (b)
-   admitted/s ≥ 20 with admitted/network ≥ 20; (c) admitted/s and drop/s
-   both > 50/s within 25% (echo) — holds on 2 CONSECUTIVE driver ticks
+   missed; extended round 6): per relay/tick, ALERT when ANY of
+   (a) `leios-guard unrec` marginal > 0 on a guard-image (gossip-capable)
+   relay — or `sib_refused` marginal > 0, or `early_rot` advancing inside
+   a 10 min window; (b) admitted/s ≥ 20 with admitted/network ≥ 20;
+   (c) admitted/s and drop/s both > 50/s within 25% (echo); (d) marginal
+   admitted/new > 2 (re-admission running ahead of first-seen votes;
+   healthy relays admit ~= new) — holds on 2 CONSECUTIVE driver ticks
    (`update_storm_streak`; per-relay streaks persist in
    `app/data/vote-watch-state.json`, reset by any clean tick or counter
-   reset) with NO 48 h baseline gating. The 3x gentle tier above keeps its
-   gate. Fixtures: 01:21–01:22Z onset (all three rules fire) and the
+   reset) with NO 48 h baseline gating. On round-7+ images
+   (`prod_bloom_admit` present) `unrec` is producer-seam exact-full
+   overflow (linear re-carry), not fail-open re-admission: a LONE unrec
+   advance holds at WARN (`storm_warn_only`), while (b), (c), (d) and
+   `sib_refused`/`early_rot` still page. The 3x gentle tier above keeps
+   its gate. Fixtures: 01:21–01:22Z onset (rules (a)+(b)+(c) fire) and the
    01:41–01:42Z saturated tail (unrec rule only) ALERT on the second tick;
-   the healthy canary 01:03–01:17Z window stays ok.
+   the healthy canary 01:03–01:17Z window stays ok; the round-7 05:49Z
+   kill-switch window (adm==new ~16/s, lone unrec, `prod_bloom_admit`
+   present) holds at WARN; an admitted/new 3x re-admit shape ALERTs.
 5. Producer vote-buffer wipes (`check_vote_buffer` over `vote-buffer:`
    lines from the d2 status tail and/or the relay tail): ALERT on any
    `reclaimed`/`laggedOut` advance (a wipe or a snap-forward at 300+
    votes/s retention is whole-batch death — the 2026-11-25 shape); WARN on
    sustained drop. No `vote-buffer:` lines means the check reports off.
 6. On-chain ground truth (`check_onchain_inclusion` over Part A decode rows
-   `hour rb n_voters n_ours`): WARN on one hour with our-cert seat share
-   < 8%, ALERT on two CONSECUTIVE hours < 5% (≥10 certs/h). The TSV feed
+   `hour rb n_voters n_ours`): share is the fraction of OUR seats present
+   (avg `n_ours` per cert / 20; healthy ~1.0). WARN below 0.85, ALERT on
+   two CONSECUTIVE hours below 0.70 (≥10 certs/h); a single bad hour stays
+   WARN. The 11-25 shape (12–13 of 20 present) fires. The TSV feed
    (KleioScan/on-chain cert decode cron) is action item A5 in the postmortem.
 7. Relay presence: the expected set
    (fra, iad, gru, sjc, sin, nrt) must appear in the tail and be fresh
@@ -98,20 +108,24 @@ Dashboard panels (aggregates only, DEPLOYED): watchdog summary + per-check
 lines (panel 0, "0. Vote-delivery watchdog"); the rest of the dashboard is
 unchanged.
 
-## Relay counters (coordinator-gated relay rebuild)
+## Relay counters (guarded image sha256:26d2c703…, fleet-wide, gossip OFF)
 
-The rebuilt relay image (fix/relay-vote-storm, staged rollout from
-2026-11-26 ~01:00Z on image sha256:55ae4059… with gossip re-enabled on
-gru+sjc first) appends a `leios-guard sib_admitted new seen_hit stale_drop
-seen_size unrec` suffix to the heartbeat. Watch `seen_hit` (siblings
-re-offered, remembered, dropped before re-admit — the storm's fuel),
-`unrec` (admitted but unremembered while the per-generation cap holds),
-and `drop`/`lagged` marginals. `new` should track the committee vote rate.
-Round-5 images may append `sib_refused` (sibling-seam fail-closed refusals)
-and `early_rot` (generation rotations); the watcher parses both when
-present (missing = rule off, never an error). The 01:17–01:43Z canary
-re-ignition is the reference shape: `unrec` climbing past 150k by 01:22Z
-to ~630k by 01:42Z with `lagged` 0 throughout.
+The guarded image (fix/relay-vote-storm rounds 5–7, rolled out 05:25–05:32Z
+11-26; kill switch tripped 05:49:44Z on ring-capacity lag-outs with no
+amplification) appends a `leios-guard sib_admitted new seen_hit stale_drop
+seen_size unrec` suffix plus, on round-7+ images, `prod_bloom_admit
+exact_hit bloom_hit bloom_fill bloom_fp_est`, and optionally `sib_refused`
+(sibling-seam fail-closed refusals) and `early_rot` (generation rotations);
+the watcher parses all of them when present (missing = rule off, never an
+error). `seen_size` is the tier-1 exact size only. Watch `seen_hit`
+(siblings re-offered, remembered, dropped before re-admit — the storm's
+fuel), `new` (first-seen votes; should track the committee vote rate, and
+`admitted` should track `new` — adm==new at the 05:49Z trip), `unrec`
+(pre-round-7: admitted but unremembered while the per-generation cap holds;
+round-7+: producer-seam exact-full overflow with linear re-carry), and
+`drop`/`lagged` marginals. The 01:17–01:43Z canary re-ignition is the
+reference shape: `unrec` climbing past 150k by 01:22Z to ~630k by 01:42Z
+with `lagged` 0 throughout.
 
 ## Alert routing
 
@@ -121,12 +135,19 @@ POST `https://ntfy.sh/<topic>` ONLY on level transitions (OK→WARN,
 →ALERT, ALERT→OK recovery), per-check cooldown 30 min, hard cap 6
 messages/hour total; Title `Leios watchdog: <LEVEL> <check>`, body
 aggregate numbers only (no IPs, hostnames, paths, pool keys); priority
-ALERT=high, WARN=default, recovery=low. `curl --max-time 20`; failures are
-logged, never block the tick. The driver keeps transition state in
-`app/data/vote-watch-state.json`; `app/data/vote-watch-alerts.log` records
-transitions only (rotated past 1 MB) — the pre-r2 every-tick dumps are in
-`vote-watch-alerts.log.1`. Force one test notice with
-`python3 vote_watch_driver.py --test-notify` (respects the hourly cap).
+ALERT=high, WARN=default, recovery=low. In-process urllib POST (20 s
+timeout, no curl subprocess — curl from the launchd context died with
+SIGABRT); failures are logged, never block the tick. A failed or throttled
+(cooldown/rate-cap) send holds the transition pending in
+`app/data/vote-watch-state.json` (`notify_pending`) and raises the
+panel-only `alert-route` check to WARN until a retry succeeds; a level that
+returns to its pre-transition value before any send succeeds pops the hold
+(logged as "resolved before send"). `app/data/vote-watch-alerts.log`
+records transitions only (rotated past 1 MB) — the pre-r2 every-tick dumps
+are in `vote-watch-alerts.log.1`. Force one test notice with
+`python3 vote_watch_driver.py --test-notify` (respects the hourly cap), or
+drop a one-shot `touch data/ntfy-test.flag` for the daemon-context test
+(next tick sends one forced notice and removes the flag).
 No auto-restart: darwin-2 restarts are owned (closure-defer A/B) and relay
 deploys need jar-hash matching + coordinator approval.
 
@@ -147,14 +168,14 @@ the pid is the launchd-owned `/usr/bin/python3 serve.py`).
 
 Producer (bounded tail, never the whole 5 GB log):
 
-    ssh -o BatchMode=yes -J aarch64-darwin-1.lan aarch64-darwin-2.lan \
+    ssh -o BatchMode=yes -J <jump-host> <producer-host> \
       "tail -c 4000000 ~/bean/leios/node.log | grep -a -F -e 'votes cast=' -e 'vote-buffer:'" \
       | tail -14
 
 Observer (darwin-5, Haskell reference; tip from `AddedToCurrentChain`
 newtip lines — never `cardano-cli`, which cannot query a Dijkstra ledger):
 
-    ssh -o BatchMode=yes -J aarch64-darwin-1.lan aarch64-darwin-5.lan \
+    ssh -o BatchMode=yes -J <jump-host> <observer-host> \
       "tail -c 4000000 ~/leios-ref/node.log | grep -a -F -e 'LeiosVoteAcquired' -e 'LeiosCertified' -e 'AddedToCurrentChain'" \
       | tail -40
 
@@ -165,7 +186,7 @@ Relay heartbeats (read-only; Fly machines are never touched):
 Leios stall check (EB announcements vs chain tips in the recent window;
 the watcher runs the same comparison every tick — no hardcoded date):
 
-    ssh -o BatchMode=yes -J aarch64-darwin-1.lan aarch64-darwin-5.lan \
+    ssh -o BatchMode=yes -J <jump-host> <observer-host> \
       "tail -c 60000000 ~/leios-ref/node.log | grep -a -F 'LeiosBlockAnnouncement' | tail -12000 | grep -a -o -E '[0-9]{4}-[0-9-]+T[0-9:.]+Z' | tail -5"
 
 (run `flyctl`/`fly` via `nix develop` in the bean-ops checkout; never update

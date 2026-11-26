@@ -17,7 +17,7 @@ title: "Postmortem: Leios vote echo storm — relay gossip re-admitted evicted v
   re-ignition); delivery 99.2% ever / 97.1% before-cert over the full ≥6 h
   window. Owner policy: gossip stays OFF — re-enable only if a controlled
   A/B beats the gossip-off baseline (~98.8% ever-arrived). Relay guard
-  (owner design "Bloom + exact hybrid"): Fable APPROVE r7, shipped
+  (owner design "Bloom + exact hybrid"): Fable APPROVE WITH NITS, shipped
   fleet-wide as image sha256:26d2c703… with gossip OFF (kill switch
   05:49:44Z 11-26; see A1). Root cause established from code + relay
   heartbeats; ignition order still open. Guarded gossip-off validation
@@ -43,7 +43,7 @@ and how did we miss this degradation?
   0→83 RBs, 19→284). 52/286 certified RBs (18.2%) had ZERO of ours at quorum.
 - Relay heartbeats (5-min marginals, all 6 Fly machines, pre-21:07Z):
   in 6.7–8k votes/s, admitted ~6k/s, drop ~6k/s, lagged up to ~60/s/machine.
-  Real input is only our producer's ~20 votes/EB (~1/s) — ~10^3× amplification.
+  Real input is the whole committee via our producer (~4.5 distinct votes/s) — ~10^3× amplification.
 - Ring: `LEIOS_VOTE_CARRY_MAX_BYTES=131072` (~819 votes at 160 B/vote) ⇒ a
   vote lives ~0.14 s in the ring at storm rates; slow subscribers lag out and
   skip whole batches.
@@ -76,6 +76,16 @@ and how did we miss this degradation?
   machines (same image digest). Storm gone (see Impact). Revert documented:
   `--env LEIOS_VOTE_GOSSIP=1`. Live image `relay-renamed-8c4dea78-b`
   (provenance verification: votestorm worker, action A1).
+- 11-26 ~01:17–01:43Z: stage-1 canary re-ignition (fail-open on full
+  generation; gossip off both relays 01:42:54Z; see What was done).
+- 11-26 01:34–03:59Z: ntfy delivery dead (SIGABRT in the launchd context;
+  fixed in-process, test notice ~04:04Z; lesson in Detection gap).
+- 11-26 02:54–04:01Z: outage (network-wide EB drought + darwin-2-local
+  partition; vote path healthy; see A11).
+- 11-26 05:25–05:32Z: guarded rollout (image sha256:26d2c703…, all 6
+  relays, gossip off; see A1).
+- 11-26 05:49:44Z: kill switch trip (ring-capacity lag-outs, no
+  amplification — adm==new; gossip stays OFF; see A1).
 
 ## Root cause
 
@@ -134,7 +144,7 @@ cheapest injection point into the vote path.
    INFO pre-baseline. The watchdog's gentle (3x) tier keeps the baseline
    gate; the unambiguous storm signature (`unrec` marginal > 0,
    admitted/network ≥ 20, admitted≈drop > 50/s, two consecutive ticks)
-   now ALERTs with no baseline gating (round 3; 58-fixture `--self-test`).
+   now ALERTs with no baseline gating (round 3; 66-fixture `--self-test`).
 6. ntfy delivery was dead 01:34–03:59Z 11-26: every daemon send failed —
    `/usr/bin/curl` spawned from the launchd-run dashboard process dies
    with SIGABRT (rc -6) — while the route had been tested only from an ssh
@@ -159,14 +169,15 @@ cheapest injection point into the vote path.
   Image `registry.fly.io/bean-relays:relay-voteguard-250361e6`
   (sha256:55ae4059…): stage 1 gru+sjc 2026-11-26 ~00:58/~01:02Z with
   `LEIOS_VOTE_GOSSIP=1`. Stage-1 15-min watch (01:03–01:17Z): no storm
-  (admitted ≈ landing-relay rate, lagged 0, `seen_hit` ~14.8k each) — but
+  (admitted ≈ landing-relay rate, lagged 0, gru `seen_hit` 14795) — but
   `seen_size` hit the 5000 cap with `unrec`=267 (sizing assumed our votes
   only vs the real ~4.5 distinct committee votes/s). Stage 2 HELD for
   re-sizing (target ~60 min retention, ≥2x headroom); gru+sjc keep gossip
-  on. Round 5 rebuilt the guard fail-closed (sibling seam) per the owner
-  hybrid direction; rounds 6–7 folded Fable's round-6 review in (notably
-  the policy catch: the hand-written SipHash-2-4 replaced by JDK
-  HmacSHA256). Final rollout state under A1 below.
+  on. Round 5 rebuilt the guard fail-closed exact (sibling seam; stopped,
+  uncommitted), redesigned by round 6 (`31e23308`+`fd891aa`, owner hybrid);
+  round 7 (`7badbc83`+`c372ed2c`) folded the round-6 review (notably the
+  policy catch: the hand-written SipHash-2-4 replaced by JDK HmacSHA256).
+  Final rollout state under A1 below.
 - 2026-11-26 ~01:17–01:43Z: STAGE-1 CANARY RE-IGNITION (the incident this
   round records). Between the two gossiping relays the echo loop restarted:
   01:21–01:22Z admitted≈drop≈500→4500/s on gru (sjc mirroring),
@@ -193,7 +204,7 @@ cheapest injection point into the vote path.
   relay amplification admitted/network>3/10 min baseline-gated + lagged/s>0.5
   ALERT, producer vote-buffer wipe ALERT, EB-cert rate, relay presence,
   freeze window with overlay-stall signature, on-chain cert inclusion
-  consumer) with 44-fixture `--self-test` green (storm + freeze + Leios-stall
+  consumer) with 66-fixture `--self-test` green (storm + freeze + Leios-stall
   + buffer-wipe + stale-producer positives; healthy-fra + trickle + restart +
   pre-baseline-INFO + d5.tsv + split-hour negatives);
   `lode/runbooks/leios-vote-delivery-monitor.md` rewritten to the deployed
@@ -222,20 +233,23 @@ cheapest injection point into the vote path.
   delays p50 2.26 / p90 2.54 / p99 6.62 s. The same imperfect-RB shape and
   the same 7 zero-quorum RBs as AFTER, plus ~150 more perfect RBs; delay
   percentiles reproduce to the decimal. Overlap 21:15–00:35Z vs the
-  coordinator AFTER run (same ~212-RB sample): ever 97.8% vs 98.8%,
-  before 94.2% vs 95.1%, zero-at-quorum 1.7% vs 3.8% — independent method,
+  coordinator AFTER run (same ~212-RB sample): SUPERSEDED interim
+  (97.8% vs 98.8%, 94.2% vs 95.1%, 1.7% vs 3.8% via the non-reproducible
+  `analyze2.py` variant) — replaced by the round-4 overlap below
+  (98.75% vs 98.8%, 94.8% vs 95.1%, 7/177 vs 7/182); independent method,
   same conclusion.
 - Full ≥6 h rerun, 21:15Z 11-25 → 03:15Z 11-26, window closed (round 4,
   same method, same 19-seat set, d5 clock +2.02 s; surviving turnkey on
   darwin-1 `/tmp/r4`: `bash /tmp/pull-d2.sh`, `bash /tmp/pull-d5.sh`,
   `bash /tmp/r2/pull-nt2.sh`, `python3 /tmp/r2/analyze.py`; d2 rotation
   ruled out, d5 has no archive — single live log): 8860 cast lines (span
-  21:16:06Z → 02:54:43Z — producer silent after, d2 host recovered ~03:34Z
-  with status flowing but no new casts; tail gap stands, owner track) →
+  21:16:06Z → 02:54:43Z — RESOLVED by the 02:54–04:01Z outage RCA (A11):
+  network-wide EB drought + darwin-2-local partition; vote path healthy) →
   8189 ours-votes / 431 joined EBs — ever-arrived 99.2%, before-cert 97.1%,
   per-RB {0:3, 9:1, 18:1, 19:426}, zero-at-quorum 7/371 = 1.9%, delays p50
   2.27 / p90 2.54 / p99 6.58 s. The 3 zero-arrival EBs: 1 certified
-  storm-tail (`c42bf74…`, cert 21:16:47Z, 112 other pools' votes present) +
+  storm-tail (`c42bf74…`, cert 21:16:47Z, 112 other pools' votes present;
+  interim, commit-message only, no analyzer output cited) +
   2 uncertified orphans (21:39Z storm-tail edge, 01:37Z canary window) with
   NO d5 votes from ANY pool — never propagated, not a delivery failure.
   Overlap 21:15–00:35Z vs the coordinator AFTER run (same ~206-RB sample):
@@ -248,7 +262,7 @@ cheapest injection point into the vote path.
   AFTER, round-2, and round-4 reruns all agree on the 7 zero-quorum RBs.
   Post-stall zero-at-quorum is ZERO. Hourly ever: 21:xx 97.5% (storm tail)
   → 22/00/01/02:xx 99.3–100%. Verdict: CONFIRM, validation closed.
-- Alarm proof: `--self-test` 58/58 green (positive: pre-21:07Z storm,
+- Alarm proof: `--self-test` 66/66 green (positive: pre-21:07Z storm,
   freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays, plus the
   11-26 canary re-ignition onset — all three storm rules — and its saturated
   tail — unrec rule only — both ALERTing on the second consecutive stormy
@@ -257,7 +271,8 @@ cheapest injection point into the vote path.
   pre-baseline ratio INFO, advancing tip, healthy cert weeks, d5.tsv format)
   incl. the EB-based stall check added after the slot-based check missed a
   live stall (slots advance on wall clock during a freeze).
-- Live validation 11-25 21:16–22:04Z (active window, MEASURE method, 119 EBs):
+- Live validation 11-25 21:16–22:04Z (active window, MEASURE method, 119 EBs;
+  interim, commit-message only, no analyzer output cited):
   96.2% of cast votes arrived at d5 (pre: 77.2%), before-cert 90.3% (pre:
   80.2%), zero-batches 3.4% (pre: 22%), certified-with-zero-ours 2.8% (pre:
   18.2%) — early-CONFIRM of recovery, superseded by the two wider reruns
@@ -266,12 +281,9 @@ cheapest injection point into the vote path.
   exactly this shape. The stall ran 22:04:56Z (last EB-ann) → 00:00:56Z
   (first post-stall EB-anns; cert gap 22:04:58 → 00:01:00Z) = ~116 min;
   chain healthy throughout — a Leios-layer stall with a healthy chain,
-  same class as 10:30–11:30 and ~19:2x. NEW tail gap, owner track: our
-  producer casts STOP at 02:54:43Z (last cast arrives d5 0.2 s later,
-  healthy) while EBs/certs continue to 03:16:07Z, and d2 goes unreachable
-  (ping 100% loss) ~03:07–03:18Z — producer silence then host dark looks
-  like a d2 host failure in progress, NOT the vote path (delivery was
-  99–100% to the silence point). A-B/owner: confirm d2 state on recovery.
+  same class as 10:30–11:30 and ~19:2x. 02:54–04:01Z producer-silence/d2-dark
+  window: RESOLVED by the 02:54–04:01Z outage RCA (A11): network-wide EB
+  drought + darwin-2-local partition; vote path healthy.
 - Onset decoded on-chain (KleioScan cert bitfields × per-epoch committees):
   our seats severely under-included 10-20 → 11-24 (0–17 of 20 per cert),
   recovery 11-25 post-fix; storm ignited ≤ 11-15T17:30Z (relay logs).
@@ -279,10 +291,11 @@ cheapest injection point into the vote path.
 
 ## Action items
 
-- A1 (votestorm worker; Fable APPROVE r7; DEPLOYED, GOSSIP OFF): relay-side fix
+- A1 (votestorm worker; Fable APPROVE WITH NITS; DEPLOYED, GOSSIP OFF): relay-side fix
   shipped as `70e3d8dd` → `3af40942`+`ece6b7b2` → `5997e2eb`+`250361e6`
   (sig-digest seen cache, per-generation cap, chunked ingest, `leios-guard`
-  counters) with storm regression; stage 1 (gru+sjc, gossip re-enabled,
+  counters, with storm regression) → `3acbd229`+`e59fa4cc` (r4 resize) →
+  `31e23308`+`fd891aa` (r6 owner-hybrid redesign); stage 1 (gru+sjc, gossip re-enabled,
   image sha256:55ae4059…) was quiet 01:03–01:17Z but re-ignited ~01:17–01:43Z
   (fail-open on full generation + ~7x sizing error; gossip off 01:42:54Z).
   Rounds 5–7 rebuilt the guard per the owner "Bloom + exact hybrid"
@@ -312,7 +325,7 @@ cheapest injection point into the vote path.
   scrape history on darwin-1).
 - A3 (done here; Fable review round 2 → 15 fixes shipped; round 3: storm
   signature): monitor integration — `tools/leios-oracle/vote_inclusion_watch.py`
-  (58-fixture `--self-test`: guard-suffix parsing, baseline-independent storm
+  (66-fixture `--self-test`: guard-suffix parsing, baseline-independent storm
   ALERT on 2 consecutive stormy ticks, canary healthy-window negative),
   `lode/runbooks/leios-vote-delivery-monitor.md`, this postmortem. Deployed:
   darwin-1 in-serve daemon thread + `/api/votewatch` + panel 0 (aggregates

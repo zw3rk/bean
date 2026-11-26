@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 zw3rk pte. ltd.
+# Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
 """Live driver for vote_inclusion_watch: 5-min liveness + hourly inclusion.
 
 Runs on darwin-1 as the dashboard user. Read-only everywhere:
@@ -28,11 +30,27 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import vote_inclusion_watch as w  # noqa: E402
 
-with open(os.environ.get("VOTE_WATCH_CONFIG",
-                         os.path.join(HERE, "config.json"))) as _cfg_f:
-    CFG = json.load(_cfg_f)
-SSH = CFG["ssh_base"]
-D2, D5 = CFG["hosts"]["darwin-2"], CFG["hosts"]["darwin-5"]
+def load_cfg():
+    """Config for live ticks; {} in a bare checkout so `--self-test`
+    imports and runs without config.json (darwin-1 only)."""
+    path = os.environ.get("VOTE_WATCH_CONFIG",
+                           os.path.join(HERE, "config.json"))
+    try:
+        with open(path) as _cfg_f:
+            cfg = json.load(_cfg_f)
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+CFG = load_cfg()
+SSH = CFG.get("ssh_base", ["ssh", "-o", "BatchMode=yes"])
+SSH_USER = CFG.get("ssh_user", "angerman")
+_hosts = CFG.get("hosts", {})
+if not isinstance(_hosts, dict):
+    _hosts = {}
+D2 = _hosts.get("darwin-2", "darwin-2")
+D5 = _hosts.get("darwin-5", "darwin-5")
 RELAY_LOG = CFG.get("relay_log")
 DATA = os.path.join(HERE, "data")
 SNAP = os.path.join(DATA, "vote-watch.json")
@@ -59,7 +77,7 @@ def sh_argv(argv, timeout=90):
 
 
 def remote(host, inner, timeout=120):
-    return sh_argv(SSH + ["angerman@" + host, inner], timeout=timeout)
+    return sh_argv(SSH + [SSH_USER + "@" + host, inner], timeout=timeout)
 
 
 def block_times(tip_text):
@@ -184,13 +202,33 @@ def maybe_notify(st, check_name, prev, cur, summary, now, force=False):
 
 def note_notify_result(pending, check_name, prev, tag):
     """Record a notify outcome. A failed send holds the pre-transition level
-    pending so the next tick retries; anything else clears it. Returns True
-    while a retry is outstanding. Never touches the topic or URL."""
+    pending so the next tick retries; a throttled retry (cooldown/rate-cap)
+    is still unsent, so it keeps the pending hold too. Only a confirmed
+    send (or a no-transition tag) clears it. Returns True while a retry is
+    outstanding. Never touches the topic or URL."""
     if tag.startswith("failed-"):
         if prev in (0, 1, 2):
             pending[check_name] = prev
         return True
+    if tag in ("cooldown", "rate-cap"):
+        if check_name not in pending and prev in (0, 1, 2):
+            pending[check_name] = prev
+        return True
     pending.pop(check_name, None)
+    return False
+
+
+def pop_reverted_pending(pending, check_name, cur):
+    """Drop a pending hold whose level came back before any send succeeded.
+
+    A failed send holds pending[name]=prev; when the level returns to prev
+    before a retry succeeds there is nothing unsent to retry, so the hold
+    pops (logged as "resolved before send") instead of pinning the
+    alert-route check at WARN forever. Returns True when a hold popped.
+    """
+    if check_name in pending and cur == pending[check_name]:
+        pending.pop(check_name)
+        return True
     return False
 
 
@@ -406,6 +444,9 @@ def run_tick(test_notify=False):
     route_notes = []
     for c in checks:
         prev = pending.get(c["name"], prev_levels.get(c["name"]))
+        if prev == c["level"] and pop_reverted_pending(
+                pending, c["name"], c["level"]):
+            notify_log.append(f"{c['name']}=resolved before send")
         if prev != c["level"]:
             first = c["name"] not in pending
             if first:
@@ -545,19 +586,51 @@ def self_test():
         chk2 = alert_route_check(pend, [])
         check("recovery-panel-ok",
               chk2["name"] == "alert-route" and chk2["level"] == 0)
-        # 8. cooldown swallows without pending; non-transition is quiet.
+        # 8. cooldown/rate-cap on a transition is still unsent (W1): the
+        #    pending hold stays, it is not cleared; the retry re-fires
+        #    once the throttle passes. Non-transition stays quiet.
         st = fresh_state()
         st["notify_at"]["producer"] = 3000.0
         with mock.patch("urllib.request.urlopen", return_value=Resp200()):
             tag3 = maybe_notify(st, "producer", 2, 0, "back", 3100.0)
         pend3 = {}
-        check("cooldown-no-send-no-pending",
+        check("cooldown-keeps-pending",
               tag3 == "cooldown"
-              and note_notify_result(pend3, "producer", 2, tag3) is False
+              and note_notify_result(pend3, "producer", 2, tag3) is True
+              and pend3 == {"producer": 2})
+        with mock.patch("urllib.request.urlopen", return_value=Resp200()):
+            tag4 = maybe_notify(st, "producer", pend3["producer"], 0,
+                                "back", 4900.0)
+        check("cooldown-retry-sends",
+              tag4 == "sent-http-200"
+              and note_notify_result(pend3, "producer", 2, tag4) is False
               and pend3 == {})
+        st = fresh_state()
+        st["notify_hours"] = [5000.0] * NOTIFY_MAX_PER_HOUR
+        tag5 = maybe_notify(st, "relay", 0, 2, "storm", 5100.0)
+        pend5 = {}
+        check("rate-cap-keeps-pending",
+              tag5 == "rate-cap"
+              and note_notify_result(pend5, "relay", 0, tag5) is True
+              and pend5 == {"relay": 0})
         check("no-transition-quiet",
               maybe_notify(fresh_state(), "relay", 0, 0, "same", 4000.0)
               == "no-transition")
+        # 9. revert before send (W1): fail -> pending -> level back to the
+        #    pre-transition value -> hold pops ("resolved before send") and
+        #    the alert-route check is OK again; a still-diverged level
+        #    keeps the hold.
+        pend4 = {"producer": 0}
+        check("revert-pops-pending",
+              pop_reverted_pending(pend4, "producer", 0) is True
+              and pend4 == {})
+        chk4 = alert_route_check(pend4, [])
+        check("revert-panel-ok",
+              chk4["name"] == "alert-route" and chk4["level"] == 0)
+        pend6 = {"producer": 0}
+        check("diverged-keeps-pending",
+              pop_reverted_pending(pend6, "producer", 2) is False
+              and pend6 == {"producer": 0})
     finally:
         NTFY_TOPIC_FILE = real_topic_file
     print(f"self-test: {passed}/{total} ok", flush=True)
