@@ -1701,14 +1701,16 @@ public final class ProducerService {
   /**
    * A2: the locli per-slot leadership trace for a pool the schedule-driven pass did not send
    * through {@code produce()}. A pool that went through {@code produce()} already emitted its
-   * {@code StartLeadershipCheck} plus the verdict from {@code ForgeLoop} — re-emitting here
-   * would double-count the slot in locli — so this only fires when the pool's producer did not
-   * run this slot ({@code lastSlot} is older) and forged nothing. The verdict is the
-   * precomputed schedule's: the consolidated loop only elects the pools the schedule names,
-   * and the schedule's election is bit-identical to the live forge's, so the check the forge
-   * skipped is exactly this lookup. A no-schedule pass ({@code electedOrNull} null) emits
-   * nothing: every pool ran the live VRF check there (or its leadership is unknown).
-   * Public for tests (the consolidated loop is its only production caller).
+   * {@code StartLeadershipCheck}, the context trio and the verdict from {@code ForgeLoop} —
+   * re-emitting here would double-count the slot in locli — so this only fires when the pool's
+   * producer did not run this slot ({@code lastSlot} is older) and forged nothing. The check, the
+   * trio ({@code BlockContext} from the live tip, {@code LedgerState}, {@code LedgerView}) and the
+   * verdict are the schedule-driven equivalents of the live path's lines, in upstream's order. The
+   * verdict is the precomputed schedule's: the consolidated loop only elects the pools the schedule
+   * names, and the schedule's election is bit-identical to the live forge's, so the check the forge
+   * skipped is exactly this lookup. A no-schedule pass ({@code electedOrNull} null) emits nothing:
+   * every pool ran the live VRF check there (or its leadership is unknown). Public for tests (the
+   * consolidated loop is its only production caller).
    */
   public static void maybeEmitScheduleSkippedLeadership(
       long slot, boolean[] electedOrNull, List<PoolProducer> pools, PoolForge outcome) {
@@ -1724,11 +1726,13 @@ public final class ProducerService {
     }
     boolean elected = electedOrNull[idx];
     LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
+    // F2: the per-slot forge context trio (BlockContext/LedgerState/LedgerView), in upstream's
+    // order between the check and the verdict — the same lines the ForgeLoop leadership callback
+    // emits on a produced slot, so locli sees the trio on every checked slot, not just led ones.
+    // The verdict below is unchanged: the schedule's election for a pool that never ran produce().
+    com.zw3rk.bean.node.ProducerWiring.emitForgeSlotContext(slot);
     LocliTraceHookup.emit(
-        () ->
-            elected
-                ? TraceEvents.forgeNodeIsLeader(slot)
-                : TraceEvents.forgeNodeNotLeader(slot));
+        () -> elected ? TraceEvents.forgeNodeIsLeader(slot) : TraceEvents.forgeNodeNotLeader(slot));
   }
 
   /**

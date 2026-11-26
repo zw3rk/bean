@@ -39,6 +39,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -297,9 +298,47 @@ final class ProducerServiceTest {
   }
 
   /**
+   * F2: the per-slot cost of the skipped-slot sequence with the trace on — one lock-free tip read
+   * plus five line builds, no lock, no ledger work. The bound is generous so it never flakes; the
+   * printed mean is the evidence for the parity report.
+   */
+  @Test
+  void skippedSlotSequenceCostsMicrosecondsWithTraceOn() {
+    AtomicInteger produceCalls = new AtomicInteger();
+    List<ProducerService.PoolProducer> pools =
+        List.of(stubPool(true, produceCalls), stubPool(true, produceCalls));
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {}, CLOCK, () -> true);
+    boolean[] elected = new boolean[] {false, false};
+    com.zw3rk.bean.node.LocliForgeCapture capture = new com.zw3rk.bean.node.LocliForgeCapture();
+    capture.install();
+    com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(() -> Optional.of(SKIPPED_TIP));
+    try {
+      for (ProducerService.PoolForge outcome : outcomes) {
+        ProducerService.maybeEmitScheduleSkippedLeadership(5L, elected, pools, outcome);
+      }
+      int reps = 3000;
+      long start = System.nanoTime();
+      for (int i = 0; i < reps; i++) {
+        for (ProducerService.PoolForge outcome : outcomes) {
+          ProducerService.maybeEmitScheduleSkippedLeadership(5L + i, elected, pools, outcome);
+        }
+      }
+      long meanNanos = (System.nanoTime() - start) / (reps * (long) outcomes.size());
+      System.out.println("F2-TRIO-NANOS-PER-SLOT=" + meanNanos);
+      assertTrue(
+          meanNanos < 1_000_000L,
+          "skipped-slot sequence must cost microseconds, got ns=" + meanNanos);
+    } finally {
+      com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(null);
+      capture.uninstall();
+    }
+  }
+
+  /**
    * A2: a slot no pool leads runs no produce()/VRF, so {@code ForgeLoop} emits nothing — the
-   * consolidated loop emits the check plus the schedule's not-leader verdict per pool instead,
-   * so locli sees every checked slot.
+   * consolidated loop emits the check plus the schedule's not-leader verdict per pool instead, so
+   * locli sees every checked slot.
    */
   @Test
   void scheduleSkippedPoolsEmitLeadershipCheckAndNotLeader(@TempDir Path dir) throws Exception {
@@ -313,21 +352,11 @@ final class ProducerServiceTest {
 
     String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {false, false}, pools);
 
-    List<String> updates =
-        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
-    assertEquals(4, updates.size(), "one check plus one verdict per skipped pool, got: " + content);
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
     assertEquals(
-        2,
-        updates.stream()
-            .filter(line -> line.contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""))
-            .count(),
-        "every skipped pool checks, got: " + content);
-    assertEquals(
-        2,
-        updates.stream()
-            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeNotLeader\""))
-            .count(),
-        "every skipped pool is not leader, got: " + content);
+        10, updates.size(), "check plus trio plus verdict per skipped pool, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeNotLeader", content);
+    assertSkippedSlotSequence(updates, 5, "Forge.Loop.NodeNotLeader", content);
   }
 
   /**
@@ -349,20 +378,14 @@ final class ProducerServiceTest {
 
     String content = emitSkippedVerdicts(dir, outcomes, 0L, new boolean[] {true, true}, pools);
 
-    List<String> updates =
-        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
-    assertEquals(2, updates.size(), "only the suppressed pool emits, got: " + content);
-    assertTrue(
-        updates.get(0).contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""),
-        "check first, got: " + updates.get(0));
-    assertTrue(
-        updates.get(1).contains("\"ns\":\"Forge.Loop.NodeIsLeader\""),
-        "schedule-elected means leader, got: " + updates.get(1));
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
+    assertEquals(5, updates.size(), "only the suppressed pool emits, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeIsLeader", content);
   }
 
   /**
-   * A2: a chain-vetoed slot runs no produce() either, but the schedule still decided
-   * leadership — the loop emits the check plus the schedule's verdict per pool.
+   * A2: a chain-vetoed slot runs no produce() either, but the schedule still decided leadership —
+   * the loop emits the check plus the schedule's verdict per pool.
    */
   @Test
   void vetoedScheduledSlotStillEmitsScheduleVerdicts(@TempDir Path dir) throws Exception {
@@ -376,26 +399,25 @@ final class ProducerServiceTest {
 
     String content = emitSkippedVerdicts(dir, outcomes, 5L, new boolean[] {true, false}, pools);
 
-    List<String> updates =
-        content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
-    assertEquals(4, updates.size(), "check plus verdict per vetoed pool, got: " + content);
+    List<String> updates = content.lines().filter(line -> line.contains("Forge.Loop.")).toList();
     assertEquals(
-        1,
-        updates.stream()
-            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeIsLeader\""))
-            .count(),
-        "the elected pool led, got: " + content);
-    assertEquals(
-        1,
-        updates.stream()
-            .filter(line -> line.contains("\"ns\":\"Forge.Loop.NodeNotLeader\""))
-            .count(),
-        "the non-elected pool did not, got: " + content);
+        10, updates.size(), "check plus trio plus verdict per vetoed pool, got: " + content);
+    assertSkippedSlotSequence(updates, 0, "Forge.Loop.NodeIsLeader", content);
+    assertSkippedSlotSequence(updates, 5, "Forge.Loop.NodeNotLeader", content);
+  }
+
+  /** The pinned chain tip the skipped-slot trio renders (block 41 at slot 99). */
+  private static final ImmutableDb.StoredBlock SKIPPED_TIP =
+      new ImmutableDb.StoredBlock(41L, 99L, new byte[32], new byte[0], new byte[0]);
+
+  static {
+    Arrays.fill(SKIPPED_TIP.hash(), (byte) 0xab);
   }
 
   /**
    * Runs the consolidated loop's schedule-verdict emit over {@code outcomes} with the trace
-   * installed on a file sink, returning the file content.
+   * installed on a file sink, returning the file content. Pins the BlockContext tip so the
+   * skipped-slot context trio renders deterministic real values.
    */
   private static String emitSkippedVerdicts(
       Path dir,
@@ -406,13 +428,41 @@ final class ProducerServiceTest {
       throws Exception {
     Mempool mempool = Mempool.witnessesValid(1 << 20);
     Path trace = dir.resolve("node.jsonl");
+    com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(() -> Optional.of(SKIPPED_TIP));
     try (var install = LocliTraceHookup.maybeInstall(mempool, trace.toString())) {
       assertNotNull(install, "a file spec installs the hookup");
       for (ProducerService.PoolForge outcome : outcomes) {
         ProducerService.maybeEmitScheduleSkippedLeadership(slot, elected, pools, outcome);
       }
+    } finally {
+      com.zw3rk.bean.node.ProducerWiring.setBlockContextTip(null);
     }
     return Files.readString(trace, StandardCharsets.UTF_8);
+  }
+
+  /**
+   * F2: one pool's skipped-slot lines, in upstream's order — check, context trio, verdict — with
+   * the trio's real tip values.
+   */
+  private static void assertSkippedSlotSequence(
+      List<String> updates, int from, String verdictNs, String content) {
+    assertTrue(
+        updates.get(from).contains("\"ns\":\"Forge.Loop.StartLeadershipCheck\""),
+        "check first, got: " + content);
+    assertTrue(
+        updates.get(from + 1).contains("\"ns\":\"Forge.Loop.BlockContext\"")
+            && updates.get(from + 1).contains("ab".repeat(32) + "@99")
+            && updates.get(from + 1).contains("\"tipBlockNo\":42"),
+        "context renders the live tip, got: " + content);
+    assertTrue(
+        updates.get(from + 2).contains("\"ns\":\"Forge.Loop.LedgerState\""),
+        "ledger state third, got: " + content);
+    assertTrue(
+        updates.get(from + 3).contains("\"ns\":\"Forge.Loop.LedgerView\""),
+        "ledger view fourth, got: " + content);
+    assertTrue(
+        updates.get(from + 4).contains("\"ns\":\"" + verdictNs + "\""),
+        "verdict last, got: " + content);
   }
 
   @Test
