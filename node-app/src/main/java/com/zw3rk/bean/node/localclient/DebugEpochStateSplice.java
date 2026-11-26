@@ -610,10 +610,11 @@ public final class DebugEpochStateSplice {
     }
     Map<Credential, CommitteeAuth> committee = fuseCommittee(membership, hotAuths, anchors);
 
-    Live live = state.tag8Read(ls -> readLive(ls, tipEpoch, voteDelegations, liveGov));
+    Live live =
+        state.tag8Read(ls -> readLive(ls, tipEpoch, voteDelegations, liveGov, dijkstra));
 
     DijkstraSnapshotsView dijkstraView =
-        dijkstra ? dijkstraSnapshotsView(state, tipEpoch, live.set()) : null;
+        dijkstra ? dijkstraSnapshotsView(state, tipEpoch, live.set(), live.setSeatKeys()) : null;
 
     CommitteeStateView committeeView =
         membership.present()
@@ -708,13 +709,17 @@ public final class DebugEpochStateSplice {
    * in-force entry for the serve epoch (enactment precedes the freeze at every boundary, so no
    * mid-epoch change can separate them); the set seats run the upstream top-by-count selection
    * over the set rows with the captured (serve-epoch − 1) size. Every gap refuses: an unbound
-   * schedule, a missing epoch entry, or a non-positive age bound. Keyless seats are exact here
-   * because {@code toSnapInput} already refused any frozen-or-live BLS key on the set pools
-   * before this runs (registration-age honouring needs the key's registration epoch, which the
-   * snapshot does not retain — keyed seats cannot be seated exactly).
+   * schedule, a missing epoch entry, or a non-positive age bound. Keyed seats are exact here
+   * because {@code toSnapInput} retained each frozen key's freeze-relative registration epoch:
+   * a key honoured for {@code maxKeyAge} epochs after its registration seats with its 96-byte
+   * verification key, an aged-out key seats keyless (the pool stays seated, upstream {@code
+   * selectLeiosCommittee}); a key with no retained epoch refuses.
    */
   static DijkstraSnapshotsView dijkstraSnapshotsView(
-      SnapshotNodeQueryState state, long tipEpoch, SnapInput set) {
+      SnapshotNodeQueryState state,
+      long tipEpoch,
+      SnapInput set,
+      Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys) {
     var paramsForEpoch = required(state.tag8LeiosParamsForEpoch(), "Leios parameter schedule");
     long maxKeyAge = state.tag8LeiosMaxKeyAgeEpochs();
     if (maxKeyAge <= 0) {
@@ -732,7 +737,8 @@ public final class DebugEpochStateSplice {
       throw new Unservable("Leios parameter schedule has no entry for epoch " + (tipEpoch - 1));
     }
     List<DebugEpochStateEncoder.LeiosSeatView> seats =
-        DebugEpochStateEncoder.selectSnapshotSeats(set.pools(), seating.committeeSize());
+        DebugEpochStateEncoder.selectSnapshotSeats(
+            set.pools(), seating.committeeSize(), setSeatKeys, tipEpoch, maxKeyAge);
     return new DijkstraSnapshotsView(inForce.committeeSize(), maxKeyAge, List.copyOf(seats));
   }
 
@@ -820,10 +826,15 @@ public final class DebugEpochStateSplice {
       long deposited,
       long fees,
       long donation,
-      Map<Credential, Long> instantStake) {}
+      Map<Credential, Long> instantStake,
+      Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys) {}
 
   private static Live readLive(
-      LedgerState ls, long tipEpoch, VoteDelegationState voteDelegations, GovState liveGov) {
+      LedgerState ls,
+      long tipEpoch,
+      VoteDelegationState voteDelegations,
+      GovState liveGov,
+      boolean dijkstra) {
     if (ls.currentEpoch() != tipEpoch) {
       throw new Unservable(
           "ledger epoch " + ls.currentEpoch() + " is not the tip epoch " + tipEpoch);
@@ -873,16 +884,14 @@ public final class DebugEpochStateSplice {
       byte[] vrf =
           ls.poolVrfKeyHash(hex).orElseThrow(() -> new Unservable("pool " + hex + " has no VRF key"));
       vrfCounts.merge(vrf.clone(), 1L, Long::sum);
-      if (leiosKeys.containsKey(hex)) {
-        throw new Unservable("pool " + hex + " has a BLS key bean cannot encode exactly");
-      }
+      byte[] blsItem = liveBlsStateItem(ls, hex, p, dijkstra);
       byte[] relays =
           p.rawRelays().orElseThrow(() -> new Unservable("pool " + hex + " has no relay bytes"));
       pools.put(
           HexFormat.of().parseHex(hex),
           new PoolRowView(
               vrf,
-              null,
+              blsItem,
               p.pledge(),
               p.cost(),
               p.margin().numerator().longValueExact(),
@@ -898,16 +907,14 @@ public final class DebugEpochStateSplice {
     for (Map.Entry<String, FutureStakePool> e : ls.futureStakePools().entrySet()) {
       String hex = e.getKey();
       PoolParameters p = e.getValue().params();
-      if (leiosKeys.containsKey(hex)) {
-        throw new Unservable("future pool " + hex + " has a BLS key bean cannot encode exactly");
-      }
+      byte[] blsItem = futureBlsKeyItem(p, hex, dijkstra);
       byte[] relays =
           p.rawRelays().orElseThrow(() -> new Unservable("future pool " + hex + " has no relay bytes"));
       future.put(
           HexFormat.of().parseHex(hex),
           new FuturePoolRowView(
               e.getValue().vrfKeyHash(),
-              null,
+              blsItem,
               p.pledge(),
               p.cost(),
               p.margin().numerator().longValueExact(),
@@ -924,9 +931,9 @@ public final class DebugEpochStateSplice {
 
     StakeSnapshots snapshots =
         ls.stakeSnapshots().orElseThrow(() -> new Unservable("stake snapshots are not bound"));
-    SnapInput mark = toSnapInput(snapshots.mark(), leiosKeys);
-    SnapInput set = toSnapInput(snapshots.set(), leiosKeys);
-    SnapInput go = toSnapInput(snapshots.go(), leiosKeys);
+    SnapInput mark = toSnapInput(snapshots.mark(), leiosKeys, floorStampFor(ls, tipEpoch));
+    SnapInput set = toSnapInput(snapshots.set(), leiosKeys, floorStampFor(ls, tipEpoch - 1));
+    SnapInput go = toSnapInput(snapshots.go(), leiosKeys, floorStampFor(ls, tipEpoch - 2));
 
     long deposited = 0;
     for (long d : ls.stakeDeposits().values()) {
@@ -972,17 +979,36 @@ public final class DebugEpochStateSplice {
         deposited,
         pots.fees(),
         ls.pendingTreasuryDonation(),
-        instantStake);
+        instantStake,
+        setSeatKeys(snapshots.set(), floorStampFor(ls, tipEpoch - 1)));
+  }
+
+  /**
+   * The freeze-relative registration-epoch lookup: the latest stamp at or before the snapshot
+   * frozen at {@code markEpoch} (cardano-ledger prototype {@code 9df9f98} {@code
+   * StakePool.hs:294-320}: a same-key re-registration keeps its original epoch, so the floor —
+   * not the live stamp — is what the frozen key's lifetime is judged from). Empty when the pool
+   * has no retained stamp (a pre-tracking registration): the caller refuses fail-closed rather
+   * than seating an un-aged key.
+   */
+  static java.util.function.Function<String, Optional<Long>> floorStampFor(
+      LedgerState ls, long markEpoch) {
+    return hex -> ls.leiosKeyStampFor(hex, markEpoch + 1);
   }
 
   /**
    * One snapshot's inputs from the frozen stake, delegations and pool params. Pools with stake
    * but no frozen params (a pre-freeze checkpoint) refuse — falling back to the live params
-   * would silently serve a re-registration. Zero-stake entries are skipped (upstream's {@code
-   * ActiveStake} holds no zeros); a negative entry refuses.
+   * would silently serve a re-registration. A frozen BLS key rides its freeze-relative stamp
+   * (upstream {@code BlsKeyState}); a frozen key with no retained stamp refuses, as does a
+   * snapshot whose params lack a key the live fold holds with a stamp at or before this freeze
+   * (a snapshot decode gap, not a post-freeze registration). Zero-stake entries are skipped
+   * (upstream's {@code ActiveStake} holds no zeros); a negative entry refuses.
    */
   static SnapInput toSnapInput(
-      StakeSnapshot snap, Map<String, LedgerState.LeiosKeyState> leiosKeys) {
+      StakeSnapshot snap,
+      Map<String, LedgerState.LeiosKeyState> liveKeys,
+      java.util.function.Function<String, Optional<Long>> floorStamp) {
     Map<String, PoolParameters> frozen = snap.poolParams();
     Map<String, byte[]> vrfs = snap.poolVrfs();
     Map<String, List<Credential>> delegatorsByPool = new HashMap<>();
@@ -1020,14 +1046,8 @@ public final class DebugEpochStateSplice {
       if (vrfs == null || !vrfs.containsKey(hex)) {
         throw new Unservable("snapshot pool " + hex + " carries no frozen VRF key");
       }
-      if (leiosKeys.containsKey(hex)) {
-        throw new Unservable("snapshot pool " + hex + " may carry a BLS key");
-      }
       PoolParameters p = frozen.get(hex);
-      if (p.rawLeiosKey().isPresent()) {
-        throw new Unservable(
-            "snapshot pool " + hex + " carries a frozen BLS key bean cannot encode exactly");
-      }
+      byte[] blsItem = frozenBlsStateItem(p, hex, liveKeys, floorStamp);
       List<Credential> delegators = delegatorsByPool.getOrDefault(hex, List.of());
       List<byte[]> selfOwners = new ArrayList<>();
       long selfOwnersStake = 0;
@@ -1049,7 +1069,7 @@ public final class DebugEpochStateSplice {
               selfOwners,
               selfOwnersStake,
               vrfs.get(hex).clone(),
-              null,
+              blsItem,
               p.pledge(),
               p.cost(),
               p.margin().numerator().longValueExact(),
@@ -1072,6 +1092,144 @@ public final class DebugEpochStateSplice {
       throw new Unservable("snapshot stake ratio has no common divisor");
     }
     return x;
+  }
+
+  /**
+   * The canonical {@code BlsKey} item bytes for a 96-byte verification key and 48-byte proof of
+   * possession (upstream {@code BlsKey} {@code [bstr96, bstr48]}). Re-encoded rather than passed
+   * through verbatim so a non-canonical registration spells the same bytes upstream writes.
+   */
+  static byte[] encodeBlsKeyItem(byte[] vk, byte[] pop) {
+    if (vk == null || vk.length != 96) {
+      throw new Unservable("BLS verification key must be 96 bytes");
+    }
+    if (pop == null || pop.length != 48) {
+      throw new Unservable("BLS possession proof must be 48 bytes");
+    }
+    return new CborWriter().writeArrayHeader(2).writeBytes(vk).writeBytes(pop).toByteArray();
+  }
+
+  /**
+   * The canonical {@code BlsKeyState} item bytes for a key and its registration epoch
+   * (upstream {@code [BlsKey, EpochNo]}): what the snapshot and live pool rows carry in their
+   * {@code bls} slot, and what a keyed seat's weight is judged from.
+   */
+  static byte[] encodeBlsStateItem(byte[] vk, byte[] pop, long stamp) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeEncoded(encodeBlsKeyItem(vk, pop))
+        .writeUInt(stamp)
+        .toByteArray();
+  }
+
+  /**
+   * A snapshot row's {@code bls} slot for a pool whose frozen params carry a key: the canonical
+   * {@code BlsKeyState} item with the freeze-relative stamp. Null for a keyless pool. A frozen
+   * key with no retained stamp refuses, as does a snapshot whose params lack a key the live
+   * fold holds with a stamp at or before this freeze (a snapshot decode gap — a genuinely
+   * post-freeze registration has no stamp at or before the freeze).
+   */
+  static byte[] frozenBlsStateItem(
+      PoolParameters p,
+      String hex,
+      Map<String, LedgerState.LeiosKeyState> liveKeys,
+      java.util.function.Function<String, Optional<Long>> floorStamp) {
+    Optional<PoolParameters.BlsKey> frozen = parsedBlsKey(p, hex);
+    if (frozen.isEmpty()) {
+      if (liveKeys.containsKey(hex)
+          && floorStamp.apply(hex).isPresent()) {
+        throw new Unservable(
+            "snapshot pool " + hex + " params lack the frozen BLS key the live fold holds");
+      }
+      return null;
+    }
+    long stamp =
+        floorStamp
+            .apply(hex)
+            .orElseThrow(
+                () ->
+                    new Unservable(
+                        "pool " + hex + " BLS key has no retained registration epoch"));
+    PoolParameters.BlsKey key = frozen.get();
+    return encodeBlsStateItem(key.publicKey(), key.possessionProof(), stamp);
+  }
+
+  /** Parse a params {@code leios_key} slot (fail-closed on malformed bytes). */
+  static Optional<PoolParameters.BlsKey> parsedBlsKey(PoolParameters p, String hex) {
+    try {
+      return p.blsKey();
+    } catch (RuntimeException e) {
+      throw new Unservable("pool " + hex + " BLS key slot is not well-formed: " + e.getMessage());
+    }
+  }
+
+  /**
+   * A live pool row's {@code bls} slot: the canonical {@code BlsKeyState} item with the live
+   * registration epoch (the same triple tag 40 reports, via {@link W42LedgerQueries#blsKey}).
+   * Null for a keyless pool. A keyed pool with no retained epoch refuses; a keyed pool on a
+   * non-Dijkstra serve refuses (Conway rows never carry keys).
+   */
+  static byte[] liveBlsStateItem(
+      LedgerState ls, String hex, PoolParameters p, boolean dijkstra) {
+    W42StakingQueries.BlsKeyState bls = W42LedgerQueries.blsKey(ls, hex, p);
+    if (bls == null) {
+      return null;
+    }
+    if (!dijkstra) {
+      throw new Unservable("pool " + hex + " has a BLS key bean cannot encode exactly");
+    }
+    if (bls.epoch().signum() < 0) {
+      throw new Unservable("pool " + hex + " BLS key has no retained registration epoch");
+    }
+    return encodeBlsStateItem(bls.publicKey(), bls.possessionProof(), bls.epoch().longValueExact());
+  }
+
+  /**
+   * A future pool row's {@code bls} slot: the canonical {@code BlsKey} item (params carry no
+   * epoch). Null for a keyless pool. A keyed future pool on a non-Dijkstra serve refuses (the
+   * flat 9-field form has no key slot).
+   */
+  static byte[] futureBlsKeyItem(PoolParameters p, String hex, boolean dijkstra) {
+    Optional<PoolParameters.BlsKey> key = parsedBlsKey(p, hex);
+    if (key.isEmpty()) {
+      return null;
+    }
+    if (!dijkstra) {
+      throw new Unservable("future pool " + hex + " has a BLS key bean cannot encode exactly");
+    }
+    return encodeBlsKeyItem(key.get().publicKey(), key.get().possessionProof());
+  }
+
+  /**
+   * The set snapshot's keyed seats: pool id hex → its frozen verification key with the
+   * freeze-relative stamp. Unknown stamps refuse (the row encoding needs the epoch, so an
+   * un-aged key cannot be seated exactly).
+   */
+  static Map<String, DebugEpochStateEncoder.SeatKey> setSeatKeys(
+      StakeSnapshot set, java.util.function.Function<String, Optional<Long>> floorStamp) {
+    Map<String, DebugEpochStateEncoder.SeatKey> out = new LinkedHashMap<>();
+    Map<String, PoolParameters> frozen = set.poolParams();
+    if (frozen == null) {
+      return out;
+    }
+    for (Map.Entry<String, PoolParameters> e : frozen.entrySet()) {
+      Optional<PoolParameters.BlsKey> key = parsedBlsKey(e.getValue(), e.getKey());
+      if (key.isEmpty()) {
+        continue;
+      }
+      long stamp =
+          floorStamp
+              .apply(e.getKey())
+              .orElseThrow(
+                  () ->
+                      new Unservable(
+                          "pool " + e.getKey() + " BLS key has no retained registration epoch"));
+      if (key.get().publicKey().length != 96) {
+        throw new Unservable("pool " + e.getKey() + " BLS verification key must be 96 bytes");
+      }
+      out.put(e.getKey(), new DebugEpochStateEncoder.SeatKey(key.get().publicKey(), stamp));
+    }
+    return out;
   }
 
   /**

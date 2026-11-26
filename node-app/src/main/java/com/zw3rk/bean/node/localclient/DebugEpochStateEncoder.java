@@ -866,13 +866,18 @@ final class DebugEpochStateEncoder {
   }
 
   /**
-   * The set snapshot's Leios committee over frozen snapshot rows, for the all-keyless case only
+   * One keyed seat's inputs: the pool's frozen 96-byte BLS verification key with its
+   * freeze-relative registration epoch. The seat honours the key while {@code committeeEpoch -
+   * stamp < maxKeyAge} (upstream {@code selectLeiosCommittee}); an older key seats keyless.
+   */
+  record SeatKey(byte[] vk, long stamp) {}
+
+  /**
+   * The set snapshot's Leios committee over frozen snapshot rows, for the all-keyless case
    * (cardano-ledger prototype {@code 9df9f98} {@code State/SnapShots.hs:545-556} {@code
    * mkSetSnapShot} + {@code State/LeiosCommittee.hs:62-101} {@code selectLeiosCommittee}): seat
    * the {@code min(size, n)} highest-stake pools, largest first, ties by ascending pool id. Every
-   * seat is keyless — the caller proves no snapshot pool carries a BLS key (frozen or live)
-   * before calling, so the registration-age honouring has nothing to honour and the proof check
-   * nothing to verify. The weight is the row's own reduced ratio (no recomputation).
+   * seat is keyless. The weight is the row's own reduced ratio (no recomputation).
    *
    * @param pools the set snapshot's pool rows, in any order (sorted here stake-desc, pool-id-asc)
    * @param size the captured committee size (seats seated)
@@ -880,6 +885,26 @@ final class DebugEpochStateEncoder {
    */
   static List<LeiosSeatView> selectSnapshotSeats(
       Map<byte[], StakePoolSnapShotView> pools, long size) {
+    return selectSnapshotSeats(pools, size, Map.of(), 0L, 0L);
+  }
+
+  /**
+   * As above with keyed seats (R4/C): {@code seatKeys} carries the frozen verification key and
+   * registration epoch for the keyed pools (pool id hex → key + stamp); a seated pool whose row
+   * carries a key but has no entry refuses (fail-closed: an un-aged key cannot be seated
+   * exactly). A keyed row whose key is still honoured seats with it, an aged-out key seats
+   * keyless — the pool stays seated either way, upstream {@code honouredKey}.
+   *
+   * @param committeeEpoch the epoch the committee is selected for (the serve epoch): the key's
+   *     age is judged against it
+   * @param maxKeyAge the key-age bound in epochs
+   */
+  static List<LeiosSeatView> selectSnapshotSeats(
+      Map<byte[], StakePoolSnapShotView> pools,
+      long size,
+      Map<String, SeatKey> seatKeys,
+      long committeeEpoch,
+      long maxKeyAge) {
     if (size < 0) {
       throw new IllegalArgumentException("committee size must not be negative: " + size);
     }
@@ -895,7 +920,19 @@ final class DebugEpochStateEncoder {
     List<LeiosSeatView> seats = new ArrayList<>(seated);
     for (int i = 0; i < seated; i++) {
       StakePoolSnapShotView v = rows.get(i).getValue();
-      seats.add(new LeiosSeatView(v.ratioNum(), v.ratioDen(), null));
+      byte[] vk = null;
+      if (v.blsOrNull() != null) {
+        SeatKey key =
+            seatKeys.get(HexFormat.of().formatHex(rows.get(i).getKey()));
+        if (key == null) {
+          throw new IllegalArgumentException(
+              "keyed pool has no retained registration epoch for its seat");
+        }
+        if (committeeEpoch - key.stamp() < maxKeyAge) {
+          vk = key.vk();
+        }
+      }
+      seats.add(new LeiosSeatView(v.ratioNum(), v.ratioDen(), vk));
     }
     return List.copyOf(seats);
   }

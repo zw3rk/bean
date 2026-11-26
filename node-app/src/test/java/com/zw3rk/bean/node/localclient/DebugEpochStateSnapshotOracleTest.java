@@ -328,8 +328,9 @@ final class DebugEpochStateSnapshotOracleTest {
   }
 
   /**
-   * (−) a snapshot pool whose frozen parameters carry a Leios key refuses: the seat key's
-   * registration age is not retained, so a keyed seat cannot be seated exactly.
+   * (−) a frozen key with no retained registration epoch refuses: the row needs the epoch (the
+   * {@code BlsKeyState} item) and the seat needs the age, so an un-aged key cannot be seated
+   * exactly.
    */
   @Test
   void frozenBlsKeyRefuses() {
@@ -351,8 +352,55 @@ final class DebugEpochStateSnapshotOracleTest {
     DebugEpochStateSplice.Unservable e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.toSnapInput(snap, Map.of()));
-    assertTrue(e.getMessage().contains("frozen BLS key"), "got: " + e.getMessage());
+            () -> DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.empty()));
+    assertTrue(e.getMessage().contains("no retained registration epoch"), "got: " + e.getMessage());
+  }
+
+  /**
+   * (+) a frozen key with a retained epoch is served: the row carries the canonical {@code
+   * [BlsKey, epoch]} item, and the seat keys resolve the verification key with its stamp.
+   */
+  @Test
+  void frozenBlsKeyServedWithStamp() {
+    String poolHex = "ab".repeat(28);
+    PoolParameters params =
+        new PoolParameters(
+            1_000_000L,
+            340L,
+            new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+            Credential.keyHash(h(28, 0x55)),
+            List.of(),
+            List.of(),
+            Optional.of(HEX.parseHex("80")),
+            Optional.empty(),
+            Optional.of(HEX.parseHex("82" + "5860" + "c1".repeat(96) + "5830" + "d2".repeat(48))));
+    Credential staker = Credential.keyHash(h(28, 0x66));
+    StakeSnapshot snap =
+        new StakeSnapshot(
+            Map.of(staker, 1_000L),
+            Map.of(staker, HEX.parseHex(poolHex)),
+            Map.of(poolHex, h(32, 0x11)),
+            Map.of(poolHex, params));
+    DebugEpochStateSplice.SnapInput in =
+        DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.of(7L));
+    DebugEpochStateEncoder.StakePoolSnapShotView row =
+        in.pools().values().iterator().next();
+    byte[] bls = row.blsOrNull();
+    assertTrue(bls != null, "the keyed row carries its BLS state");
+    CborReader r = readerOf(bls);
+    assertEquals(2L, r.readArrayHeader(), "the row item is [BlsKey, epoch]");
+    assertArrayEquals(
+        HEX.parseHex("82" + "5860" + "c1".repeat(96) + "5830" + "d2".repeat(48)),
+        r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+    assertEquals(7L, r.readUInt());
+    assertTrue(!r.hasRemaining());
+
+    Map<String, DebugEpochStateEncoder.SeatKey> seats =
+        DebugEpochStateSplice.setSeatKeys(snap, hex -> Optional.of(7L));
+    DebugEpochStateEncoder.SeatKey seat = seats.get(poolHex);
+    assertTrue(seat != null, "the keyed pool resolves a seat key");
+    assertArrayEquals(h(96, 0xC1), seat.vk());
+    assertEquals(7L, seat.stamp());
   }
 
   private static LeiosParams params(long size) {
@@ -373,7 +421,7 @@ final class DebugEpochStateSnapshotOracleTest {
     DebugEpochStateSplice.Unservable e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.dijkstraSnapshotsView(unbound, 10L, empty));
+            () -> DebugEpochStateSplice.dijkstraSnapshotsView(unbound, 10L, empty, Map.of()));
     assertTrue(e.getMessage().contains("Leios parameter schedule"), "got: " + e.getMessage());
 
     SnapshotNodeQueryState noEpoch = new SnapshotNodeQueryState(null, null, reader);
@@ -381,7 +429,7 @@ final class DebugEpochStateSnapshotOracleTest {
     e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.dijkstraSnapshotsView(noEpoch, 10L, empty));
+            () -> DebugEpochStateSplice.dijkstraSnapshotsView(noEpoch, 10L, empty, Map.of()));
     assertTrue(e.getMessage().contains("no entry for epoch 10"), "got: " + e.getMessage());
 
     SnapshotNodeQueryState noAge = new SnapshotNodeQueryState(null, null, reader);
@@ -389,7 +437,7 @@ final class DebugEpochStateSnapshotOracleTest {
     e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.dijkstraSnapshotsView(noAge, 10L, empty));
+            () -> DebugEpochStateSplice.dijkstraSnapshotsView(noAge, 10L, empty, Map.of()));
     assertTrue(e.getMessage().contains("key-age bound"), "got: " + e.getMessage());
   }
 
@@ -409,7 +457,7 @@ final class DebugEpochStateSnapshotOracleTest {
     // The schedule changes the size at epoch 10: in force 5, captured (epoch 9) 1.
     state.bindLeiosCommittee(epoch -> params(epoch >= 10L ? 5L : 1L), 374L);
     DebugEpochStateSplice.DijkstraSnapshotsView view =
-        DebugEpochStateSplice.dijkstraSnapshotsView(state, 10L, set);
+        DebugEpochStateSplice.dijkstraSnapshotsView(state, 10L, set, Map.of());
     assertEquals(5L, view.markSize(), "the mark carries the in-force size");
     assertEquals(374L, view.maxKeyAge());
     assertEquals(1, view.setSeats().size(), "the set seats with the captured size");
