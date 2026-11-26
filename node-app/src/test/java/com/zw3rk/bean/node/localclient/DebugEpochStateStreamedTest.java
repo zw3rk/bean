@@ -134,6 +134,16 @@ final class DebugEpochStateStreamedTest {
   }
 
   private static DebugEpochStateSplice.Inputs minimalInputs() {
+    return inputs(false, null);
+  }
+
+  private static DebugEpochStateSplice.Inputs minimalDijkstraInputs() {
+    return inputs(
+        true, new DebugEpochStateSplice.DijkstraSnapshotsView(900L, 374L, List.of()));
+  }
+
+  private static DebugEpochStateSplice.Inputs inputs(
+      boolean dijkstra, DebugEpochStateSplice.DijkstraSnapshotsView view) {
     byte[] anchor = HEX.parseHex("826a68656c6c6f776f726c64" + "5820" + "bb".repeat(32));
     ConstitutionView constitution = new ConstitutionView(anchor, null);
     GovRelationView emptyRelation =
@@ -147,7 +157,7 @@ final class DebugEpochStateStreamedTest {
             emptyRelation);
     return new DebugEpochStateSplice.Inputs(
         100L,
-        false,
+        dijkstra,
         0,
         0L,
         0L,
@@ -187,7 +197,7 @@ final class DebugEpochStateStreamedTest {
         0L,
         0L,
         Map.of(),
-        null);
+        view);
   }
 
   private static byte[] hex(String s) {
@@ -231,6 +241,22 @@ final class DebugEpochStateStreamedTest {
       assertTrue(
           Arrays.equals(expected, actual),
           n + " entries: streamed reply must equal the materialised reply");
+    }
+  }
+
+  /**
+   * (+) streamed bytes equal the materialised reply on the Dijkstra branch too (wrapped
+   * Mark/Set/Go snapshots) — the era gate in {@code assembleSnapshotsSection} feeds both
+   * paths, so parity holds on each side of the gate.
+   */
+  @Test
+  void streamedEqualsMaterialisedOnDijkstra() {
+    for (int n : new int[] {0, 1, 24}) {
+      byte[] expected = materialised(minimalDijkstraInputs(), stubUtxo(n), 1L << 40);
+      byte[] actual = streamed(minimalDijkstraInputs(), stubUtxo(n), 1L << 40);
+      assertTrue(
+          Arrays.equals(expected, actual),
+          n + " entries: streamed Dijkstra reply must equal the materialised reply");
     }
   }
 

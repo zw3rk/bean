@@ -517,13 +517,13 @@ final class DebugEpochStateSnapshotOracleTest {
   }
 
   /**
-   * (+) even a Dijkstra assemble serves bare ledger-core 1.17 snapshots: the snapshots section
-   * is {@code 84 [83 …] [83 …] [83 …] fee} — no Mark/Set/Go wrappers, which no 10.11-era
-   * decoder reads. One client decodes the whole reply, so snapshots share the PState/DState
-   * vintage on every era.
+   * (+) a Dijkstra assemble wraps mark/set/go: the snapshots section is {@code 84 [84 …] [82
+   * …] [81 …] fee}. A pre-Dijkstra client instead gets the bare ledger-core 1.17 snapshots
+   * (see {@link #assembleServesBareSnapshotsOnConway}): the querying client's era selects the
+   * section form, so every section shares the PState/DState vintage one client decodes.
    */
   @Test
-  void assembleServesBareSnapshotsOnDijkstra() {
+  void assembleWrapsSnapshotsOnDijkstra() {
     DebugEpochStateSplice.SnapInput empty =
         new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
     DebugEpochStateSplice.DijkstraSnapshotsView view =
@@ -575,6 +575,103 @@ final class DebugEpochStateSnapshotOracleTest {
             0L,
             Map.of(),
             view);
+    // Empty UTxO, cap well above the section.
+    SnapshotUtxoView utxo =
+        new SnapshotUtxoView() {
+          @Override
+          public byte[] byTxIn(byte[] txInSetCbor) {
+            throw new UnsupportedOperationException("stub");
+          }
+
+          @Override
+          public byte[] byAddress(byte[] addressSetCbor) {
+            throw new UnsupportedOperationException("stub");
+          }
+
+          @Override
+          public void scanLiveEntries(LiveEntryVisitor visitor) {
+            // No entries: the section is the empty map.
+          }
+        };
+    byte[] epochState = DebugEpochStateSplice.assemble(in, utxo, 1 << 20);
+    CborReader r = readerOf(epochState);
+    assertEquals(4L, r.readArrayHeader());
+    r.skipValue(); // ChainAccountState
+    r.skipValue(); // LedgerState
+    byte[] snapshots = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    CborReader s = readerOf(snapshots);
+    assertEquals(4L, s.readArrayHeader());
+    byte[] mark = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] set = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] go = s.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    assertEquals(4L, readerOf(mark).readArrayHeader(), "mark is the 4-list wrapper");
+    assertEquals(2L, readerOf(set).readArrayHeader(), "set is the 2-list wrapper");
+    assertEquals(1L, readerOf(go).readArrayHeader(), "go is the 1-list wrapper");
+    long fee = s.readUInt();
+    assertEquals(7L, fee);
+    assertArrayEquals(
+        HEX.parseHex("189b190384190176"),
+        java.util.Arrays.copyOfRange(
+            mark, mark.length - 8, mark.length),
+        "the mark tail stamps epoch 155, size 900, age 374");
+  }
+
+  /**
+   * (+) a pre-Dijkstra (Conway-era) assemble serves bare ledger-core 1.17 snapshots: the
+   * snapshots section is {@code 84 [83 …] [83 …] [83 …] fee} — no Mark/Set/Go wrappers, which
+   * no 10.11-era decoder reads.
+   */
+  @Test
+  void assembleServesBareSnapshotsOnConway() {
+    DebugEpochStateSplice.SnapInput empty =
+        new DebugEpochStateSplice.SnapInput(Map.of(), Map.of(), Map.of());
+    DebugEpochStateSplice.Inputs in =
+        new DebugEpochStateSplice.Inputs(
+            155L,
+            false,
+            0,
+            0L,
+            0L,
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            0L,
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            empty,
+            empty,
+            empty,
+            7L,
+            null,
+            new DebugEpochStateEncoder.ConstitutionView(
+                HEX.parseHex("826a68656c6c6f776f726c64" + "5820" + "bb".repeat(32)), null),
+            new byte[] {(byte) 0xa0},
+            new byte[] {(byte) 0xa0},
+            Map.of(),
+            new DebugEpochStateEncoder.GovRelationView(
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()),
+            new DebugEpochStateEncoder.GovRelationView(
+                Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()),
+            List.of(),
+            new DebugEpochStateEncoder.FuturePParamsView.NoUpdate(),
+            List.of(),
+            Map.of(),
+            Map.of(),
+            Map.of(),
+            new byte[] {(byte) 0xa0},
+            List.of(),
+            List.of(),
+            false,
+            Map.of(),
+            0L,
+            0L,
+            0L,
+            0L,
+            Map.of(),
+            null);
     // Empty UTxO, cap well above the section.
     SnapshotUtxoView utxo =
         new SnapshotUtxoView() {

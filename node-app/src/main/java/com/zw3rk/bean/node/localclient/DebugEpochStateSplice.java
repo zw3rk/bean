@@ -445,12 +445,28 @@ public final class DebugEpochStateSplice {
   }
 
   /**
-   * The snapshots section (same encoders {@link #assemble} uses): the ledger-core 1.17 bare
-   * {@code SnapShot} 3-lists (cardano-cli 10.11 vintage). The Dijkstra {@code Mark/Set/Go}
-   * wrappers are never served — no 10.11-era decoder reads them, and one client decodes the
-   * whole reply, so every section shares the PState/DState vintage.
+   * The snapshots section (same encoders {@link #assemble} uses), era-gated on the querying
+   * client's era. A Dijkstra client gets this chain's {@code SnapShot} rows (stake → {@code
+   * [stake, poolId]} pairs, BLS-carrying pool rows) inside the {@code Mark/Set/Go} wrappers —
+   * the form the darwin-5 section oracle compares. A pre-Dijkstra client (cardano-cli 10.11
+   * vintage) gets the ledger-core 1.17 bare {@code SnapShot} 3-lists instead: the Dijkstra
+   * 4-list would fault its snapshot walker (round-4 {@code expected word} +35), and one
+   * client decodes the whole reply, so every section shares the PState/DState vintage.
    */
   private static byte[] assembleSnapshotsSection(Inputs in) {
+    if (in.dijkstra()) {
+      byte[] markSnap =
+          DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
+      byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
+      byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
+      DijkstraSnapshotsView view = required(in.dijkstraView(), "Dijkstra snapshot wrappers");
+      byte[] mark =
+          DebugEpochStateEncoder.encodeMarkSnapShot(
+              markSnap, in.epochNo(), view.markSize(), view.maxKeyAge());
+      byte[] set = DebugEpochStateEncoder.encodeSetSnapShot(setSnap, view.setSeats());
+      byte[] go = DebugEpochStateEncoder.encodeGoSnapShot(goSnap);
+      return DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
+    }
     byte[] mark =
         DebugEpochStateEncoder.encodeSnapShotConway(
             in.mark().active(), in.mark().delegations(), in.mark().pools(), in.networkId());
@@ -1331,16 +1347,9 @@ public final class DebugEpochStateSplice {
     byte[] pstate =
         DebugEpochStateEncoder.encodePState(
             in.pools(), in.future(), in.retiring(), in.deposits(), in.networkId(), in.dijkstra());
-    byte[] mark =
-        DebugEpochStateEncoder.encodeSnapShotConway(
-            in.mark().active(), in.mark().delegations(), in.mark().pools(), in.networkId());
-    byte[] set =
-        DebugEpochStateEncoder.encodeSnapShotConway(
-            in.set().active(), in.set().delegations(), in.set().pools(), in.networkId());
-    byte[] go =
-        DebugEpochStateEncoder.encodeSnapShotConway(
-            in.go().active(), in.go().delegations(), in.go().pools(), in.networkId());
-    byte[] snapshots = DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
+    // Era-gated like the streamed twin: wrapped Dijkstra form for Dijkstra querying clients,
+    // bare Conway 3-lists otherwise (see `assembleSnapshotsSection`).
+    byte[] snapshots = assembleSnapshotsSection(in);
     byte[] nonMyopic =
         DebugEpochStateEncoder.encodeNonMyopic(in.likelihoods(), in.rewardPot());
     byte[] pulsing =
