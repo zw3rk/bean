@@ -1,5 +1,6 @@
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Transaction.Output.OutputDatum;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
@@ -10,23 +11,29 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.zip.CRC32;
 
 /**
  * Packs a typed {@link UtxoEntry} into the exact MemPack {@code BabbageTxOut} bytes the stock node
  * holds in its UTxO map (cardano-ledger {@code a8202cd7f3} {@code Babbage/TxOut.hs:168-211}).
  *
  * <p>This is the byte mirror of {@link MemPackTxOut}: every layout below inverts a documented
- * decoder step there (tags 0–5, {@code CompactAddr}, {@code CompactValue} regions A–E, {@code
+ * decoder step there (tags 0–6, {@code CompactAddr}, {@code CompactValue} regions A–E, {@code
  * Addr28Extra}, {@code DataHash32}, the datum sum and the reference script). The tag choice
  * mirrors {@code mkTxOut} ({@code Babbage/TxOut.hs:411-455}, extending the Alonzo pattern at
  * {@code Alonzo/TxOut.hs:307-331}): a base address with ada-only value and no datum/script
- * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5).
+ * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5). Tag
+ * 6 is the branch extension for bootstrap (Byron) addresses, which upstream {@code mkTxOut}
+ * cannot represent: the full Byron address envelope (root, verbatim attributes, type, CRC)
+ * VarLen-framed exactly as the CompactAddr address field is, then an ada-only {@code
+ * CompactValue}. Byron outputs are ada-only with no datum or script, so any other shape still
+ * refuses.
  *
- * <p>Fail-closed: bootstrap (Byron) addresses, malformed/unknown addresses, negative or
- * oversized quantities, out-of-range indices, and a native reference script without retained raw
- * bytes all throw {@link UnsupportedOperationException} instead of emitting approximated bytes.
- * Serving a tag-8 reply requires every live entry to pack; a single refusal fails the serve, it
- * never substitutes.
+ * <p>Fail-closed: malformed/unknown addresses, negative or oversized quantities, out-of-range
+ * indices, a native reference script without retained raw bytes, and any non-ada-only,
+ * datum-carrying or script-carrying bootstrap entry all throw {@link
+ * UnsupportedOperationException} instead of emitting approximated bytes. Serving a tag-8 reply
+ * requires every live entry to pack; a single refusal fails the serve, it never substitutes.
  */
 public final class MemPackTxOutPacker {
 
@@ -40,6 +47,9 @@ public final class MemPackTxOutPacker {
     if ((networkId & ~0x0F) != 0) {
       throw new IllegalArgumentException("network id must fit a nibble: " + networkId);
     }
+    if (entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap) {
+      return packByron(entry, bootstrap);
+    }
     boolean adaOnly = entry.assets() == null || entry.assets().quantities().isEmpty();
     boolean noDatum =
         entry.datum() == null || (entry.datum().hash() == null && entry.datum().inline() == null);
@@ -51,6 +61,63 @@ public final class MemPackTxOutPacker {
       return packAddr28(entry, networkId, entry.datum() != null && entry.datum().hash() != null);
     }
     return packCompactAddr(entry, networkId, adaOnly);
+  }
+
+  // ---- tag 6: bootstrap (Byron) address, ada-only ---------------------------------------------
+  //
+  // Upstream mkTxOut cannot represent Byron addresses, so the branch extends the tag space.
+  // Layout mirrors the CompactAddr framing (tag, VarLen address length, address bytes, then the
+  // value): the address is the full Byron envelope — a definite 2-array of tag-24
+  // CBOR-in-CBOR payload plus CRC32 — whose payload is the definite 3-array [28-byte root,
+  // verbatim attribute map, canonical type]. Every byte rule inverts the strict
+  // decodeBootstrapAddress checks (definite lengths, shortest-form type, verbatim attributes),
+  // so the packed bytes re-parse to the same root/attributes/type; the CRC is recomputed over
+  // the rebuilt payload, matching the ledger's own envelope exactly when the ledger's encoding
+  // was canonical (and parsing identically either way).
+
+  private static byte[] packByron(
+      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap) {
+    if (entry.assets() != null && !entry.assets().quantities().isEmpty()) {
+      throw new UnsupportedOperationException("bootstrap entry carries multi-assets");
+    }
+    if (entry.datum() != null
+        && (entry.datum().hash() != null || entry.datum().inline() != null)) {
+      throw new UnsupportedOperationException("bootstrap entry carries a datum");
+    }
+    if (entry.referenceScript() != null || entry.referenceNativeScript() != null) {
+      throw new UnsupportedOperationException("bootstrap entry carries a reference script");
+    }
+    byte[] address = byronAddressBytes(bootstrap);
+    Buf out = new Buf();
+    out.u8(6);
+    writeVarLen(out, address.length);
+    out.raw(address);
+    packValue(out, entry, true);
+    return out.bytes();
+  }
+
+  /**
+   * Rebuild the full Byron address envelope from the decoded parts: the definite payload
+   * 3-array, wrapped tag-24 CBOR-in-CBOR in a definite 2-array with the CRC32 of the payload.
+   */
+  static byte[] byronAddressBytes(Addresses.PaymentAddress.Bootstrap bootstrap) {
+    if (bootstrap.root().length != 28) {
+      throw new IllegalArgumentException("bootstrap root must be 28 bytes");
+    }
+    byte[] payload =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeBytes(bootstrap.root())
+            .writeEncoded(bootstrap.attributesCbor())
+            .writeUInt(bootstrap.addressType())
+            .toByteArray();
+    CRC32 crc = new CRC32();
+    crc.update(payload);
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeCborInCbor(payload)
+        .writeUInt(crc.getValue())
+        .toByteArray();
   }
 
   // ---- tags 2/3: base address, ada-only -------------------------------------------------------

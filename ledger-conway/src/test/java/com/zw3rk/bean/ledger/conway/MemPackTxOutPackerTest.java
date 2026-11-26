@@ -146,22 +146,125 @@ final class MemPackTxOutPackerTest {
     assertEquals("8fffffff7f", hexVarLen(0xFFFFFFFFL));
   }
 
-  /** (-) a Byron address refuses: re-serializing Byron CBOR from parts is unverified. */
+  /** (+) a bootstrap (Byron) entry packs to tag 6 with the full address envelope. */
   @Test
-  void bootstrapAddressRefuses() {
+  void bootstrapAddressPacksToTag6() {
+    byte[] root = filled(28, 0x11);
+    byte[] attrs = HEX.parseHex("a0"); // definite empty attribute map
+    UtxoEntry entry = byronEntry(1_234_567L, root, attrs, 0, 1);
+
+    byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    assertEquals(6, packed[0] & 0xFF, "Byron arm must use tag 6");
+    assertArrayEquals(packed, MemPackTxOutPacker.pack(entry, 1), "packing is deterministic");
+
+    // Re-parse the packed value with the strict decoder rules (definite lengths, shortest-form
+    // type, verbatim attributes, CRC over the payload): every byte must verify independently.
+    MemorySegment packedSeg = MemorySegment.ofArray(packed);
+    long[] pos = {1};
+    int addrLen = MemPackVarLen.length(packedSeg, pos, "ByronAddr");
+    byte[] address = java.util.Arrays.copyOfRange(packed, (int) pos[0], (int) pos[0] + addrLen);
+    pos[0] += addrLen;
+    assertEquals(0, packedSeg.get(java.lang.foreign.ValueLayout.JAVA_BYTE, pos[0]++));
+    assertEquals(
+        1_234_567L, MemPackVarLen.word63(packedSeg, pos, "Byron CompactValue"));
+    assertEquals(packed.length, pos[0], "no trailing bytes");
+    com.zw3rk.bean.cbor.CborReader outer =
+        new com.zw3rk.bean.cbor.CborReader(MemorySegment.ofArray(address));
+    assertEquals(2, outer.readArrayHeader());
+    byte[] payload =
+        outer.readCborInCborDefinite().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    long crc = outer.readUInt();
+    assertEquals(false, outer.hasRemaining(), "no trailing envelope bytes");
+    java.util.zip.CRC32 check = new java.util.zip.CRC32();
+    check.update(payload);
+    assertEquals(check.getValue(), crc, "envelope CRC covers the payload");
+    com.zw3rk.bean.cbor.CborReader inner =
+        new com.zw3rk.bean.cbor.CborReader(MemorySegment.ofArray(payload));
+    assertEquals(3, inner.readArrayHeader());
+    assertArrayEquals(
+        root,
+        inner.readByteStringDefinite().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+    long attrsPos = inner.position();
+    assertEquals(0, inner.readMapHeader(), "empty attribute map");
+    assertArrayEquals(
+        attrs,
+        java.util.Arrays.copyOfRange(payload, (int) attrsPos, (int) inner.position()),
+        "attributes round-trip verbatim");
+    assertEquals(0, inner.readUInt(), "canonical address type");
+    assertEquals(false, inner.hasRemaining(), "no trailing payload bytes");
+  }
+
+  /** (+) the tag-6 value is the ada-only CompactValue, and the entry round-trips. */
+  @Test
+  void bootstrapPackDecodeRoundTrip() {
+    byte[] root = filled(28, 0x22);
+    byte[] attrs = HEX.parseHex("a0");
+    UtxoEntry entry = byronEntry(9_999L, root, attrs, 2, 1);
+
+    byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
+    assertEquals(9_999L, back.coin());
+    // Bootstrap is a record of byte arrays (identity equality): compare field by field.
+    Addresses.PaymentAddress.Bootstrap bootstrapped =
+        (Addresses.PaymentAddress.Bootstrap) back.paymentAddress();
+    assertArrayEquals(root, bootstrapped.root());
+    assertArrayEquals(attrs, bootstrapped.attributesCbor());
+    assertEquals(2, bootstrapped.addressType());
+    assertEquals(1, bootstrapped.networkId());
+    assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
+  }
+
+  /** (-) a bootstrap entry carrying multi-assets still refuses. */
+  @Test
+  void bootstrapWithAssetsRefuses() {
+    Map<AssetId, BigInteger> quantities =
+        Map.of(new AssetId(filled(28, 0xAA), new byte[] {0x01}), BigInteger.ONE);
     UtxoEntry entry =
         new UtxoEntry(
             1L,
-            new Credential(false, filled(28, 0x01)),
             null,
-            new MultiAsset(Map.of()),
+            null,
+            new MultiAsset(quantities),
             null,
             null,
             null,
             null,
             0,
-            new Addresses.PaymentAddress.Bootstrap(new byte[28], new byte[] {(byte) 0x80}, 0, 0));
-    assertThrows(UnsupportedOperationException.class, () -> MemPackTxOutPacker.pack(entry, 0));
+            new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
+    assertThrows(UnsupportedOperationException.class, () -> MemPackTxOutPacker.pack(entry, 1));
+  }
+
+  /** (-) a bootstrap entry carrying a datum still refuses. */
+  @Test
+  void bootstrapWithDatumRefuses() {
+    UtxoEntry entry =
+        new UtxoEntry(
+            1L,
+            null,
+            null,
+            new MultiAsset(Map.of()),
+            null,
+            null,
+            null,
+            new Transaction.Output.OutputDatum(filled(32, 0x03), null),
+            0,
+            new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
+    assertThrows(UnsupportedOperationException.class, () -> MemPackTxOutPacker.pack(entry, 1));
+  }
+
+  private static UtxoEntry byronEntry(
+      long coin, byte[] root, byte[] attrs, int addressType, int networkId) {
+    return new UtxoEntry(
+        coin,
+        null,
+        null,
+        new MultiAsset(Map.of()),
+        null,
+        null,
+        null,
+        null,
+        0,
+        new Addresses.PaymentAddress.Bootstrap(root, attrs, addressType, networkId));
   }
 
   /**

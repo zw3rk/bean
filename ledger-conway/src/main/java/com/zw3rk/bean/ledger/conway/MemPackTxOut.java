@@ -37,6 +37,9 @@ import java.util.Comparator;
  *   <li>2,3 — the compact ada-only base-address form: a staking {@code Credential} (1-byte tag +
  *       28-byte hash), an {@code Addr28Extra} (the packed payment hash) and a {@code CompactForm
  *       Coin}; tag 3 also a datum hash, packed as {@code DataHash32} (four host-endian words).
+ *   <li>6 — the branch extension for bootstrap (Byron) addresses (see {@link
+ *       MemPackTxOutPacker}): VarLen-prefixed full Byron address envelope, then an ada-only
+ *       {@code CompactValue}. No datum or script follows.
  * </ul>
  *
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
@@ -94,7 +97,7 @@ public final class MemPackTxOut {
     long[] pos = {0};
     int tag = u8(v, pos);
     return switch (tag) {
-      case 0, 1, 4, 5 -> {
+      case 0, 1, 4, 5, 6 -> {
         int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
         yield slice(v, pos[0], addrLen);
       }
@@ -135,6 +138,18 @@ public final class MemPackTxOut {
           throw new IllegalStateException("unknown CompactForm Coin tag " + coinTag);
         }
         value = Transaction.Value.ada(MemPackVarLen.word63(v, pos, "CompactForm Coin"));
+      }
+      case 6 -> {
+        // Branch Byron extension: the VarLen-framed full Byron address envelope, then the
+        // ada-only CompactValue (tag 0 + coin). No datum or script follows.
+        int addrLen = MemPackVarLen.length(v, pos, "ByronAddr");
+        address = slice(v, pos[0], addrLen);
+        pos[0] += addrLen;
+        int coinTag = u8(v, pos);
+        if (coinTag != 0) {
+          throw new IllegalStateException("unknown Byron CompactValue tag " + coinTag);
+        }
+        value = Transaction.Value.ada(MemPackVarLen.word63(v, pos, "Byron CompactValue"));
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }
