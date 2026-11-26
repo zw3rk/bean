@@ -215,8 +215,11 @@ public final class ChainDbChainReader implements ChainReader {
     // (AwaitReply) on the tip-change signal instead of ending the session, exactly as upstream
     // does (chainSyncServerForFollower blocks when the follower is at the head). Same condition
     // as findIntersect's liveness-hole-2 branch, so the three methods agree; every other reader
-    // keeps refusing.
-    if (cursor.isOrigin() && !chainDb.holdsGenesis() && !isEmptyGenesisRooted()) {
+    // keeps refusing. L1 (round-11 review): the emptiness check runs FIRST — holdsGenesis()
+    // and size() take the ChainDb monitor separately, and block 0 landing between them would read
+    // empty-then-nonempty (false although the origin is now serveable) and end the session.
+    // Emptiness observed first short-circuits true before the block can land.
+    if (cursor.isOrigin() && !isEmptyGenesisRooted() && !chainDb.holdsGenesis()) {
       return Optional.empty();
     }
     byte[] afterHash = cursor.isOrigin() ? null : cursor.hash();
@@ -324,8 +327,11 @@ public final class ChainDbChainReader implements ChainReader {
       // A strict snapshot/front-pruned reader refuses origin in findIntersect/nextHeader and must
       // report the same fact here. Otherwise ChainSync mistakes the unservable origin for our tip,
       // sends AwaitReply, and parks forever waiting for a successor it can never serve. An empty
-      // genesis-rooted store is the one honest exception (see isEmptyGenesisRooted).
-      return relayBackfill || chainDb.holdsGenesis() || isEmptyGenesisRooted();
+      // genesis-rooted store is the one honest exception (see isEmptyGenesisRooted). L1
+      // (round-11 review): emptiness first — holdsGenesis() and size() take the monitor
+      // separately, so the old order could read empty-then-nonempty across a landing block 0
+      // (false, ending the session); emptiness observed first short-circuits true.
+      return relayBackfill || isEmptyGenesisRooted() || chainDb.holdsGenesis();
     }
     // Includes the opportunistic just-forged block before it reaches ChainDB.
     if (announceBuffer.isPresent() && announceBuffer.get().blockAtBorrowed(cursor).isPresent()) {

@@ -28,12 +28,12 @@ import com.zw3rk.bean.network.protocols.chainsync.ChainSyncClient;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncMessage;
 import com.zw3rk.bean.network.protocols.chainsync.ChainSyncServer;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -110,37 +110,117 @@ final class ChainDbChainReaderEmptyChainSessionTest {
           assertInstanceOf(ChainSyncMessage.RollBackward.class, rollback);
       assertTrue(back.point().isOrigin(), "first RequestNext rolls back to the intersection");
 
-      // Second RequestNext parks (AwaitReply); block 0 forges while parked and is rolled
-      // forward on the SAME session — no reconnect, no redial wait.
-      AtomicReference<ChainSyncMessage> reply = new AtomicReference<>();
-      AtomicReference<Throwable> failure = new AtomicReference<>();
-      Thread follower =
-          Thread.ofVirtual()
-              .start(
-                  () -> {
-                    try {
-                      reply.set(client.requestNext());
-                    } catch (Throwable t) {
-                      failure.set(t);
-                    }
-                  });
-      // Let the server consume the RequestNext and park before block 0 lands.
-      Thread.sleep(500);
+      // Second RequestNext parks: the server answers AwaitReply (MustReply) instead of ending
+      // the session. L2 pins the parked message itself — no sleep: the reply below is the
+      // server's answer to this request, so block 0 can only land after the park is observed.
+      // Block 0 then forges while parked and is rolled forward on the SAME session — no
+      // reconnect, no redial wait.
+      client.sendRequestNext();
+      assertInstanceOf(
+          ChainSyncMessage.AwaitReply.class,
+          client.receiveNext(),
+          "an empty store parks the session (AwaitReply) instead of ending it");
       db.addBlock(new ChainDb.Block(0, 0, hash(0), new byte[0], header0, body0));
-      follower.join(10_000);
-
-      if (failure.get() != null) {
-        throw new AssertionError(
-            "the session must survive an empty chain (server ended the responder instead)",
-            failure.get());
-      }
       ChainSyncMessage.RollForward forward =
           assertInstanceOf(
               ChainSyncMessage.RollForward.class,
-              reply.get(),
+              client.receiveNext(),
               "block 0 arrives as RollForward on the parked session");
       assertArrayEquals(header0, forward.header(), "block 0 header streamed verbatim");
       assertTrue(serverThread.isAlive(), "the responder stays up after delivering block 0");
+    } finally {
+      db.close();
+    }
+  }
+
+  /**
+   * L2 (round-11 review): a rollback back to an empty chain parks instead of ending the session,
+   * as upstream does (a switch back to genesis rolls the follower back, then blocks). The peer
+   * sits at block 0 while the store rolls back to Origin: the server rolls the peer back to
+   * Origin, parks (AwaitReply) on the empty store, and rolls the replacement block 0 forward —
+   * all on the same session.
+   */
+  @Test
+  @Timeout(30)
+  void rollbackToAnEmptyChainParksAndDeliversTheReplacementBlockZero(@TempDir Path dir)
+      throws Exception {
+    byte[] header0 = new byte[] {11};
+    byte[] body0 = new byte[] {0};
+    byte[] header0b = new byte[] {12};
+    byte[] body0b = new byte[] {1};
+    // Origin-bootstrapped, so a rollback to Origin is admitted (a snapshot-booted store would
+    // refuse it and keep block 0).
+    ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            2,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false);
+    try {
+      db.addBlock(new ChainDb.Block(0, 0, hash(0), new byte[0], header0, body0));
+      // The N2N server reader on a snapshot-less, unpruned (genesis-rooted) boot.
+      ChainDbChainReader reader = new ChainDbChainReader(db, false, null, true);
+
+      PipedInputStream clientIn = new PipedInputStream(1 << 16);
+      PipedInputStream serverIn = new PipedInputStream(1 << 16);
+      clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
+      serverMux = new Mux(new StreamBearer(serverIn, new PipedOutputStream(clientIn)));
+      clientMux.start();
+      serverMux.start();
+
+      Thread serverThread =
+          Thread.ofVirtual()
+              .start(
+                  () ->
+                      new ChainSyncServer(
+                              serverMux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader)
+                          .run());
+
+      ChainSyncClient client = new ChainSyncClient(clientMux.channel(MiniProtocolId.CHAIN_SYNC));
+
+      // Intersect at block 0, roll back to it, then park at the tip (AwaitReply).
+      ChainSyncMessage found = client.findIntersect(List.of(Point.at(0, hash(0))));
+      ChainSyncMessage.IntersectFound intersect =
+          assertInstanceOf(ChainSyncMessage.IntersectFound.class, found);
+      assertArrayEquals(hash(0), intersect.point().hash(), "intersect at our block 0");
+      ChainSyncMessage.RollBackward positioned =
+          assertInstanceOf(
+              ChainSyncMessage.RollBackward.class,
+              client.requestNext(),
+              "first RequestNext positions the cursor at the intersection");
+      assertArrayEquals(hash(0), positioned.point().hash(), "positioned at block 0");
+      client.sendRequestNext();
+      assertInstanceOf(
+          ChainSyncMessage.AwaitReply.class,
+          client.receiveNext(),
+          "parked at the tip before the rollback");
+
+      // The chain rolls back to empty: the server rolls the peer back to Origin — it does not
+      // end the session.
+      assertTrue(
+          db.rollbackTo(new byte[0]), "an origin rollback is admitted on a genesis-booted store");
+      ChainSyncMessage.RollBackward backToOrigin =
+          assertInstanceOf(
+              ChainSyncMessage.RollBackward.class,
+              client.receiveNext(),
+              "the rollback reaches the peer as RollBackward(Origin) on the same session");
+      assertTrue(backToOrigin.point().isOrigin(), "rolled back to Origin, not to a block");
+
+      // The empty store parks again (AwaitReply), and the replacement block 0 arrives as
+      // RollForward — still the same session, still no reconnect.
+      client.sendRequestNext();
+      assertInstanceOf(
+          ChainSyncMessage.AwaitReply.class,
+          client.receiveNext(),
+          "the emptied store parks the session instead of ending it");
+      db.addBlock(new ChainDb.Block(0, 0, hash(9), new byte[0], header0b, body0b));
+      ChainSyncMessage.RollForward forward =
+          assertInstanceOf(
+              ChainSyncMessage.RollForward.class,
+              client.receiveNext(),
+              "the replacement block 0 arrives as RollForward on the parked session");
+      assertArrayEquals(header0b, forward.header(), "the replacement header streamed verbatim");
+      assertTrue(serverThread.isAlive(), "the responder stays up after the rollback cycle");
     } finally {
       db.close();
     }
