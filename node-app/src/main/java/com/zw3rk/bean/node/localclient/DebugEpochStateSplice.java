@@ -528,33 +528,61 @@ public final class DebugEpochStateSplice {
       NonMyopicLikelihoods.Decoded nonMyopic) {}
 
   private static SnapshotInputs readSnapshot(byte[] snapshot) {
-    byte[] rawGov;
-    try {
-      rawGov = SnapshotLoader.rawConwayGovState(snapshot);
-    } catch (RuntimeException e) {
-      throw new Unservable("snapshot gov state is not decodable: " + e.getMessage());
-    }
+    byte[] rawGov = section("gov-slice", () -> SnapshotLoader.rawConwayGovState(snapshot));
     try {
       return new SnapshotInputs(
           rawGov,
-          SnapshotGovStateLoader.decode(rawGov),
-          SnapshotGovStateLoader.decodeFuturePParams(rawGov),
-          SnapshotGovStateLoader.decodeConstitution(rawGov),
-          SnapshotGovStateLoader.decodePrevPParams(rawGov)
-              .orElseThrow(() -> new Unservable("snapshot carries no prevPParams")),
-          SnapshotGovStateLoader.loadProposalGovActionStatesRaw(rawGov),
-          SnapshotGovStateLoader.loadPulsingSnapshotProposalsRaw(rawGov),
-          SnapshotGovStateLoader.decodePulsingDRepStateMap(rawGov),
-          SnapshotGovStateLoader.decodeRatifyEnactedItems(rawGov),
-          Optional.ofNullable(SnapshotGovStateLoader.decodeRatifyStateIfPresent(rawGov))
-              .orElseThrow(() -> new Unservable("snapshot carries no RatifyState")),
-          SnapshotGovStateLoader.decodeRatifyEnactFields(rawGov),
-          SnapshotLoader.loadGenDelegs(snapshot),
-          NonMyopicLikelihoods.decodeItem(SnapshotLoader.rawEsNonMyopic(snapshot)));
+          section("gov-state", () -> SnapshotGovStateLoader.decode(rawGov)),
+          section("future-pparams", () -> SnapshotGovStateLoader.decodeFuturePParams(rawGov)),
+          section("constitution", () -> SnapshotGovStateLoader.decodeConstitution(rawGov)),
+          section(
+              "prev-pparams",
+              () ->
+                  SnapshotGovStateLoader.decodePrevPParams(rawGov)
+                      .orElseThrow(() -> new Unservable("snapshot carries no prevPParams"))),
+          section(
+              "proposals", () -> SnapshotGovStateLoader.loadProposalGovActionStatesRaw(rawGov)),
+          section(
+              "pulsing-proposals",
+              () -> SnapshotGovStateLoader.loadPulsingSnapshotProposalsRaw(rawGov)),
+          section(
+              "pulsing-drep-state",
+              () -> SnapshotGovStateLoader.decodePulsingDRepStateMap(rawGov)),
+          section(
+              "ratify-enacted-items",
+              () -> SnapshotGovStateLoader.decodeRatifyEnactedItems(rawGov)),
+          section(
+              "ratify-state",
+              () ->
+                  Optional.ofNullable(
+                          SnapshotGovStateLoader.decodeRatifyStateIfPresent(rawGov))
+                      .orElseThrow(() -> new Unservable("snapshot carries no RatifyState"))),
+          section(
+              "ratify-enact-fields",
+              () -> SnapshotGovStateLoader.decodeRatifyEnactFields(rawGov)),
+          section("gen-delegs", () -> SnapshotLoader.loadGenDelegs(snapshot)),
+          section(
+              "non-myopic",
+              () -> NonMyopicLikelihoods.decodeItem(SnapshotLoader.rawEsNonMyopic(snapshot))));
     } catch (Unservable e) {
       throw e;
     } catch (RuntimeException e) {
       throw new Unservable("snapshot decode failed: " + e.getMessage());
+    }
+  }
+
+  /**
+   * Decode one snapshot section, naming it in the fail-closed refusal (R4/B3: the live mainnet
+   * tag-8 serve failed inside {@code readSnapshot} without saying which of its fourteen
+   * section decodes threw, so the section name rides the message).
+   */
+  static <T> T section(String name, java.util.function.Supplier<T> decode) {
+    try {
+      return decode.get();
+    } catch (Unservable e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw new Unservable("snapshot " + name + " decode failed: " + e.getMessage());
     }
   }
 

@@ -363,6 +363,41 @@ class DebugEpochStateSpliceTest {
   }
 
   @Test
+  void sectionFailureNamesTheSection() {
+    // R4/B3: the live mainnet tag-8 serve failed inside readSnapshot without saying which
+    // section decode threw. Each section rides its name in the fail-closed refusal.
+    DebugEpochStateSplice.Unservable e =
+        assertThrows(
+            DebugEpochStateSplice.Unservable.class,
+            () ->
+                DebugEpochStateSplice.section(
+                    "gov-state",
+                    () -> {
+                      throw new IllegalStateException("expected uint");
+                    }));
+    assertTrue(e.getMessage().contains("gov-state"));
+    assertTrue(e.getMessage().contains("expected uint"));
+  }
+
+  @Test
+  void sectionPassesValuesAndUnservablesThrough() {
+    assertEquals(
+        "ok", DebugEpochStateSplice.section("gov-state", () -> "ok"));
+    DebugEpochStateSplice.Unservable named =
+        new DebugEpochStateSplice.Unservable("snapshot carries no prevPParams");
+    DebugEpochStateSplice.Unservable e =
+        assertThrows(
+            DebugEpochStateSplice.Unservable.class,
+            () ->
+                DebugEpochStateSplice.section(
+                    "prev-pparams",
+                    () -> {
+                      throw named;
+                    }));
+    assertTrue(e.getMessage().contains("snapshot carries no prevPParams"));
+  }
+
+  @Test
   void serveEnvelopeIsTag24OverTheEpochState() {
     // The envelope serve() applies: tag 24 wrapping the assembled bytes.
     byte[] epochState = DebugEpochStateSplice.assemble(minimalInputs(), stubUtxo(2), 1 << 20);
