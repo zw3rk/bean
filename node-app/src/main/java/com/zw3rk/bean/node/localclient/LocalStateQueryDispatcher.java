@@ -543,6 +543,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+      return live.poolDistr1Cbor(maybePoolIdSetCbor);
+    }
+
+    @Override
     public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
       return live.voteDelegateesCbor(stakeCredSetCbor);
     }
@@ -555,6 +560,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     @Override
     public byte[] ocertCountersCbor() {
       return live.ocertCountersCbor();
+    }
+
+    @Override
+    public PraosNonces chainNonces() {
+      return live.chainNonces();
     }
   }
 
