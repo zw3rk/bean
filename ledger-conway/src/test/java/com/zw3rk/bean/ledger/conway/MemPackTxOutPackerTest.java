@@ -146,15 +146,19 @@ final class MemPackTxOutPackerTest {
     assertEquals("8fffffff7f", hexVarLen(0xFFFFFFFFL));
   }
 
-  /** (+) a bootstrap (Byron) entry packs to tag 6 with the full address envelope. */
+  /**
+   * (+) a bootstrap (Byron) entry packs to tag 0 with the full address envelope as its
+   * CompactAddr — upstream's general form (Babbage/TxOut.hs:453-461). Tags 6/7 were a bean
+   * extension upstream rejects, so they must never be emitted.
+   */
   @Test
-  void bootstrapAddressPacksToTag6() {
+  void bootstrapAddressPacksToTag0() {
     byte[] root = filled(28, 0x11);
     byte[] attrs = HEX.parseHex("a0"); // definite empty attribute map
     UtxoEntry entry = byronEntry(1_234_567L, root, attrs, 0, 1);
 
     byte[] packed = MemPackTxOutPacker.pack(entry, 1);
-    assertEquals(6, packed[0] & 0xFF, "Byron arm must use tag 6");
+    assertEquals(0, packed[0] & 0xFF, "Byron entry must use the general tag 0");
     assertArrayEquals(packed, MemPackTxOutPacker.pack(entry, 1), "packing is deterministic");
 
     // Re-parse the packed value with the strict decoder rules (definite lengths, shortest-form
@@ -194,7 +198,7 @@ final class MemPackTxOutPackerTest {
     assertEquals(false, inner.hasRemaining(), "no trailing payload bytes");
   }
 
-  /** (+) the tag-6 value is the ada-only CompactValue, and the entry round-trips. */
+  /** (+) the tag-0 value is the ada-only CompactValue, and the entry round-trips. */
   @Test
   void bootstrapPackDecodeRoundTrip() {
     byte[] root = filled(28, 0x22);
@@ -202,6 +206,7 @@ final class MemPackTxOutPackerTest {
     UtxoEntry entry = byronEntry(9_999L, root, attrs, 2, 1);
 
     byte[] packed = MemPackTxOutPacker.pack(entry, 1);
+    assertEquals(0, packed[0] & 0xFF, "Byron entry must use the general tag 0");
     UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
     assertEquals(9_999L, back.coin());
     // Bootstrap is a record of byte arrays (identity equality): compare field by field.
@@ -214,9 +219,9 @@ final class MemPackTxOutPackerTest {
     assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
-  /** (+) a bootstrap entry carrying multi-assets packs to tag 6 and round-trips. */
+  /** (+) a bootstrap entry carrying multi-assets packs to tag 0 and round-trips. */
   @Test
-  void bootstrapWithAssetsPacksToTag6() {
+  void bootstrapWithAssetsPacksToTag0() {
     Map<AssetId, BigInteger> quantities =
         Map.of(new AssetId(filled(28, 0xAA), new byte[] {0x01}), BigInteger.valueOf(7));
     UtxoEntry entry =
@@ -232,16 +237,16 @@ final class MemPackTxOutPackerTest {
             0,
             new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
     byte[] packed = MemPackTxOutPacker.pack(entry, 1);
-    assertEquals(6, packed[0] & 0xFF, "multi-asset Byron arm is still tag 6");
+    assertEquals(0, packed[0] & 0xFF, "multi-asset Byron entry is still tag 0");
     UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
     assertEquals(2_000_000L, back.coin());
     assertEquals(quantities, back.assets().quantities());
     assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
-  /** (+) a bootstrap entry carrying a datum hash packs to tag 7 and round-trips. */
+  /** (+) a bootstrap entry carrying a datum hash packs to tag 1 and round-trips. */
   @Test
-  void bootstrapWithDatumPacksToTag7() {
+  void bootstrapWithDatumPacksToTag1() {
     byte[] dataHash = filled(32, 0x03);
     UtxoEntry entry =
         new UtxoEntry(
@@ -256,16 +261,16 @@ final class MemPackTxOutPackerTest {
             0,
             new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
     byte[] packed = MemPackTxOutPacker.pack(entry, 1);
-    assertEquals(7, packed[0] & 0xFF, "datum-carrying Byron arm must use tag 7");
+    assertEquals(1, packed[0] & 0xFF, "datum-carrying Byron entry must use tag 1");
     UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
     assertEquals(5_000_000L, back.coin());
     assertArrayEquals(dataHash, back.datum().hash());
     assertArrayEquals(packed, MemPackTxOutPacker.pack(back, 1), "pack(decode(pack)) is stable");
   }
 
-  /** (+) a bootstrap entry carrying a native reference script packs to tag 7 and round-trips. */
+  /** (+) a bootstrap entry carrying a native reference script packs to tag 5 and round-trips. */
   @Test
-  void bootstrapWithNativeScriptPacksToTag7() {
+  void bootstrapWithNativeScriptPacksToTag5() {
     byte[] rawScript = HEX.parseHex("820401"); // timelock InvalidBefore(1)
     WitnessSet.NativeScriptWitness witness =
         new WitnessSet.NativeScriptWitness(
@@ -283,7 +288,7 @@ final class MemPackTxOutPackerTest {
             rawScript.length,
             new Addresses.PaymentAddress.Bootstrap(filled(28, 0x11), HEX.parseHex("a0"), 0, 1));
     byte[] packed = MemPackTxOutPacker.pack(entry, 1);
-    assertEquals(7, packed[0] & 0xFF, "script-carrying Byron arm must use tag 7");
+    assertEquals(5, packed[0] & 0xFF, "script-carrying Byron entry must use tag 5");
     UtxoEntry back = MemPackTxOut.toUtxoEntry(MemorySegment.ofArray(packed), 1);
     assertEquals(5_000_000L, back.coin());
     assertArrayEquals(rawScript, back.referenceNativeScript().rawScript());

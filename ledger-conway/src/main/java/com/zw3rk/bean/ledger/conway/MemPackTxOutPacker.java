@@ -18,16 +18,15 @@ import java.util.zip.CRC32;
  * holds in its UTxO map (cardano-ledger {@code a8202cd7f3} {@code Babbage/TxOut.hs:168-211}).
  *
  * <p>This is the byte mirror of {@link MemPackTxOut}: every layout below inverts a documented
- * decoder step there (tags 0–6, {@code CompactAddr}, {@code CompactValue} regions A–E, {@code
+ * decoder step there (tags 0–5, {@code CompactAddr}, {@code CompactValue} regions A–E, {@code
  * Addr28Extra}, {@code DataHash32}, the datum sum and the reference script). The tag choice
- * mirrors {@code mkTxOut} ({@code Babbage/TxOut.hs:411-455}, extending the Alonzo pattern at
+ * mirrors {@code mkTxOut} ({@code Babbage/TxOut.hs:427-461}, extending the Alonzo pattern at
  * {@code Alonzo/TxOut.hs:307-331}): a base address with ada-only value and no datum/script
- * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5).
- * Tags 6/7 are the branch extension for bootstrap (Byron) addresses, which upstream {@code
- * mkTxOut} cannot represent: the full Byron address envelope (root, verbatim attributes, type,
- * CRC) VarLen-framed exactly as the CompactAddr address field is, then the value. Tag 6
- * carries the value only; tag 7 additionally carries the datum sum, a script-presence byte,
- * and the script (for the rare Byron-address output with a datum or reference script).
+ * compacts to tags 2/3, everything else rides the {@code CompactAddr} form (tags 0/1/4/5) —
+ * including bootstrap (Byron) addresses, whose CompactAddr holds the full Byron envelope
+ * (root, verbatim attributes, type, CRC). No tag-6/7 extension exists upstream: {@code
+ * unpackM}'s {@code unknownTagM} rejects them, so emitting them broke tag-8 for every client
+ * once a single Byron output sat in the UTxO.
  *
  * <p>Fail-closed: malformed/unknown addresses, negative or oversized quantities, out-of-range
  * indices, and a native reference script without retained raw bytes all throw {@link
@@ -46,18 +45,10 @@ public final class MemPackTxOutPacker {
     if ((networkId & ~0x0F) != 0) {
       throw new IllegalArgumentException("network id must fit a nibble: " + networkId);
     }
-    if (entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap) {
-      boolean byronAdaOnly = entry.assets() == null || entry.assets().quantities().isEmpty();
-      boolean byronNoDatum =
-          entry.datum() == null
-              || (entry.datum().hash() == null && entry.datum().inline() == null);
-      boolean byronNoScript =
-          entry.referenceScript() == null && entry.referenceNativeScript() == null;
-      if (byronNoDatum && byronNoScript) {
-        return packByron(entry, bootstrap, byronAdaOnly);
-      }
-      return packByronDatumScript(entry, bootstrap, byronAdaOnly);
-    }
+    // No bootstrap arm: upstream mkTxOut falls through to the general CompactAddr form for Byron
+    // addresses (Babbage/TxOut.hs:453-461), whose CompactAddr holds the full Byron envelope.
+    // A dedicated tag-6/7 branch was a bean extension no upstream decoder reads (cardano-cli
+    // rejects it as "Unrecognized Tag: 6"), so every Byron output broke tag-8 for all clients.
     boolean adaOnly = entry.assets() == null || entry.assets().quantities().isEmpty();
     boolean noDatum =
         entry.datum() == null || (entry.datum().hash() == null && entry.datum().inline() == null);
@@ -71,59 +62,16 @@ public final class MemPackTxOutPacker {
     return packCompactAddr(entry, networkId, adaOnly);
   }
 
-  // ---- tags 6/7: bootstrap (Byron) addresses --------------------------------------------------
+  // ---- bootstrap (Byron) addresses: no dedicated tag ----------------------------------------
   //
-  // Upstream mkTxOut cannot represent Byron addresses, so the branch extends the tag space.
-  // Tag 6 carries the value only (any CompactValue); tag 7 additionally carries the datum sum,
-  // a script-presence byte, and the script.
-  // Layout mirrors the CompactAddr framing (tag, VarLen address length, address bytes, then the
-  // value): the address is the full Byron envelope — a definite 2-array of tag-24
-  // CBOR-in-CBOR payload plus CRC32 — whose payload is the definite 3-array [28-byte root,
-  // verbatim attribute map, canonical type]. Every byte rule inverts the strict
+  // Upstream mkTxOut falls through to the general CompactAddr form for Byron addresses
+  // (Babbage/TxOut.hs:453-461): the CompactAddr holds the full Byron envelope — a definite
+  // 2-array of tag-24 CBOR-in-CBOR payload plus CRC32 — whose payload is the definite 3-array
+  // [28-byte root, verbatim attribute map, canonical type]. Every byte rule inverts the strict
   // decodeBootstrapAddress checks (definite lengths, shortest-form type, verbatim attributes),
   // so the packed bytes re-parse to the same root/attributes/type; the CRC is recomputed over
   // the rebuilt payload, matching the ledger's own envelope exactly when the ledger's encoding
   // was canonical (and parsing identically either way).
-
-  /**
-   * Tag 6: bootstrap address, any value, no datum or script. Byron outputs are overwhelmingly
-   * plain ada-only entries; multi-asset-carrying ones ride the same form with a tag-1 {@code
-   * CompactValue}.
-   */
-  private static byte[] packByron(
-      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap, boolean adaOnly) {
-    byte[] address = byronAddressBytes(bootstrap);
-    Buf out = new Buf();
-    out.u8(6);
-    writeVarLen(out, address.length);
-    out.raw(address);
-    packValue(out, entry, adaOnly);
-    return out.bytes();
-  }
-
-  /**
-   * Tag 7: bootstrap address carrying a datum and/or a reference script (possible in a Conway
-   * {@code TxOut} to a Byron address even though Byron-era outputs never had them). Layout
-   * mirrors tag 5's appendix — the datum sum, a script-presence byte, then the script — so the
-   * decoder reads the same two steps.
-   */
-  private static byte[] packByronDatumScript(
-      UtxoEntry entry, Addresses.PaymentAddress.Bootstrap bootstrap, boolean adaOnly) {
-    byte[] address = byronAddressBytes(bootstrap);
-    Buf out = new Buf();
-    out.u8(7);
-    writeVarLen(out, address.length);
-    out.raw(address);
-    packValue(out, entry, adaOnly);
-    packDatumSum(out, entry.datum());
-    boolean hasScript =
-        entry.referenceScript() != null || entry.referenceNativeScript() != null;
-    out.u8(hasScript ? 1 : 0);
-    if (hasScript) {
-      packScript(out, entry);
-    }
-    return out.bytes();
-  }
 
   /**
    * Rebuild the full Byron address envelope from the decoded parts: the definite payload
@@ -491,10 +439,15 @@ public final class MemPackTxOutPacker {
 
   /**
    * The full CIP-19 address bytes ({@code serialiseAddr}, {@code Address.hs:279-302}): base,
-   * pointer (with {@code putVariableLengthWord64} slot/txIx/certIx), enterprise. Byron,
-   * malformed and unknown addresses refuse.
+   * pointer (with {@code putVariableLengthWord64} slot/txIx/certIx), enterprise — or the full
+   * Byron envelope for a bootstrap address (upstream's CompactAddr for Byron outputs,
+   * {@code Babbage/TxOut.hs:453-461}). Malformed and unknown addresses refuse.
    */
   static byte[] packAddress(UtxoEntry entry, int networkId) {
+    if (entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap) {
+      // The CompactAddr of a Byron output is the full envelope (Babbage/TxOut.hs:453-461).
+      return byronAddressBytes(bootstrap);
+    }
     if (!(entry.paymentAddress() instanceof Addresses.PaymentAddress.Shelley shelley)) {
       throw new UnsupportedOperationException(
           "MemPack of non-Shelley address not supported: " + entry.paymentAddress());
