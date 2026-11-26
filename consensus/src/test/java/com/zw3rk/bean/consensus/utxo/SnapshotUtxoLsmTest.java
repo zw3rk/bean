@@ -908,6 +908,72 @@ class SnapshotUtxoLsmTest {
   }
 
   /**
+   * F2 gate: with the trace off at boot there is no seed walk and no per-block counting. The
+   * counter stays zero while the live set is non-empty (a walk would have set it), and both the
+   * live and pinned views report the pre-F2 approximate (base size + overlay memtable size),
+   * exactly as on master — across apply, rollback and reset.
+   */
+  @Test
+  void traceOffSkipsSeedWalkAndCountingAndReportsMasterApproximate(@TempDir Path dir)
+      throws Exception {
+    byte[] addr = enterpriseAddr(0xAA);
+    byte[] txA = txId(0xA0);
+    byte[] txB = txId(0xB0);
+    byte[] txC = txId(0xC0);
+    byte[] val = conwayTxOut(addr, 1_000_000);
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txA, 0, val), new RawUtxoStore.Entry(txB, 0, val))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      // countLive=false: the trace-off boot.
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, null, false);
+
+      // The live set is non-empty, but no walk seeded the counter.
+      assertEquals(2, walkCount(utxo), "the live set holds the 2 base entries");
+      assertEquals(0, utxo.liveUtxoCount(), "no seed walk with the trace off");
+
+      // Both views report the pre-F2 approximate, exactly as on master.
+      long masterApprox = base.size() + overlay.memtableSize();
+      assertEquals(
+          masterApprox, (long) utxo.liveView().size(), "unpinned size is master-approximate");
+      assertEquals(
+          masterApprox, (long) utxo.pinnedLiveView().size(), "pinned size is master-approximate");
+
+      // Apply: spend A, create C. The live set moves; the counter does not.
+      LedgerPoint p1 = pt(51, 1);
+      utxo.applyDiff(
+          p1, diff(key(txA, 0), UtxoLookup.TOMBSTONE, key(txC, 0), new UtxoLookup.Present(val)));
+      assertEquals(2, walkCount(utxo), "apply moved the live set (spend + create)");
+      assertEquals(0, utxo.liveUtxoCount(), "no per-block counting with the trace off");
+      assertEquals(
+          base.size() + overlay.memtableSize(),
+          (long) utxo.liveView().size(),
+          "unpinned size stays master-approximate after apply");
+
+      // Rollback to the base undoes the block; the counter still never moved.
+      utxo.rollbackTo(basePoint);
+      assertEquals(2, walkCount(utxo), "rollback restored the base entries");
+      assertEquals(0, utxo.liveUtxoCount(), "no per-block counting across rollback");
+      assertEquals(
+          base.size() + overlay.memtableSize(),
+          (long) utxo.pinnedLiveView().size(),
+          "pinned size stays master-approximate after rollback");
+
+      // Reset re-seeds only when counting; with the trace off the counter stays zero.
+      utxo.reset(basePoint);
+      assertEquals(0, utxo.liveUtxoCount(), "no recount on reset with the trace off");
+      assertEquals(
+          base.size() + overlay.memtableSize(),
+          (long) utxo.liveView().size(),
+          "unpinned size stays master-approximate after reset");
+    }
+  }
+
+  /**
    * F2: the counter across folds, a below-frontier restore, a shutdown persist, a restart, a
    * realign over ahead runs (delta-zero re-application) and reset — proved against a full recount
    * at every step.

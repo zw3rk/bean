@@ -186,8 +186,20 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * Mutated only under this instance's monitor (the single-writer discipline); read lock-free by
    * the trace sampler (a {@code volatile} long reads atomically). The seed walk at the end of
    * construction covers every resume branch (checkpoint resume, marker-heal discard, fresh store).
+   * Zero unless the counter runs (see {@link #countLive}) — not a real count then.
    */
   private volatile long liveUtxoCount;
+
+  /**
+   * F2 gate: the exact live-count is seeded and maintained only when the LedgerMetrics trace is
+   * installed at boot. With the trace off there is no seed walk and no per-block counting; {@code
+   * liveView().size()} falls back to the pre-F2 approximate (base size + overlay memtable size),
+   * exactly as on master. Fixed at construction: production passes {@code
+   * LocliTraceHookup.installed() != null}, which StorageStage finalises before the live store is
+   * built and which the sampler start independently requires — so a running sampler always reads a
+   * maintained count, never the fallback.
+   */
+  private final boolean countLive;
 
   /**
    * F2: the per-layer net deltas the live view above the settled backing is composed of, keyed by
@@ -395,6 +407,24 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       int maxHistory,
       int flushEvery,
       Path pointFile) {
+    this(tables, networkId, base, overlay, basePoint, maxHistory, flushEvery, pointFile, true);
+  }
+
+  /**
+   * Full construction with the F2 live-count gate. {@code countLive} seeds and maintains the exact
+   * tip-UTxO count; {@code false} skips the seed walk and all per-block counting (the trace-off
+   * boot: no walk, no counting, master-approximate sizes).
+   */
+  public SnapshotUtxoLsm(
+      Path tables,
+      int networkId,
+      RawUtxoStore base,
+      LsmUtxoStore overlay,
+      LedgerPoint basePoint,
+      int maxHistory,
+      int flushEvery,
+      Path pointFile,
+      boolean countLive) {
     this.tables = tables;
     this.networkId = networkId;
     this.base = base;
@@ -403,6 +433,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     this.maxHistory = maxHistory;
     this.flushEvery = flushEvery;
     this.pointFile = pointFile;
+    this.countLive = countLive;
     // Retain undo for up to a full extra k of folds below the frontier — far beyond any reorg the
     // ChainDb (which gates the single-peer rollback) accepts; bounded, so heap stays predictable.
     this.undoBound = maxHistory;
@@ -437,9 +468,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       }
     }
     // F2: seed the exact live count for the resumed state (the volatile window is empty here,
-    // so this equals the settled count). One walk at boot; every later mutation maintains it.
+    // so this equals the settled count) — but only when the trace is installed at boot. With the
+    // trace off there is no walk here and no per-block counting later.
     // Covers every resume branch above: checkpoint resume, marker-heal discard, fresh store.
-    seedLiveUtxoCount();
+    if (countLive) {
+      seedLiveUtxoCount();
+    }
   }
 
   /**
@@ -506,7 +540,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /**
    * F2: the exact live-count of the tip UTxO — the maintained {@link #liveUtxoCount}. Read
    * lock-free by the {@code LedgerMetrics} sampler; the mempool's validation base ({@link
-   * #liveView}) reports it through {@code Map.size()}.
+   * #liveView}) reports it through {@code Map.size()}. Exact only while {@link #countLive} runs:
+   * with the trace off at boot this stays zero, which is not a real count.
    */
   public long liveUtxoCount() {
     return liveUtxoCount;
@@ -540,13 +575,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   public synchronized void noteAppliedLayer(
       LedgerPoint point, LedgerHandle parent, Map<UtxoKey, UtxoLookup> diff) {
-    Map<UtxoKey, UtxoLookup> preImage = new HashMap<>(Math.max(4, diff.size() * 2));
-    for (UtxoKey k : diff.keySet()) {
-      preImage.put(k, parent.lookup(k));
+    // F2: no per-block counting with the trace off — only the cache invalidation below runs.
+    if (countLive) {
+      Map<UtxoKey, UtxoLookup> preImage = new HashMap<>(Math.max(4, diff.size() * 2));
+      for (UtxoKey k : diff.keySet()) {
+        preImage.put(k, parent.lookup(k));
+      }
+      long delta = layerDelta(diff, preImage);
+      liveUtxoCount += delta;
+      volatileDeltas.put(point, delta);
     }
-    long delta = layerDelta(diff, preImage);
-    liveUtxoCount += delta;
-    volatileDeltas.put(point, delta);
     invalidateQueryCaches();
   }
 
@@ -574,7 +612,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * untouched). Mirrors the volatile shed {@link #rollbackTo} performs on its own window.
    */
   public synchronized void noteLayersDroppedAbove(long slot) {
-    liveUtxoCount -= shedVolatileDeltasAbove(slot);
+    // F2: no per-block counting with the trace off (the delta map stays empty).
+    if (countLive) {
+      liveUtxoCount -= shedVolatileDeltasAbove(slot);
+    }
     invalidateQueryCaches();
   }
 
@@ -585,7 +626,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * #volatileDeltas} so a later drop cannot subtract them twice.
    */
   public synchronized void noteLayersFolded(long slot) {
-    volatileDeltas.keySet().removeIf(p -> p.slot() <= slot);
+    // F2: no per-block counting with the trace off (the delta map stays empty).
+    if (countLive) {
+      volatileDeltas.keySet().removeIf(p -> p.slot() <= slot);
+    }
     invalidateQueryCaches();
   }
 
@@ -615,6 +659,31 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** Test/embedding convenience: a base + overlay, no persistence, default rollback window. */
   public SnapshotUtxoLsm(Path tables, int networkId, RawUtxoStore base, LsmUtxoStore overlay) {
     this(tables, networkId, base, overlay, null, DEFAULT_MAX_HISTORY, FLUSH_EVERY, null);
+  }
+
+  /**
+   * F2 gate for store builders that cannot see the trace holder (e.g. {@code SnapshotUtxoStores} in
+   * node-diagnostics): a base + overlay + point with the explicit count switch ({@code true} keeps
+   * every existing behaviour; {@code false} is the trace-off boot).
+   */
+  public SnapshotUtxoLsm(
+      Path tables,
+      int networkId,
+      RawUtxoStore base,
+      LsmUtxoStore overlay,
+      LedgerPoint basePoint,
+      Path pointFile,
+      boolean countLive) {
+    this(
+        tables,
+        networkId,
+        base,
+        overlay,
+        basePoint,
+        DEFAULT_MAX_HISTORY,
+        FLUSH_EVERY,
+        pointFile,
+        countLive);
   }
 
   /**
@@ -2053,13 +2122,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     for (UtxoKey k : diff.keySet()) {
       preImage.put(k, head.lookup(k));
     }
-    // F2: the block's net live-count delta joins the count with the layer, keyed by point.
-    long layerDelta = layerDelta(diff, preImage);
+    // F2: the block's net live-count delta joins the count with the layer, keyed by point —
+    // skipped entirely with the trace off (no per-block counting).
+    if (countLive) {
+      long delta = layerDelta(diff, preImage);
+      volatileDeltas.put(point, delta);
+      liveUtxoCount += delta;
+    }
     head = head.apply(diff, point.slot());
     volatilePoints.addLast(point);
     volatileUndo.put(point.slot(), preImage);
-    volatileDeltas.put(point, layerDelta);
-    liveUtxoCount += layerDelta;
     currentPoint = point;
     if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {
       // S-UTXO-STAGE: decide the settle target by INSPECTION, then fold, then move the
@@ -2138,7 +2210,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     volatileUndo.keySet().removeIf(slot -> slot > point.slot()); // shed orphaned pre-images
     // F2: shed the dropped layers' deltas — the live view above the target leaves the count.
-    liveUtxoCount -= shedVolatileDeltasAbove(point.slot());
+    // Skipped with the trace off (no per-block counting; the delta map stays empty).
+    if (countLive) {
+      liveUtxoCount -= shedVolatileDeltasAbove(point.slot());
+    }
     if (belowFrontier) {
       // Fence the restore for lock-free readers (T118): the epoch goes odd BEFORE the first
       // memtable write and even only after the truncated head is published, so a racing query
@@ -2151,6 +2226,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       try {
         // F2: the replay restores the settled backing to its state at the target, so the
         // live count drops the replayed folds' contributions (their deltas leave the undo log).
+        // With the trace off every recorded delta is zero, so this subtracts nothing.
         liveUtxoCount -= restoreSettledBelowFrontier(point);
         restored = true;
       } finally {
@@ -2180,14 +2256,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       // F2: the folded block's delta moves into the undo log with its pre-images (a
       // below-frontier replay subtracts exactly what the fold added). No pre-images (a fold of
       // layers the adoptHandle-mode follower applied, e.g. via persistUpTo) records nothing —
-      // those folds are outside the value-undo window, as before.
-      Long delta = volatileDeltas.remove(bp);
+      // those folds are outside the value-undo window, as before. With the trace off there is
+      // no delta bookkeeping at all: the value-undo still records (with a zero delta, never
+      // consumed for counting when off) and the missing-delta checks are skipped.
+      Long delta = countLive ? volatileDeltas.remove(bp) : null;
       if (pre != null) {
-        if (delta == null) {
+        if (delta == null && countLive) {
           throw new IllegalStateException(
               "recordFoldedUndo: no live-count delta for folded block " + bp);
         }
-        undoLog.addLast(new FoldUndo(bp, pre, delta));
+        undoLog.addLast(new FoldUndo(bp, pre, delta != null ? delta : 0L));
       } else if (delta != null) {
         throw new IllegalStateException(
             "recordFoldedUndo: live-count delta without pre-images for " + bp);
@@ -2318,7 +2396,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     }
     volatileUndo.keySet().removeIf(slot -> slot > resumePoint.slot()); // shed dropped pre-images
     // F2: the dropped layers leave the live count (the settled runs are untouched).
-    liveUtxoCount -= shedVolatileDeltasAbove(resumePoint.slot());
+    // Skipped with the trace off (no per-block counting; the delta map stays empty).
+    if (countLive) {
+      liveUtxoCount -= shedVolatileDeltasAbove(resumePoint.slot());
+    }
     currentPoint = resumePoint;
     // The settled point cannot exceed the live point any more than it did; if it raced ahead of the
     // resume point too (it was folded+flushed past the chain store's durable tip), pull it back so
@@ -2567,7 +2648,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private Map<Transaction.Input, UtxoEntry> utxoView(LedgerHandle pinned) {
     // F2: a pinned view captures the live count at pin time — the pinned handle is immutable,
     // so its set never changes and the captured count stays exact for the pin's whole life.
-    final long pinnedCount = pinned != null ? liveUtxoCount : -1L;
+    // With the trace off there is no counter to capture (size falls back below instead).
+    final long pinnedCount = pinned != null && countLive ? liveUtxoCount : -1L;
     return new AbstractMap<>() {
       private LedgerHandle handle() {
         return pinned != null ? pinned : head;
@@ -2604,11 +2686,16 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
       @Override
       public int size() {
-        // F2: the exact live count — the maintained counter (unpinned, tracking the live head)
-        // or the count captured at pin time (pinned: the handle is immutable, so its set never
-        // changes). Validation uses get/containsKey, never size/enumeration; the sampler and
+        // F2: the exact live count when the counter runs — the maintained counter (unpinned,
+        // tracking the live head) or the count captured at pin time (pinned: the handle is
+        // immutable, so its set never changes). With the trace off at boot there is no
+        // counter: the pre-F2 approximate (base size + overlay memtable size), exactly as on
+        // master. Validation uses get/containsKey, never size/enumeration; the sampler and
         // the mempool's tip-size seam read size().
-        long n = pinned != null ? pinnedCount : liveUtxoCount;
+        long n =
+            !countLive
+                ? (base != null ? base.size() : 0) + overlay.memtableSize()
+                : pinned != null ? pinnedCount : liveUtxoCount;
         return n > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) n;
       }
 
@@ -2747,8 +2834,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     sinceFlush = 0;
     this.settledPoint = base;
     this.currentPoint = base;
-    // F2: the live view is the snapshot base again — recount it (rare path, exact).
-    seedLiveUtxoCount();
+    // F2: the live view is the snapshot base again — recount it (rare path, exact), unless the
+    // trace is off (no recount then either).
+    if (countLive) {
+      seedLiveUtxoCount();
+    }
     if (pointFile != null) {
       try {
         // The truncate above discarded any restore-tainted runs, so a pending restore-intent

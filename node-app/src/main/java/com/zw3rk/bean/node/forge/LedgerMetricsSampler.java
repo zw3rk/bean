@@ -179,9 +179,11 @@ public final class LedgerMetricsSampler {
    *
    * <p>F2: {@code validationBaseSize} is now the maintained exact tip count ({@code
    * SnapshotUtxoLsm.liveUtxoCount}, updated by every apply/rollback/restore, re-seeded on
-   * restart/reset) — the round-7 re-enable condition. Upstream's {@code utxoSize} is the exact
-   * ledger-table size; the maintained counter is its equivalent here (see {@code
-   * round7/trace-definitions.md}).
+   * restart/reset — but only when the trace is installed at boot; the boot gates the counter
+   * and the sampler start independently requires the install, so this sample always reads a
+   * maintained count, never the trace-off fallback) — the round-7 re-enable condition.
+   * Upstream's {@code utxoSize} is the exact ledger-table size; the maintained counter is its
+   * equivalent here (see {@code round7/trace-definitions.md}).
    */
   static TraceEvent sampleOrNull(
       ChainDb chainDb, Mempool mempool, LedgerStateTracker tracker, long slot) {
