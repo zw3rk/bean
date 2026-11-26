@@ -253,6 +253,19 @@ public interface NodeQueryState {
   }
 
   /**
+   * The {@code GetPoolDistr} result (GetCBOR inner tag 21) — the GetCBOR-wrapped consensus-copy
+   * {@code PoolDistr} (a CBOR byte string holding the bare {@code map<poolId,
+   * [individualPoolStake, individualPoolStakeVrf]>}), or {@code null} for the empty form. {@code
+   * maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter verbatim ({@code null}
+   * inside, or an empty set, ⇒ all pools — upstream's {@code maybe Set.empty id} rule). The
+   * default is {@code null} (a stub / unsynced node answers the empty distribution); ledger-backed
+   * states override this alongside {@link #poolDistr2Cbor(byte[], boolean)}.
+   */
+  default byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    return null;
+  }
+
+  /**
    * The {@code GetFilteredVoteDelegatees} result ({@code map<credential, DRep>} CBOR) — the DRep
    * each queried stake credential delegates its voting power to, or {@code null} to answer an
    * <em>empty</em> map. {@code stakeCredSetCbor} is the query argument (a set of credentials)

@@ -260,6 +260,17 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   @Override
+  public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped bare empty map
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr1(ls, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  @Override
   public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {

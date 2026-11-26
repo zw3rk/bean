@@ -1110,6 +1110,19 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
   }
 
+  @Override
+  public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped bare empty map
+    }
+    // Same Maybe(set<poolId>) filter rule as GetPoolDistr2 (null/empty ⇒ all pools). One hold of
+    // the fold's monitor, as above.
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr1(ls, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
   // ---- I5: GetFilteredVoteDelegatees (28) -----------------------------------------------------
 
   @Override

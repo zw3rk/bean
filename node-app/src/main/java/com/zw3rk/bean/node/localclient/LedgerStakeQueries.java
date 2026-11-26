@@ -208,6 +208,47 @@ final class LedgerStakeQueries {
    *     wrapped, or {@code 80} ({@code SNothing}) for a keyless pool
    */
   static byte[] poolDistr2(LedgerState ls, boolean dijkstra, Set<String> filter) {
+    PoolDistrRows rows = poolDistrRows(ls, filter, dijkstra);
+    if (rows == null) {
+      return null;
+    }
+    return StakingQueryCodec.encodePoolDistr(rows.pools(), rows.total(), dijkstra, rows.total());
+  }
+
+  /**
+   * {@code GetPoolDistr} (GetCBOR inner tag 21) — {@code queryPoolDistribution} for {@code query
+   * leadership-schedule --current} on cardano-cli 10.x (cardano-api {@code 10.17} {@code
+   * Query/Internal/Type/QueryInMode.hs:614}: {@code QueryPoolDistribution poolIds -> GetCBOR
+   * (Consensus.GetPoolDistr ...)}; decoded client-side as {@code Consensus.PoolDistr}). Upstream
+   * answers it by delegating to {@code GetPoolDistr2} and converting ({@code ouroboros-consensus
+   * Shelley/Ledger/Query.hs:450-451}: {@code GetPoolDistr mPoolIds -> fromLedgerPoolDistr $
+   * GetPoolDistr2 mPoolIds}), so the source is the same set-snapshot distribution as {@link
+   * #poolDistr2} and the filter rule is the same ({@code null}/empty ⇒ all pools; absent pools
+   * omitted). The result is the consensus-copy {@code PoolDistr} (a BARE map {@code poolId →
+   * [individualPoolStake, individualPoolStakeVrf]}, no trailing total — {@link
+   * StakingQueryCodec#encodeLegacyPoolDistr}), i.e. {@code fromLedgerPoolDistr} drops the ledger
+   * total and the per-row coin, keeping each row's ratio (against the snapshot's {@code
+   * totalActiveStake}) and VRF key hash. The BLS key plays no role (the copy predates it). {@code
+   * null} under the same conditions as {@link #poolDistr2}; the dispatcher wraps the empty bare
+   * map in the same tag-24 framing.
+   */
+  static byte[] poolDistr1(LedgerState ls, Set<String> filter) {
+    PoolDistrRows rows = poolDistrRows(ls, filter, false);
+    if (rows == null) {
+      return null;
+    }
+    return StakingQueryCodec.encodeLegacyPoolDistr(rows.pools(), rows.total());
+  }
+
+  /**
+   * The shared set-snapshot distribution rows for {@link #poolDistr2} (tag 36) and {@link
+   * #poolDistr1} (tag 21): bean's {@link LedgerState#poolDistributionForEpoch} for the current
+   * epoch, restricted to {@code filter} ({@code null} or empty ⇒ all pools). {@code null} when no
+   * ledger is bound or the snapshots are not seeded.
+   */
+  private record PoolDistrRows(List<StakingQueryCodec.IndividualPoolStake> pools, long total) {}
+
+  private static PoolDistrRows poolDistrRows(LedgerState ls, Set<String> filter, boolean dijkstra) {
     if (ls == null) {
       return null;
     }
@@ -238,7 +279,7 @@ final class LedgerStakeQueries {
           new StakingQueryCodec.IndividualPoolStake(
               p.poolId(), p.stakeNumerator(), p.vrfKeyHash(), bls));
     }
-    return StakingQueryCodec.encodePoolDistr(pools, total, dijkstra, total);
+    return new PoolDistrRows(pools, total);
   }
 
   /**

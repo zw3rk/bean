@@ -1143,6 +1143,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * {@code GetPoolDistr} reply = a CBOR-in-CBOR value (tag 24 over a bytestring) holding the
+   * consensus-copy {@code PoolDistr} (bare {@code map<poolId, [individualPoolStake,
+   * individualPoolStakeVrf]>}). The empty form (unsynced) is the bare empty map in the same tag-24
+   * framing as the populated reply — the consensus copy has no trailing total to default (cf.
+   * {@link #legacyPoolDistrOrEmpty}).
+   */
+  private static byte[] poolDistr1OrEmpty(byte[] distr) {
+    if (distr != null) {
+      return distr;
+    }
+    return StakingQueryCodec.wrapCbor(
+        StakingQueryCodec.encodeLegacyPoolDistr(java.util.List.of(), 1));
+  }
+
+  /**
    * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A populated reply
    * comes from the query source; a {@code null} source answers the <b>empty map</b> {@code {}} as
    * the missing-source fallback — "none of the queried credentials delegates their vote", correct
@@ -1180,8 +1195,9 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code GetCBOR query} ({@code Ouroboros.Consensus.Shelley.Ledger.Query} tag 9): the inner query
    * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
    * mkSerialised}). bean serves the GetCBOR-wrapped staking queries here — {@code GetPoolState}
-   * (19), {@code GetStakeSnapshots} (20) and {@code GetPoolDistr2} (36, {@code query
-   * leadership-schedule --current}'s pool distribution) — whose {@link NodeQueryState} methods
+   * (19), {@code GetStakeSnapshots} (20), {@code GetPoolDistr} (21, {@code query
+   * leadership-schedule --current}'s pool distribution on cardano-cli 10.x) and {@code
+   * GetPoolDistr2} (36, the same on newer CLIs) — whose {@link NodeQueryState} methods
    * already return the bytestring-wrapped result; an unsynced node returns the empty inner result,
    * wrapped. Tag 13 ({@code DebugNewEpochState} protocol-state) is served too (see {@link
    * #protocolState}). Tag 8 ({@code DebugEpochState}, {@code query leadership-schedule --next}'s
@@ -1199,13 +1215,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     long innerLen = r.readArrayHeader(); // [tag] or [tag, arg]
     int tag = readBoundedTag(r);
     // N2C27-1: DebugEpochState (8) and DebugChainDepState (13) take no argument; GetPoolState
-    // (19), GetStakeSnapshots (20) and GetPoolDistr2 (36) take exactly one (the optional pool-id
-    // set).
+    // (19), GetStakeSnapshots (20), GetPoolDistr (21) and GetPoolDistr2 (36) take exactly one
+    // (the optional pool-id set).
     byte[] arg;
     if (tag == 13 || tag == 8) {
       requireLen(innerLen, 1, tag == 13 ? "DebugChainDepState" : "DebugEpochState");
       arg = null;
-    } else if (tag == 19 || tag == 20 || tag == 36) {
+    } else if (tag == 19 || tag == 20 || tag == 21 || tag == 36) {
       requireLen(innerLen, 2, "GetCBOR query tag " + tag);
       arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     } else {
@@ -1224,6 +1240,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       case 8 -> debugEpochState(dijkstra);
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
+      // GetPoolDistr — `query leadership-schedule --current` fires this (`queryPoolDistribution`,
+      // cardano-cli 10.x) for the set-snapshot active-stake distribution it feeds the leader-value
+      // check. Same source and filter rule as tag 36, legacy consensus-copy shape (bare map, no
+      // total — upstream answers it via `fromLedgerPoolDistr` over the tag-36 result).
+      case 21 -> poolDistr1OrEmpty(state.poolDistr1Cbor(arg));
       // GetPoolDistr2 — `query leadership-schedule --current` fires this (`queryPoolDistribution`)
       // for the set-snapshot active-stake distribution it feeds the leader-value check. Filtered to
       // the queried pool set with the full total, like upstream's querySetSnapshotStakePoolDistr.
