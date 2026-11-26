@@ -93,6 +93,52 @@ final class NonMyopicLikelihoodsTest {
         IllegalArgumentException.class, () -> NonMyopicLikelihoods.decodeItem(wrongWidth));
   }
 
+  /**
+   * (+) the seed decoder reads the snapshot's indefinite shape: the live mainnet seed is
+   * {@code [indefinite-map{pool28: indefinite-array[float32]}, pot]} (2885 pools × 100
+   * weights on the Nov-21 snapshot). The old definite-only loop skipped the map and failed
+   * the pot read against the first pool key.
+   */
+  @Test
+  void seedDecoderReadsIndefiniteSnapshotShape() {
+    byte[] item =
+        HEX.parseHex(
+            "82"
+                + "bf"
+                + "581c"
+                + "aa".repeat(28)
+                + "9f"
+                + "fa3f000000"
+                + "fabfa00000"
+                + "ff"
+                + "581c"
+                + "bb".repeat(28)
+                + "9f"
+                + "ff"
+                + "ff"
+                + "1a000f4240");
+    NonMyopicLikelihoods.Decoded decoded = NonMyopicLikelihoods.decodeItem(item);
+    assertEquals(1_000_000L, decoded.rewardPot());
+    List<String> pools =
+        decoded.likelihoods().keySet().stream().map(HEX::formatHex).toList();
+    assertEquals(List.of("aa".repeat(28), "bb".repeat(28)), pools);
+    assertEquals(
+        List.of(0.5f, -1.25f),
+        decoded.likelihoods().values().iterator().next());
+    assertEquals(
+        List.of(),
+        new ArrayList<>(decoded.likelihoods().values()).get(1));
+  }
+
+  /** (-) a truncated indefinite map refuses instead of decoding a prefix silently. */
+  @Test
+  void seedDecoderRefusesTruncatedIndefiniteMap() {
+    byte[] truncated =
+        HEX.parseHex("82" + "bf" + "581c" + "aa".repeat(28) + "9f" + "fa3f000000" + "ff");
+    assertThrows(
+        RuntimeException.class, () -> NonMyopicLikelihoods.decodeItem(truncated));
+  }
+
   /** (-) a short history refuses: every history holds exactly 100 weights. */
   @Test
   void shortHistoryRefuses() {

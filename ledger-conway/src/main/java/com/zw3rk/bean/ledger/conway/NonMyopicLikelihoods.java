@@ -120,19 +120,46 @@ public final class NonMyopicLikelihoods {
     }
     long entries = r.readMapHeader();
     Map<byte[], List<Float>> likelihoods = new LinkedHashMap<>();
-    for (long i = 0; i < entries; i++) {
-      byte[] pool = CborSegments.bytes(r.readByteString());
-      if (pool.length != 28) {
-        throw new IllegalArgumentException("likelihood pool id must be 28 bytes");
+    if (entries < 0) {
+      // R4/B3: the snapshot writer emits large maps indefinite (0xBF … 0xFF) — the live
+      // mainnet seed hit this arm, skipped the map, and failed the pot read against the
+      // first pool key. Iterate to the break instead.
+      while (!r.atBreak()) {
+        readLikelihoodEntry(r, likelihoods);
       }
-      long weights = r.readArrayHeader();
-      List<Float> history = new ArrayList<>((int) Math.min(weights, SAMPLES));
+      if (!r.tryReadBreak()) {
+        throw new IllegalArgumentException("unterminated likelihood map");
+      }
+    } else {
+      for (long i = 0; i < entries; i++) {
+        readLikelihoodEntry(r, likelihoods);
+      }
+    }
+    return new Decoded(likelihoods, r.readUInt());
+  }
+
+  private static void readLikelihoodEntry(
+      com.zw3rk.bean.cbor.CborReader r, Map<byte[], List<Float>> likelihoods) {
+    byte[] pool = CborSegments.bytes(r.readByteString());
+    if (pool.length != 28) {
+      throw new IllegalArgumentException("likelihood pool id must be 28 bytes");
+    }
+    long weights = r.readArrayHeader();
+    List<Float> history = new ArrayList<>(SAMPLES);
+    if (weights < 0) {
+      // Snapshot weight histories are indefinite arrays of 100 float32 words.
+      while (!r.atBreak()) {
+        history.add(readFloat32(r));
+      }
+      if (!r.tryReadBreak()) {
+        throw new IllegalArgumentException("unterminated likelihood weights");
+      }
+    } else {
       for (long k = 0; k < weights; k++) {
         history.add(readFloat32(r));
       }
-      likelihoods.put(pool, history);
     }
-    return new Decoded(likelihoods, r.readUInt());
+    likelihoods.put(pool, history);
   }
 
   private static float readFloat32(com.zw3rk.bean.cbor.CborReader r) {
