@@ -121,6 +121,13 @@ cheapest injection point into the vote path.
    (serve-vs-echo, producer-vs-observer), which no job computed until 11-25.
 4. The gossip javadoc claimed "no amplification" with no test; canary metrics
    were counters read as vibes, never rates with alerts.
+5. The 48 h baseline gate demoted the only storm-shaped signal to INFO while
+   `lagged` stayed 0 (guard images drop re-offers without lagging), so the
+   01:17–01:43Z re-ignition paged nothing: drop-floor WARNs only, ratio
+   INFO pre-baseline. The watchdog's gentle (3x) tier keeps the baseline
+   gate; the unambiguous storm signature (`unrec` marginal > 0,
+   admitted/network ≥ 20, admitted≈drop > 50/s, two consecutive ticks)
+   now ALERTs with no baseline gating (round 3; 58-fixture `--self-test`).
 
 ## What was done
 
@@ -142,6 +149,25 @@ cheapest injection point into the vote path.
   re-sizing (target ~60 min retention, ≥2x headroom); gru+sjc keep gossip
   on. Remaining machines (sin, nrt, iad, fra) pending at postmortem
   writing — see the ops log for the latest state.
+- 2026-11-26 ~01:17–01:43Z: STAGE-1 CANARY RE-IGNITION (the incident this
+  round records). Between the two gossiping relays the echo loop restarted:
+  01:21–01:22Z admitted≈drop≈500→4500/s on gru (sjc mirroring),
+  `unrec` climbing past 150k; 01:41–01:42Z `unrec` ~630k with
+  admitted≈drop ebbing to ~7/s as the capped ring stopped admitting.
+  `lagged` stayed 0 throughout (new guard images drop re-offers without
+  lagging). Gossip turned off on both 01:42:54Z; the storm stops
+  (relay counters reset on restart). Cause: when the current generation is
+  full, markSeen admits WITHOUT recording (fail-open). Every unrecorded
+  vote is re-offered by the sibling after ring eviction and re-admitted —
+  the loop is back. Compounded by the ~7x sizing error (per-generation cap
+  sized for our 20 votes/EB vs ~4.5 distinct committee votes/s, so
+  generations filled in minutes). Lesson: the sibling seam must fail
+  closed; the producer seam may stay fail-open (own carriage), but gossip
+  is optional carriage — refusing a sibling vote costs at most one extra
+  hop. Fix direction (votestorm worker, round 5): fail-closed sibling seam
+  (`sib_refused`), prefer early rotation while the retained window still
+  exceeds 10x the ring lifetime (`early_rot`), both exposed on the
+  heartbeat suffix.
 - Sibling analyses (read, not duplicated here): `leios-votes-REPORT.md`
   (dominant bucket, A/B exoneration), votestorm worker (in-process storm
   regression + relay-side fix; deploy proposal after Fable review).
@@ -185,9 +211,12 @@ cheapest injection point into the vote path.
   `bash /tmp/pull-d2.sh > /tmp/r2/cast.txt; bash /tmp/pull-d5.sh >
   /tmp/r2/d5.txt; bash /tmp/r2/pull-nt2.sh > /tmp/r2/newtip2.txt; cd
   /tmp/r2 && python3 analyze.py cast.txt d5.txt newtip2.txt`.
-- Alarm proof: `--self-test` 44/44 green (positive: pre-21:07Z storm,
-  freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays; negative:
-  healthy fra 00:12–01:09Z 11-26, post-fix shape + trickle + restart,
+- Alarm proof: `--self-test` 58/58 green (positive: pre-21:07Z storm,
+  freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays, plus the
+  11-26 canary re-ignition onset — all three storm rules — and its saturated
+  tail — unrec rule only — both ALERTing on the second consecutive stormy
+  tick with no baseline; negative: healthy fra 00:12–01:09Z 11-26, healthy
+  canary 01:03–01:17Z 11-26, post-fix shape + trickle + restart,
   pre-baseline ratio INFO, advancing tip, healthy cert weeks, d5.tsv format)
   incl. the EB-based stall check added after the slot-based check missed a
   live stall (slots advance on wall clock during a freeze).
@@ -207,22 +236,26 @@ cheapest injection point into the vote path.
 
 ## Action items
 
-- A1 (votestorm worker; Fable APPROVE x3; IN ROLLOUT): relay-side fix
+- A1 (votestorm worker; Fable APPROVE x3; IN ROLLOUT, RE-IGNITED): relay-side fix
   shipped as `70e3d8dd` → `3af40942`+`ece6b7b2` → `5997e2eb`+`250361e6`
   (sig-digest seen cache, per-generation cap, chunked ingest, `leios-guard`
   counters) with storm regression; stage 1 (gru+sjc, gossip re-enabled,
-  image sha256:55ae4059…) shows no storm at 01:17Z; stage 2 HELD for seen
-  re-sizing (`seen_size` cap 5000 hit, `unrec`=267). Closes when the fleet
+  image sha256:55ae4059…) was quiet 01:03–01:17Z but re-ignited ~01:17–01:43Z
+  (fail-open on full generation + ~7x sizing error; gossip off 01:42:54Z).
+  Round-5 fix direction: fail-closed sibling seam (`sib_refused`), early
+  rotation while retention allows (`early_rot`). Closes when the fleet
   is deployed + measured.
 - A2 (coordinator; open): relay version/env history (`flyctl releases -a
   bean-relays`, per-machine env) to pin the storm's start; retained-history
   source for before/after heartbeats (sentry/ClickHouse ingest or dashboard
   scrape history on darwin-1).
-- A3 (done here; Fable review round 2 → 15 fixes shipped): monitor
-  integration — `tools/leios-oracle/vote_inclusion_watch.py` (44-fixture
-  `--self-test`), `lode/runbooks/leios-vote-delivery-monitor.md`, this
-  postmortem. Deployed: darwin-1 in-serve daemon thread + `/api/votewatch`
-  + panel 0 (aggregates only). Fable reviews before dcw/ci.
+- A3 (done here; Fable review round 2 → 15 fixes shipped; round 3: storm
+  signature): monitor integration — `tools/leios-oracle/vote_inclusion_watch.py`
+  (58-fixture `--self-test`: guard-suffix parsing, baseline-independent storm
+  ALERT on 2 consecutive stormy ticks, canary healthy-window negative),
+  `lode/runbooks/leios-vote-delivery-monitor.md`, this postmortem. Deployed:
+  darwin-1 in-serve daemon thread + `/api/votewatch` + panel 0 (aggregates
+  only). Fable reviews before dcw/ci.
 - A4 (worker; done): freeze alarm (tip >180 s while casting ALERT,
   overlay-stall signature WARN) with 11-24 replay fixture.
 - A5 (worker; open): on-chain inclusion decode per day since 2026-08-25

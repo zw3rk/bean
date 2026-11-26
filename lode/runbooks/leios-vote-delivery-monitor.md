@@ -54,6 +54,19 @@ Vote-delivery watchdog".
    vs network ~5/s, lagged ~60/s) is a positive fixture; the healthy fra
    00:12–01:09Z window, a flat post-fix window, the trickle window and a
    restart window are negative fixtures.
+   PLUS the baseline-independent storm signature (round 3 — this is what
+   pages the 01:17–01:43Z canary re-ignition shape that the gated tier
+   missed): per relay/tick, ALERT when ANY of (a) `leios-guard unrec`
+   marginal > 0 on a guard-image (gossip-capable) relay — or `sib_refused`
+   marginal > 0, or `early_rot` advancing inside a 10 min window; (b)
+   admitted/s ≥ 20 with admitted/network ≥ 20; (c) admitted/s and drop/s
+   both > 50/s within 25% (echo) — holds on 2 CONSECUTIVE driver ticks
+   (`update_storm_streak`; per-relay streaks persist in
+   `app/data/vote-watch-state.json`, reset by any clean tick or counter
+   reset) with NO 48 h baseline gating. The 3x gentle tier above keeps its
+   gate. Fixtures: 01:21–01:22Z onset (all three rules fire) and the
+   01:41–01:42Z saturated tail (unrec rule only) ALERT on the second tick;
+   the healthy canary 01:03–01:17Z window stays ok.
 5. Producer vote-buffer wipes (`check_vote_buffer` over `vote-buffer:`
    lines from the d2 status tail and/or the relay tail): ALERT on any
    `reclaimed`/`laggedOut` advance (a wipe or a snap-forward at 300+
@@ -94,6 +107,11 @@ seen_size unrec` suffix to the heartbeat. Watch `seen_hit` (siblings
 re-offered, remembered, dropped before re-admit — the storm's fuel),
 `unrec` (admitted but unremembered while the per-generation cap holds),
 and `drop`/`lagged` marginals. `new` should track the committee vote rate.
+Round-5 images may append `sib_refused` (sibling-seam fail-closed refusals)
+and `early_rot` (generation rotations); the watcher parses both when
+present (missing = rule off, never an error). The 01:17–01:43Z canary
+re-ignition is the reference shape: `unrec` climbing past 150k by 01:22Z
+to ~630k by 01:42Z with `lagged` 0 throughout.
 
 ## Alert routing
 

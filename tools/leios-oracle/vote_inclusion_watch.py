@@ -11,7 +11,10 @@ Checks, from bounded log tails (never whole files):
   4. relay amplification: marginal admitted/s vs NETWORK vote rate
      (d5 VoteAcquired/s, never our own cast rate) per relay
      (ALERT admitted/network > 3 sustained 10 min, baseline-gated),
-     lagged/s > 0 sustained
+     lagged/s > 0 sustained, PLUS the baseline-independent storm
+     signature (guard unrec/sib_refused/early_rot, vote-rate ratio >= 20,
+     admitted~=drop > 50/s) which ALERTs on 2 consecutive stormy ticks
+     with no baseline gating (update_storm_streak holds the memory).
   5. on-chain ground truth: our-seat share of cert voter sets per hour
      (feeds the Part A decode; TSV rows `hour rb n_voters n_ours`)
   6. vote-buffer wipes: producer `vote-buffer:` reclaimed/laggedOut marginals
@@ -96,6 +99,18 @@ CERT_RE = re.compile(r"LeiosCertified")
 HEARTBEAT_RE = re.compile(
     r"leios votes in=(\d+) admitted=(\d+) out=(\d+) drop=(\d+) lagged=(\d+) subs=(\d+)"
 )
+# Relay `leios-guard` suffix (guard images only, hence gossip-capable):
+# `leios-guard sib_admitted= new= seen_hit= stale_drop= seen_size= unrec=`
+# (all cumulative; marginals only). Round-5 images may append `sib_refused=`
+# (sibling-seam fail-closed refusals) and `early_rot=` (generation
+# rotations); both are optional and parsed when present. Lines without the
+# suffix are pre-guard images: no unrec signal, rule (a) stays off.
+GUARD_RE = re.compile(
+    r"leios-guard sib_admitted=(\d+) new=(\d+) seen_hit=(\d+) "
+    r"stale_drop=(\d+) seen_size=(\d+) unrec=(\d+)"
+)
+SIB_REFUSED_RE = re.compile(r"sib_refused=(\d+)")
+EARLY_ROT_RE = re.compile(r"early_rot=(\d+)")
 # Producer vote-buffer status: `vote-buffer: received= admitted= dropped=
 # laggedOut= reclaimed= served= ...` (cumulative; marginals only).
 VOTEBUF_RE = re.compile(
@@ -120,6 +135,22 @@ RATIO_WINDOW_MIN = 10.0
 LAGGED_ALERT_PER_S = 0.5
 DROP_WARN_PER_S = 0.5
 MIN_NETWORK_PER_S = 0.2
+
+# Unambiguous storm signature (2026-11-26 canary re-ignition: admitted ~ drop
+# ~ 433-4500/s, unrec -> ~630k, lagged 0, ratio ~10^2-10^3). Fires with NO
+# baseline gating; the gentle 3x tier above stays baseline-gated. All three
+# rules need the signature on STORM_STREAK consecutive driver ticks
+# (update_storm_streak holds the memory); each tick evaluates its last
+# marginal heartbeat interval (~30-60 s inside the 5-min tick window).
+# (b) additionally requires admitted/s >= STORM_ADMIT_PER_S so a network-rate
+# estimate sitting at the floor can never page a quiet relay on ratio alone.
+# (c) needs no landing exclusion: no healthy relay (landing or not) shows
+# admitted ~= drop above 50/s (healthy landing: drop ~0).
+STORM_RATIO = 20.0
+STORM_ADMIT_PER_S = 20.0
+STORM_EQUIV_PER_S = 50.0
+STORM_EQUIV_TOL = 0.25
+STORM_STREAK = 2
 
 # Producer status is stale (dead/silent node, fail-closed) when the newest
 # status line is older than this.
@@ -416,6 +447,127 @@ def check_relay_amplification(heartbeat_text, span_min=None,
     return level, msgs
 
 
+def parse_guard_lines(text):
+    """Per heartbeat line: guard tuple or None (suffix absent = pre-guard).
+
+    Tuple: (sib_admitted, new, seen_hit, stale_drop, seen_size, unrec,
+    sib_refused|None, early_rot|None). Only lines carrying a relay
+    heartbeat are considered; alignment with parse_heartbeat_lines holds.
+    """
+    out = []
+    for line in text.splitlines():
+        if not HEARTBEAT_RE.search(line):
+            continue
+        m = GUARD_RE.search(line)
+        if not m:
+            out.append(None)
+            continue
+        r = SIB_REFUSED_RE.search(line)
+        e = EARLY_ROT_RE.search(line)
+        out.append(tuple(int(g) for g in m.groups()) + (
+            int(r.group(1)) if r else None,
+            int(e.group(1)) if e else None,
+        ))
+    return out
+
+
+def storm_tick_flags(heartbeat_text, network_per_s=None):
+    """(storm, reasons, notes) for the last marginal interval of one tick.
+
+    storm is True when ANY unambiguous rule fires:
+      (a) guard suffix present at both ends (gossip-capable image) with
+          unrec marginal > 0 (fail-open re-admission), or sib_refused
+          marginal > 0, or early_rot advancing inside a <= 10 min window
+          (provisional: the counter ships after round 5);
+      (b) admitted/s >= STORM_ADMIT_PER_S with admitted/network >=
+          STORM_RATIO (unknown/tiny network skips the rule, never divides);
+      (c) admitted/s and drop/s both > STORM_EQUIV_PER_S within
+          STORM_EQUIV_TOL (echo: every admission drops).
+    A counter reset returns (False, [], [reset note]); zero/unknown network
+    disables (b) only. Never divides cumulative counters.
+    """
+    rows = parse_heartbeat_lines(heartbeat_text)
+    if len(rows) < 2:
+        return False, [], ["fewer than 2 heartbeat lines in window"]
+    guards = parse_guard_lines(heartbeat_text)
+    times = []
+    for line in heartbeat_text.splitlines():
+        if HEARTBEAT_RE.search(line):
+            m = TS_RE.search(line)
+            if m:
+                try:
+                    times.append(ts_epoch(m.group(1)))
+                except ValueError:
+                    pass
+    if len(times) >= 2 and times[-1] > times[-2]:
+        secs = times[-1] - times[-2]
+    else:
+        secs = derive_span_min(heartbeat_text, 5.0) * 60.0
+    if secs <= 0:
+        return False, [], ["non-positive span, marginals skipped"]
+    if any(rows[-1][i] < rows[-2][i] for i in range(6)):
+        return False, [], ["note: heartbeat counter reset (restart?) — marginals skipped"]
+    admitted_s = (rows[-1][1] - rows[-2][1]) / secs
+    drop_s = (rows[-1][3] - rows[-2][3]) / secs
+    reasons, notes = [], []
+    have_guard = (
+        len(guards) >= 2 and guards[-1] is not None and guards[-2] is not None
+    )
+    if have_guard:
+        if any(guards[-1][i] < guards[-2][i] for i in (0, 1, 2, 3, 4, 5)):
+            return False, [], ["note: guard counter reset (restart?) — marginals skipped"]
+        unrec_d = guards[-1][5] - guards[-2][5]
+        if unrec_d > 0:
+            reasons.append(f"unrec +{unrec_d} (fail-open re-admit?)")
+        cur_ref, prev_ref = guards[-1][6], guards[-2][6]
+        if cur_ref is not None and prev_ref is not None and cur_ref - prev_ref > 0:
+            reasons.append(f"sib_refused +{cur_ref - prev_ref} (sibling seam refusing)")
+        cur_rot, prev_rot = guards[-1][7], guards[-2][7]
+        if (cur_rot is not None and prev_rot is not None
+                and cur_rot - prev_rot > 0 and secs <= 600):
+            reasons.append(f"early_rot +{cur_rot - prev_rot} (generation churn)")
+        notes.append(f"guard: unrec marginal +{unrec_d} over {secs:.0f}s")
+    else:
+        notes.append("note: no guard suffix (pre-guard image, rule (a) off)")
+    if network_per_s is not None and network_per_s > MIN_NETWORK_PER_S:
+        ratio = admitted_s / network_per_s
+        notes.append(f"storm ratio admitted/network {ratio:.1f} (page >= {STORM_RATIO:.0f})")
+        if admitted_s >= STORM_ADMIT_PER_S and ratio >= STORM_RATIO:
+            reasons.append(
+                f"admitted/network {ratio:.0f} at {admitted_s:.0f}/s (storm rate)")
+    else:
+        notes.append("note: storm ratio skipped (no network baseline this tick)")
+    if admitted_s > STORM_EQUIV_PER_S and drop_s > STORM_EQUIV_PER_S:
+        big = max(admitted_s, drop_s)
+        if big > 0 and abs(admitted_s - drop_s) / big <= STORM_EQUIV_TOL:
+            reasons.append(f"admitted~=drop {admitted_s:.0f}/s (echo)")
+    return bool(reasons), reasons, notes
+
+
+def update_storm_streak(prev_streak, heartbeat_text, network_per_s=None):
+    """Two-tick persistence for the storm signature.
+
+    Returns (new_streak, level, msgs): new_streak counts consecutive stormy
+    ticks; ALERT only at >= STORM_STREAK (2) regardless of the 48 h
+    baseline. A clean tick (or a counter reset) resets to 0. The driver
+    persists new_streak per relay in vote-watch-state.json.
+    """
+    try:
+        prev = int(prev_streak)
+    except (TypeError, ValueError):
+        prev = 0
+    storm, reasons, notes = storm_tick_flags(heartbeat_text, network_per_s)
+    if storm:
+        new = prev + 1
+        if new >= STORM_STREAK:
+            return new, ALERT, [
+                f"storm signature {new}/{STORM_STREAK} ticks: " + "; ".join(reasons)]
+        return new, 0, [
+            f"info: storm signature {new}/{STORM_STREAK} ticks "
+            "(confirming next tick): " + "; ".join(reasons)]
+    return 0, 0, ["ok: no storm signature this tick"] + notes
+
+
 def parse_votebuf_lines(text):
     """Producer `vote-buffer:` tail -> [(received, admitted, dropped, laggedOut, reclaimed)]."""
     out = []
@@ -668,6 +820,36 @@ SELF_TEST_TRICKLE_HB = """\
 2026-11-25T22:10:00Z relay leios votes in=5200360 admitted=4500360 out=4500360 drop=4500001 lagged=46001 subs=6
 """
 
+# Healthy stage-1 canary (negative): gru 01:03:02Z + 01:03:32Z 11-26 replay
+# (guard image, gossip on, admitted ~3.9/s vs network ~4.4/s, unrec 0) -> ok.
+SELF_TEST_CANARY_HEALTHY_HB = """\
+2026-11-26T01:03:02Z relay leios votes in=1260 admitted=1260 out=2002 drop=441 lagged=0 subs=19 | leios-guard sib_admitted=1260 new=1260 seen_hit=1576 stale_drop=0 seen_size=1260 unrec=0
+2026-11-26T01:03:32Z relay leios votes in=1377 admitted=1377 out=2119 drop=558 lagged=0 subs=19 | leios-guard sib_admitted=1377 new=1377 seen_hit=1693 stale_drop=0 seen_size=1377 unrec=0
+"""
+
+# Canary re-ignition onset (positive): gru 01:21:02Z -> 01:21:32Z ->
+# 01:22:02Z 11-26 replay. Interval 1: admitted~=drop ~504/s, unrec
+# +15116; interval 2: admitted~=drop ~4488/s, unrec +134851. Tick A is the
+# first two lines, tick B the last two (consecutive driver ticks sharing a
+# boundary heartbeat). Either tick alone is stormy; two in a row ALERTs.
+SELF_TEST_STORM_ONSET_A_HB = """\
+2026-11-26T01:21:02Z relay leios votes in=8187 admitted=5962 out=15576 drop=5143 lagged=0 subs=19 | leios-guard sib_admitted=5962 new=8187 seen_hit=15758 stale_drop=0 seen_size=5000 unrec=3187
+2026-11-26T01:21:32Z relay leios votes in=23303 admitted=21069 out=30683 drop=20250 lagged=0 subs=19 | leios-guard sib_admitted=21069 new=23303 seen_hit=15758 stale_drop=0 seen_size=5000 unrec=18303
+"""
+SELF_TEST_STORM_ONSET_B_HB = """\
+2026-11-26T01:21:32Z relay leios votes in=23303 admitted=21069 out=30683 drop=20250 lagged=0 subs=19 | leios-guard sib_admitted=21069 new=23303 seen_hit=15758 stale_drop=0 seen_size=5000 unrec=18303
+2026-11-26T01:22:02Z relay leios votes in=158154 admitted=155719 out=165333 drop=154900 lagged=0 subs=19 | leios-guard sib_admitted=155719 new=158154 seen_hit=15758 stale_drop=0 seen_size=5000 unrec=153154
+"""
+
+# Saturated storm tail (positive for rule (a) only): gru 01:41:02Z ->
+# 01:42:32Z 11-26 replay (unrec ~630k, marginal +497; admitted/drop only
+# ~7/s as the capped ring stops admitting). Ratio and echo rules stay
+# quiet; the unrec rule still fires.
+SELF_TEST_STORM_PEAK_HB = """\
+2026-11-26T01:41:02Z relay leios votes in=639212 admitted=631792 out=647959 drop=630973 lagged=0 subs=19 | leios-guard sib_admitted=631792 new=639212 seen_hit=27723 stale_drop=0 seen_size=9590 unrec=629622
+2026-11-26T01:42:32Z relay leios votes in=640119 admitted=632450 out=649436 drop=631631 lagged=0 subs=19 | leios-guard sib_admitted=632450 new=640119 seen_hit=29392 stale_drop=0 seen_size=10000 unrec=630119
+"""
+
 SELF_TEST_LAGGED_HB = """\
 2026-11-25T20:50:00Z relay leios votes in=1000000 admitted=900000 out=900000 drop=900000 lagged=10000 subs=12
 2026-11-25T21:00:00Z relay leios votes in=1000600 admitted=900060 out=900060 drop=900000 lagged=10600 subs=12
@@ -802,6 +984,71 @@ def self_test():
     lvl, msgs = check_relay_amplification(
         SELF_TEST_TRICKLE_HB, network_per_s=5.7, baseline_ready=True)
     expect(lvl == 0, f"trickle heartbeat should be ok: {msgs}")
+    # Guard suffix: healthy canary parses unrec=0; pre-guard images -> None.
+    g = parse_guard_lines(SELF_TEST_CANARY_HEALTHY_HB)
+    expect(len(g) == 2 and g[0] is not None and g[0][5] == 0
+           and g[1] is not None and g[1][5] == 0,
+           f"healthy canary guard should parse unrec=0: {g}")
+    g = parse_guard_lines(SELF_TEST_FRA_HEALTHY_HB)
+    expect(all(x is None for x in g),
+           f"pre-guard image should parse no guard: {g}")
+    # Healthy canary window (01:03-01:17Z shape): no rule fires, streak 0.
+    storm, reasons, _notes = storm_tick_flags(
+        SELF_TEST_CANARY_HEALTHY_HB, network_per_s=4.4)
+    expect(not storm and not reasons,
+           f"healthy canary should not be stormy: {reasons}")
+    streak, lvl, msgs = update_storm_streak(0, SELF_TEST_CANARY_HEALTHY_HB,
+                                            network_per_s=4.4)
+    expect(streak == 0 and lvl == 0,
+           f"healthy canary streak should stay 0: {msgs}")
+    streak, lvl, msgs = update_storm_streak(0, SELF_TEST_CANARY_HEALTHY_HB)
+    expect(streak == 0 and lvl == 0,
+           f"healthy canary without network should stay 0: {msgs}")
+    # Storm onset tick B alone: all three rules fire (unrec, ratio, echo).
+    storm, reasons, _notes = storm_tick_flags(
+        SELF_TEST_STORM_ONSET_B_HB, network_per_s=4.5)
+    joined = " ".join(reasons)
+    expect(storm and "unrec +134851" in joined
+           and "admitted/network" in joined and "admitted~=drop" in joined,
+           f"onset tick should trip all three rules: {reasons}")
+    # ... and it fires with NO baseline and NO network (rules (a)+(c)).
+    storm, reasons, _notes = storm_tick_flags(SELF_TEST_STORM_ONSET_B_HB)
+    joined = " ".join(reasons)
+    expect(storm and "unrec" in joined and "admitted~=drop" in joined,
+           f"onset tick should fire without network/baseline: {reasons}")
+    # Two consecutive stormy ticks ALERT (2-tick persistence); one does not.
+    streak, lvl, msgs = update_storm_streak(0, SELF_TEST_STORM_ONSET_A_HB,
+                                           network_per_s=4.5)
+    expect(streak == 1 and lvl == 0,
+           f"first stormy tick should confirm, not page: {msgs}")
+    streak, lvl, msgs = update_storm_streak(1, SELF_TEST_STORM_ONSET_B_HB,
+                                           network_per_s=4.5)
+    expect(streak == 2 and lvl == ALERT and "storm signature 2/2" in " ".join(msgs),
+           f"second stormy tick should ALERT: {msgs}")
+    # A clean tick resets the streak (no flap paging).
+    streak, lvl, msgs = update_storm_streak(1, SELF_TEST_CANARY_HEALTHY_HB,
+                                           network_per_s=4.4)
+    expect(streak == 0 and lvl == 0,
+           f"clean tick should reset the streak: {msgs}")
+    # Saturated tail: only the unrec rule fires, but twice still ALERTs.
+    storm, reasons, _notes = storm_tick_flags(
+        SELF_TEST_STORM_PEAK_HB, network_per_s=4.5)
+    joined = " ".join(reasons)
+    expect(storm and "unrec +497" in joined
+           and "admitted/network" not in joined and "admitted~=drop" not in joined,
+           f"saturated tail should fire unrec only: {reasons}")
+    streak, lvl, _msgs = update_storm_streak(0, SELF_TEST_STORM_PEAK_HB,
+                                            network_per_s=4.5)
+    expect(streak == 1 and lvl == 0, "saturated tail first tick confirms")
+    streak, lvl, msgs = update_storm_streak(streak, SELF_TEST_STORM_PEAK_HB,
+                                           network_per_s=4.5)
+    expect(streak == 2 and lvl == ALERT,
+           f"saturated tail second tick should ALERT: {msgs}")
+    # Pre-guard storm shape (no suffix): rule (a) off, no crash.
+    storm, _reasons, notes = storm_tick_flags(
+        SELF_TEST_FRA_HEALTHY_HB, network_per_s=5.7)
+    expect(not storm and "rule (a) off" in " ".join(notes),
+           f"pre-guard image should skip rule (a): {notes}")
     # Current build format (no vote-skips/pulse-age trailer) still rates casts.
     lvl, msgs = check_producer(SELF_TEST_NEWFMT_STATUS)
     expect(lvl == 0, f"new-format status should be ok: {msgs}")
