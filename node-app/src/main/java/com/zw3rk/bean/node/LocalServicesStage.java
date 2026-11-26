@@ -141,6 +141,16 @@ final class LocalServicesStage {
     if (headerMonitor != null && snapshotQueryState != null) {
       headerMonitor.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryState));
     }
+    // N2C nonces on the snapshot/single-peer path: no SettledNonceCheckpointer runs here (that is
+    // the multi-peer follow's), so the chain query state would answer NeutralNonce placeholders
+    // and `leadership-schedule --next` would refuse with "Candidate nonce is still evolving".
+    // Bind the header monitor's live PraosState instead — seeded from the snapshot's own nonces
+    // and evolved by every validated header. Volatile-vs-settled staleness is schedule-neutral:
+    // candidate/lab only change at epoch boundaries (fork-stable), and evolving is only
+    // inequality-checked by the CLI.
+    if (headerMonitor != null && chainQueryState != null) {
+      chainQueryState.bindPraosNonces(headerMonitor::nonces);
+    }
 
     AtomicBoolean running = new AtomicBoolean(true);
     AtomicBoolean relayHealthReady =
