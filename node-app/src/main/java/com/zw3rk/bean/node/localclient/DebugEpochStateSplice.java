@@ -963,9 +963,24 @@ public final class DebugEpochStateSplice {
 
     StakeSnapshots snapshots =
         ls.stakeSnapshots().orElseThrow(() -> new Unservable("stake snapshots are not bound"));
-    SnapInput mark = toSnapInput(snapshots.mark(), leiosKeys, floorStampFor(ls, tipEpoch));
-    SnapInput set = toSnapInput(snapshots.set(), leiosKeys, floorStampFor(ls, tipEpoch - 1));
-    SnapInput go = toSnapInput(snapshots.go(), leiosKeys, floorStampFor(ls, tipEpoch - 2));
+    SnapInput mark =
+        toSnapInput(
+            snapshots.mark(),
+            leiosKeys,
+            floorStampFor(ls, tipEpoch),
+            ls::currentPoolParametersOf);
+    SnapInput set =
+        toSnapInput(
+            snapshots.set(),
+            leiosKeys,
+            floorStampFor(ls, tipEpoch - 1),
+            ls::currentPoolParametersOf);
+    SnapInput go =
+        toSnapInput(
+            snapshots.go(),
+            leiosKeys,
+            floorStampFor(ls, tipEpoch - 2),
+            ls::currentPoolParametersOf);
 
     long deposited = 0;
     for (long d : ls.stakeDeposits().values()) {
@@ -1037,10 +1052,22 @@ public final class DebugEpochStateSplice {
    * (a snapshot decode gap, not a post-freeze registration). Zero-stake entries are skipped
    * (upstream's {@code ActiveStake} holds no zeros); a negative entry refuses.
    */
+  /**
+   * Build one snapshot's serve inputs. The snapshot file's frozen reward-state rows carry no
+   * relays or metadata (that shape only keeps reward-relevant fields), so those two 2025 row
+   * fields fall back to the pool's live registration params when the frozen row lacks them —
+   * correct whenever the pool has not re-registered since the snapshot boundary (relays and
+   * metadata do not enter the leadership schedule either way). Fail-closed only when neither
+   * source has relay bytes.
+   *
+   * @param liveParams the live registration params by pool-id hex (for the relay/metadata
+   *     fallback)
+   */
   static SnapInput toSnapInput(
       StakeSnapshot snap,
       Map<String, LedgerState.LeiosKeyState> liveKeys,
-      java.util.function.Function<String, Optional<Long>> floorStamp) {
+      java.util.function.Function<String, Optional<Long>> floorStamp,
+      java.util.function.Function<String, Optional<PoolParameters>> liveParams) {
     Map<String, PoolParameters> frozen = snap.poolParams();
     Map<String, byte[]> vrfs = snap.poolVrfs();
     Map<String, List<Credential>> delegatorsByPool = new HashMap<>();
@@ -1110,8 +1137,24 @@ public final class DebugEpochStateSplice {
               p.rewardAccount(),
               p.owners(),
               p.rawRelays()
-                  .orElseThrow(() -> new Unservable("snapshot pool " + hex + " has no relay bytes")),
-              p.rawMetadata().orElse(null)));
+                  .orElseGet(
+                      () ->
+                          liveParams
+                              .apply(hex)
+                              .flatMap(PoolParameters::rawRelays)
+                              .orElseThrow(
+                                  () ->
+                                      new Unservable(
+                                          "snapshot pool "
+                                              + hex
+                                              + " has no relay bytes (frozen or live)"))),
+              p.rawMetadata()
+                  .orElseGet(
+                      () ->
+                          liveParams
+                              .apply(hex)
+                              .flatMap(PoolParameters::rawMetadata)
+                              .orElse(null))));
     }
     Map<Credential, byte[]> delegations = new LinkedHashMap<>();
     for (Map.Entry<Credential, byte[]> e : snap.delegations().entrySet()) {

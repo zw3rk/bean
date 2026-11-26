@@ -220,7 +220,7 @@ final class DebugEpochStateKeyedSeatsTest {
     DebugEpochStateSplice.Unservable e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.toSnapInput(snap, live, hex -> Optional.of(3L)));
+            () -> DebugEpochStateSplice.toSnapInput(snap, live, hex -> Optional.of(3L), hex -> Optional.empty()));
     assertTrue(
         e.getMessage().contains("lack the frozen BLS key"), "got: " + e.getMessage());
   }
@@ -253,7 +253,7 @@ final class DebugEpochStateKeyedSeatsTest {
     Map<String, LedgerState.LeiosKeyState> live =
         Map.of(poolHex, new LedgerState.LeiosKeyState(VK, POP, 9L));
     DebugEpochStateSplice.SnapInput in =
-        DebugEpochStateSplice.toSnapInput(snap, live, hex -> Optional.empty());
+        DebugEpochStateSplice.toSnapInput(snap, live, hex -> Optional.empty(), hex -> Optional.empty());
     assertTrue(
         in.pools().values().iterator().next().blsOrNull() == null,
         "a post-freeze key leaves the frozen row keyless");

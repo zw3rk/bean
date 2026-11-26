@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -355,8 +356,56 @@ final class DebugEpochStateSnapshotOracleTest {
     DebugEpochStateSplice.Unservable e =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
-            () -> DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.empty()));
+            () -> DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.empty(), hex -> Optional.empty()));
     assertTrue(e.getMessage().contains("no retained registration epoch"), "got: " + e.getMessage());
+  }
+
+  /**
+   * (+) a snapshot pool whose frozen row lacks relay bytes falls back to the live registration
+   * params: the snapshot reward-state shape keeps no relays, so the 2025 row takes them (and
+   * the metadata) from the live params. Correct whenever the pool has not re-registered since
+   * the snapshot boundary — and relays never enter the leadership schedule either way.
+   */
+  @Test
+  void snapshotPoolWithoutFrozenRelaysFallsBackToLive() {
+    String poolHex = "ab".repeat(28);
+    byte[] liveRelays = HEX.parseHex("80");
+    PoolParameters frozen =
+        new PoolParameters(
+            1_000_000L,
+            340L,
+            new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+            Credential.keyHash(h(28, 0x55)),
+            List.of(),
+            List.of(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty());
+    PoolParameters live =
+        new PoolParameters(
+            1_000_000L,
+            340L,
+            new Ratio(BigInteger.ONE, BigInteger.valueOf(50)),
+            Credential.keyHash(h(28, 0x55)),
+            List.of(),
+            List.of(),
+            Optional.of(liveRelays),
+            Optional.empty(),
+            Optional.empty());
+    Credential staker = Credential.keyHash(h(28, 0x66));
+    StakeSnapshot snap =
+        new StakeSnapshot(
+            Map.of(staker, 1_000L),
+            Map.of(staker, HEX.parseHex(poolHex)),
+            Map.of(poolHex, h(32, 0x11)),
+            Map.of(poolHex, frozen));
+    DebugEpochStateSplice.SnapInput in =
+        DebugEpochStateSplice.toSnapInput(
+            snap, Map.of(), hex -> Optional.empty(), hex -> Optional.of(live));
+    DebugEpochStateEncoder.StakePoolSnapShotView row =
+        in.pools().values().iterator().next();
+    assertArrayEquals(liveRelays, row.relaysVerbatim(), "the row carries the live relays");
+    assertNull(row.metadataVerbatim(), "absent metadata stays null");
   }
 
   /**
@@ -385,7 +434,7 @@ final class DebugEpochStateSnapshotOracleTest {
             Map.of(poolHex, h(32, 0x11)),
             Map.of(poolHex, params));
     DebugEpochStateSplice.SnapInput in =
-        DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.of(7L));
+        DebugEpochStateSplice.toSnapInput(snap, Map.of(), hex -> Optional.of(7L), hex -> Optional.empty());
     DebugEpochStateEncoder.StakePoolSnapShotView row =
         in.pools().values().iterator().next();
     byte[] bls = row.blsOrNull();
