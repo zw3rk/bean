@@ -12,9 +12,10 @@ title: "Postmortem: Leios vote echo storm — relay gossip re-admitted evicted v
   certified EBs at IOG's `leios1-rel-a-1` (epochs 152–154, 608 certifiable
   EBs, 173 missed quorum). 46 of 83 uncertified EBs we voted on would
   plausibly have crossed τ=0.75 with our votes.
-- **Status:** Mitigated (gossip off, storm gone). Root cause established from
-  code + relay heartbeats; ignition order still open. Fix owned by the
-  votestorm worker; monitors land here.
+- **Status:** Mitigated (gossip off 21:00–21:07Z, storm gone; guard-image
+  rollout in progress on gru+sjc with gossip re-enabled). Root cause
+  established from code + relay heartbeats; ignition order still open. Fix
+  shipped by the votestorm worker (Fable APPROVE x3); monitors land here.
 - **Components:** cardano-bean `LeiosVoteBuffer` (ring eviction forgets dedup),
   bean-ops `SwarmVoteGossip` (sibling re-admit; `LEIOS_VOTE_GOSSIP=1`), relay
   vote-ingest seam. Producer casting is exonerated.
@@ -95,6 +96,18 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
 - Haskell-mesh credit-drop: Haskell consumers hold 100 outstanding; bean's own
   Notify server is request-driven (never drops for no credit).
 
+## Contributing factor (confirmed during the fix review)
+
+The producer forwards PEER votes to the relay store without BLS
+verification (`LeiosFollowMain.java:709`, confirmed 11-25; intake
+`LeiosEbFollower.java:2217`, `LeiosOfferIntake.java:490`). This is what made
+the Fable-blocker real: a relay-only seen-key of (RB, voter) would let a
+malicious relay censor by forging one vote per key — the fix keys the seen
+cache on the signature digest instead. The deeper repair (verify peer votes
+at the producer before relaying them) is a backlog action item below: the
+relay guard bounds amplification, but unverified peer votes remain the
+cheapest injection point into the vote path.
+
 ## Detection gap (how we missed it)
 
 1. No chain-anchored inclusion tracking existed. `own-vote-in-cert` is
@@ -112,38 +125,78 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
 ## What was done
 
 - 21:00–21:07Z: gossip off on all 6 relays (mitigation, storm gone).
+- Relay fix + staged rollout (bean-ops `fix/relay-vote-storm`, owner GO
+  'after 00:43Z, 2 then 6'): `70e3d8dd` (sig-digest `LeiosVoteSeenCache`
+  at both ingest seams, fail-open stale drop, heartbeat `leios-guard`
+  suffix) → Fable CHANGES REQUIRED (seen key without signature = censor
+  vector) → `3af40942`+`ece6b7b2` (sig-digest key, 5k/generation 30k cap
+  fail-open, heap holder, chunked ingest at both seams, catch-up rotation)
+  → Fable r2 APPROVE WITH NITS → `5997e2eb`+`250361e6` (rotation re-anchor,
+  digest seed, `unrec` counter) → Fable r3 APPROVE (3rd approval).
+  Image `registry.fly.io/bean-relays:relay-voteguard-250361e6`
+  (sha256:55ae4059…): stage 1 gru+sjc 2026-11-26 ~00:58/~01:02Z with
+  `LEIOS_VOTE_GOSSIP=1`. Stage-1 15-min watch (01:03–01:17Z): no storm
+  (admitted ≈ landing-relay rate, lagged 0, `seen_hit` ~14.8k each) — but
+  `seen_size` hit the 5000 cap with `unrec`=267 (sizing assumed our votes
+  only vs the real ~4.5 distinct committee votes/s). Stage 2 HELD for
+  re-sizing (target ~60 min retention, ≥2x headroom); gru+sjc keep gossip
+  on. Remaining machines (sin, nrt, iad, fra) pending at postmortem
+  writing — see the ops log for the latest state.
 - Sibling analyses (read, not duplicated here): `leios-votes-REPORT.md`
   (dominant bucket, A/B exoneration), votestorm worker (in-process storm
   regression + relay-side fix; deploy proposal after Fable review).
-- Here: `tools/leios-oracle/vote_inclusion_watch.py` extended (checks 4–5:
-  relay amplification ratio>3/10 min + lagged/s>0.5 ALERT, freeze window with
-  overlay-stall signature, on-chain cert inclusion consumer) with 17-fixture
-  `--self-test` green (storm window positive, post-fix shape + trickle
-  negative, 11-24 freeze replay positive, new producer status format);
-  `lode/runbooks/leios-vote-delivery-monitor.md` updated (marginal-only rule,
-  calibration, read-only queries, alert route proposal, dashboard panels).
+- Here: `tools/leios-oracle/vote_inclusion_watch.py` extended (checks 4–8:
+  relay amplification admitted/network>3/10 min baseline-gated + lagged/s>0.5
+  ALERT, producer vote-buffer wipe ALERT, EB-cert rate, relay presence,
+  freeze window with overlay-stall signature, on-chain cert inclusion
+  consumer) with 44-fixture `--self-test` green (storm + freeze + Leios-stall
+  + buffer-wipe + stale-producer positives; healthy-fra + trickle + restart +
+  pre-baseline-INFO + d5.tsv + split-hour negatives);
+  `lode/runbooks/leios-vote-delivery-monitor.md` rewritten to the deployed
+  daemon-thread system (ntfy.sh transition alerting, launchd restart path).
 
 ## Validation
 
-- The coordinator's after-measurement runs ~00:43Z 11-26 (same MEASURE method).
-  Independent rerun over ≥6 h after 21:15Z (method: MEASURE §9 — batch arrival
-  ever/before cert, per-RB {0,19} split, certified EBs, our-EB certification):
-  CONFIRM iff M1–M4 reproduce the noise band on shared buckets, else the
-  echo-storm hypothesis is RETRACTED with a divergence table. At postmortem
-  writing (21:48Z) the window is not yet complete — status BLOCKED on time,
-  early sample recorded in the DONE report.
-- Alarm proof: `--self-test` 20/20 green (positive: storm + freeze + Leios-stall
-  replays; negative: post-fix shape + trickle + advancing tip + healthy cert
-  weeks) incl. EB-based stall check added after the slot-based check missed a
+- Coordinator gossip-off validation, 21:15Z 11-25 → 00:35Z 11-26 (~3.3 h,
+  same MEASURE method, seats 14–31 + 147; `muse/leios-votes-AFTER.md`):
+
+  | quantity | before (block 2, 373 EBs) | AFTER (211 EBs, 4009 votes) |
+  |---|---|---|
+  | votes ever arrived at d5 | 77.2% (22.8% never) | 98.8% (1.2% never) |
+  | arrived before quorum/cert | 80.2% | 95.1% |
+  | per-RB arrival count (of 19) | {0:83, 19:284} | {0:2, 9:1, 18:1, 19:207} |
+  | certified RBs, zero of ours at quorum | 52/286 = 18.2% | 7/182 = 3.8% |
+  | certified RBs, all ours at quorum | 218/286 = 76.2% | 168/182 = 92.3% |
+  | arrival delay (arrived only) | p50 2.50, p90 3.13 s | p50 2.28 s, p90 2.52 s, p99 9.64 s |
+
+  Caveats recorded there: one ~3.3 h window, no A/B time-matched control,
+  4 imperfect RBs + 6 unjoined EBs look like forks/edges.
+- Round-2 rerun, 21:15Z 11-25 → ~01:26Z 11-26 (~4.2 h, same method, same
+  19-seat set, d5 clock +2.02 s): cast 6403 votes / 337 joined EBs —
+  ever-arrived 99.2% (never 0.8%), before-cert 96.7%, per-RB
+  {0:2, 9:1, 18:1, 19:333}, zero-at-quorum 7/287 = 2.4%,
+  delays p50 2.26 / p90 2.52 / p99 9.64 s. The SAME 4 imperfect RBs and the
+  same 7 zero-quorum RBs as AFTER, plus 126 more perfect RBs; delay
+  percentiles reproduce to the decimal. Verdict: CONFIRM on shared buckets
+  (differences consistent with larger N). The full ≥6 h window closes
+  ≥03:15Z 11-26 — re-extend the pulls past 03:15Z and re-run before closing
+  this item (one pre-stall cast arrived ~130 s late, post-stall-recovery
+  tail, watch item, not a contradiction).
+- Alarm proof: `--self-test` 44/44 green (positive: pre-21:07Z storm,
+  freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays; negative:
+  healthy fra 00:12–01:09Z 11-26, post-fix shape + trickle + restart,
+  pre-baseline ratio INFO, advancing tip, healthy cert weeks, d5.tsv format)
+  incl. the EB-based stall check added after the slot-based check missed a
   live stall (slots advance on wall clock during a freeze).
 - Live validation 11-25 21:16–22:04Z (active window, MEASURE method, 119 EBs):
   96.2% of cast votes arrived at d5 (pre: 77.2%), before-cert 90.3% (pre:
   80.2%), zero-batches 3.4% (pre: 22%), certified-with-zero-ours 2.8% (pre:
-  18.2%) — early-CONFIRM of recovery; full ≥6 h + 00:43Z-overlap rerun pending
-  (see DONE report). Window ends at a network-wide Leios stall: no EBs
-  announced after 22:04:56Z while blocks advance (~2.8/min) — the monitor now
-  ALERTs on exactly this shape; likely the known overlay-quiet class but the
-  first caught live by the new check.
+  18.2%) — early-CONFIRM of recovery, superseded by the two wider reruns
+  above. Window ends at a network-wide Leios stall: no EBs announced after
+  22:04:56Z while blocks advance (~2.8/min) — the monitor now ALERTs on
+  exactly this shape. The stall RESOLVED before 01:04Z 11-26 (votes + certs
+  flowing again; chain healthy throughout — a Leios-layer stall with a
+  healthy chain, same class as 10:30–11:30 and ~19:2x).
 - Onset decoded on-chain (KleioScan cert bitfields × per-epoch committees):
   our seats severely under-included 10-20 → 11-24 (0–17 of 20 per cert),
   recovery 11-25 post-fix; storm ignited ≤ 11-15T17:30Z (relay logs).
@@ -151,29 +204,36 @@ which is why producer-complete 20-vote batches arrive 0/19 downstream.
 
 ## Action items
 
-- A1 (votestorm worker; Fable review; BLOCKED until reviewed): relay-side fix
-  (seen-memory outliving the ring and/or age cutoff + split-horizon +
-  heartbeat counters) with storm regression (3+ in-process relays, admitted ≫
-  distinct pre-fix, silent post-fix); image provenance; deploy proposal one
-  machine first with gossip re-enabled, compare marginal in/admitted + d5
-  batch arrival. Closes when deployed + measured.
+- A1 (votestorm worker; Fable APPROVE x3; IN ROLLOUT): relay-side fix
+  shipped as `70e3d8dd` → `3af40942`+`ece6b7b2` → `5997e2eb`+`250361e6`
+  (sig-digest seen cache, per-generation cap, chunked ingest, `leios-guard`
+  counters) with storm regression; stage 1 (gru+sjc, gossip re-enabled,
+  image sha256:55ae4059…) shows no storm at 01:17Z; stage 2 HELD for seen
+  re-sizing (`seen_size` cap 5000 hit, `unrec`=267). Closes when the fleet
+  is deployed + measured.
 - A2 (coordinator; open): relay version/env history (`flyctl releases -a
   bean-relays`, per-machine env) to pin the storm's start; retained-history
   source for before/after heartbeats (sentry/ClickHouse ingest or dashboard
   scrape history on darwin-1).
-- A3 (coordinator/worker; done here, pending Fable): monitor integration —
-  files `tools/leios-oracle/vote_inclusion_watch.py`,
-  `lode/runbooks/leios-vote-delivery-monitor.md`, this postmortem.
-  Fable reviews before dcw/ci. Deploy: darwin-1 cron + dashboard panels
-  (aggregates only).
+- A3 (done here; Fable review round 2 → 15 fixes shipped): monitor
+  integration — `tools/leios-oracle/vote_inclusion_watch.py` (44-fixture
+  `--self-test`), `lode/runbooks/leios-vote-delivery-monitor.md`, this
+  postmortem. Deployed: darwin-1 in-serve daemon thread + `/api/votewatch`
+  + panel 0 (aggregates only). Fable reviews before dcw/ci.
 - A4 (worker; done): freeze alarm (tip >180 s while casting ALERT,
   overlay-stall signature WARN) with 11-24 replay fixture.
 - A5 (worker; open): on-chain inclusion decode per day since 2026-08-25
   (cert voter sets via KleioScan or d5 chain DB) → exact onset date + our
   cert-weight share; continuous TSV feed for `check_onchain_inclusion`.
-- A6 (owner/coordinator; open): alert route — confirm the owner ping path
-  (same as the 21:07Z decision) or add cron-MAILTO on darwin-1; no new
-  credentials/services created here.
+- A6 (owner DECIDED + implemented 11-26): alert route = ntfy.sh.
+  Owner-held topic in `~/.config/leios-alert/ntfy-topic` (mode 600, darwin-1
+  only, never in git/logs/JSON/panel). POST only on level transitions
+  (OK→WARN, →ALERT, ALERT→OK) with per-check 30 min cooldown and a hard
+  6/hour cap; body aggregate numbers only. Test notice returned HTTP 200.
+- A8 (backlog): verify peer votes (BLS) at the producer before relaying
+  them (`LeiosFollowMain.java:709` forwards unverified today); the relay
+  seen-cache is keyed on the signature digest so a forged vote cannot evict
+  a real one, but injection at the producer intake stays open.
 - A7 (process, write-no-enforce): design-claim tests (the gossip "no
   amplification" javadoc ships with an amplification regression next time);
   canary metrics are rates with alerts; owner-visible weekly inclusion line.
