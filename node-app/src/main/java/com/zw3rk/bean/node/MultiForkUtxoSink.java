@@ -283,9 +283,14 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       }
       return;
     }
+    // F2: report the block to the live UTxO counter before applying — pre-images come from the
+    // parent handle, exactly as SnapshotUtxoLsm.applyDiff captures them. The sink publishes the
+    // layer right after (publish), so the adopted live view and the count move together.
+    if (snapshotUtxo != null) {
+      snapshotUtxo.noteAppliedLayer(point, forks.handle(mainId), diff);
+    }
     forks.apply(mainId, diff, point.slot());
-    currentHandleExact =
-        currentHandleExact || (settledPoint != null && settledPoint.equals(point));
+    currentHandleExact = currentHandleExact || (settledPoint != null && settledPoint.equals(point));
     volatilePoints.addLast(point);
     if (currentHandleExact) {
       volatileHandles.addLast(new HandleCheckpoint(point, forks.handle(mainId)));
@@ -395,6 +400,8 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(point);
+      // F2: the truncated layers leave the live UTxO count (the settled backing is untouched).
+      snapshotUtxo.noteLayersDroppedAbove(point.slot());
     }
     publish();
   }
@@ -466,6 +473,8 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     }
     if (snapshotUtxo != null) {
       snapshotUtxo.setLivePoint(resumePoint);
+      // F2: the truncated layers leave the live UTxO count (the settled backing is untouched).
+      snapshotUtxo.noteLayersDroppedAbove(resumePoint.slot());
     }
     publish();
     return true;
@@ -485,6 +494,8 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     // corrupted; with only the selected fork live the whole window settles. Flush + checkpoint at
     // the live tip so the next start resumes from there.
     forks.settleTo(currentPoint.slot());
+    // F2: the settled window relocates into the runs without changing the live set.
+    snapshotUtxo.noteLayersFolded(currentPoint.slot());
     volatilePoints.clear();
     volatileHandles.clear();
     recorded.clear();
@@ -531,6 +542,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       return; // nothing new to durably settle at or below the chain store's durable tip
     }
     forks.foldThrough(target.slot()); // settle the ≥k-deep prefix into the shared overlay runs
+    // F2: those settled layers relocate into the runs without changing the live set — consume
+    // their reported deltas so a later drop cannot subtract them twice.
+    snapshotUtxo.noteLayersFolded(target.slot());
     while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
       volatilePoints.removeFirst();
     }

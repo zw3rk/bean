@@ -119,9 +119,17 @@ final class MultiForkUtxoSinkTest {
       int nonce = 1;
 
       for (int blk = 1; blk <= 200; blk++) {
+        // Periodically settle the sink's fork prefix like the production 60s checkpoint task,
+        // so the sink's fold/drop accounting (noteLayersFolded/noteLayersDroppedAbove) is
+        // exercised exactly as deployed. The durable tip lags k slots like an immutable tip.
+        if (blk % 20 == 0) {
+          sink.persistUpTo(slot - k);
+          assertViewsAgree(liveView, oracle, live, "after persistUpTo at block " + blk);
+        }
         // Occasionally roll BOTH paths back to the same earlier point and re-forward a new branch.
         if (blk % 13 == 0 && chain.size() > 12) {
-          long settled = oracle.resumePoint().slot();
+          // Stay above BOTH flushed boundaries (the sink and the oracle fold independently).
+          long settled = Math.max(oracle.resumePoint().slot(), liveView.resumePoint().slot());
           int lo = 0;
           while (lo < chain.size() - 1 && chain.get(lo).slot() <= settled) {
             lo++; // stay above the flushed boundary (out of the rollback contract below it)
@@ -177,12 +185,24 @@ final class MultiForkUtxoSinkTest {
     return out;
   }
 
-  /** Both the new (multi-fork-backed) view and the oracle must serve identical byTxIn/byAddress. */
+  /**
+   * Both the new (multi-fork-backed) view and the oracle must serve identical byTxIn/byAddress —
+   * and both maintained live counts must equal the reference live-set size (F2: the sink's
+   * apply/drop/fold reports and the direct path stay exact over applies, rollbacks and folds).
+   */
   private static void assertViewsAgree(
       SnapshotUtxoLsm liveView,
       SnapshotUtxoLsm oracle,
       Map<Transaction.Input, byte[]> ref,
       String when) {
+    assertEquals(
+        (long) ref.size(),
+        liveView.liveUtxoCount(),
+        "sink-path live count diverged from the reference " + when);
+    assertEquals(
+        (long) ref.size(),
+        oracle.liveUtxoCount(),
+        "direct-path live count diverged from the reference " + when);
     // 1) byTxIn over the whole reference live set — full TxIn->TxOut comparison, both vs ref.
     Map<Transaction.Input, byte[]> got = decodeUtxoMap(liveView.byTxIn(txInSetOf(ref.keySet())));
     Map<Transaction.Input, byte[]> orc = decodeUtxoMap(oracle.byTxIn(txInSetOf(ref.keySet())));

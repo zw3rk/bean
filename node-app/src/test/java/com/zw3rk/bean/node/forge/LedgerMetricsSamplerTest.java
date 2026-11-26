@@ -25,6 +25,9 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.node.LocliForgeCapture;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -47,14 +50,13 @@ import org.junit.jupiter.api.io.TempDir;
 final class LedgerMetricsSamplerTest {
 
   private static ImmutableDb.StoredBlock block(long blockNo, long slot) {
-    return new ImmutableDb.StoredBlock(blockNo, slot, new byte[] {(byte) blockNo}, new byte[0],
-        new byte[0]);
+    return new ImmutableDb.StoredBlock(
+        blockNo, slot, new byte[] {(byte) blockNo}, new byte[0], new byte[0]);
   }
 
   @Test
   void emptyChainReadsZero() {
-    assertEquals(
-        0.0, LedgerMetricsSampler.chainDensity(Optional.empty(), Optional.empty(), 0L));
+    assertEquals(0.0, LedgerMetricsSampler.chainDensity(Optional.empty(), Optional.empty(), 0L));
   }
 
   @Test
@@ -99,18 +101,23 @@ final class LedgerMetricsSamplerTest {
   }
 
   @Test
-  void emitOmitsTheLineUntilAnExactUtxoCountExists(@TempDir Path dir) throws Exception {
-    // Suspended (round 7, P7 evidence): validationBaseSize over the lookup-only LSM view is
-    // documented approximate, so even with an emitter installed and live state the sampler
-    // emits nothing. Re-enable (and restore the assertions below) with an exact tip-UTxO
-    // count — see LedgerMetricsSampler.sampleOrNull.
+  void emitReportsTheExactTipUtxoCount(@TempDir Path dir) throws Exception {
+    // F2: validationBaseSize is the maintained exact tip count, so with an emitter installed
+    // the sampler emits the line with the exact values (one live output, one delegation).
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     addBlock(chainDb, 0, 5, new byte[32]);
     addBlock(chainDb, 1, 9, new byte[] {1});
-    Mempool mempool = new Mempool(new HashMap<>(Map.of()), null, -1, 1 << 20);
+    Mempool mempool =
+        new Mempool(
+            new HashMap<>(
+                Map.of(
+                    new Transaction.Input(new byte[32], 0),
+                    new UtxoEntry(1_000_000L, null, MultiAsset.EMPTY, 0))),
+            null,
+            -1,
+            1 << 20);
     LedgerState ledger = new LedgerState();
-    ledger.seedDelegations(
-        Map.of(Credential.keyHash(new byte[28]), new byte[28]));
+    ledger.seedDelegations(Map.of(Credential.keyHash(new byte[28]), new byte[28]));
     LedgerStateTracker tracker = new LedgerStateTracker(ledger);
     SlotClock clock = new SlotClock(Instant.EPOCH, Duration.ofSeconds(1));
 
@@ -118,7 +125,11 @@ final class LedgerMetricsSamplerTest {
     capture.install();
     try {
       LedgerMetricsSampler.emit(clock, chainDb, mempool, tracker, 9L);
-      assertFalse(capture.text().contains("LedgerMetrics"), capture.text());
+      String text = capture.text();
+      assertTrue(text.contains("\"ns\":\"LedgerMetrics\""), text);
+      assertTrue(text.contains("\"slot\":9"), text);
+      assertTrue(text.contains("\"utxoSize\":1"), text);
+      assertTrue(text.contains("\"delegMapSize\":1"), text);
     } finally {
       capture.uninstall();
     }

@@ -46,12 +46,11 @@ import java.util.concurrent.TimeUnit;
  * workbench core-subset trace stream (envelope {@code at/ns/data/sev/thread/host}; namespaces {@code Resources},
  * {@code LedgerMetrics}, {@code Forge.Loop.*}, {@code ChainSync.Client.DownloadedHeader},
  * {@code BlockFetch.*}, {@code ChainDB.AddBlockEvent}, {@code TxSubmission.TxInbound.*},
- * {@code Mempool.*}). {@code LedgerMetrics} is SUSPENDED (round 7): the sampler ({@link
- * com.zw3rk.bean.node.forge.LedgerMetricsSampler}) exists and the density/delegation reads are
- * exact, but the only available UTxO count ({@code Mempool#validationBaseSize} over the
- * lookup-only LSM view) is documented approximate — P7 proved it (constant 3). Per the trace
- * contract the line is omitted until an exact tip-UTxO count exists; see {@code
- * round7/trace-definitions.md}. A relaxed mempool would omit the line rather than guessing.
+ * {@code Mempool.*}). {@code LedgerMetrics} is LIVE (F2): the sampler ({@link
+ * com.zw3rk.bean.node.forge.LedgerMetricsSampler}) reads the maintained exact tip-UTxO count
+ * ({@code Mempool#validationBaseSize} over the live view, backed by the store's counter) with
+ * exact density/delegation reads; see {@code round7/trace-definitions.md}. A relaxed mempool
+ * (no tip UTxO) still omits the line rather than guessing.
  *
  * <p>Attached today: the mempool admit seam ({@link Mempool#observe} — every admit verdict,
  * including rejects, becomes {@code Mempool.AddedTx}/{@code Mempool.RejectedTx}) and the

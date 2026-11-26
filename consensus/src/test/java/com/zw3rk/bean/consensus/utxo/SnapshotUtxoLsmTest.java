@@ -772,6 +772,225 @@ class SnapshotUtxoLsmTest {
     }
   }
 
+  /** F2: the full recount oracle — every currently-unspent output, counted once. */
+  private static long walkCount(SnapshotUtxoLsm utxo) {
+    long[] n = {0};
+    utxo.forEachLiveOutput((input, address, coin) -> n[0]++);
+    return n[0];
+  }
+
+  /**
+   * F2: the maintained counter equals the full recount, pinned to an absolute value. The walk is
+   * the definition of exact here; the absolute pins the scenario.
+   */
+  private static void assertCount(SnapshotUtxoLsm utxo, long want, String what) {
+    assertEquals(walkCount(utxo), utxo.liveUtxoCount(), "counter matches the full recount " + what);
+    assertEquals(want, utxo.liveUtxoCount(), "absolute count " + what);
+  }
+
+  private static UtxoKey key(byte[] txid, long ix) {
+    return new UtxoKey(txid, ix);
+  }
+
+  private static Map<UtxoKey, UtxoLookup> diff(Object... keysAndValues) {
+    Map<UtxoKey, UtxoLookup> out = new java.util.HashMap<>();
+    for (int i = 0; i < keysAndValues.length; i += 2) {
+      out.put((UtxoKey) keysAndValues[i], (UtxoLookup) keysAndValues[i + 1]);
+    }
+    return out;
+  }
+
+  private static LedgerPoint pt(long slot, int hashFill) {
+    byte[] h = new byte[32];
+    java.util.Arrays.fill(h, (byte) hashFill);
+    return new LedgerPoint(slot, h);
+  }
+
+  /**
+   * F2: the counter across apply, in-window rollback, a reorg, realign re-application and reset —
+   * proved against a full recount at every step (no folds: the window never fills).
+   */
+  @Test
+  void liveUtxoCountTracksApplyRollbackReorgRealignAndReset(@TempDir Path dir) throws Exception {
+    byte[] addr = enterpriseAddr(0xAA);
+    byte[] txA = txId(0xA0);
+    byte[] txB = txId(0xB0);
+    byte[] txC = txId(0xC0);
+    byte[] txD = txId(0xD0);
+    byte[] txE = txId(0xE0);
+    byte[] txF = txId(0xF0);
+    byte[] txG = txId(0x07);
+    byte[] txH = txId(0x08);
+    byte[] txM = txId(0x4D);
+    byte[] val = conwayTxOut(addr, 1_000_000);
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    try (RawUtxoStore base =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(new RawUtxoStore.Entry(txA, 0, val), new RawUtxoStore.Entry(txB, 0, val))
+                    .iterator());
+        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 2160, 500, null);
+      assertCount(utxo, 2, "seeded from the 2-entry base");
+
+      LedgerPoint p1 = pt(51, 1);
+      LedgerPoint p2 = pt(52, 2);
+      LedgerPoint p3 = pt(53, 3);
+      LedgerPoint p4 = pt(54, 4);
+      LedgerPoint p5 = pt(55, 5);
+      // P1: spend base A (-1), create C,D (+2) → 3.
+      utxo.applyDiff(
+          p1,
+          diff(
+              key(txA, 0), UtxoLookup.TOMBSTONE,
+              key(txC, 0), new UtxoLookup.Present(val),
+              key(txD, 0), new UtxoLookup.Present(val)));
+      assertCount(utxo, 3, "P1 spend+creates");
+      // P2: spend C (-1), create E (+1) → 3.
+      utxo.applyDiff(
+          p2, diff(key(txC, 0), UtxoLookup.TOMBSTONE, key(txE, 0), new UtxoLookup.Present(val)));
+      assertCount(utxo, 3, "P2 net-zero block");
+      // P3: spend B,D,E (-3) → 0.
+      utxo.applyDiff(
+          p3,
+          diff(
+              key(txB, 0), UtxoLookup.TOMBSTONE,
+              key(txD, 0), UtxoLookup.TOMBSTONE,
+              key(txE, 0), UtxoLookup.TOMBSTONE));
+      assertCount(utxo, 0, "P3 spends everything");
+      // P4: spend missing M (0), create F (+1) → 1.
+      utxo.applyDiff(
+          p4, diff(key(txM, 0), UtxoLookup.TOMBSTONE, key(txF, 0), new UtxoLookup.Present(val)));
+      assertCount(utxo, 1, "P4 spend-miss + create");
+      // P5: re-put F (Present over Present → 0) → 1.
+      utxo.applyDiff(p5, diff(key(txF, 0), new UtxoLookup.Present(val)));
+      assertCount(utxo, 1, "P5 idempotent re-put");
+
+      // In-window rollback to P2: drops P5(0), P4(+1), P3(-3) → 3.
+      utxo.rollbackTo(p2);
+      assertCount(utxo, 3, "rollback to P2");
+
+      // Reorg: a different branch on top of P2.
+      LedgerPoint p3b = pt(56, 6);
+      LedgerPoint p4b = pt(57, 7);
+      // P3': spend base B (-1), create G,H (+2) → 4.
+      utxo.applyDiff(
+          p3b,
+          diff(
+              key(txB, 0), UtxoLookup.TOMBSTONE,
+              key(txG, 0), new UtxoLookup.Present(val),
+              key(txH, 0), new UtxoLookup.Present(val)));
+      assertCount(utxo, 4, "reorg branch P3'");
+      // P4': spend D,G (-2) → 2.
+      utxo.applyDiff(
+          p4b, diff(key(txD, 0), UtxoLookup.TOMBSTONE, key(txG, 0), UtxoLookup.TOMBSTONE));
+      assertCount(utxo, 2, "reorg branch P4'");
+
+      // Realign back to P2 rewinds the branch; re-applying it restores the count exactly.
+      utxo.realignTo(p2);
+      assertCount(utxo, 3, "realign drops the branch");
+      Map<UtxoKey, UtxoLookup> p3bDiff =
+          diff(
+              key(txB, 0), UtxoLookup.TOMBSTONE,
+              key(txG, 0), new UtxoLookup.Present(val),
+              key(txH, 0), new UtxoLookup.Present(val));
+      Map<UtxoKey, UtxoLookup> p4bDiff =
+          diff(key(txD, 0), UtxoLookup.TOMBSTONE, key(txG, 0), UtxoLookup.TOMBSTONE);
+      utxo.applyDiff(p3b, p3bDiff);
+      utxo.applyDiff(p4b, p4bDiff);
+      assertCount(utxo, 2, "re-applied branch scores the same deltas");
+
+      // Reset returns the live view to the snapshot base.
+      utxo.reset(basePoint);
+      assertCount(utxo, 2, "reset recounts the base");
+    }
+  }
+
+  /**
+   * F2: the counter across folds, a below-frontier restore, a shutdown persist, a restart, a
+   * realign over ahead runs (delta-zero re-application) and reset — proved against a full recount
+   * at every step.
+   */
+  @Test
+  void liveUtxoCountTracksFoldsRestoreRestartRealignAndReset(@TempDir Path dir) throws Exception {
+    byte[] addr = enterpriseAddr(0xBB);
+    Path overlayDir = dir.resolve("overlay");
+    Path pointFile = dir.resolve("overlay-point");
+    LedgerPoint basePoint = new LedgerPoint(50, new byte[32]);
+    List<LedgerPoint> points = new java.util.ArrayList<>();
+    List<Map<UtxoKey, UtxoLookup>> diffs = new java.util.ArrayList<>();
+    for (int i = 1; i <= 20; i++) {
+      points.add(new LedgerPoint(50 + i, hashFor(i)));
+      diffs.add(
+          Map.of(
+              new UtxoKey(txId(0x100 + i), 0),
+              (UtxoLookup) new UtxoLookup.Present(conwayTxOut(addr, i))));
+    }
+    try (RawUtxoStore base =
+        RawUtxoStore.build(dir.resolve("base"), java.util.Collections.emptyIterator())) {
+      LsmUtxoStore overlay = LsmUtxoStore.create(overlayDir, BPK);
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(null, 0, base, overlay, basePoint, 8, 10, pointFile);
+      assertCount(utxo, 0, "empty base seeds zero");
+      for (int i = 0; i < 20; i++) {
+        utxo.applyDiff(points.get(i), diffs.get(i));
+      }
+      assertCount(utxo, 20, "twenty single-create blocks");
+      // maxHistory 8 + flushEvery 10 folds twice (at applies 10 and 20); the undo log retains
+      // the newest 8 folds.
+      assertEquals(62, utxo.resumePoint().slot(), "settled through block 12");
+      assertEquals(20, walkCount(utxo), "walk agrees after the folds");
+
+      // Below-frontier rollback to block 6 (folded, in the undo log): replays folds 12..7.
+      // (The replay publishes a restore-intent marker; like production, the test converges past
+      // the frontier with new blocks before restarting, which checkpoints and clears it — a
+      // restart with the marker still present heals by discarding the overlay, by design.)
+      utxo.rollbackTo(points.get(5));
+      assertCount(utxo, 6, "restore rewinds the settled folds");
+
+      // Ten more creates converge past the frontier: they fold, checkpoint at block 22 and
+      // clear the restore marker.
+      List<LedgerPoint> more = new java.util.ArrayList<>();
+      List<Map<UtxoKey, UtxoLookup>> moreDiffs = new java.util.ArrayList<>();
+      for (int i = 21; i <= 30; i++) {
+        more.add(new LedgerPoint(50 + i, hashFor(i)));
+        moreDiffs.add(
+            Map.of(
+                new UtxoKey(txId(0x100 + i), 0),
+                (UtxoLookup) new UtxoLookup.Present(conwayTxOut(addr, i))));
+      }
+      for (int i = 0; i < 10; i++) {
+        utxo.applyDiff(more.get(i), moreDiffs.get(i));
+      }
+      assertCount(utxo, 16, "post-restore blocks fold and converge");
+
+      // Shutdown persist + restart: the durable state comes back with the exact count.
+      utxo.persist();
+      assertCount(utxo, 16, "persist keeps the converged count");
+      overlay.close();
+
+      LsmUtxoStore reopened = LsmUtxoStore.open(overlayDir, BPK);
+      SnapshotUtxoLsm resumed =
+          new SnapshotUtxoLsm(null, 0, base, reopened, basePoint, 8, 10, pointFile);
+      assertCount(resumed, 16, "restart re-seeds the persisted count");
+      assertEquals(
+          new LedgerPoint(80, hashFor(30)), resumed.resumePoint(), "resumes at the persist point");
+
+      // Realign below the durable frontier, then re-apply a folded block over the ahead runs:
+      // its pre-image is already live, so the delta scores zero.
+      resumed.realignTo(more.get(0));
+      assertCount(resumed, 16, "realign is pointer-only over ahead runs");
+      resumed.applyDiff(more.get(1), moreDiffs.get(1));
+      assertCount(resumed, 16, "re-application over ahead runs scores zero");
+
+      // Reset discards everything back to the empty base.
+      resumed.reset(basePoint);
+      assertCount(resumed, 0, "reset recounts the empty base");
+      reopened.close();
+    }
+  }
+
   @Test
   void persistWhileRunsAheadAfterRealignToDoesNotInvalidateCheckpoint(@TempDir Path dir)
       throws Exception {
