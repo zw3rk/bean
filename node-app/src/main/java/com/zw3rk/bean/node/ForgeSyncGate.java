@@ -570,6 +570,28 @@ public final class ForgeSyncGate {
     MultiPeerFollower.NetworkDeliveryStamp lastNetworkDeliveryStamp();
 
     /**
+     * F1: the delivery-anchored veto clock — reset ONLY on a genuine network delivery (a {@code
+     * networkDeliveryEpoch} bump), never by a partition-watch fire or a stall-watchdog reconnect.
+     * This is the input the bounded no-delivery veto ({@link #noDeliveryVetoDecision}) drives
+     * from; {@link #lastNetworkDeliveryStamp} is the partition watch's working window and is
+     * rebased on every fire/reconnect, so reading the veto from it silently re-arms the clock
+     * and the veto never trips. Defaults to {@link #lastNetworkDeliveryStamp} so existing fakes
+     * — which never rebase — keep their behaviour.
+     */
+    default MultiPeerFollower.NetworkDeliveryStamp vetoDeliveryAnchor() {
+      return lastNetworkDeliveryStamp();
+    }
+
+    /**
+     * F3: how many peers are connected RIGHT NOW. A negative value means "unknown" (a view that
+     * does not track presence); the liveness rule treats unknown as absent. The follower reports
+     * its live session count.
+     */
+    default int connectedPeerCount() {
+      return -1;
+    }
+
+    /**
      * Whether ≥1 genuine network delivery was observed since process start (the PROBLEM-1
      * baseline: "we WERE delivering, then it stopped"). Defaults to {@code false} (fail-open)
      * so existing fakes — which predate the baseline — never arm a gate they do not model.
@@ -871,42 +893,85 @@ public final class ForgeSyncGate {
   }
 
   /**
+   * F1: the forge gate's no-delivery veto stamp for one slot — the delivery-ANCHORED clock
+   * ({@link DeliveryDroughtView#vetoDeliveryAnchor}), never the follower's rebased working stamp
+   * ({@link DeliveryDroughtView#lastNetworkDeliveryStamp}). A named seam so the choice is pinned
+   * by {@code Regression_forge_partition_no_delivery_veto}: reading the veto from the working
+   * stamp re-arms its clock on every partition-watch fire / stall reconnect and the 300 s veto
+   * never trips (the d2 7-orphan shape).
+   *
+   * @param drought the delivery-drought view the producer is wired to ({@code null} ⇒ no
+   *     follower yet ⇒ fail open)
+   * @return the anchor stamp, or {@code null} for fail-open when there is none
+   */
+  public static MultiPeerFollower.NetworkDeliveryStamp noDeliveryVetoStamp(
+      DeliveryDroughtView drought) {
+    return drought == null ? null : drought.vetoDeliveryAnchor();
+  }
+
+  /**
    * The mode-aware no-delivery forge-veto decision: suppress a leader slot once NO
    * network-delivered block has landed for {@code windowMillis} or longer. Unlike the
    * ahead-fork veto (which needs bean ahead of every peer) and the partition veto (which needs a
    * confirmed reconnect failure), this is a pure delivery-clock bound — it fires wherever bean
    * keeps leading slots through a silent follow, including behind-or-level (the darwin-2 shape,
-   * where frozen peer views kept every evidence-gated veto quiet).
+   * where frozen peer views kept every evidence-gated veto quiet). The delivery clock is the
+   * F1 anchor ({@link DeliveryDroughtView#vetoDeliveryAnchor}) — reset only on a genuine network
+   * delivery — never the rebased working stamp.
    *
    * <p><b>Fail-open on every uncertain path:</b> OFF ⇒ never; no delivery baseline yet (cold
    * boot, genesis, a single-producer devnet that never delivers) ⇒ never — "we WERE delivering,
-   * then it stopped" is false; not following a network (sole producer / single-peer) ⇒ never —
-   * our tip IS the tip; no stamp yet ⇒ never; a non-positive window (misconfigured) ⇒ never; a
-   * stamp from the future (clock skew) ⇒ never. A healthy quiet stretch (a Poisson gap far below
-   * the window) forges normally.
+   * then it stopped" is false; not LIVE (no peer connected right now AND no peer tip
+   * observed within the window — our peers all disappeared, or a sole producer /
+   * single-peer) ⇒ never —
+   * a drought with nobody to deliver is meaningless, and a vanished peer set must never veto
+   * forever; no stamp yet ⇒ never; a non-positive window (misconfigured) ⇒ never; a stamp from
+   * the future (clock skew) ⇒ never. A healthy quiet stretch (a Poisson gap far below the
+   * window) forges normally.
+   *
+   * <p><b>Dominant-producer note.</b> Liveness is presence, not delivery share: a producer that
+   * holds ~95% of stake with one small peer connected IS live, and the minority's gaps past the
+   * window (P(gap &gt; 300 s) ≈ 47% at f=0.05 for a 5% peer) suppress its slots. That is the
+   * veto working as designed (no network block for a full window is a real fork risk), but the
+   * window must then cover ~15 expected MINORITY blocks — or the gate stays OFF/MONITOR on such
+   * a net. Size it from MONITOR data; the default 300 s suits edge producers on dense nets.
    *
    * @param mode the {@code --forge-no-delivery-veto} rollout mode
    * @param baselineSeen whether ≥1 genuine network delivery was observed since process start
    *     ({@code MultiPeerFollower.networkDeliveryBaselineSeen})
-   * @param followingNetwork whether bean follows a real network (a peer tip was ever observed)
-   * @param lastDeliveryAtMillis wall-clock millis of the last network-delivered adoption, or a
-   *     negative value if none was stamped yet
+   * @param connectedPeers how many peers are connected RIGHT NOW (F3 liveness: {@link
+   *     DeliveryDroughtView#connectedPeerCount}); negative ⇒ unknown ⇒ treated as absent
+   * @param networkTipObservedAtMillis wall-clock millis a peer tip was last observed (a live
+   *     follow's announcement), or a negative value if never — covers the transient where the
+   *     peer set momentarily drains during a reconnect while tips were recently seen
+   * @param lastDeliveryAtMillis wall-clock millis of the last network-delivered adoption (the F1
+   *     anchor), or a negative value if none was stamped yet
    * @param nowMillis wall-clock now (millis)
    * @param windowMillis the suppression window (millis); {@code <= 0} ⇒ never vetoes
    */
   public static NoDeliveryVetoDecision noDeliveryVetoDecision(
       NodeConfig.ForgeVetoMode mode,
       boolean baselineSeen,
-      boolean followingNetwork,
+      int connectedPeers,
+      long networkTipObservedAtMillis,
       long lastDeliveryAtMillis,
       long nowMillis,
       long windowMillis) {
     if (mode == null
         || mode == NodeConfig.ForgeVetoMode.OFF
         || !baselineSeen
-        || !followingNetwork
         || lastDeliveryAtMillis < 0
         || windowMillis <= 0) {
+      return NoDeliveryVetoDecision.FORGE;
+    }
+    // F3 LIVE rule (never sticky): peers present NOW, or a peer tip observed within the window.
+    // A sticky "a tip was EVER observed" vetoes forever once the peer set vanishes; presence +
+    // recency do not.
+    boolean live =
+        connectedPeers > 0
+            || (networkTipObservedAtMillis >= 0
+                && nowMillis - networkTipObservedAtMillis < windowMillis);
+    if (!live) {
       return NoDeliveryVetoDecision.FORGE;
     }
     long droughtMillis = nowMillis - lastDeliveryAtMillis;

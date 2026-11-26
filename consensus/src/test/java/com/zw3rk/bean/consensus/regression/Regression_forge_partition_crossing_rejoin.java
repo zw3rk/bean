@@ -23,8 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SelectView;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
@@ -197,5 +199,115 @@ final class Regression_forge_partition_crossing_rejoin {
         Optional.of("near"),
         producer.bestPeer(ourForge, Map.of("near", tip(4_410_509L, 115_555_949L, 0x77, 0x90))),
         "in-window abandon unchanged");
+  }
+
+  // ── F2: OFF/MONITOR/ENFORCE staging ────────────────────────────────────────
+
+  @Test
+  void offSkipsTheCrossingRejoin() {
+    // The 2c-eligible shape (out-of-window smaller-VRF competitor, no mirror): OFF keeps ours —
+    // byte-identical to the pre-2c abandon path — while ENFORCE rejoins.
+    SelectView ourForge = tip(150_341L, 3_381_004L, 0xBE, 0x80);
+    Map<String, SelectView> peers = Map.of("net", tip(150_341L, 3_381_124L, 0x77, 0x10));
+    assertTrue(
+        producer
+            .bestPeer(ourForge, peers, MultiPeerSelection.CrossingRejoinMode.OFF, null)
+            .isEmpty(),
+        "OFF never rejoins at the crossing");
+    assertEquals(
+        Optional.of("net"),
+        producer.bestPeer(ourForge, peers, MultiPeerSelection.CrossingRejoinMode.ENFORCE, null),
+        "ENFORCE rejoins at the crossing");
+  }
+
+  @Test
+  void monitorReportsTheWouldBeRejoinWithoutActing() {
+    // MONITOR evaluates the identical pick, hands it to the sink, and still keeps ours.
+    SelectView ourForge = tip(150_341L, 3_381_004L, 0xBE, 0x80);
+    Map<String, SelectView> peers = Map.of("net", tip(150_341L, 3_381_124L, 0x77, 0x10));
+    List<MultiPeerSelection.CrossingRejoinDecision> reported = new ArrayList<>();
+    assertTrue(
+        producer
+            .bestPeer(
+                ourForge, peers, MultiPeerSelection.CrossingRejoinMode.MONITOR, reported::add)
+            .isEmpty(),
+        "MONITOR never acts on the crossing rejoin");
+    assertEquals(1, reported.size(), "MONITOR reports exactly the would-be rejoin");
+    assertEquals("net", reported.get(0).peer(), "the reported target is the 2c pick");
+    assertEquals(
+        150_341L, reported.get(0).candidate().blockNo(), "the reported height is the crossing");
+  }
+
+  @Test
+  void monitorSilentWhenNothingToRejoinTo() {
+    // No crossing (our VRF wins): MONITOR evaluates silently — no report, no adopt.
+    SelectView ourForge = tip(134_398L, 3_239_458L, 0xBE, 0x10);
+    Map<String, SelectView> peers = Map.of("later", tip(134_398L, 3_239_500L, 0x77, 0x90));
+    List<MultiPeerSelection.CrossingRejoinDecision> reported = new ArrayList<>();
+    assertTrue(
+        producer
+            .bestPeer(
+                ourForge, peers, MultiPeerSelection.CrossingRejoinMode.MONITOR, reported::add)
+            .isEmpty());
+    assertTrue(reported.isEmpty(), "no crossing ⇒ nothing to report");
+  }
+
+  @Test
+  void crossingRejoinModeParseGrammar() {
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.OFF,
+        MultiPeerSelection.CrossingRejoinMode.parse(null),
+        "unset ⇒ OFF");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.OFF,
+        MultiPeerSelection.CrossingRejoinMode.parse("  "),
+        "blank ⇒ OFF");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.OFF,
+        MultiPeerSelection.CrossingRejoinMode.parse("bogus"),
+        "unknown ⇒ OFF (never changes adoption on a typo)");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.MONITOR,
+        MultiPeerSelection.CrossingRejoinMode.parse("monitor"),
+        "monitor");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.ENFORCE,
+        MultiPeerSelection.CrossingRejoinMode.parse("enforce"),
+        "enforce");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.ENFORCE,
+        MultiPeerSelection.CrossingRejoinMode.parse("true"),
+        "legacy boolean grammar: true ⇒ ENFORCE");
+    assertEquals(
+        MultiPeerSelection.CrossingRejoinMode.OFF,
+        MultiPeerSelection.CrossingRejoinMode.parse("false"),
+        "legacy boolean grammar: false ⇒ OFF");
+  }
+
+  // ── F4: the diffusion grace ────────────────────────────────────────────────
+
+  @Test
+  void crossingRejoinNeverTakesAStaleSiblingOverAFresherForge() {
+    // F4: the network sibling is out-of-window with a smaller VRF (the union prefers it) but
+    // OLDER than our just-forged tip — our block had no diffusion chance yet, so surrendering it
+    // would orphan a block that was still landing. ENFORCE still keeps ours.
+    SelectView ourForge = tip(150_341L, 3_381_124L, 0xBE, 0x80);
+    Map<String, SelectView> peers = Map.of("stale", tip(150_341L, 3_381_004L, 0x77, 0x10));
+    assertTrue(
+        order.preferCandidateUnion(ourForge, peers.get("stale")),
+        "fixture check: the union prefers the stale smaller-VRF sibling");
+    assertTrue(
+        producer.bestPeer(ourForge, peers).isEmpty(),
+        "a stale out-of-window sibling must not take a fresher own forge");
+    assertTrue(
+        producer.crossingRejoinCandidate(ourForge, peers).isEmpty(),
+        "the grace blocks the pick itself, not just the fold");
+  }
+
+  @Test
+  void crossingRejoinCandidateIsNullSafe() {
+    SelectView ourForge = tip(150_341L, 3_381_004L, 0xBE, 0x80);
+    assertTrue(producer.crossingRejoinCandidate(null, Map.of()).isEmpty());
+    assertTrue(producer.crossingRejoinCandidate(ourForge, null).isEmpty());
   }
 }

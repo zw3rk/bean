@@ -815,6 +815,9 @@ LIVE (boot, once), (iii). Default off; only the value true arms it. Per\-phase t
 \fBcardano.bean.follow.staleForkReanchor\fR
 LIVE (boot), (ii). Fix 1 rollout mode, gated on the no\-relay multi\-peer producer path
 .TP
+\fBcardano.bean.follow.crossingRejoin\fR
+INSTANCE (resolved once at construction, immutable thereafter per its own javadoc), (ii). Phase\-2c crossing\-rejoin rollout mode (forge\-on\-partition guard (a)), gated on the no\-relay multi\-peer producer abandon path: OFF (default) is byte\-identical to the pre\-2c path, MONITOR logs the would\-be rejoin without acting, ENFORCE rejoins at the crossing
+.TP
 \fBcardano.bean.forge.readiness.warnMillis\fR
 FROZEN, (iii). an observability warn\-threshold, not behaviour\-changing
 .TP

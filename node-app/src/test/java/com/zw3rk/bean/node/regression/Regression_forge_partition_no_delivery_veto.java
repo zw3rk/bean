@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node.regression;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.node.ForgeSyncGate;
 import com.zw3rk.bean.node.MultiPeerFollower;
@@ -33,24 +33,27 @@ import org.junit.jupiter.api.Test;
  * halves, both pinned here:
  *
  * <ul>
- *   <li><b>Stall progress is network-delivery-keyed.</b> Every tip-freeze watchdog used to reset on
- *       any tip advance — including our own solo forges — so a partitioned producer reset its
- *       stall clock with every self-forge forever (the PARTITION log's "self-forges were masking
- *       the stall watchdogs' tip-advance reset"). The follow loop now drives the freeze watchdogs
- *       with {@link MultiPeerFollower#stallProgressVersion}, which freezes while only self-forges
- *       advance the tip and moves on genuine network delivery. Before the first delivery (genesis,
- *       bootstrapping, a single-producer devnet) it is the tip version — byte-identical to today.
+ *   <li><b>Stall progress is network-delivery-keyed.</b> The evidence-gated fast paths (#177
+ *       peer-ahead, #28 delivery-drought) run on {@link
+ *       MultiPeerFollower#stallProgressVersion}, which freezes while only self-forges advance the
+ *       tip. The generic #69 watchdog deliberately stays tip-keyed (F5): a self-forge IS progress
+ *       for the blunt reconnect, so #69 never storm-reconnects through a forging partition.
  *   <li><b>Forging is suppressed after a bounded no-delivery window</b> ({@link
  *       ForgeSyncGate#noDeliveryVetoDecision}), default-OFF behind {@code --forge-no-delivery-veto}
- *       with a MONITOR mode that logs would-suppress decisions. Poisson gaps (a healthy quiet
- *       stretch far below the window) never suppress; neither do the no-baseline / not-following /
- *       no-stamp edges.
+ *       with a MONITOR mode that logs would-suppress decisions. The veto reads the F1
+ *       delivery-anchored clock (reset only on a genuine network delivery), and liveness is F3
+ *       presence + recency (peers connected NOW, or a tip observed within the window) — never a
+ *       sticky ever-observed flag. Poisson gaps (a healthy quiet stretch far below the window)
+ *       never suppress; neither do the no-baseline / not-live / no-stamp edges.
  * </ul>
  */
 final class Regression_forge_partition_no_delivery_veto {
 
   private static final long T0 = 1_700_000_000_000L;
   private static final long WINDOW = ForgeSyncGate.NO_DELIVERY_FORGE_VETO_WINDOW_MILLIS;
+
+  // Live-and-present: one peer connected, tips flowing (the healthy follow).
+  private static final int PEERS_PRESENT = 1;
 
   // ── the pure gate ──────────────────────────────────────────────────────────
 
@@ -60,7 +63,7 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.OFF, true, true, T0, T0 + 3_900_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.OFF, true, PEERS_PRESENT, T0, T0, T0 + 3_900_000L, WINDOW));
   }
 
   @Test
@@ -70,12 +73,24 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, stamp, T0 + 60_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            T0,
+            stamp,
+            T0 + 60_000L,
+            WINDOW));
     // A leader slot past the window with zero deliveries since: suppress (the 7 d2 orphans).
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.VETO,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, stamp, T0 + WINDOW + 1, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            T0,
+            stamp,
+            T0 + WINDOW + 1,
+            WINDOW));
   }
 
   @Test
@@ -83,7 +98,7 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.VETO,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0, T0 + WINDOW, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE, true, PEERS_PRESENT, T0, T0, T0 + WINDOW, WINDOW));
   }
 
   @Test
@@ -93,11 +108,17 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.MONITOR_LOG,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.MONITOR, true, true, T0, T0 + WINDOW + 1, WINDOW));
+            NodeConfig.ForgeVetoMode.MONITOR,
+            true,
+            PEERS_PRESENT,
+            T0,
+            T0,
+            T0 + WINDOW + 1,
+            WINDOW));
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.MONITOR, true, true, T0, T0 + 60_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.MONITOR, true, PEERS_PRESENT, T0, T0, T0 + 60_000L, WINDOW));
   }
 
   @Test
@@ -107,7 +128,16 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0, T0 + 180_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE, true, PEERS_PRESENT, T0, T0, T0 + 180_000L, WINDOW));
+  }
+
+  @Test
+  void poissonGapAt299sStillForges() {
+    // One second under the window: still a Poisson gap, not a drought — forge.
+    assertEquals(
+        ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
+        ForgeSyncGate.noDeliveryVetoDecision(
+            NodeConfig.ForgeVetoMode.ENFORCE, true, PEERS_PRESENT, T0, T0, T0 + 299_000L, WINDOW));
   }
 
   @Test
@@ -117,22 +147,67 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, false, true, T0, T0 + WINDOW + 1, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            false,
+            PEERS_PRESENT,
+            T0,
+            T0,
+            T0 + WINDOW + 1,
+            WINDOW));
     // No stamp at all (single-peer path before the first adoption): fail open.
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, -1L, T0 + WINDOW + 1, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            T0,
+            -1L,
+            T0 + WINDOW + 1,
+            WINDOW));
+  }
+
+  @Test
+  void vanishedPeersNeverVetoForever() {
+    // F3: the peer set is GONE (0 connected) and no tip was observed within the window — the
+    // follow cannot deliver, so a drought is meaningless. ENFORCE must forge, however ancient
+    // the anchor: a sticky ever-observed flag would veto forever here.
+    assertEquals(
+        ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
+        ForgeSyncGate.noDeliveryVetoDecision(
+            NodeConfig.ForgeVetoMode.ENFORCE, true, 0, T0, T0, T0 + 3_600_000L, WINDOW));
   }
 
   @Test
   void soleProducerNeverSuppresses() {
-    // Not following a network (single-peer / sole producer): our tip IS the tip — a delivery
-    // drought is meaningless, so even an ancient stamp never vetoes (devnet liveness).
+    // Not following a network (single-peer / sole producer: nobody connected, never observed a
+    // tip): our tip IS the tip — a delivery drought is meaningless, so even an ancient stamp
+    // never vetoes (devnet liveness).
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, false, T0, T0 + 3_600_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE, true, 0, -1L, T0, T0 + 3_600_000L, WINDOW));
+  }
+
+  @Test
+  void reconnectChurnTransientStaysLive() {
+    // F3: the peer set momentarily drains (forceReconnectAll churn) but a tip was observed 10 s
+    // ago — the follow is alive, so a past-window drought still suppresses (no flapping the
+    // veto off during every reconnect).
+    assertEquals(
+        ForgeSyncGate.NoDeliveryVetoDecision.VETO,
+        ForgeSyncGate.noDeliveryVetoDecision(
+            NodeConfig.ForgeVetoMode.ENFORCE, true, 0, T0 + WINDOW - 10_000L, T0, T0 + WINDOW + 1,
+            WINDOW));
+  }
+
+  @Test
+  void unknownPresenceTreatedAsAbsent() {
+    // A view that does not track presence (negative count) with no observation: not live.
+    assertEquals(
+        ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
+        ForgeSyncGate.noDeliveryVetoDecision(
+            NodeConfig.ForgeVetoMode.ENFORCE, true, -1, -1L, T0, T0 + WINDOW + 1, WINDOW));
   }
 
   @Test
@@ -142,11 +217,17 @@ final class Regression_forge_partition_no_delivery_veto {
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0, T0 + WINDOW + 1, 0L));
+            NodeConfig.ForgeVetoMode.ENFORCE, true, PEERS_PRESENT, T0, T0, T0 + WINDOW + 1, 0L));
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0 + 60_000L, T0, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            T0,
+            T0 + 60_000L,
+            T0,
+            WINDOW));
   }
 
   // ── the d2 timeline replay ─────────────────────────────────────────────────
@@ -154,29 +235,96 @@ final class Regression_forge_partition_no_delivery_veto {
   @Test
   void replayD2OutageShape_suppressesWhilePartitionedForgesWhenDelivering() {
     // d2 clock: last network delivery ≈02:55Z (T0), own leader slots through the drought, network
-    // blocks resuming ≈04:01Z.
+    // blocks resuming ≈04:01Z. Peers stay CONNECTED throughout (the PARTITION fires prove it)
+    // while their views freeze BEHIND — so the last tip observation goes stale but presence
+    // keeps the veto live: exactly the F3 disjunction.
+    long staleObserved = T0; // frozen views: nothing new announced since the delivery
     // 03:07Z slot (the landed 150339 @3380852: deliveries flowing, stamp 60 s old): forge.
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0 + 660_000L, T0 + 720_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            staleObserved,
+            T0 + 660_000L,
+            T0 + 720_000L,
+            WINDOW));
     // 03:18Z slot (the orphaned 150344 @3381502: ~23 min with zero deliveries): suppress.
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.VETO,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, T0, T0 + 1_380_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            staleObserved,
+            T0,
+            T0 + 1_380_000L,
+            WINDOW));
     // Same slot in MONITOR: would-suppress, still forges (soak telemetry, no behaviour change).
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.MONITOR_LOG,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.MONITOR, true, true, T0, T0 + 1_380_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.MONITOR,
+            true,
+            PEERS_PRESENT,
+            staleObserved,
+            T0,
+            T0 + 1_380_000L,
+            WINDOW));
     // 04:01Z: network blocks resume — the stamp is fresh again, so the next leader slot forges
     // (150414/150419 landed on both chains).
     long resumed = T0 + 3_900_000L;
     assertEquals(
         ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
         ForgeSyncGate.noDeliveryVetoDecision(
-            NodeConfig.ForgeVetoMode.ENFORCE, true, true, resumed, resumed + 60_000L, WINDOW));
+            NodeConfig.ForgeVetoMode.ENFORCE,
+            true,
+            PEERS_PRESENT,
+            resumed,
+            resumed,
+            resumed + 60_000L,
+            WINDOW));
+  }
+
+  @Test
+  void wiringReadsTheAnchoredClockNotTheWorkingStamp() {
+    // F1 wiring contract: the forge gate's veto stamp is the delivery-ANCHORED clock even when
+    // the working stamp was rebased long after it (the post-fire / post-reconnect shape). A
+    // wiring that read the working stamp instead would re-arm the veto clock on every fire and
+    // never trip (the d2 7-orphan shape).
+    MultiPeerFollower.NetworkDeliveryStamp anchor =
+        new MultiPeerFollower.NetworkDeliveryStamp(T0, 5L, 10L);
+    MultiPeerFollower.NetworkDeliveryStamp rebased =
+        new MultiPeerFollower.NetworkDeliveryStamp(T0 + WINDOW + 1, 9L, 14L);
+    ForgeSyncGate.DeliveryDroughtView view =
+        new ForgeSyncGate.DeliveryDroughtView() {
+          @Override
+          public MultiPeerFollower.NetworkDeliveryStamp lastNetworkDeliveryStamp() {
+            return rebased;
+          }
+
+          @Override
+          public MultiPeerFollower.NetworkDeliveryStamp vetoDeliveryAnchor() {
+            return anchor;
+          }
+
+          @Override
+          public long selfForgedSince(MultiPeerFollower.NetworkDeliveryStamp since) {
+            return 0L;
+          }
+
+          @Override
+          public ForgeSyncGate.ForkEvidence forkEvidenceSince(
+              MultiPeerFollower.NetworkDeliveryStamp since) {
+            return null;
+          }
+        };
+    assertEquals(
+        anchor,
+        ForgeSyncGate.noDeliveryVetoStamp(view),
+        "the veto stamp is the anchor, not the rebased working stamp");
+    assertNull(ForgeSyncGate.noDeliveryVetoStamp(null), "no view ⇒ fail open");
   }
 
   // ── the de-masked stall progress ───────────────────────────────────────────
@@ -194,5 +342,4 @@ final class Regression_forge_partition_no_delivery_veto {
         12_001L, MultiPeerFollower.stallProgressVersion(false, 0L, 12_001L),
         "without a baseline the tip version is the progress (today's behaviour)");
   }
-
 }

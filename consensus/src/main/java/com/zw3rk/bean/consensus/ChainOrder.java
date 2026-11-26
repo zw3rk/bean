@@ -101,16 +101,23 @@ public final class ChainOrder {
    * unrestricted order (which always consults the VRF tiebreak). The two revisions agree
    * everywhere except out-of-window equal-height pairs (restricted abstains as "incomparable, keep
    * first-seen"; unrestricted compares the VRF), so the union adds exactly one case over the
-   * deployed order: an out-of-window candidate with a strictly smaller VRF. Every switch it
-   * makes is therefore one a real upstream node makes too — where both revisions keep ours (our
-   * VRF wins or ties, a shorter chain) the union keeps ours. Stated as a union (rather than
-   * inlining the unrestricted compare) so it stays correct if the deployed flavor ever changes.
+   * deployed order: an out-of-window candidate with a strictly smaller VRF. Stated as a union
+   * (rather than inlining the unrestricted compare) so it stays correct if the deployed flavor
+   * ever changes.
    *
    * <p>Note the implication only runs one way: restricted-prefer always implies
    * unrestricted-prefer (the clauses are identical except the VRF arming, which the restricted
-   * order satisfies whenever it fires on the VRF). The union is the low-density-Leios crossing
-   * rejoin's evidence rule ({@code MultiPeerSelection.bestPeer}): rejoin at the crossing exactly
-   * where a pre-Conway node would.
+   * order satisfies whenever it fires on the VRF).
+   *
+   * <p><b>What this does NOT claim.</b> The VRF flavor is ERA-selected <em>within one
+   * revision</em> (pre-Conway ⇒ unrestricted, Conway on ⇒ restricted): no upstream node on a
+   * Conway-era net (magic-164 runs Conway/Dijkstra) makes the out-of-window VRF switch, so "a
+   * real upstream node makes this switch too" is false there. The union is the low-density-Leios
+   * crossing rejoin's evidence rule ({@code MultiPeerSelection.bestPeer}) anyway, for the #171
+   * reason, not the cross-revision one: a provably-private own tip (no peer mirrors it) is a
+   * guaranteed orphan, so converging onto the network branch at the crossing strands nothing —
+   * while skating past strands the producer on a losing fork. The rejoin is therefore staged
+   * OFF/MONITOR/ENFORCE (default OFF), not enabled by the union alone.
    */
   public boolean preferCandidateUnion(SelectView ours, SelectView cand) {
     if (preferCandidate(ours, cand)) {

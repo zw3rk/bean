@@ -1009,8 +1009,15 @@ the partition veto (which needs a confirmed reconnect failure), this is a pure d
 bound: it also fires behind-or-level, where frozen peer views keep every evidence-gated veto
 quiet. Default `off` (no behaviour change); `monitor` logs the would-suppress decision and forges
 anyway (flip to `enforce` only after zero disagreements on real data); `enforce` skips the slot.
-It never fires without a delivery baseline (cold boot, genesis, a single-producer devnet), while
-not following a network, without a delivery stamp, or on a non-positive window — all fail open.
+The clock is the delivery-anchored stamp (reset only on a genuine network delivery), never the
+follow's rebased working stamp — fires and reconnects do not re-arm it. Liveness is presence +
+recency (a peer connected NOW, or a tip observed within the window), never a sticky
+ever-observed flag: a producer whose peers all disappear forges on (fail-open), it is never
+vetoed forever. It never fires without a delivery baseline (cold boot, genesis, a
+single-producer devnet), without a delivery stamp, or on a non-positive window — all fail open.
+A dominant producer (95% stake, one small peer): the minority's gaps past the window are common
+(P(gap > 300 s) ≈ 47% at f=0.05 for a 5% peer) and suppress its slots by design — size the window
+to ~15 expected MINORITY blocks on such a net, or leave the gate OFF/MONITOR there.
 
 Log line: `⛔ forge-gate veto [no-delivery-veto ENFORCE|MONITOR] slot N: no network-delivered
 block for Ds (window Ws) — …`.

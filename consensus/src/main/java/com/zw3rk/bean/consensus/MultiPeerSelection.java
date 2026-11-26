@@ -51,7 +51,9 @@ import java.util.Optional;
  * churn onto it — the leios fork-convergence RCA — but an out-of-window sibling with a strictly
  * smaller VRF is what the pre-Conway revision accepts ({@link ChainOrder#preferCandidateUnion}),
  * so a provably-private tip (no peer mirrors our block) rejoins to it at the crossing instead
- * of skating past into ahead-again. It is OFF for a pure follower and for a producer
+ * of skating past into ahead-again — once phase 2c is ENFORCEd via {@link CrossingRejoinMode}
+ * (default OFF; the pre-2c abandon path is byte-identical). It is OFF for a pure follower and
+ * for a producer
  * <em>with</em> a diffusion
  * relay (preview/preprod, whose forges reach the network via {@code --relay} and must keep the
  * strict VRF tiebreak they legitimately win).
@@ -121,8 +123,32 @@ public final class MultiPeerSelection {
    * — never one network candidate against another (which stays strict, so two equal-height network
    * branches don't churn): phase 1 picks the strict-best CANDIDATE among peers, phase 2 decides
    * whether to leave our chain for it.
+   *
+   * <p>This two-argument form runs the FULL abandon path including phase 2c — i.e. {@link
+   * CrossingRejoinMode#ENFORCE} semantics. The live follow path never calls it directly: it calls
+   * {@link #bestPeer(SelectView, Map, CrossingRejoinMode, java.util.function.Consumer)} with the
+   * configured {@link CrossingRejoinMode} (default OFF), so the crossing rejoin is staged
+   * OFF/MONITOR/ENFORCE and the pure fold here stays the ENFORCE reference the MONITOR comparison
+   * and the regression suite measure against.
    */
   public Optional<String> bestPeer(SelectView ourTip, Map<String, SelectView> candidateTips) {
+    return bestPeer(ourTip, candidateTips, CrossingRejoinMode.ENFORCE, null);
+  }
+
+  /**
+   * The mode-gated selection: phase 2c (the crossing rejoin) runs only as the mode directs.
+   *
+   * @param mode OFF skips phase 2c (byte-identical to the pre-2c abandon path); MONITOR evaluates
+   *     it and reports the would-be pick to {@code monitor} but still returns the strict/abandon
+   *     outcome (never acts); ENFORCE is the full fold ({@link #bestPeer(SelectView, Map)}).
+   * @param monitor in MONITOR mode only, receives the would-be rejoin (a null sink means
+   *     "evaluate silently"); ignored in OFF/ENFORCE.
+   */
+  public Optional<String> bestPeer(
+      SelectView ourTip,
+      Map<String, SelectView> candidateTips,
+      CrossingRejoinMode mode,
+      java.util.function.Consumer<CrossingRejoinDecision> monitor) {
     if (!abandonOwnForkAtEqualHeight) {
       // CON36-1: keep only the candidates the restricted order strictly prefers over our chain,
       // then rank the eligible ones against each other with the unrestricted order — deterministic
@@ -184,23 +210,64 @@ public final class MultiPeerSelection {
     if (abandonView != null && !sameBlock(ourTip, abandonView)) {
       return Optional.of(abandonPeer);
     }
-    // Phase 2c — the low-density-Leios crossing rejoin (forge-on-partition guard (a)). When
-    // the network's competing branch reaches our height OUTSIDE the VRF window (the routine case
-    // at 70–180 s block gaps), the window gate above keeps ours and the node skates past the
-    // crossing into ahead-again — the 512-block / darwin-2 lock-in. Rejoin here iff the
-    // cross-revision VRF union ({@link ChainOrder#preferCandidateUnion}) prefers the candidate:
-    // out of window the two upstream revisions differ (Conway abstains, pre-Conway compares the
-    // VRF), so the union accepts exactly what either accepts — a smaller VRF rejoins, a
-    // larger-or-tied VRF keeps ours (#175, unchanged). Gated on NO peer holding our own tip
-    // block (no mirror): our fork is then provably private — nobody adopted it — rather than
-    // diffusing (a mirror means our block may still land, so converge by length instead).
-    // Deterministic: the unrestricted minimum over the sorted fold, so the target never depends
-    // on peer iteration order; and sticky: once re-joined,
-    // our tip IS the adopted block, so a serving peer is a mirror and this phase goes quiet.
+    // Phase 2c — the low-density-Leios crossing rejoin (forge-on-partition guard (a)). Staged by
+    // {@link CrossingRejoinMode} (default OFF): OFF skips it (byte-identical to the pre-2c abandon
+    // path), MONITOR evaluates + reports without acting, ENFORCE rejoins.
+    if (mode == null || mode == CrossingRejoinMode.OFF) {
+      return Optional.empty();
+    }
+    Optional<CrossingRejoinDecision> cross = crossingRejoinCandidate(ourTip, candidateTips);
+    if (cross.isEmpty()) {
+      return Optional.empty();
+    }
+    if (mode == CrossingRejoinMode.MONITOR) {
+      if (monitor != null) {
+        monitor.accept(cross.get());
+      }
+      return Optional.empty(); // soak mode: never act, only report
+    }
+    return Optional.of(cross.get().peer());
+  }
+
+  /**
+   * Phase 2c as a pure pick: the crossing-rejoin target, or empty. When the network's competing
+   * branch reaches our height OUTSIDE the VRF window (the routine case at 70–180 s block gaps),
+   * the window gate above keeps ours and the node skates past the crossing into ahead-again —
+   * the 512-block lock-in. Rejoin here iff the cross-revision VRF union ({@link
+   * ChainOrder#preferCandidateUnion}) prefers the candidate: a smaller VRF rejoins, a
+   * larger-or-tied VRF keeps ours (#175, unchanged). Gated on NO peer holding our own tip block
+   * (no mirror): our fork is then provably private — nobody adopted it — rather than diffusing
+   * (a mirror means our block may still land, so converge by length instead). Deterministic: the
+   * unrestricted minimum over the sorted fold, so the target never depends on peer iteration
+   * order; and sticky: once re-joined, our tip IS the adopted block, so a serving peer is a
+   * mirror and this phase goes quiet.
+   *
+   * <p>F4 diffusion grace: the candidate must also be strictly NEWER than our tip (a higher
+   * slot). A just-forged block has had no time to diffuse, so surrendering it to a late-diffused
+   * out-of-window smaller-VRF sibling before peers mirror it would orphan a block that was still
+   * landing. Combined with the out-of-window gate this means the candidate leads our tip by more
+   * than the VRF window — our block had its diffusion chance and no peer took it. A same-slot
+   * sibling is in-window by construction, so it never reaches this gate (phase 2b owns it).
+   *
+   * <p>F6 note: this converges ADOPTION. A forge that lands between the candidate's arrival
+   * and the selection tick still emits on the old tip — the forge-side VRF gate ({@code
+   * ForgeSyncGate}, pinned byte-exact by {@code Regression_143}) is untouched, so the adopt-side
+   * rejoin and the forge-side gate can disagree out-of-window for one slot. That residual is
+   * sized from MONITOR data, not closed here.
+   */
+  public Optional<CrossingRejoinDecision> crossingRejoinCandidate(
+      SelectView ourTip, Map<String, SelectView> candidateTips) {
+    if (!abandonOwnForkAtEqualHeight || ourTip == null || candidateTips == null) {
+      return Optional.empty();
+    }
+    // E41: walk the candidates sorted by key: on a tie in the unrestricted order the first entry
+    // is kept, so the pick must not depend on the map's iteration order.
+    List<Map.Entry<String, SelectView>> sorted = new ArrayList<>(candidateTips.entrySet());
+    sorted.sort(Map.Entry.comparingByKey());
     boolean mirror = false;
     String crossPeer = null;
     SelectView crossView = null;
-    for (Map.Entry<String, SelectView> e : abandonCandidates) {
+    for (Map.Entry<String, SelectView> e : sorted) {
       SelectView v = e.getValue();
       if (v == null || v.blockNo() != ourTip.blockNo()) {
         continue;
@@ -212,18 +279,64 @@ public final class MultiPeerSelection {
       if (order.withinVrfWindow(ourTip, v)) {
         continue; // in-window candidates raced (and lost) in the blunt abandon above
       }
+      if (v.slot() <= ourTip.slot()) {
+        continue; // F4: not yet diffused — a stale sibling must not take a fresher own forge
+      }
       if (crossView == null || UNRESTRICTED_ORDER.preferCandidate(crossView, v)) {
         crossPeer = e.getKey();
         crossView = v;
       }
     }
-    if (!mirror
-        && crossView != null
-        && order.preferCandidateUnion(ourTip, crossView)) {
-      return Optional.of(crossPeer);
+    if (!mirror && crossPeer != null && order.preferCandidateUnion(ourTip, crossView)) {
+      return Optional.of(new CrossingRejoinDecision(crossPeer, crossView));
     }
     return Optional.empty();
   }
+
+  /**
+   * Phase 2c (the low-density-Leios crossing rejoin) rollout mode, from {@code
+   * -Dcardano.bean.follow.crossingRejoin}. Mirrors the stale-fork re-anchor's OFF→MONITOR→ENFORCE
+   * staging (cf. {@link StaleForkReanchorMode}):
+   *
+   * <ul>
+   *   <li><b>OFF</b> (default) — never rejoin at the crossing; byte-identical to the pre-2c
+   *       abandon path (the node converges by length when the network out-grows it).
+   *   <li><b>MONITOR</b> — evaluate the decision identically and LOG what it WOULD rejoin to,
+   *       but do NOT act (soak-then-enforce: the owner flips to ENFORCE only after the
+   *       would-rejoin lines align with real orphan episodes and never with landings).
+   *   <li><b>ENFORCE</b> — rejoin at the crossing (the full fold of {@link #bestPeer(SelectView,
+   *       Map)}).
+   * </ul>
+   */
+  public enum CrossingRejoinMode {
+    OFF,
+    MONITOR,
+    ENFORCE;
+
+    /**
+     * Parse {@code -Dcardano.bean.follow.crossingRejoin}: {@code off|monitor|enforce}, plus the
+     * legacy boolean grammar ({@code true→ENFORCE}, {@code false→OFF}) for symmetry with the other
+     * rollout flags. Unset / blank / unknown ⇒ {@link #OFF} (the safe default — an
+     * un/mis-configured flag never changes adoption).
+     */
+    public static CrossingRejoinMode parse(String raw) {
+      if (raw == null || raw.isBlank()) {
+        return OFF;
+      }
+      return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+        case "off", "false" -> OFF;
+        case "monitor" -> MONITOR;
+        case "enforce", "true" -> ENFORCE;
+        default -> OFF;
+      };
+    }
+  }
+
+  /**
+   * Phase 2c: the decided crossing rejoin — the peer whose network branch bean would adopt at the
+   * crossing, and the candidate's {@link SelectView} for the greppable monitor/enforce log line.
+   */
+  public record CrossingRejoinDecision(String peer, SelectView candidate) {}
 
   // ============================================================ Fix 1: stale-own-fork adopt-side
   //                                                              re-anchor (fork-lock escape)

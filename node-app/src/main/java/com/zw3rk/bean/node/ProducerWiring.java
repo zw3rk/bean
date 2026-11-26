@@ -4794,15 +4794,21 @@ final class ProducerWiring {
           // veto above.
           if (noDeliveryVetoMode != NodeConfig.ForgeVetoMode.OFF) {
             ForgeSyncGate.DeliveryDroughtView noDeliveryView = deliveryDrought.get();
+            // F1: drive the veto from the delivery-ANCHORED clock (reset only on a genuine
+            // network delivery), never the follower's rebased working stamp — the working stamp
+            // is re-armed on every partition-watch fire / stall reconnect, so a veto read from
+            // it never trips. F3: liveness is presence + recency (peers connected NOW, or a tip
+            // observed within the window), never the sticky ever-observed flag.
             MultiPeerFollower.NetworkDeliveryStamp noDeliveryStamp =
-                noDeliveryView == null ? null : noDeliveryView.lastNetworkDeliveryStamp();
+                ForgeSyncGate.noDeliveryVetoStamp(noDeliveryView);
             long noDeliveryNow = System.currentTimeMillis();
             long noDeliverySlot = forgeSlotClock.currentSlot(Clock.systemUTC());
             ForgeSyncGate.NoDeliveryVetoDecision noDelivery =
                 ForgeSyncGate.noDeliveryVetoDecision(
                     noDeliveryVetoMode,
                     noDeliveryView != null && noDeliveryView.deliveryBaselineSeen(),
-                    networkTipObservedAtMillis.getAsLong() != Long.MIN_VALUE,
+                    noDeliveryView == null ? -1 : noDeliveryView.connectedPeerCount(),
+                    networkTipObservedAtMillis.getAsLong(),
                     noDeliveryStamp == null ? Long.MIN_VALUE : noDeliveryStamp.atMillis(),
                     noDeliveryNow,
                     noDeliveryVetoWindowMillis);
