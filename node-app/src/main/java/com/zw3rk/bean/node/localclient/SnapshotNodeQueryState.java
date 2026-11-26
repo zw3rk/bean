@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.node.CommitteeMembership;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.PParamsScalars;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -156,6 +157,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // same reason as ledgerGate (built after this query-state in FullNodeMain); null until
   // bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
+  private volatile Supplier<PraosNonces> praosNoncesSource;
 
   // DEBUG-EPOCHSTATE (tag 8) live inputs, all tip-bound. Deliberately NOT copied by atPoint: a
   // past-point acquire must refuse tag 8, never serve the tip's committee/enactment state. Null
@@ -396,6 +398,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     at.pulserProposalsSource = pulserProposalsSource;
     at.slotToEpoch = slotToEpoch;
     at.ocertCountersSource = ocertCountersSource;
+    at.praosNoncesSource = praosNoncesSource;
     return at;
   }
 
@@ -751,6 +754,22 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   public byte[] ocertCountersCbor() {
     Supplier<Map<String, Long>> src = ocertCountersSource;
     return src == null ? null : StakingQueryCodec.encodeOcertCounters(src.get());
+  }
+
+  /**
+   * Bind the read handle onto the live Praos nonce state (the multi-peer follow's {@code
+   * SettledNonceCheckpointer}), enabling {@code GetCBOR(DebugChainDepState)}'s nonce fields.
+   * Called once from the follow boot alongside {@link #bindOcertCounters}; a {@code null} source
+   * leaves the query answering {@code NeutralNonce} placeholders.
+   */
+  public void bindPraosNonces(Supplier<PraosNonces> source) {
+    this.praosNoncesSource = source;
+  }
+
+  @Override
+  public PraosNonces chainNonces() {
+    Supplier<PraosNonces> src = praosNoncesSource;
+    return src == null ? null : src.get();
   }
 
   /**

@@ -21,6 +21,8 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -1604,20 +1606,24 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code GetCBOR}-wrapped {@code DebugChainDepState} result — the consensus {@code PraosState}
-   * (Conway and Dijkstra both run Praos, never TPraos), {@code Codec.Serialise}'s generic-derived
-   * versioned wire form (source-verified: {@code Ouroboros.Consensus.Protocol.Praos}'s {@code
-   * Serialise PraosState} instance): {@code [0, [lastSlot, ocertCounters, evolvingNonce,
-   * candidateNonce, epochNonce, previousEpochNonce, labNonce, lastEpochBlockNonce]]} — the leading
+   * (Conway and Dijkstra both run Praos, never TPraos): {@code [0, [lastSlot, ocertCounters,
+   * evolvingNonce, candidateNonce, epochNonce, labNonce, lastEpochBlockNonce]]} — the leading
    * {@code 0} is {@code Util.Versioned}'s format version, not part of {@code PraosState} itself.
-   * The whole thing is wrapped as CBOR-in-CBOR (tag 24) — live-verified: {@code GetCBOR}'s own
-   * result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
+   * The field list is the pre-{@code previousEpochNonce} 7-field form (ouroboros-consensus-protocol
+   * {@code 0.10.0.0} {@code Protocol/Praos.hs:246-260}: no {@code praosStatePreviousEpochNonce};
+   * the 8-field form with it in fourth position postdates the cardano-cli 10.x decoder, which
+   * rejects 8 fields with {@code DeserialiseFailure 3 "Size mismatch ... Expected 7, but found
+   * 8"}). The whole thing is wrapped as CBOR-in-CBOR (tag 24) — live-verified: {@code GetCBOR}'s
+   * own result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
    * Serialise (Serialised a)} is {@code [encodeTag 24, encodeBytes bs]}, unlike bean's existing
    * {@code GetPoolState}/{@code GetStakeSnapshots} handlers ({@link #poolStateOrEmpty}/{@link
    * #stakeSnapshotsOrEmpty}) — every GetCBOR reply is the same {@code Serialised} framing (ZD19
-   * removed the bare-bytestring empty form those two used to have). {@code cardano-cli query kes-period-info} / {@code query
-   * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} — the
-   * per-pool operational-certificate issue-number counter the chain has recorded — and compare it
-   * against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
+   * removed the bare-bytestring empty form those two used to have). {@code cardano-cli query
+   * kes-period-info} / {@code query leadership-schedule} fire this ({@code queryProtocolState}) to
+   * read {@code ocertCounters} — the per-pool operational-certificate issue-number counter the
+   * chain has recorded — and compare it against the counter in the operator's on-disk (possibly
+   * freshly-rotated) certificate; {@code query leadership-schedule --current} additionally reads
+   * the {@code epochNonce} to seed the leader-value check.
    *
    * <p><b>{@code ocertCounters} is real, sourced from {@link NodeQueryState#ocertCountersCbor}.</b>
    * This was believed to be a tracking gap ("bean does not yet track, per pool, the op-cert counter
@@ -1633,20 +1639,40 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * map, so {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely
    * unsynced node, misleading only where a real source exists and isn't bound. Everything else
    * {@code kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output)
-   * comes from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the
-   * nonces are similarly unused placeholders (Origin / NeutralNonce) that {@code
-   * fromConsensusQueryResultShelleyBased} never reads for this query.
+   * comes from {@link #genesisConfig} + the chain tip and is unaffected.
+   *
+   * <p><b>The nonces are real too, sourced from {@link NodeQueryState#chainNonces}.</b> The same
+   * checkpointer folds the settled chain's {@code PraosNonces} (seeded from the snapshot, advanced
+   * by every settled header), bound next to the counters. Unbound (a stub, or a follow mode not
+   * yet wired) answers {@code NeutralNonce} placeholders — {@code leadership-schedule} then
+   * computes against the wrong randomness, so the follow boot is the fix, not the query.
    */
   private byte[] protocolState() {
     CborWriter inner = new CborWriter();
     inner.writeArrayHeader(2).writeUInt(0); // Util.Versioned wrapper, format version 0
-    inner.writeArrayHeader(8); // PraosState's 8 fields
+    inner.writeArrayHeader(7); // PraosState's 7 fields (pre-previousEpochNonce form)
     inner.writeArrayHeader(1).writeUInt(0); // praosStateLastSlot = WithOrigin Origin
     inner.writeEncoded(ocertCountersOrEmpty()); // praosStateOCertCounters
-    for (int i = 0; i < 6; i++) {
-      inner.writeArrayHeader(1).writeUInt(0); // the 6 Nonce fields = NeutralNonce
-    }
+    PraosNonces nonces = state.chainNonces();
+    writeNonce(inner, nonces == null ? null : nonces.evolving());
+    writeNonce(inner, nonces == null ? null : nonces.candidate());
+    writeNonce(inner, nonces == null ? null : nonces.epoch());
+    writeNonce(inner, nonces == null ? null : nonces.lab());
+    writeNonce(inner, nonces == null ? null : nonces.lastEpochBlock());
     return new CborWriter().writeCborInCbor(inner.toByteArray()).toByteArray();
+  }
+
+  /**
+   * A ledger {@code Nonce} on the wire (cardano-ledger {@code BaseTypes.hs} {@code ToCBOR Nonce}:
+   * {@code [0]} = {@code NeutralNonce}, {@code [1, bstr32]} = a value). A {@code null} (unbound
+   * source) is the neutral placeholder.
+   */
+  private static void writeNonce(CborWriter w, Nonce nonce) {
+    if (nonce == null || nonce.isNeutral()) {
+      w.writeArrayHeader(1).writeUInt(0);
+      return;
+    }
+    w.writeArrayHeader(2).writeUInt(1).writeBytes(nonce.value());
   }
 
   /** {@code ocertCounters} — the state's real per-issuer op-cert counters, or the empty map. */

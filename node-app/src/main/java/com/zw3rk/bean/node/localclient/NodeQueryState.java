@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.Optional;
 
@@ -315,6 +316,20 @@ public interface NodeQueryState {
    * stale/rotated/skipped KES key from a current one.
    */
   default byte[] ocertCountersCbor() {
+    return null;
+  }
+
+  /**
+   * The live Praos nonce state ({@code epoch} / {@code evolving} / {@code candidate} / {@code lab}
+   * / {@code lastEpochBlock}) for the SETTLED chain, or {@code null} when no nonce source is bound
+   * (a stub, an unsynced node, or a follow mode that does not track this — see {@code
+   * SettledNonceCheckpointer}). {@code cardano-cli query leadership-schedule --current} reads the
+   * {@code epoch} nonce from {@code GetCBOR(DebugChainDepState)}'s {@code PraosState} to seed the
+   * leader-value check, so a {@code null} here (served as {@code NeutralNonce} placeholders) can
+   * only answer a schedule against the wrong randomness. Ledger-backed states override this; the
+   * follow binds the checkpointer's live fold.
+   */
+  default PraosNonces chainNonces() {
     return null;
   }
 }

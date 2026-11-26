@@ -873,8 +873,10 @@ final class MultiPeerFollowBoot {
     // minted so far" for a pool that has, in fact, minted.
     if (snapshotQueryStateForOcert != null) {
       snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
+      snapshotQueryStateForOcert.bindPraosNonces(nonceCheckpointer::praosNoncesSnapshot);
     } else if (chainQueryStateForOcert != null) {
       chainQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
+      chainQueryStateForOcert.bindPraosNonces(nonceCheckpointer::praosNoncesSnapshot);
     }
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
         validatorFactory(

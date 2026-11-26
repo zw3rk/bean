@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.List;
@@ -85,6 +86,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // kes-period-info` / `query leadership-schedule`). Mirrors SnapshotNodeQueryState's field; null
   // until bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
+  private volatile Supplier<PraosNonces> praosNoncesSource;
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
@@ -341,6 +343,20 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   /**
+   * Bind the read handle onto the live Praos nonce state (the multi-peer follow's {@code
+   * SettledNonceCheckpointer}). Mirrors {@link SnapshotNodeQueryState#bindPraosNonces}.
+   */
+  public void bindPraosNonces(Supplier<PraosNonces> source) {
+    this.praosNoncesSource = source;
+  }
+
+  @Override
+  public PraosNonces chainNonces() {
+    Supplier<PraosNonces> src = praosNoncesSource;
+    return src == null ? null : src.get();
+  }
+
+  /**
    * HC21: a copy of this query state that answers from {@code sources} (the snapshot-less path
    * serves no protocol parameters or governance of its own, so only the tip, UTxO and ledger are
    * pinned).
@@ -351,6 +367,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
     at.ledgerBind.resolve();
     at.ledgerGate = sources.ledgerGate();
     at.ocertCountersSource = ocertCountersSource;
+    at.praosNoncesSource = praosNoncesSource;
     at.networkId = networkId;
     at.maxLovelaceSupply = maxLovelaceSupply;
     at.leiosParamsForEpoch = leiosParamsForEpoch;

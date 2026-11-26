@@ -356,4 +356,15 @@ final class SettledNonceCheckpointer {
   synchronized Map<String, Long> opcertCountersSnapshot() {
     return folder.opcertCountersSnapshot();
   }
+
+  /**
+   * A snapshot of the Praos nonce state folded so far — bean's real, current nonces for the
+   * SETTLED (never-rolled-back) chain ({@code epoch} seeds {@code mkInputVRF} for leadership
+   * this epoch). Bound into the N2C query surface next to {@link #opcertCountersSnapshot} (same
+   * synchronization note in the class doc) so {@code query leadership-schedule --current} reads
+   * the chain's actual epoch nonce instead of a placeholder.
+   */
+  synchronized PraosNonces praosNoncesSnapshot() {
+    return folder.praosNonces();
+  }
 }
