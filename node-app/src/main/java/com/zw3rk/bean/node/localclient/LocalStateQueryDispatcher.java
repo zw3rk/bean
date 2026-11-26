@@ -572,6 +572,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     public byte[] debugEpochStateCbor(boolean dijkstra) {
       return live.debugEpochStateCbor(dijkstra);
     }
+
+    @Override
+    public boolean debugEpochStateStreamed(
+        boolean dijkstra,
+        java.io.OutputStream out,
+        java.util.function.BooleanSupplier clientOpen) {
+      return live.debugEpochStateStreamed(dijkstra, out, clientOpen);
+    }
   }
 
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
@@ -655,6 +663,85 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       throw new IllegalArgumentException("trailing bytes in LocalStateQuery query");
     }
     return response;
+  }
+
+  /**
+   * The streamed answer (R4/B2): only the tag-8 epoch-state reply streams; every other query
+   * returns false without writing anything, and the server falls back to {@link #answer}. The
+   * shape recognition mirrors {@link #queryIfCurrent} + {@link #getCbor} exactly (same envelope,
+   * same era gate, same ledger park); any deviation falls back so the materialised path keeps
+   * producing its exact reply or refusal.
+   */
+  @Override
+  public boolean answerTo(
+      byte[] queryCbor,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier connectionOpen) {
+    java.util.function.BooleanSupplier previous = CONNECTION_OPEN.get();
+    CONNECTION_OPEN.set(connectionOpen);
+    try {
+      return answerToInner(queryCbor, out, connectionOpen);
+    } finally {
+      if (previous == null) {
+        CONNECTION_OPEN.remove();
+      } else {
+        CONNECTION_OPEN.set(previous);
+      }
+    }
+  }
+
+  private boolean answerToInner(
+      byte[] queryCbor,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier connectionOpen) {
+    CborReader r = new CborReader(MemorySegment.ofArray(queryCbor));
+    int recognisedEra = -1;
+    try {
+      long outerLen = r.readArrayHeader();
+      if (outerLen != 2 || readBoundedTag(r) != 0) {
+        return false;
+      }
+      long armLen = r.readArrayHeader();
+      if (armLen != 2 || readBoundedTag(r) != 0) {
+        return false;
+      }
+      long nsLen = r.readArrayHeader();
+      if (nsLen != 2) {
+        return false;
+      }
+      long rawEra = r.readUInt();
+      if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+        return false;
+      }
+      int eraIndex = (int) rawEra;
+      Era queried = Era.forTelescopeIndex(eraIndex).orElseThrow();
+      if (!servesEra(queried, currentEra.get())) {
+        return false;
+      }
+      long innerLen = r.readArrayHeader();
+      if (readBoundedTag(r) != 9 || innerLen != 2) {
+        return false;
+      }
+      byte[] innerQueryCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      if (r.hasRemaining()) {
+        return false;
+      }
+      CborReader inner = new CborReader(MemorySegment.ofArray(innerQueryCbor));
+      long innerQueryLen = inner.readArrayHeader();
+      if (innerQueryLen != 1 || readBoundedTag(inner) != 8) {
+        return false;
+      }
+      if (inner.hasRemaining()) {
+        return false;
+      }
+      recognisedEra = eraIndex;
+    } catch (RuntimeException notTag8) {
+      // Not the tag-8 shape (or not decodable as one): the materialised path answers it —
+      // with its result, era mismatch, or exact refusal — instead.
+      return false;
+    }
+    parkUntilLedgerBound(8);
+    return debugEpochStateTo(recognisedEra == DIJKSTRA_ERA_INDEX, out, connectionOpen);
   }
 
   /**
@@ -1059,6 +1146,36 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
         throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
       }
       return out;
+    } finally {
+      if (lowered) {
+        self.setPriority(savedPriority);
+      }
+      TAG8_IN_FLIGHT.set(false);
+    }
+  }
+
+  /**
+   * The streamed tag-8: same admission (single-flight), priority dip and forge yield as {@link
+   * #debugEpochState}, but the reply streams with bounded heap through {@code out} (the full
+   * {@code [4, result]} message, framing included). Returns false without writing anything when
+   * the state has no streamed form (the caller falls back to {@link #answer}).
+   */
+  private boolean debugEpochStateTo(
+      boolean dijkstra,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    if (!TAG8_IN_FLIGHT.compareAndSet(false, true)) {
+      throw new DebugEpochStateSplice.Unservable("tag 8 already running (single-flight)");
+    }
+    Thread self = Thread.currentThread();
+    int savedPriority = self.getPriority();
+    boolean lowered = false;
+    if (savedPriority > Thread.MIN_PRIORITY) {
+      self.setPriority(Thread.MIN_PRIORITY);
+      lowered = true;
+    }
+    try {
+      return state.debugEpochStateStreamed(dijkstra, out, clientOpen);
     } finally {
       if (lowered) {
         self.setPriority(savedPriority);

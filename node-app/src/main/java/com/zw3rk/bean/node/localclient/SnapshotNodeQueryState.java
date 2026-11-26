@@ -777,6 +777,15 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return DebugEpochStateSplice.serve(this, tag8TipSlot(), dijkstra);
   }
 
+  @Override
+  public boolean debugEpochStateStreamed(
+      boolean dijkstra,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    DebugEpochStateSplice.serveStreamed(this, tag8TipSlot(), dijkstra, out, clientOpen);
+    return true;
+  }
+
   /**
    * Set the network id (0 testnet / 1 mainnet) used to build the reward-account address header in
    * the pool-params replies. Called once from {@code FullNodeMain} alongside {@link

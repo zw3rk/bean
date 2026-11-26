@@ -51,6 +51,13 @@ import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.GovRelationView;
 import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.PoolRowView;
 import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.StakePoolSnapShotView;
 import com.zw3rk.bean.node.localclient.DebugEpochStateEncoder.StakeWithDelegationView;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -169,10 +176,320 @@ public final class DebugEpochStateSplice {
    * @param dijkstra the negotiated era's row width (Conway 9-field vs Dijkstra 10-field params)
    */
   public static byte[] serve(SnapshotNodeQueryState state, long tipSlot, boolean dijkstra) {
+    DebugEpochStateTimings.Sample timings = DebugEpochStateTimings.start("serve");
     Inputs in = gather(state, tipSlot, dijkstra);
+    timings.gathered();
     SnapshotUtxoView utxo = required(state.tag8Utxo(), "live UTxO view");
     byte[] epochState = assemble(in, utxo, maxUtxoSectionBytes());
-    return StakingQueryCodec.wrapCbor(epochState);
+    timings.scanned(-1);
+    byte[] out = StakingQueryCodec.wrapCbor(epochState);
+    timings.finish(epochState.length);
+    return out;
+  }
+
+  /**
+   * Serve tag 8 with bounded heap: the UTxO map entries stream from the LSM scan into a spool
+   * file (one entry resident at a time), then the whole reply — the in-memory prefix, the spool
+   * file, the in-memory suffix — is emitted to {@code out} in wire order. The bytes are identical
+   * to {@link #serve}: the same section encoders run in the same order; only the staging of the
+   * entry bytes differs (file instead of a growable array).
+   *
+   * <p>The 256 MiB {@link #maxUtxoSectionBytes()} cap stays on the materialised path. The
+   * streamed path is guarded by {@link #maxStreamedUtxoSectionBytes()} instead: the spool aborts
+   * past it, and the total is re-checked before anything is emitted.
+   *
+   * @param clientOpen aborts the scan when the N2C client is gone (a dead client must not hold
+   *     the single-flight slot through a GB scan); null means open
+   */
+  public static void serveStreamed(
+      SnapshotNodeQueryState state,
+      long tipSlot,
+      boolean dijkstra,
+      OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    DebugEpochStateTimings.Sample timings = DebugEpochStateTimings.start("serveStreamed");
+    Inputs in = gather(state, tipSlot, dijkstra);
+    timings.gathered();
+    SnapshotUtxoView utxo = required(state.tag8Utxo(), "live UTxO view");
+    emitStreamed(in, utxo, out, maxStreamedUtxoSectionBytes(), clientOpen, timings);
+  }
+
+  /**
+   * The gathered-inputs half of {@link #serveStreamed} (package-visible for the equivalence
+   * tests, which drive it with synthetic inputs): spool the entries, split the small sections,
+   * and emit the whole reply in wire order. The only untested glue above is gather-then-delegate.
+   */
+  static void emitStreamed(
+      Inputs in,
+      SnapshotUtxoView utxo,
+      OutputStream out,
+      long cap,
+      java.util.function.BooleanSupplier clientOpen,
+      DebugEpochStateTimings.Sample timings) {
+    Spool spool = spoolUtxoEntries(utxo, in.networkId(), cap, clientOpen);
+    try {
+      timings.scanned(spool.entries());
+      PrefixSuffix parts = splitPrefixSuffix(in, spool.entries());
+      long total;
+      try {
+        total =
+            Math.addExact(
+                Math.addExact(parts.prefix().length, spool.bytes()), parts.suffix().length);
+      } catch (ArithmeticException overflow) {
+        throw new Unservable(
+            "UTxO section exceeds " + cap + " bytes after " + spool.entries() + " entries");
+      }
+      if (total > cap) {
+        throw new Unservable(
+            "UTxO section exceeds " + cap + " bytes after " + spool.entries() + " entries");
+      }
+      try {
+        // The MsgResult framing ([4, result], verbatim item — cf. LocalStateQuery.result),
+        // then the tag-24 wrap header: the epoch-state bytes follow as prefix + spool + suffix.
+        out.write(0x82);
+        out.write(0x04);
+        out.write(new CborWriter().writeTag(24).writeByteStringHeader(total).toByteArray());
+      } catch (IOException e) {
+        throw new Unservable("tag-8 emit failed: " + e.getMessage());
+      }
+      emitAll(out, parts.prefix(), spool.file(), parts.suffix());
+      timings.finish(total);
+    } finally {
+      deleteQuietly(spool.file());
+    }
+  }
+
+  /**
+   * The staged UTxO map-entry bytes: the spool file plus the entry count and payload length the
+   * map header and the section cap need.
+   */
+  record Spool(Path file, long entries, long bytes) {}
+
+  /** The epoch-state bytes around the staged entries, in wire order. */
+  record PrefixSuffix(byte[] prefix, byte[] suffix) {}
+
+  /**
+   * The streamed-path section cap: the 256 MiB materialised ceiling does not apply here (nothing
+   * materialises), but the path is still fail-closed — the spool and the total refuse past this
+   * bound. Override with {@code -Dcardano.bean.n2c.maxStreamedDebugEpochStateBytes}.
+   */
+  static long maxStreamedUtxoSectionBytes() {
+    Long configured = Long.getLong("cardano.bean.n2c.maxStreamedDebugEpochStateBytes");
+    if (configured != null) {
+      return Math.clamp(configured, 1L, Long.MAX_VALUE);
+    }
+    return 8L * 1024 * 1024 * 1024;
+  }
+
+  /**
+   * Scan the UTxO entries into a spool file, one entry resident at a time: each entry is packed
+   * exactly as {@link #encodeUtxoStreamed} packs it (same validation, same TxIn order, same
+   * forge yield every {@link #UTXO_SCAN_YIELD_EVERY} entries) and framed as the two byte
+   * strings {@link DebugEpochStateEncoder#writeUtxoEntry} writes. Aborts fail-closed past {@code
+   * maxSectionBytes}, or when {@code clientOpen} reports the client gone.
+   */
+  static Spool spoolUtxoEntries(
+      SnapshotUtxoView utxo,
+      int networkId,
+      long maxSectionBytes,
+      java.util.function.BooleanSupplier clientOpen) {
+    Path tmp;
+    try {
+      tmp = Files.createTempFile("bean-tag8-utxo-", ".cbor");
+    } catch (IOException e) {
+      throw new Unservable("tag-8 UTxO spool failed: " + e.getMessage());
+    }
+    boolean done = false;
+    try (OutputStream f = Files.newOutputStream(tmp, StandardOpenOption.WRITE)) {
+      long[] count = {0};
+      long[] bytes = {0};
+      try {
+        utxo.scanLiveEntries(
+            (txId, ix, conwayTxOutCbor) -> {
+              PackedEntry e = packEntry(txId, ix, conwayTxOutCbor, networkId);
+              byte[] framed =
+                  new CborWriter(e.key().length + e.value().length + 20)
+                      .writeBytes(e.key())
+                      .writeBytes(e.value())
+                      .toByteArray();
+              try {
+                f.write(framed);
+              } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+              }
+              count[0]++;
+              bytes[0] += framed.length;
+              if ((count[0] & (UTXO_SCAN_YIELD_EVERY - 1)) == 0) {
+                Thread.yield();
+                if (clientOpen != null && !clientOpen.getAsBoolean()) {
+                  throw new Unservable("tag 8 client disconnected during the UTxO scan");
+                }
+              }
+              if (bytes[0] > maxSectionBytes) {
+                throw new Unservable(
+                    "UTxO section exceeds " + maxSectionBytes + " bytes after " + count[0]
+                        + " entries");
+              }
+            });
+      } catch (UncheckedIOException e) {
+        throw new Unservable("tag-8 UTxO spool failed: " + e.getCause().getMessage());
+      } catch (Unservable e) {
+        throw e;
+      } catch (RuntimeException e) {
+        throw new Unservable("UTxO scan failed: " + e.getMessage());
+      }
+      done = true;
+      return new Spool(tmp, count[0], bytes[0]);
+    } catch (IOException e) {
+      throw new Unservable("tag-8 UTxO spool failed: " + e.getMessage());
+    } finally {
+      if (!done) {
+        deleteQuietly(tmp);
+      }
+    }
+  }
+
+  /** One packed UTxO entry: the MemPack key and value {@code writeUtxoEntry} frames. */
+  record PackedEntry(byte[] key, byte[] value) {}
+
+  /**
+   * Pack one scan entry exactly as {@link #encodeUtxoStreamed} does (same validation, same
+   * packers). Kept side by side with that loop so the materialised path stays untouched; the
+   * streamed-equivalence tests pin them byte-equal.
+   */
+  static PackedEntry packEntry(byte[] txId, long ix, byte[] conwayTxOutCbor, int networkId) {
+    if (txId == null || txId.length != 32) {
+      throw new Unservable("UTxO key is not a 32-byte transaction id");
+    }
+    if (ix < 0 || ix > 0xFFFF) {
+      throw new Unservable("UTxO index does not fit a Word16: " + ix);
+    }
+    byte[] packedKey;
+    try {
+      packedKey =
+          DebugEpochStateEncoder.packTxIn(new DebugEpochStateEncoder.TxInView(txId, (int) ix));
+    } catch (RuntimeException e) {
+      throw new Unservable("UTxO key is not packable: " + e.getMessage());
+    }
+    byte[] packedValue;
+    try {
+      UtxoEntry entry = ConwayTx.decodeTxOutEntry(conwayTxOutCbor);
+      packedValue = MemPackTxOutPacker.pack(entry, networkId);
+    } catch (RuntimeException e) {
+      throw new Unservable(
+          "UTxO entry "
+              + HexFormat.of().formatHex(txId)
+              + "#"
+              + ix
+              + " is not packable: "
+              + e.getMessage());
+    }
+    return new PackedEntry(packedKey, packedValue);
+  }
+
+  /**
+   * The small sections around the staged entries: the prefix runs from the epoch-state head
+   * through the UTxO map header, the suffix from the map break through the epoch-state tail.
+   * The same encoders {@link #assemble} uses, in the same order — so prefix + entries + suffix
+   * is {@link #assemble}'s epoch state byte for byte.
+   */
+  static PrefixSuffix splitPrefixSuffix(Inputs in, long entryCount) {
+    byte[] account = DebugEpochStateEncoder.encodeChainAccountState(in.treasury(), in.reserves());
+    byte[] dstate = DebugEpochStateEncoder.encodeDState(in.accounts(), in.genDelegs());
+    byte[] vstate =
+        DebugEpochStateEncoder.encodeVState(in.dreps(), in.committee(), in.dormantEpochs());
+    byte[] pstate =
+        DebugEpochStateEncoder.encodePState(
+            in.vrfCounts(), in.pools(), in.future(), in.retiring(), in.networkId(), in.dijkstra());
+    byte[] gov = assembleGovSection(in);
+    byte[] snapshots = assembleSnapshotsSection(in);
+    byte[] nonMyopic =
+        DebugEpochStateEncoder.encodeNonMyopic(in.likelihoods(), in.rewardPot());
+    CborWriter pre = new CborWriter();
+    pre.writeArrayHeader(4);
+    pre.writeEncoded(account);
+    pre.writeArrayHeader(2);
+    pre.writeArrayHeader(3);
+    pre.writeEncoded(vstate);
+    pre.writeEncoded(pstate);
+    pre.writeEncoded(dstate);
+    DebugEpochStateEncoder.beginUtxoState(pre, entryCount);
+    CborWriter suf = new CborWriter();
+    DebugEpochStateEncoder.finishUtxoState(
+        suf, entryCount, in.deposited(), in.fees(), gov, in.instantStake(), in.donation());
+    suf.writeEncoded(snapshots);
+    suf.writeEncoded(nonMyopic);
+    return new PrefixSuffix(pre.toByteArray(), suf.toByteArray());
+  }
+
+  /** The gov section the UTxO trailer re-emits (same encoder {@link #assemble} uses). */
+  private static byte[] assembleGovSection(Inputs in) {
+    return DebugEpochStateEncoder.encodeConwayGovState(
+        in.proposalRoots(),
+        in.govProposals(),
+        in.committeeOrNull(),
+        in.constitution(),
+        in.curPParams(),
+        in.prevPParams(),
+        in.futureParams(),
+        DebugEpochStateEncoder.encodeDRepPulsingState(
+            DebugEpochStateEncoder.encodePulsingSnapshot(
+                in.pulsingProposals(), in.drepDistr(), in.pulsingDrepState(), in.poolDistr()),
+            DebugEpochStateEncoder.encodeRatifyState(
+                in.ratifyEnactState(), in.ratifyEnacted(), in.ratifyExpired(), in.ratifyDelayed())));
+  }
+
+  /** The snapshots section (same encoders {@link #assemble} uses). */
+  private static byte[] assembleSnapshotsSection(Inputs in) {
+    byte[] markSnap =
+        DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
+    byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
+    byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());
+    byte[] mark;
+    byte[] set;
+    byte[] go;
+    if (in.dijkstra()) {
+      DijkstraSnapshotsView view = required(in.dijkstraView(), "Dijkstra snapshot wrappers");
+      mark =
+          DebugEpochStateEncoder.encodeMarkSnapShot(
+              markSnap, in.epochNo(), view.markSize(), view.maxKeyAge());
+      set = DebugEpochStateEncoder.encodeSetSnapShot(setSnap, view.setSeats());
+      go = DebugEpochStateEncoder.encodeGoSnapShot(goSnap);
+    } else {
+      mark = markSnap;
+      set = setSnap;
+      go = goSnap;
+    }
+    return DebugEpochStateEncoder.encodeSnapShots(mark, set, go, in.snapshotFee());
+  }
+
+  /** Emit the prefix, the spool file (64 KiB pumps) and the suffix, in wire order. */
+  private static void emitAll(OutputStream out, byte[] prefix, Path spoolFile, byte[] suffix) {
+    try {
+      out.write(prefix);
+      try (InputStream f = Files.newInputStream(spoolFile, StandardOpenOption.READ)) {
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = f.read(buf)) != -1) {
+          if (n > 0) {
+            out.write(buf, 0, n);
+          }
+        }
+      }
+      out.write(suffix);
+      out.flush();
+    } catch (IOException e) {
+      throw new Unservable("tag-8 emit failed: " + e.getMessage());
+    }
+  }
+
+  /** Best-effort spool cleanup (the emit path always runs it, success or refusal). */
+  private static void deleteQuietly(Path file) {
+    try {
+      Files.deleteIfExists(file);
+    } catch (IOException ignored) {
+      // The temp dir reaps it; a failed delete must not mask the serve result.
+    }
   }
 
   /**

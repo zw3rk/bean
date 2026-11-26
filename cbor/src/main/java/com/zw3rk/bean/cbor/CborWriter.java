@@ -108,6 +108,18 @@ public final class CborWriter {
   }
 
   /** Write a byte string (major type 2). */
+  /**
+   * Write only a byte-string head (major type 2) for {@code length} payload bytes, in canonical
+   * shortest form — for a caller that emits the payload itself (e.g. a streamed section whose
+   * bytes are staged elsewhere). Pairs with {@link #writeBytes(byte[])}: {@code
+   * writeByteStringHeader(b.length)} followed by the raw {@code b} encodes exactly {@code
+   * writeBytes(b)}.
+   */
+  public CborWriter writeByteStringHeader(long length) {
+    writeTypeAndArgument(2, length);
+    return this;
+  }
+
   public CborWriter writeBytes(byte[] bytes) {
     writeTypeAndArgument(2, bytes.length);
     writeRaw(bytes);

@@ -188,9 +188,21 @@ public final class LocalStateQueryServer {
             if (pinned == null) {
               throw new ProtocolException("LocalStateQuery: Query before Acquire");
             }
-            byte[] result;
+            boolean streamed;
             try {
-              result = pinned.answer(q.queryCbor(), () -> !channel.isClosed());
+              // Buffered: the streamed reply's framing heads are single bytes, and one send is
+              // one mux chunk — buffer them into 64 KiB chunks (the spool pump already is).
+              java.io.BufferedOutputStream chunked =
+                  new java.io.BufferedOutputStream(new ChannelMessageStream(channel), 65536);
+              streamed =
+                  pinned.answerTo(q.queryCbor(), chunked, () -> !channel.isClosed());
+              if (streamed) {
+                try {
+                  chunked.flush();
+                } catch (java.io.IOException e) {
+                  throw new java.io.UncheckedIOException(e);
+                }
+              }
             } catch (RuntimeException unsupported) {
               // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
@@ -204,7 +216,22 @@ public final class LocalStateQueryServer {
               channel.mux().close();
               return;
             }
-            channel.send(LocalStateQuery.result(result));
+            if (!streamed) {
+              // No streamed form: the materialised path, unchanged (a false from answerTo
+              // wrote nothing).
+              byte[] result;
+              try {
+                result = pinned.answer(q.queryCbor(), () -> !channel.isClosed());
+              } catch (RuntimeException unsupported) {
+                NodeFatal.failIfNodeWide("local-state-query server", unsupported);
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "n2c lsq: unsupported/failed query, closing the connection: " + unsupported);
+                channel.mux().close();
+                return;
+              }
+              channel.send(LocalStateQuery.result(result));
+            }
           }
           // NET3-2: leaving the Acquired state drops the snapshot; the next Acquire binds a
           // fresh one. (Done ends the run, so clearing there is belt-and-braces.)
@@ -235,6 +262,37 @@ public final class LocalStateQueryServer {
         closeMux();
         return;
       }
+    }
+  }
+
+  /**
+   * An {@link java.io.OutputStream} that sends each write as one mux message chunk (R4/B2: the
+   * streamed tag-8 reply). The receiver reassembles the channel bytes and frames the one CBOR
+   * item, so consecutive chunks concatenate into the single message — the same layering the
+   * mux's own SDU split already relies on. Empty writes are skipped (a zero-length SDU is a
+   * protocol violation, ZD145). Each send copies synchronously into the egress frame, so the
+   * caller's buffer may be reused after the write returns.
+   */
+  static final class ChannelMessageStream extends java.io.OutputStream {
+    private final MuxChannel channel;
+
+    ChannelMessageStream(MuxChannel channel) {
+      this.channel = channel;
+    }
+
+    @Override
+    public void write(int b) {
+      channel.send(new byte[] {(byte) b});
+    }
+
+    @Override
+    public void write(byte[] b, int off, int len) {
+      if (len <= 0) {
+        return;
+      }
+      byte[] chunk = new byte[len];
+      System.arraycopy(b, off, chunk, 0, len);
+      channel.send(chunk);
     }
   }
 }

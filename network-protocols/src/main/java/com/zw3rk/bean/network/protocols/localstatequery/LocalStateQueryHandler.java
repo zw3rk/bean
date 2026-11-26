@@ -42,6 +42,20 @@ public interface LocalStateQueryHandler {
     return answer(queryCbor);
   }
 
+  /**
+   * Answer {@code queryCbor} by writing the full {@code [4, result]} message bytes to {@code
+   * out} (framing included), returning true. A handler without a streamed form returns false
+   * without writing anything, and the server falls back to {@link #answer(byte[])}. R4/B2: only
+   * the GB-scale tag-8 reply streams (bounded heap); every other query keeps the materialised
+   * path, so a false here never changes its bytes.
+   */
+  default boolean answerTo(
+      byte[] queryCbor,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier connectionOpen) {
+    return false;
+  }
+
   /** The outcome of an {@code MsgAcquire}/{@code MsgReAcquire} for a specific point. */
   enum AcquireOutcome {
     /** The point is the state this handler serves. */
