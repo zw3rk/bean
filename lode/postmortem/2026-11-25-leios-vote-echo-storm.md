@@ -171,17 +171,20 @@ cheapest injection point into the vote path.
 
   Caveats recorded there: one ~3.3 h window, no A/B time-matched control,
   4 imperfect RBs + 6 unjoined EBs look like forks/edges.
-- Round-2 rerun, 21:15Z 11-25 → ~01:26Z 11-26 (~4.2 h, same method, same
-  19-seat set, d5 clock +2.02 s): cast 6403 votes / 337 joined EBs —
-  ever-arrived 99.2% (never 0.8%), before-cert 96.7%, per-RB
-  {0:2, 9:1, 18:1, 19:333}, zero-at-quorum 7/287 = 2.4%,
-  delays p50 2.26 / p90 2.52 / p99 9.64 s. The SAME 4 imperfect RBs and the
-  same 7 zero-quorum RBs as AFTER, plus 126 more perfect RBs; delay
+- Round-2 rerun, 21:15Z 11-25 → ~01:40Z 11-26 (~4.4 h, same method, same
+  19-seat set, d5 clock +2.02 s; extended run): cast 6840 votes / 360
+  joined EBs — ever-arrived 99.0% (never 1.0%), before-cert 96.9%, per-RB
+  {0:3, 9:1, 18:1, 19:355}, zero-at-quorum 7/308 = 2.3%,
+  delays p50 2.26 / p90 2.54 / p99 6.62 s. The same imperfect-RB shape and
+  the same 7 zero-quorum RBs as AFTER, plus ~150 more perfect RBs; delay
   percentiles reproduce to the decimal. Verdict: CONFIRM on shared buckets
-  (differences consistent with larger N). The full ≥6 h window closes
-  ≥03:15Z 11-26 — re-extend the pulls past 03:15Z and re-run before closing
-  this item (one pre-stall cast arrived ~130 s late, post-stall-recovery
-  tail, watch item, not a contradiction).
+  (deltas consistent with larger N). The full ≥6 h window closes ≥03:15Z
+  11-26 — re-extend the pulls past 03:15Z and re-run before closing this
+  item (one pre-stall cast arrived ~130 s late, post-stall-recovery tail,
+  watch item, not a contradiction). Turnkey: on darwin-1,
+  `bash /tmp/pull-d2.sh > /tmp/r2/cast.txt; bash /tmp/pull-d5.sh >
+  /tmp/r2/d5.txt; bash /tmp/r2/pull-nt2.sh > /tmp/r2/newtip2.txt; cd
+  /tmp/r2 && python3 analyze.py cast.txt d5.txt newtip2.txt`.
 - Alarm proof: `--self-test` 44/44 green (positive: pre-21:07Z storm,
   freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays; negative:
   healthy fra 00:12–01:09Z 11-26, post-fix shape + trickle + restart,
