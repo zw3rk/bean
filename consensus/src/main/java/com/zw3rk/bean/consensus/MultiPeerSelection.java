@@ -46,9 +46,13 @@ import java.util.Optional;
  * equal-height competing branch (a <em>different</em> block, i.e. the network's chain) <em>within
  * the {@link ChainOrder} VRF-comparability window</em> (#175) is preferred over our own tip, so
  * bean rejoins the network chain the instant the network matches our height and the next forge gets
- * a fair shot on the adopted tip. An out-of-window equal-height sibling is <em>incomparable</em>
- * under Praos (keep first-seen), so we keep ours rather than churn onto it — the leios
- * fork-convergence RCA. It is OFF for a pure follower and for a producer <em>with</em> a diffusion
+ * a fair shot on the adopted tip. An out-of-window equal-height sibling with a larger-or-tied
+ * VRF is <em>incomparable</em> under Praos (keep first-seen), so we keep ours rather than
+ * churn onto it — the leios fork-convergence RCA — but an out-of-window sibling with a strictly
+ * smaller VRF is what the pre-Conway revision accepts ({@link ChainOrder#preferCandidateUnion}),
+ * so a provably-private tip (no peer mirrors our block) rejoins to it at the crossing instead
+ * of skating past into ahead-again. It is OFF for a pure follower and for a producer
+ * <em>with</em> a diffusion
  * relay (preview/preprod, whose forges reach the network via {@code --relay} and must keep the
  * strict VRF tiebreak they legitimately win).
  */
@@ -177,9 +181,48 @@ public final class MultiPeerSelection {
         abandonView = v;
       }
     }
-    return abandonView != null && !sameBlock(ourTip, abandonView)
-        ? Optional.of(abandonPeer)
-        : Optional.empty();
+    if (abandonView != null && !sameBlock(ourTip, abandonView)) {
+      return Optional.of(abandonPeer);
+    }
+    // Phase 2c — the low-density-Leios crossing rejoin (forge-on-partition guard (a)). When
+    // the network's competing branch reaches our height OUTSIDE the VRF window (the routine case
+    // at 70–180 s block gaps), the window gate above keeps ours and the node skates past the
+    // crossing into ahead-again — the 512-block / darwin-2 lock-in. Rejoin here iff the
+    // cross-revision VRF union ({@link ChainOrder#preferCandidateUnion}) prefers the candidate:
+    // out of window the two upstream revisions differ (Conway abstains, pre-Conway compares the
+    // VRF), so the union accepts exactly what either accepts — a smaller VRF rejoins, a
+    // larger-or-tied VRF keeps ours (#175, unchanged). Gated on NO peer holding our own tip
+    // block (no mirror): our fork is then provably private — nobody adopted it — rather than
+    // diffusing (a mirror means our block may still land, so converge by length instead).
+    // Deterministic: the unrestricted minimum over the sorted fold, so the target never depends
+    // on peer iteration order; and sticky: once re-joined,
+    // our tip IS the adopted block, so a serving peer is a mirror and this phase goes quiet.
+    boolean mirror = false;
+    String crossPeer = null;
+    SelectView crossView = null;
+    for (Map.Entry<String, SelectView> e : abandonCandidates) {
+      SelectView v = e.getValue();
+      if (v == null || v.blockNo() != ourTip.blockNo()) {
+        continue;
+      }
+      if (sameBlock(ourTip, v)) {
+        mirror = true; // a peer serves our own block back — it is diffusing, not private
+        continue;
+      }
+      if (order.withinVrfWindow(ourTip, v)) {
+        continue; // in-window candidates raced (and lost) in the blunt abandon above
+      }
+      if (crossView == null || UNRESTRICTED_ORDER.preferCandidate(crossView, v)) {
+        crossPeer = e.getKey();
+        crossView = v;
+      }
+    }
+    if (!mirror
+        && crossView != null
+        && order.preferCandidateUnion(ourTip, crossView)) {
+      return Optional.of(crossPeer);
+    }
+    return Optional.empty();
   }
 
   // ============================================================ Fix 1: stale-own-fork adopt-side

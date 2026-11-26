@@ -62,6 +62,10 @@ public final class ChainOrder {
     return new ChainOrder(VrfTiebreakerFlavor.CONWAY);
   }
 
+  /** The pre-Conway order: {@code UnrestrictedVRFTiebreaker} (always consult the VRF tiebreak). */
+  private static final ChainOrder UNRESTRICTED =
+      new ChainOrder(new VrfTiebreakerFlavor.Unrestricted());
+
   /**
    * Should we switch from {@code ours} to the candidate {@code cand}? Returns {@code true} only
    * when the candidate is <em>strictly</em> preferred; a tie (or "equally preferable") keeps {@code
@@ -89,6 +93,30 @@ public final class ChainOrder {
     }
     // cmp > 0 ⇔ ours' VRF is larger ⇔ the candidate's is smaller ⇔ switch.
     return Arrays.compareUnsigned(ours.tieBreakVRF(), cand.tieBreakVRF()) > 0;
+  }
+
+  /**
+   * The cross-revision <b>VRF union</b>: true when <em>either</em> upstream Praos revision prefers
+   * the candidate — the deployed restricted order ({@link #preferCandidate}) or the pre-Conway
+   * unrestricted order (which always consults the VRF tiebreak). The two revisions agree
+   * everywhere except out-of-window equal-height pairs (restricted abstains as "incomparable, keep
+   * first-seen"; unrestricted compares the VRF), so the union adds exactly one case over the
+   * deployed order: an out-of-window candidate with a strictly smaller VRF. Every switch it
+   * makes is therefore one a real upstream node makes too — where both revisions keep ours (our
+   * VRF wins or ties, a shorter chain) the union keeps ours. Stated as a union (rather than
+   * inlining the unrestricted compare) so it stays correct if the deployed flavor ever changes.
+   *
+   * <p>Note the implication only runs one way: restricted-prefer always implies
+   * unrestricted-prefer (the clauses are identical except the VRF arming, which the restricted
+   * order satisfies whenever it fires on the VRF). The union is the low-density-Leios crossing
+   * rejoin's evidence rule ({@code MultiPeerSelection.bestPeer}): rejoin at the crossing exactly
+   * where a pre-Conway node would.
+   */
+  public boolean preferCandidateUnion(SelectView ours, SelectView cand) {
+    if (preferCandidate(ours, cand)) {
+      return true; // the deployed revision accepts — no need to consult the older one
+    }
+    return UNRESTRICTED.preferCandidate(ours, cand);
   }
 
   /**
