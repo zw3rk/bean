@@ -787,6 +787,63 @@ final class LocalStateQueryDispatcherTest {
   }
 
   @Test
+  void protocolStateServesMonitorBoundSnapshotNonces() {
+    // The snapshot boot (N2cWiring) serves N2C from the SnapshotNodeQueryState, NOT the chain
+    // state — the chain state is null there, so a bind aimed only at the chain state never
+    // executes and --next keeps refusing. This pins the serving end: the snapshot state must
+    // carry the monitor bind too (LocalServicesStage binds whichever state is non-null).
+    byte[] evolving = new byte[32];
+    byte[] candidate = new byte[32];
+    Arrays.fill(evolving, (byte) 0x33);
+    Arrays.fill(candidate, (byte) 0x44);
+    com.zw3rk.bean.ledger.conway.PraosNonces nonces =
+        new com.zw3rk.bean.ledger.conway.PraosNonces(
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(evolving),
+            new com.zw3rk.bean.ledger.conway.Nonce(candidate),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]),
+            new com.zw3rk.bean.ledger.conway.Nonce(new byte[32]));
+    SnapshotNodeQueryState snap =
+        new SnapshotNodeQueryState(
+            (byte[]) null,
+            new ChainReader() {
+              @Override
+              public Tip tip() {
+                return new Tip(Point.ORIGIN, 0);
+              }
+
+              @Override
+              public Optional<Point> findIntersect(java.util.List<Point> points) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<ChainReader.ServedHeader> nextHeader(Point cursor) {
+                return Optional.empty();
+              }
+
+              @Override
+              public Optional<byte[]> block(Point point) {
+                return Optional.empty();
+              }
+            });
+    snap.bindPraosNonces(() -> nonces);
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, snap);
+    byte[] out = d.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader()); // current-era success envelope
+    CborReader inner = new CborReader(r.readCborInCbor()); // GetCBOR's Serialised wrapping, tag 24
+    assertEquals(2, inner.readArrayHeader()); // Util.Versioned [version, payload]
+    assertEquals(0, inner.readUInt());
+    assertEquals(7, inner.readArrayHeader()); // PraosState's 7 fields
+    assertEquals(1, inner.readArrayHeader()); // praosStateLastSlot = WithOrigin Origin
+    assertEquals(0, inner.readUInt());
+    assertEquals(0, inner.readMapHeader()); // ocert counters stay empty here
+    assertNonce(inner, evolving);
+    assertNonce(inner, candidate);
+  }
+
+  @Test
   void genesisConfigMainnetMatchesRealShelleyGenesis() {
     // GetGenesisConfig [1,11] (no arg) — `query kes-period-info` fires this (queryGenesisParameters)
     // for slotsPerKESPeriod/maxKESEvolutions/systemStart, the genesis-only constants it needs to
