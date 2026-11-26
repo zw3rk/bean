@@ -182,6 +182,59 @@ final class SessionPinnedStateDelegationTest {
     assertNonce(inner, lastEpochBlock);
   }
 
+  /** A session's tag-8 answer is the live state's bytes, not a silent refusal. */
+  @Test
+  void sessionServesTag8FromLiveState() {
+    byte[] live = StakingQueryCodec.wrapCbor(hex("82 a0 01"));
+    NodeQueryState stub =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.ORIGIN, 0));
+          }
+
+          @Override
+          public byte[] protocolParametersCbor() {
+            return new byte[] {(byte) 0x80};
+          }
+
+          @Override
+          public byte[] debugEpochStateCbor(boolean dijkstra) {
+            return live;
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, stub);
+    byte[] out = d.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08"));
+    // The session must answer the live state's bytes (the interface default null would refuse
+    // fail-closed with "tag 8 needs snapshot query state"). Unwrap the era envelope and compare
+    // the payload verbatim.
+    CborReader r = new CborReader(MemorySegment.ofArray(out));
+    assertEquals(1, r.readArrayHeader());
+    assertArrayEquals(
+        live, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+  }
+
+  /** A session with no servable epoch state refuses fail-closed, naming the gap. */
+  @Test
+  void sessionWithoutEpochStateRefusesTag8() {
+    NodeQueryState stub =
+        new NodeQueryState() {
+          @Override
+          public Optional<Tip> tip() {
+            return Optional.of(new Tip(Point.ORIGIN, 0));
+          }
+
+          @Override
+          public byte[] protocolParametersCbor() {
+            return new byte[] {(byte) 0x80};
+          }
+        };
+    LocalStateQueryDispatcher d = new LocalStateQueryDispatcher(2, stub);
+    org.junit.jupiter.api.Assertions.assertThrows(
+        DebugEpochStateSplice.Unservable.class,
+        () -> d.snapshotForSession().answer(hex("82 00 82 00 82 06 82 09 81 08")));
+  }
+
   private static byte[] filled(byte b) {
     byte[] out = new byte[32];
     Arrays.fill(out, b);

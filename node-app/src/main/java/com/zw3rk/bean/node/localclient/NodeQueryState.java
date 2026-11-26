@@ -332,4 +332,15 @@ public interface NodeQueryState {
   default PraosNonces chainNonces() {
     return null;
   }
+
+  /**
+   * The {@code GetCBOR(DebugEpochState)} result (tag 8, the whole epoch state {@code query
+   * leadership-schedule --next} forecasts from), or {@code null} when not servable (a stub, an
+   * unsynced node, or a follow mode whose splice inputs are not bound — the dispatcher then
+   * refuses fail-closed with the splice's reason). Ledger-backed snapshot states override this;
+   * per-session pinned states forward it to the live state.
+   */
+  default byte[] debugEpochStateCbor(boolean dijkstra) {
+    return null;
+  }
 }

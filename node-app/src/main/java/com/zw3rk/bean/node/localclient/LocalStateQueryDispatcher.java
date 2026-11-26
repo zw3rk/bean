@@ -566,6 +566,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     public PraosNonces chainNonces() {
       return live.chainNonces();
     }
+
+    @Override
+    public byte[] debugEpochStateCbor(boolean dijkstra) {
+      return live.debugEpochStateCbor(dijkstra);
+    }
   }
 
   /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
@@ -1025,10 +1030,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * state; the refusal propagates like the previous unwired arm.
    */
   private byte[] debugEpochState(boolean dijkstra) {
-    if (!(state instanceof SnapshotNodeQueryState snap)) {
+    byte[] out = state.debugEpochStateCbor(dijkstra);
+    if (out == null) {
       throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
     }
-    return DebugEpochStateSplice.serve(snap, snap.tag8TipSlot(), dijkstra);
+    return out;
   }
 
   /**
