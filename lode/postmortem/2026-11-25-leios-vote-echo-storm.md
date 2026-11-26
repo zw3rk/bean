@@ -203,14 +203,22 @@ cheapest injection point into the vote path.
   {0:3, 9:1, 18:1, 19:355}, zero-at-quorum 7/308 = 2.3%,
   delays p50 2.26 / p90 2.54 / p99 6.62 s. The same imperfect-RB shape and
   the same 7 zero-quorum RBs as AFTER, plus ~150 more perfect RBs; delay
-  percentiles reproduce to the decimal. Verdict: CONFIRM on shared buckets
-  (deltas consistent with larger N). The full ≥6 h window closes ≥03:15Z
-  11-26 — re-extend the pulls past 03:15Z and re-run before closing this
-  item (one pre-stall cast arrived ~130 s late, post-stall-recovery tail,
-  watch item, not a contradiction). Turnkey: on darwin-1,
-  `bash /tmp/pull-d2.sh > /tmp/r2/cast.txt; bash /tmp/pull-d5.sh >
-  /tmp/r2/d5.txt; bash /tmp/r2/pull-nt2.sh > /tmp/r2/newtip2.txt; cd
-  /tmp/r2 && python3 analyze.py cast.txt d5.txt newtip2.txt`.
+  percentiles reproduce to the decimal. Overlap 21:15–00:35Z vs the
+  coordinator AFTER run (same ~212-RB sample): ever 97.8% vs 98.8%,
+  before 94.2% vs 95.1%, zero-at-quorum 1.7% vs 3.8% — independent method,
+  same conclusion.
+- Full ≥6 h rerun, 21:15Z 11-25 → 03:16Z 11-26 (same method, same 19-seat
+  set, d5 clock +2.02 s; d2 went dark ~03:07–03:18Z so the cast side is the
+  dashboard `d2.log` mirror ending 02:54:43Z, 8860 cast lines): 8417
+  ours-cast votes / 443 joined RBs — ever-arrived 98.7%, before-cert 96.6%,
+  per-RB {0:5, 9:1, 18:1, 19:436}, zero-at-quorum 3/378 = 0.8%, all-ours
+  98.7%. All 5 zero-arrival RBs are storm-tail (certs 21:16:43, 21:18:05,
+  21:34:41Z) or uncertified; post-stall (324 RBs) has ZERO zero-at-quorum.
+  Hourly: 21:xx 95.7%/89.2% (storm tail) → 22:xx, 00:xx, 01:xx, 02:xx all
+  99–100% ever. The 01:17–01:43Z canary re-ignition leaves NO trace in our
+  delivery (no RB cert 01:10–01:50Z under 19 arrivals). Verdict: CONFIRM,
+  window closed. Turnkey: `python3 /tmp/votes-postfix/analyze2.py` on
+  `d2b-votecast.txt` + `d5-votes.jsonl`.
 - Alarm proof: `--self-test` 58/58 green (positive: pre-21:07Z storm,
   freeze, 22:05 Leios-stall, buffer-wipe, stale-producer replays, plus the
   11-26 canary re-ignition onset — all three storm rules — and its saturated
@@ -226,9 +234,15 @@ cheapest injection point into the vote path.
   18.2%) — early-CONFIRM of recovery, superseded by the two wider reruns
   above. Window ends at a network-wide Leios stall: no EBs announced after
   22:04:56Z while blocks advance (~2.8/min) — the monitor now ALERTs on
-  exactly this shape. The stall RESOLVED before 01:04Z 11-26 (votes + certs
-  flowing again; chain healthy throughout — a Leios-layer stall with a
-  healthy chain, same class as 10:30–11:30 and ~19:2x).
+  exactly this shape. The stall ran 22:04:56Z (last EB-ann) → 00:00:56Z
+  (first post-stall EB-anns; cert gap 22:04:58 → 00:01:00Z) = ~116 min;
+  chain healthy throughout — a Leios-layer stall with a healthy chain,
+  same class as 10:30–11:30 and ~19:2x. NEW tail gap, owner track: our
+  producer casts STOP at 02:54:43Z (last cast arrives d5 0.2 s later,
+  healthy) while EBs/certs continue to 03:16:07Z, and d2 goes unreachable
+  (ping 100% loss) ~03:07–03:18Z — producer silence then host dark looks
+  like a d2 host failure in progress, NOT the vote path (delivery was
+  99–100% to the silence point). A-B/owner: confirm d2 state on recovery.
 - Onset decoded on-chain (KleioScan cert bitfields × per-epoch committees):
   our seats severely under-included 10-20 → 11-24 (0–17 of 20 per cert),
   recovery 11-25 post-fix; storm ignited ≤ 11-15T17:30Z (relay logs).
