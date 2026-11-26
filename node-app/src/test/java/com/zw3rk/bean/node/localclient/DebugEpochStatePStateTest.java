@@ -27,10 +27,14 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * DEBUG-EPOCHSTATE (tag 8): {@code PState = [vrfKeyHashes, stakePools, futureStakePoolParams,
- * retiring]} (cardano-ledger {@code a8202cd7f3} {@code State/CertState.hs:253-256}). The pool rows
- * are the 11-field record, the future rows the flat 9-field params at Conway (10 with BLS at
- * Dijkstra); keys sort unsigned.
+ * DEBUG-EPOCHSTATE (tag 8): {@code PState = [stakePools, futureStakePoolParams, retiring,
+ * deposits]} as served to a stock {@code cardano-cli-10.11} (cardano-ledger {@code
+ * cardano-ledger-core-1.17.0.0} {@code CertState.hs}: {@code psStakePoolParams,
+ * psFutureStakePoolParams, psRetiring, psDeposits}). Both pool maps hold the flat 9-field
+ * params (10 with BLS at Dijkstra); keys sort unsigned. There is no VRF map here — a later
+ * ledger shape carries {@code psVRFKeyHashes} first, and serving it makes a stock CLI fail
+ * the whole reply with {@code DeserialiseFailure "expected list len or indef"} on the
+ * first VRF count.
  */
 class DebugEpochStatePStateTest {
 
@@ -68,57 +72,31 @@ class DebugEpochStatePStateTest {
         List.of(Credential.keyHash(h28(delegator))));
   }
 
+  /** The flat 9-field params for a test pool (id + vrf + pledge/cost/margin + account address). */
+  private static String params9(int pool, int owner) {
+    return "89"
+        + "581c"
+        + fill28(pool)
+        + "5820"
+        + fill32(0x11)
+        + "1903e8"
+        + "1a1443fd00"
+        + "d81e82011832"
+        + "581d"
+        + "e1"
+        + fill28(pool)
+        + "d90102"
+        + "81"
+        + "581c"
+        + fill28(owner)
+        + "80"
+        + "f6";
+  }
+
   @Test
-  void pstateIsFourFieldsWithSharedVrfCounted() {
+  void pstateIsFourFieldsWithParamsAndDeposits() {
     byte[] pool1 = h28(0x22);
     byte[] pool2 = h28(0x23);
-    String vrfCounts = "a1" + "5820" + fill32(0x11) + "02";
-    String row1 =
-        "8b"
-            + "5820"
-            + fill32(0x11)
-            + "80"
-            + "1903e8"
-            + "1a1443fd00"
-            + "d81e82011832"
-            + "8200"
-            + "581c"
-            + fill28(0x22)
-            + "d90102"
-            + "81"
-            + "581c"
-            + fill28(0x33)
-            + "80"
-            + "80"
-            + "1901f4"
-            + "d90102"
-            + "81"
-            + "8200"
-            + "581c"
-            + fill28(0x44);
-    String row2 =
-        "8b"
-            + "5820"
-            + fill32(0x11)
-            + "80"
-            + "1903e8"
-            + "1a1443fd00"
-            + "d81e82011832"
-            + "8200"
-            + "581c"
-            + fill28(0x23)
-            + "d90102"
-            + "81"
-            + "581c"
-            + fill28(0x33)
-            + "80"
-            + "80"
-            + "1901f4"
-            + "d90102"
-            + "81"
-            + "8200"
-            + "581c"
-            + fill28(0x45);
     String future =
         "a1"
             + "581c"
@@ -141,18 +119,20 @@ class DebugEpochStatePStateTest {
             + "80"
             + "f6";
     String retiring = "a1" + "581c" + fill28(0x88) + "1864";
+    String deposits =
+        "a2" + "581c" + fill28(0x22) + "1901f4" + "581c" + fill28(0x23) + "190258";
     String expected =
         "84"
-            + vrfCounts
             + "a2"
             + "581c"
             + fill28(0x22)
-            + row1
+            + params9(0x22, 0x33)
             + "581c"
             + fill28(0x23)
-            + row2
+            + params9(0x23, 0x33)
             + future
-            + retiring;
+            + retiring
+            + deposits;
 
     Map<byte[], PoolRowView> pools = Map.of(pool1, row(0x22, 0x44), pool2, row(0x23, 0x45));
     Map<byte[], FuturePoolRowView> futureRows =
@@ -171,7 +151,12 @@ class DebugEpochStatePStateTest {
                 null));
     byte[] actual =
         DebugEpochStateEncoder.encodePState(
-            Map.of(h32(0x11), 2L), pools, futureRows, Map.of(h28(0x88), 100L), 1, false);
+            pools,
+            futureRows,
+            Map.of(h28(0x88), 100L),
+            Map.of(h28(0x22), 500L, h28(0x23), 600L),
+            1,
+            false);
     assertEquals(expected, HEX.formatHex(actual));
   }
 
@@ -213,9 +198,36 @@ class DebugEpochStatePStateTest {
             + "826b687474703a2f2f6d2e636f5820"
             + fill32(0xAA);
     byte[] actual =
-        DebugEpochStateEncoder.encodePState(Map.of(), Map.of(), futureRows, Map.of(), 1, true);
+        DebugEpochStateEncoder.encodePState(Map.of(), futureRows, Map.of(), Map.of(), 1, true);
     assertEquals(
-        "84" + "a0" + "a0" + "a1" + "581c" + fill28(0x55) + expectedRow + "a0",
+        "84" + "a0" + "a1" + "581c" + fill28(0x55) + expectedRow + "a0" + "a0",
         HEX.formatHex(actual));
+  }
+
+  @Test
+  void registeredPoolsUseParamsNotStateRows() {
+    // A stock CLI reads the first map's values as PoolParams (9 fields). A state row (11
+    // fields, deposit + delegators) would fail the decode with "expected list len or indef"
+    // on the first value — pin the 9-field width for registered pools too.
+    Map<byte[], PoolRowView> pools = Map.of(h28(0x22), row(0x22, 0x44));
+    byte[] actual =
+        DebugEpochStateEncoder.encodePState(
+            pools, Map.of(), Map.of(), Map.of(h28(0x22), 500L), 1, false);
+    String hex = HEX.formatHex(actual);
+    // 84 [pools a1 <id> 89 ...] [future a0] [retiring a0] [deposits ...]: the pool value
+    // opens 0x89 (9 fields), never 0x8b (11-field state row).
+    assertEquals(
+        "84"
+            + "a1"
+            + "581c"
+            + fill28(0x22)
+            + params9(0x22, 0x33)
+            + "a0"
+            + "a0"
+            + "a1"
+            + "581c"
+            + fill28(0x22)
+            + "1901f4",
+        hex);
   }
 }

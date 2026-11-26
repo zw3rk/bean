@@ -111,15 +111,15 @@ public final class DebugEpochStateSplice {
       int networkId,
       long treasury,
       long reserves,
-      Map<Credential, byte[]> accounts,
+      Map<Credential, DebugEpochStateEncoder.AccountView> accounts,
       Map<String, GenesisDelegations.Delegate> genDelegs,
       Map<Credential, DRepStateView> dreps,
       Map<Credential, CommitteeAuth> committee,
       long dormantEpochs,
-      Map<byte[], Long> vrfCounts,
       Map<byte[], PoolRowView> pools,
       Map<byte[], FuturePoolRowView> future,
       Map<byte[], Long> retiring,
+      Map<byte[], Long> deposits,
       SnapInput mark,
       SnapInput set,
       SnapInput go,
@@ -404,7 +404,7 @@ public final class DebugEpochStateSplice {
         DebugEpochStateEncoder.encodeVState(in.dreps(), in.committee(), in.dormantEpochs());
     byte[] pstate =
         DebugEpochStateEncoder.encodePState(
-            in.vrfCounts(), in.pools(), in.future(), in.retiring(), in.networkId(), in.dijkstra());
+            in.pools(), in.future(), in.retiring(), in.deposits(), in.networkId(), in.dijkstra());
     byte[] gov = assembleGovSection(in);
     byte[] snapshots = assembleSnapshotsSection(in);
     byte[] nonMyopic =
@@ -701,10 +701,10 @@ public final class DebugEpochStateSplice {
         live.dreps(),
         committee,
         live.dormantEpochs(),
-        live.vrfCounts(),
         live.pools(),
         live.future(),
         live.retiring(),
+        live.deposits(),
         live.mark(),
         live.set(),
         live.go(),
@@ -844,14 +844,15 @@ public final class DebugEpochStateSplice {
   private record Live(
       long treasury,
       long reserves,
-      Map<Credential, byte[]> accounts,
+      Map<Credential, DebugEpochStateEncoder.AccountView> accounts,
       Map<Credential, DRepStateView> dreps,
       long dormantEpochs,
-      Map<byte[], Long> vrfCounts,
       Map<byte[], PoolRowView> pools,
       Map<byte[], FuturePoolRowView> future,
       Map<byte[], Long> retiring,
+      Map<byte[], Long> deposits,
       SnapInput mark,
+
       SnapInput set,
       SnapInput go,
       long snapshotFee,
@@ -878,7 +879,7 @@ public final class DebugEpochStateSplice {
       throw new Unservable("DRep activity is not tracked");
     }
 
-    Map<Credential, byte[]> accounts = new LinkedHashMap<>();
+    Map<Credential, DebugEpochStateEncoder.AccountView> accounts = new LinkedHashMap<>();
     for (Credential cred : ls.registeredStakeCredentials()) {
       long balance = ls.rewardBalanceOf(cred);
       // stakeDepositOf already falls back to the bootstrap snapshot map (LedgerStateTest
@@ -891,9 +892,8 @@ public final class DebugEpochStateSplice {
       }
       byte[] pool = ls.delegatedPool(cred).map(HexFormat.of()::parseHex).orElse(null);
       DelegationCerts.DRep drep = voteDelegations.delegationOf(cred).orElse(null);
-      CborWriter w = new CborWriter();
-      DebugEpochStateEncoder.writeAccount(w, balance, deposit, pool, drep);
-      accounts.put(cred, w.toByteArray());
+      accounts.put(
+          cred, new DebugEpochStateEncoder.AccountView(balance, deposit, pool, drep));
     }
 
     Map<Credential, DRepStateView> dreps = new LinkedHashMap<>();
@@ -913,13 +913,13 @@ public final class DebugEpochStateSplice {
     Map<String, List<Credential>> delegatorsByPool = ls.stakeDelegatorsByPool();
     Map<String, LedgerState.LeiosKeyState> leiosKeys = ls.poolLeiosKeys();
     Map<byte[], PoolRowView> pools = new LinkedHashMap<>();
-    Map<byte[], Long> vrfCounts = new HashMap<>();
+    Map<byte[], Long> deposits = new LinkedHashMap<>();
     for (String hex : ls.registeredPoolIds()) {
       PoolParameters p =
           ls.currentPoolParametersOf(hex).orElseThrow(() -> new Unservable("pool " + hex + " has no params"));
       byte[] vrf =
           ls.poolVrfKeyHash(hex).orElseThrow(() -> new Unservable("pool " + hex + " has no VRF key"));
-      vrfCounts.merge(vrf.clone(), 1L, Long::sum);
+      deposits.put(HexFormat.of().parseHex(hex), ls.poolDepositOf(hex));
       byte[] blsItem = liveBlsStateItem(ls, hex, p, dijkstra);
       byte[] relays =
           p.rawRelays().orElseThrow(() -> new Unservable("pool " + hex + " has no relay bytes"));
@@ -1004,10 +1004,10 @@ public final class DebugEpochStateSplice {
         accounts,
         dreps,
         activity.numDormantEpochs(),
-        vrfCounts,
         pools,
         future,
         retiring,
+        deposits,
         mark,
         set,
         go,
@@ -1283,7 +1283,7 @@ public final class DebugEpochStateSplice {
         DebugEpochStateEncoder.encodeVState(in.dreps(), in.committee(), in.dormantEpochs());
     byte[] pstate =
         DebugEpochStateEncoder.encodePState(
-            in.vrfCounts(), in.pools(), in.future(), in.retiring(), in.networkId(), in.dijkstra());
+            in.pools(), in.future(), in.retiring(), in.deposits(), in.networkId(), in.dijkstra());
     byte[] markSnap = DebugEpochStateEncoder.encodeSnapShot(in.mark().active(), in.mark().pools());
     byte[] setSnap = DebugEpochStateEncoder.encodeSnapShot(in.set().active(), in.set().pools());
     byte[] goSnap = DebugEpochStateEncoder.encodeSnapShot(in.go().active(), in.go().pools());

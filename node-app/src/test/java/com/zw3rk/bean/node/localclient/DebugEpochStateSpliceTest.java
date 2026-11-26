@@ -137,8 +137,8 @@ class DebugEpochStateSpliceTest {
         Map.of(),
         Map.of(),
         0L,
-        Map.of(),
         Map.of(h28(0x22), poolRow()),
+        Map.of(),
         Map.of(),
         Map.of(),
         emptySnap,
@@ -215,13 +215,14 @@ class DebugEpochStateSpliceTest {
     assertEquals("820000", HEX.formatHex(account));
     assertEquals("82a000", HEX.formatHex(nonMyopic));
     assertEquals("8482a0a082a0a082a0a000", HEX.formatHex(snapshots));
-    // The pool id wired into PState lands in the ledger section under its key and its
-    // reward account — twice, nowhere else duplicated.
+    // The pool id wired into PState lands in the ledger section under its map key, its
+    // params id, and its reward-account address — three times, nowhere else duplicated
+    // (the 2025 params carry the id explicitly, unlike the state rows).
     String poolHex = HEX.formatHex(h28(0x22));
     String ledgerHex = HEX.formatHex(ledger);
     assertTrue(ledgerHex.contains(poolHex));
     assertEquals(
-        2 * poolHex.length(), ledgerHex.length() - ledgerHex.replace(poolHex, "").length());
+        3 * poolHex.length(), ledgerHex.length() - ledgerHex.replace(poolHex, "").length());
   }
 
   @Test

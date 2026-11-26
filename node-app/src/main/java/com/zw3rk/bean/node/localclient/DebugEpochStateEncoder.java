@@ -114,23 +114,34 @@ final class DebugEpochStateEncoder {
   }
 
   /**
-   * {@code ConwayAccountState = [balance, deposit, stakePoolDelegation | null, drepDelegation |
-   * null]} (cardano-ledger {@code a8202cd7f3} {@code Conway/State/Account.hs:127-135}).
-   *
-   * @param poolId the 28-byte stake-pool key hash, or null for no pool delegation
-   * @param drep the vote-delegation target, or null for none
+   * One stake-credential row for the 2025 {@code DState} unified map: the balance, the deposit,
+   * the pool delegation (or null), and the vote delegation (or null).
    */
-  static void writeAccount(
+  record AccountView(long balance, long deposit, byte[] poolIdOrNull, DelegationCerts.DRep drepOrNull) {}
+
+  /**
+   * One {@code UMElem = [rdPair | (), ptrs, stakePool | (), drep | ()]} (cardano-ledger {@code
+   * cardano-ledger-core-1.17.0.0} {@code UMap.hs}: {@code encCBOR (UMElem rd ptrSet sPool dRep)
+   * = encodeListLen 4 <> ...}). The reward/deposit pair rides as {@code [reward, deposit]}
+   * for every row (bean materialises zero pairs); the pointer set is empty on Conway (a later
+   * decoder drops the field, so any valid item would do, but the empty tag-258 set is exact);
+   * absent delegations use the strict {@code []} form.
+   */
+  static void writeUMElem(
       CborWriter w, long balance, long deposit, byte[] poolId, DelegationCerts.DRep drep) {
-    w.writeArrayHeader(4).writeUInt(balance).writeUInt(deposit);
+    w.writeArrayHeader(4);
+    w.writeArrayHeader(1);
+    w.writeArrayHeader(2).writeUInt(balance).writeUInt(deposit);
+    w.writeTag(258).writeArrayHeader(0);
     if (poolId == null) {
-      w.writeNull();
+      w.writeArrayHeader(0);
     } else {
-      w.writeBytes(poolId);
+      w.writeArrayHeader(1).writeBytes(poolId);
     }
     if (drep == null) {
-      w.writeNull();
+      w.writeArrayHeader(0);
     } else {
+      w.writeArrayHeader(1);
       writeDRep(w, drep);
     }
   }
@@ -178,24 +189,29 @@ final class DebugEpochStateEncoder {
   }
 
   /**
-   * {@code DState = [accounts, futureGenDelegs, genDelegs, iRewards]} (cardano-ledger {@code
-   * a8202cd7f3} {@code State/CertState.hs:189-196}).
+   * {@code DState = [unified, futureGenDelegs, genDelegs, iRewards]} with {@code unified :: UMap
+   * = [elems, ptrs]} (cardano-ledger {@code cardano-ledger-core-1.17.0.0} {@code UMap.hs} and
+   * {@code CertState.hs}: {@code decSharePlusCBOR = decodeRecordNamed "UMap" (const 2)}). The
+   * elems map carries one {@link #writeUMElem} per stake credential; the pointer map is empty
+   * on Conway.
    *
-   * @param accounts already-encoded account items keyed by credential, in any order (sorted here
-   *     script-first); each value is the verbatim {@code ConwayAccountState} item bytes
+   * @param accounts account rows keyed by credential, in any order (sorted here script-first)
    * @param genDelegs the shell genesis delegations ({@link #writeGenDelegs})
    */
   static byte[] encodeDState(
-      Map<Credential, byte[]> accounts, Map<String, GenesisDelegations.Delegate> genDelegs) {
+      Map<Credential, AccountView> accounts, Map<String, GenesisDelegations.Delegate> genDelegs) {
     List<Credential> keys = new ArrayList<>(accounts.keySet());
     keys.sort(SCRIPT_FIRST);
     CborWriter w = new CborWriter().writeArrayHeader(4);
+    w.writeArrayHeader(2);
     writeMapHeader(w, keys.size());
     for (Credential key : keys) {
       writeCredential(w, key);
-      w.writeEncoded(accounts.get(key));
+      AccountView v = accounts.get(key);
+      writeUMElem(w, v.balance(), v.deposit(), v.poolIdOrNull(), v.drepOrNull());
     }
     finishMap(w, keys.size());
+    w.writeMapHeader(0);
     writeEmptyFutureGenDelegs(w);
     writeGenDelegs(w, genDelegs);
     writeEmptyInstantaneousRewards(w);
@@ -452,42 +468,45 @@ final class DebugEpochStateEncoder {
   }
 
   /**
-   * {@code PState = [vrfKeyHashes, stakePools, futureStakePoolParams, retiring]} (cardano-ledger
-   * {@code a8202cd7f3} {@code State/CertState.hs:253-256}): the VRF counts (every value ≥ 1),
-   * the 11-field state rows keyed by pool id, the flat future params, and the pool-id →
-   * retirement-epoch map — all keyed unsigned.
+   * {@code PState = [stakePools, futureStakePoolParams, retiring, deposits]} as served to a
+   * stock {@code cardano-cli-10.11} (cardano-ledger {@code cardano-ledger-core-1.17.0.0} {@code
+   * CertState.hs}: {@code psStakePoolParams, psFutureStakePoolParams, psRetiring, psDeposits}):
+   * the registered pools as flat 9-field params, the flat future params, the pool-id →
+   * retirement-epoch map, and the pool-id → deposit map — all keyed unsigned. There is no VRF
+   * map here (a later ledger shape carries {@code psVRFKeyHashes} first) and no state rows:
+   * the values are params, not {@code StakePoolState}.
    *
    * @param dijkstra the negotiated era's flat-params width (9 fields Conway, 10 with BLS at v12+)
    */
   static byte[] encodePState(
-      Map<byte[], Long> vrfCounts,
       Map<byte[], PoolRowView> pools,
       Map<byte[], FuturePoolRowView> future,
       Map<byte[], Long> retiring,
+      Map<byte[], Long> deposits,
       int networkId,
       boolean dijkstra) {
     CborWriter w = new CborWriter().writeArrayHeader(4);
-    writeVrfKeyHashes(w, vrfCounts);
     List<byte[]> poolIds = new ArrayList<>(pools.keySet());
     poolIds.sort(DebugEpochStateEncoder::compareUnsigned);
     writeMapHeader(w, poolIds.size());
     for (byte[] poolId : poolIds) {
       PoolRowView v = pools.get(poolId);
       w.writeBytes(poolId);
-      writeStakePoolState(
+      writeStakePoolParams(
           w,
+          poolId,
           v.vrf(),
           v.blsOrNull(),
+          dijkstra,
           v.pledge(),
           v.cost(),
           v.marginNum(),
           v.marginDen(),
           v.rewardAccount(),
+          networkId,
           v.owners(),
           v.relaysVerbatim(),
-          v.metadataVerbatim(),
-          v.deposit(),
-          v.delegators());
+          v.metadataVerbatim());
     }
     finishMap(w, poolIds.size());
     List<byte[]> futureIds = new ArrayList<>(future.keySet());
@@ -521,6 +540,14 @@ final class DebugEpochStateEncoder {
       w.writeUInt(retiring.get(poolId));
     }
     finishMap(w, retiringIds.size());
+    List<byte[]> depositIds = new ArrayList<>(deposits.keySet());
+    depositIds.sort(DebugEpochStateEncoder::compareUnsigned);
+    writeMapHeader(w, depositIds.size());
+    for (byte[] poolId : depositIds) {
+      w.writeBytes(poolId);
+      w.writeUInt(deposits.get(poolId));
+    }
+    finishMap(w, depositIds.size());
     return w.toByteArray();
   }
 
@@ -675,26 +702,6 @@ final class DebugEpochStateEncoder {
     finishMap(w, coldKeys.size());
     w.writeUInt(dormantEpochs);
     return w.toByteArray();
-  }
-
-  /**
-   * {@code psVRFKeyHashes}: VRF key hash → number of pools registered under it (cardano-ledger
-   * {@code a8202cd7f3} {@code State/CertState.hs:233}: {@code Map VRFVerKeyHash (NonZero
-   * Word64)} — every value is ≥ 1 by construction). Keys sort unsigned.
-   */
-  static void writeVrfKeyHashes(CborWriter w, Map<byte[], Long> vrfCounts) {
-    List<byte[]> vrfs = new ArrayList<>(vrfCounts.keySet());
-    vrfs.sort(DebugEpochStateEncoder::compareUnsigned);
-    writeMapHeader(w, vrfs.size());
-    for (byte[] vrf : vrfs) {
-      long count = vrfCounts.get(vrf);
-      if (count < 1) {
-        throw new IllegalArgumentException("VRF count must be positive");
-      }
-      w.writeBytes(vrf);
-      w.writeUInt(count);
-    }
-    finishMap(w, vrfs.size());
   }
 
   // ---- SnapShots --------------------------------------------------------------------

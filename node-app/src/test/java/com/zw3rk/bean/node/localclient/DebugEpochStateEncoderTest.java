@@ -35,9 +35,10 @@ import org.junit.jupiter.api.Test;
 
 /**
  * DEBUG-EPOCHSTATE section tests: {@code ChainAccountState}, {@code DState}, {@code PState}
- * and {@code VState}. Every expectation is hand-derived from the pinned ledger sources
- * (cardano-ledger {@code a8202cd7f3}), never from a node's output — the stock-node oracle then
- * checks the same bytes at a real chain point.
+ * and {@code VState}. Every expectation is hand-derived from the pinned ledger sources for the
+ * stock CLI's vintage (cardano-ledger {@code cardano-ledger-core-1.17.0.0}, with the newer
+ * {@code a8202cd7f3} shape cited where it differs), never from a node's output — the
+ * stock-node oracle then checks the same bytes at a real chain point.
  */
 final class DebugEpochStateEncoderTest {
 
@@ -116,22 +117,27 @@ final class DebugEpochStateEncoderTest {
   }
 
   /**
-   * (+) {@code ConwayAccountState = [balance, deposit, pool | null, drep | null]} with {@code
-   * encodeNullMaybe} nulls.
+   * (+) one {@code UMElem = [rdPair, ptrs, pool | [], drep | []]}: the reward pair rides as
+   * {@code [[reward, deposit]]}, the pointer set is the empty tag-258 set, absent delegations
+   * use the strict {@code []} form.
    */
   @Test
-  void accountIsFourFieldsWithNulls() {
+  void uMElemIsFourFieldsWithStrictMaybes() {
     CborWriter w = new CborWriter();
-    DebugEpochStateEncoder.writeAccount(
+    DebugEpochStateEncoder.writeUMElem(
         w, 500L, 100L, filled(28, 0x61), new DelegationCerts.DRep.Abstain());
     assertEquals(
-        "841901f41864581c" + "61".repeat(28) + "8102",
+        "8481821901f41864d901028081581c" + "61".repeat(28) + "818102",
         HEX.formatHex(w.toByteArray()),
-        "84 [4] 19 01f4 [500] 18 64 [100] 58 1c [pool] 81 02 [abstain]");
+        "84 [4] 81 82 [pair] 1901f4 [500] 1864 [100] d90102 80 [no ptrs]"
+            + " 81 581c [pool] 81 8102 [abstain]");
 
     w = new CborWriter();
-    DebugEpochStateEncoder.writeAccount(w, 0L, 0L, null, null);
-    assertEquals("840000f6f6", HEX.formatHex(w.toByteArray()), "bare account, both null");
+    DebugEpochStateEncoder.writeUMElem(w, 0L, 0L, null, null);
+    assertEquals(
+        "8481820000d90102808080",
+        HEX.formatHex(w.toByteArray()),
+        "zero pair still rides; both delegations absent");
   }
 
   /** (+) the empty {@code InstantaneousRewards} is {@code [{}, {}, 0, 0]}. */
@@ -143,32 +149,17 @@ final class DebugEpochStateEncoderTest {
   }
 
   /**
-   * (-) {@code DState = [accounts, futureGenDelegs, genDelegs, iRewards]} with the accounts map
-   * script-first on the wire even though the input map iterates key-first. Fails on an encoder
-   * that reuses the checkpoint order.
+   * (-) {@code DState = [unified, futureGenDelegs, genDelegs, iRewards]} with {@code unified ::
+   * UMap = [elems, ptrs]}: the elems map is script-first on the wire even though the input map
+   * iterates key-first, and the pointer map is empty on Conway. Fails on an encoder that emits
+   * the later account-map shape or reuses the checkpoint order.
    */
   @Test
   void dStateSortsAccountsScriptFirst() {
-    byte[] keyAccount =
-        new CborWriter()
-            .writeArrayHeader(4)
-            .writeUInt(9L)
-            .writeUInt(2L)
-            .writeNull()
-            .writeNull()
-            .toByteArray();
-    byte[] scriptAccount =
-        new CborWriter()
-            .writeArrayHeader(4)
-            .writeUInt(7L)
-            .writeUInt(2L)
-            .writeNull()
-            .writeNull()
-            .toByteArray();
     // Deliberately key-first iteration order: the encoder must still emit script-first.
-    Map<Credential, byte[]> accounts = new LinkedHashMap<>();
-    accounts.put(KEY, keyAccount);
-    accounts.put(SCRIPT, scriptAccount);
+    Map<Credential, DebugEpochStateEncoder.AccountView> accounts = new LinkedHashMap<>();
+    accounts.put(KEY, new DebugEpochStateEncoder.AccountView(9L, 2L, null, null));
+    accounts.put(SCRIPT, new DebugEpochStateEncoder.AccountView(7L, 2L, null, null));
     Map<String, GenesisDelegations.Delegate> genDelegs =
         Map.of(
             "aa".repeat(28),
@@ -178,16 +169,18 @@ final class DebugEpochStateEncoderTest {
 
     CborReader r = new CborReader(MemorySegment.ofArray(encoded));
     assertEquals(4, r.readArrayHeader(), "DState is 4 fields");
-    assertEquals(2, r.readMapHeader(), "two accounts");
+    assertEquals(2, r.readArrayHeader(), "unified map is [elems, ptrs]");
+    assertEquals(2, r.readMapHeader(), "two credential rows");
     // First key on the wire must be the script credential.
     assertEquals(2, r.readArrayHeader());
     assertEquals(1, r.readUInt(), "script tag first");
     r.skipValue();
-    r.skipValue(); // the script account item
+    r.skipValue(); // the script UMElem
     assertEquals(2, r.readArrayHeader());
     assertEquals(0, r.readUInt(), "key tag second");
     r.skipValue();
-    r.skipValue(); // the key account item
+    r.skipValue(); // the key UMElem
+    assertEquals(0, r.readMapHeader(), "no pointer rows on Conway");
     // futureGenDelegs: empty map at every Conway point.
     assertEquals(0, r.readMapHeader(), "no future genesis delegations");
     // genDelegs: the bare map, one entry.
