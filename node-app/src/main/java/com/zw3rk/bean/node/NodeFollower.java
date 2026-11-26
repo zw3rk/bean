@@ -2242,8 +2242,6 @@ public final class NodeFollower {
                 LocliTraceHookup.hex(header.headerHash()) + "@" + header.slot()));
   }
 
-
-
   /**
    * Rewind the ledger sink to this block's parent after a failed apply, so it never leads the chain
    * store (A1/STATE-01). The parent point is {@code (prevSlot, prevHash)}, resolved by hash from

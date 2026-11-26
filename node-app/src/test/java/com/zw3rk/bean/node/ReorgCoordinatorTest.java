@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.observability.trace.LocliTraceEmitter;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.util.ArrayList;
 import java.util.List;
@@ -173,7 +174,8 @@ final class ReorgCoordinatorTest {
   }
 
   @Test
-  void forwardSwitchEmitsAdoptionBeforeTheSinkFold(@TempDir java.nio.file.Path dir) {
+  void forwardSwitchEmitsAdoptionAfterTheFoldBeforeTheBatchClose(
+      @TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 100)) {
       RecordingSink sink = new RecordingSink();
       applyMainChain(db, sink);
@@ -216,7 +218,8 @@ final class ReorgCoordinatorTest {
   }
 
   @Test
-  void displacingSwitchEmitsSwitchedToAForkBeforeTheSinkFold(@TempDir java.nio.file.Path dir) {
+  void displacingSwitchEmitsSwitchedToAForkAfterTheFoldBeforeTheBatchClose(
+      @TempDir java.nio.file.Path dir) {
     try (ChainDb db = open(dir, 100)) {
       RecordingSink sink = new RecordingSink();
       applyMainChain(db, sink);
@@ -330,6 +333,60 @@ final class ReorgCoordinatorTest {
       assertEquals(List.of(sink.rollbackFailure), List.of(rejected.cause().getSuppressed()));
       assertEquals(1, db.tip().orElseThrow().blockNo());
       assertTrue(java.util.Arrays.equals(hash(1), db.tip().orElseThrow().hash()));
+    }
+  }
+
+  /**
+   * M1 (round-11 review): a switch to a genesis-rooted fork that displaces our own block 0 (the
+   * P7 partition: two nodes each forge block 0, the loser switches with ancestor Origin) emits
+   * {@code SwitchedToAFork}, as upstream does ({@code ChainSel} classifies by {@code getRollback
+   * chainDiff > 0}). The kind comes from the blocks the store actually displaced (the guarded
+   * report's displaced list, atomic with the switch), not from the ancestor hash.
+   */
+  @Test
+  void genesisRootedForkDisplacingOurBlockZeroEmitsSwitchedToAFork(
+      @TempDir java.nio.file.Path dir) {
+    try (ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable")),
+            100,
+            new ChainExtension.Parent(-1, -1, new byte[0]),
+            false)) {
+      RecordingSink sink = new RecordingSink();
+      // Our own block 0 above Origin.
+      db.addBlock(storedBlock(0, 0, new byte[0]));
+      sink.applyBlock(point(0, 0), new byte[] {(byte) 0});
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      StringBuilder out = new StringBuilder();
+      LocliTraceEmitter previous =
+          LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
+      try {
+        // The competing genesis-rooted fork: block 0' (same slot, different hash) + block 1'.
+        List<ReorgCoordinator.ForkBlock> branch =
+            List.of(fork(0, 1, new byte[0]), fork(1, 1, hashV(0, 1)));
+        ReorgCoordinator.GuardedSwitch guarded =
+            coordinator.reorgReportingGuarded(
+                new byte[0],
+                LedgerPoint.ORIGIN,
+                branch,
+                false,
+                () -> true,
+                // Mirrors ChainDbReorgExecutor.displacedAbove for this single-block chain: our
+                // whole chain sits above Origin.
+                () -> db.tip().map(List::of).orElse(List.of()));
+        assertTrue(guarded.result().switched(), "the genesis-rooted fork switches");
+        assertFalse(guarded.displaced().isEmpty(), "our block 0 was displaced by the switch");
+      } finally {
+        if (previous == null) {
+          LocliTraceHookup.clearInstalledForTests();
+        } else {
+          LocliTraceHookup.setInstalledForTests(previous);
+        }
+      }
+      List<String> lines = out.toString().lines().filter(l -> l.contains("AddBlockEvent")).toList();
+      assertEquals(1, lines.size(), "one adoption line: " + out);
+      assertTrue(lines.get(0).contains("SwitchedToAFork"), "displacing switch: " + lines);
+      assertTrue(lines.get(0).contains(newtip(1, 1)), "the new tip, not the ancestor: " + lines);
     }
   }
 

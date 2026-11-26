@@ -242,11 +242,29 @@ public final class ReorgCoordinator {
       boolean traceAdoption) {
     ChainDb.GuardedFork[] store = new ChainDb.GuardedFork[1];
     SwitchStep step =
-        stored -> {
-          store[0] =
-              chainDb.switchToForkGuarded(
-                  commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
-          return store[0].switched();
+        new SwitchStep() {
+          @Override
+          public boolean switchStore(List<ChainDb.Block> stored) {
+            store[0] =
+                chainDb.switchToForkGuarded(
+                    commonAncestorHash, stored, allowDeepRollback, commitGuard, displacedProbe);
+            return store[0].switched();
+          }
+
+          @Override
+          public Optional<Boolean> displacedChain() {
+            // M1 (round-11 review): the displaced suffix snapshotted atomically with the
+            // switch (CON-17) — what the store ACTUALLY displaced, not a pre-read tip. A
+            // genesis-rooted fork off Origin that displaces our own block 0 reports non-empty
+            // here, so the
+            // adoption is traced SwitchedToAFork as upstream does (ChainSel getRollback > 0).
+            ChainDb.GuardedFork fork = store[0];
+            if (fork == null) {
+              return Optional.empty();
+            }
+            List<StoredBlock> displaced = fork.displaced();
+            return Optional.of(displaced != null && !displaced.isEmpty());
+          }
         };
     SwitchResult result =
         reportingReorg(
@@ -325,10 +343,18 @@ public final class ReorgCoordinator {
     }
   }
 
-  /** The store half of a reorg: switch the chain store, report whether it switched. */
-  @FunctionalInterface
+  /**
+   * The store half of a reorg: switch the chain store, report whether it switched. The
+   * guarded step additionally reports whether the switch displaced chain blocks (M1: the
+   * displaced suffix snapshotted atomically with the switch); unguarded steps leave it empty and
+   * the coordinator falls back to the pre-switch tip rule below.
+   */
   private interface SwitchStep {
     boolean switchStore(List<ChainDb.Block> stored);
+
+    default Optional<Boolean> displacedChain() {
+      return Optional.empty();
+    }
   }
 
   /**
@@ -426,6 +452,21 @@ public final class ReorgCoordinator {
     if (!switched) {
       return false; // refused: chain (and therefore derived state) untouched
     }
+    // M1 (round-11 review): the adoption kind comes from what the store ACTUALLY displaced.
+    // The guarded step reports its displaced suffix (snapshotted atomically with the switch,
+    // CON-17); unguarded steps (single-peer) fall back to the pre-switch tip: displaced exactly
+    // when it sat strictly above the ancestor. An empty (Origin) ancestor with a present tip
+    // displaced the whole chain — only a bootstrap (no prior tip) extends without displacing.
+    boolean displacedChain =
+        step.displacedChain()
+            .orElseGet(
+                () ->
+                    priorTip
+                        .map(
+                            prev ->
+                                commonAncestorHash.length == 0
+                                    || !Arrays.equals(prev.hash(), commonAncestorHash))
+                        .orElse(false));
     if (commonAncestorPoint != null && priorTipSlot > commonAncestorPoint.slot()) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -597,7 +638,7 @@ public final class ReorgCoordinator {
         // close emits nothing more (its store half is repaired by the caller); a repair reorg
         // (restoreDisplaced) passes traceAdoption=false and stays silent.
         if (traceAdoption) {
-          emitAdoptionEvent(newBranch, priorTip, commonAncestorHash);
+          emitAdoptionEvent(newBranch, displacedChain);
         }
       } catch (RuntimeException switchFailed) {
         inFlight = switchFailed;
@@ -652,7 +693,7 @@ public final class ReorgCoordinator {
       }
       // No sinks to fold: the commit above IS the adoption; same event, same rule.
       if (traceAdoption) {
-        emitAdoptionEvent(newBranch, priorTip, commonAncestorHash);
+        emitAdoptionEvent(newBranch, displacedChain);
       }
     }
     return true;
@@ -661,23 +702,19 @@ public final class ReorgCoordinator {
   /**
    * Round 11 item 2: one locli line for a switch the fold committed, for the branch tip:
    * {@code AddedToCurrentChain} when the switch displaced nothing, {@code SwitchedToAFork}
-   * otherwise (same {@code hex@slot} payload the follower used to emit post-hoc). Displaced
-   * exactly when our pre-switch tip sat strictly above the ancestor — its hash differs
-   * (same-slot sibling forks displace too). The empty (Origin) ancestor hash is the bootstrap
-   * anchor, never a displacement. An empty branch (nothing committed) and a refused switch (which
-   * returns before this point) emit nothing.
+   * otherwise (same {@code hex@slot} payload the follower used to emit post-hoc) — like
+   * upstream, whose {@code ChainSel.switchTo} classifies by {@code getRollback chainDiff > 0}.
+   * The caller passes what the store actually displaced (the guarded report's displaced list,
+   * atomic with the switch; the pre-switch tip rule on unguarded single-peer steps). An empty
+   * branch (nothing committed) and a refused switch (which returns before this point) emit
+   * nothing.
    */
-  private void emitAdoptionEvent(
-      List<ForkBlock> newBranch, Optional<StoredBlock> priorTip, byte[] commonAncestorHash) {
+  private void emitAdoptionEvent(List<ForkBlock> newBranch, boolean displacedChain) {
     if (newBranch.isEmpty()) {
       return;
     }
     ForkBlock tip = newBranch.get(newBranch.size() - 1);
     String newtip = LocliTraceHookup.hex(tip.stored().hash()) + "@" + tip.stored().slotNo();
-    boolean displacedChain =
-        commonAncestorHash != null
-            && commonAncestorHash.length > 0
-            && priorTip.map(prev -> !Arrays.equals(prev.hash(), commonAncestorHash)).orElse(false);
     LocliTraceHookup.emit(
         () ->
             displacedChain
