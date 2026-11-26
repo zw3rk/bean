@@ -40,6 +40,7 @@ final class ForgeGateVerdicts {
     TIP_TOO_STALE("tip_too_stale"),
     ON_WORSE_FORK("on_worse_fork"),
     AHEAD_FORK_VETO("ahead_fork_veto"),
+    NO_DELIVERY_VETO("no_delivery_veto"),
     PROTOCOL_TOO_OLD("protocol_too_old"),
     RELAY_HEALTH("relay_health"),
     HEADER_DIVERGED("header_diverged");
@@ -128,5 +129,15 @@ final class ForgeGateVerdicts {
         candBlk,
         hashHex.substring(0, Math.min(16, hashHex.length())),
         why);
+  }
+
+  static String noDeliveryVetoLine(long slot, long droughtSeconds, long windowSeconds) {
+    return String.format(
+        Locale.ROOT,
+        "⚒️  forge gate: slot %d: no network-delivered block for %ds (window %ds)"
+            + " — skipping rather than forging a born-orphan on a silent follow",
+        slot,
+        droughtSeconds,
+        windowSeconds);
   }
 }

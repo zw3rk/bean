@@ -569,6 +569,15 @@ public final class ForgeSyncGate {
     /** The last network-delivery stamp, or {@code null} before the first one. */
     MultiPeerFollower.NetworkDeliveryStamp lastNetworkDeliveryStamp();
 
+    /**
+     * Whether ≥1 genuine network delivery was observed since process start (the PROBLEM-1
+     * baseline: "we WERE delivering, then it stopped"). Defaults to {@code false} (fail-open)
+     * so existing fakes — which predate the baseline — never arm a gate they do not model.
+     */
+    default boolean deliveryBaselineSeen() {
+      return false;
+    }
+
     /** How many blocks bean appended itself (forged) since {@code since} was stamped. */
     long selfForgedSince(MultiPeerFollower.NetworkDeliveryStamp since);
 
@@ -834,6 +843,79 @@ public final class ForgeSyncGate {
     return mode == PartitionVetoMode.ENFORCE
         ? PartitionVetoDecision.VETO
         : PartitionVetoDecision.MONITOR_LOG;
+  }
+
+  /**
+   * Forge-on-partition guard (b): the default bounded no-delivery window (millis) past which a
+   * leader slot is suppressed. Covers ~15 expected blocks at f=0.05 (5 min) — far past
+   * any legitimate Poisson gap (P(gap &gt; 15 blocks) ≈ e⁻¹⁵), far below any partition that
+   * strands forges (the darwin-2 02:54–04:01Z drought ran ~65 min). Retunable per net via {@code
+   * --forge-no-delivery-window-ms}. Public so tests and operators share the exact default.
+   */
+  public static final long NO_DELIVERY_FORGE_VETO_WINDOW_MILLIS = 300_000;
+
+  /**
+   * No-delivery forge-veto decision for one leader slot — the pure, mode-aware outcome (so the
+   * rollout logic is unit-testable independent of the follower + the gate plumbing).
+   */
+  public enum NoDeliveryVetoDecision {
+    /** Forge normally — OFF, or the delivery clock is healthy. */
+    FORGE,
+    /**
+     * MONITOR + past the window — log a would-veto line, then forge anyway (the block is still
+     * emitted; the soak telemetry the owner flips to ENFORCE only after zero disagreements).
+     */
+    MONITOR_LOG,
+    /** ENFORCE + past the window — skip the leader slot (no solo block to be orphaned). */
+    VETO
+  }
+
+  /**
+   * The mode-aware no-delivery forge-veto decision: suppress a leader slot once NO
+   * network-delivered block has landed for {@code windowMillis} or longer. Unlike the
+   * ahead-fork veto (which needs bean ahead of every peer) and the partition veto (which needs a
+   * confirmed reconnect failure), this is a pure delivery-clock bound — it fires wherever bean
+   * keeps leading slots through a silent follow, including behind-or-level (the darwin-2 shape,
+   * where frozen peer views kept every evidence-gated veto quiet).
+   *
+   * <p><b>Fail-open on every uncertain path:</b> OFF ⇒ never; no delivery baseline yet (cold
+   * boot, genesis, a single-producer devnet that never delivers) ⇒ never — "we WERE delivering,
+   * then it stopped" is false; not following a network (sole producer / single-peer) ⇒ never —
+   * our tip IS the tip; no stamp yet ⇒ never; a non-positive window (misconfigured) ⇒ never; a
+   * stamp from the future (clock skew) ⇒ never. A healthy quiet stretch (a Poisson gap far below
+   * the window) forges normally.
+   *
+   * @param mode the {@code --forge-no-delivery-veto} rollout mode
+   * @param baselineSeen whether ≥1 genuine network delivery was observed since process start
+   *     ({@code MultiPeerFollower.networkDeliveryBaselineSeen})
+   * @param followingNetwork whether bean follows a real network (a peer tip was ever observed)
+   * @param lastDeliveryAtMillis wall-clock millis of the last network-delivered adoption, or a
+   *     negative value if none was stamped yet
+   * @param nowMillis wall-clock now (millis)
+   * @param windowMillis the suppression window (millis); {@code <= 0} ⇒ never vetoes
+   */
+  public static NoDeliveryVetoDecision noDeliveryVetoDecision(
+      NodeConfig.ForgeVetoMode mode,
+      boolean baselineSeen,
+      boolean followingNetwork,
+      long lastDeliveryAtMillis,
+      long nowMillis,
+      long windowMillis) {
+    if (mode == null
+        || mode == NodeConfig.ForgeVetoMode.OFF
+        || !baselineSeen
+        || !followingNetwork
+        || lastDeliveryAtMillis < 0
+        || windowMillis <= 0) {
+      return NoDeliveryVetoDecision.FORGE;
+    }
+    long droughtMillis = nowMillis - lastDeliveryAtMillis;
+    if (droughtMillis < 0 || droughtMillis < windowMillis) {
+      return NoDeliveryVetoDecision.FORGE;
+    }
+    return mode == NodeConfig.ForgeVetoMode.ENFORCE
+        ? NoDeliveryVetoDecision.VETO
+        : NoDeliveryVetoDecision.MONITOR_LOG;
   }
 
   /**

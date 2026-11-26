@@ -581,6 +581,8 @@ final class ProductionStage {
                 MultiPeerFollower f = followerRef.get();
                 return f != null ? f.activeSlotsPerSecond() : 0.0;
               },
+              cfg.noDeliveryVetoMode(),
+              cfg.noDeliveryVetoWindowMillis(),
               relayHealthReady::get,
               leiosProducer, // M9 T2: EB forge on each RB + the on-chain cert source (null ⇒ off)
               // #168 (LX2): --leios-header-mode (auto|v1|v2) + the shared network-format detector.
