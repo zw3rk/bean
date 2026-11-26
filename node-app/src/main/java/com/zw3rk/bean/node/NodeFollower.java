@@ -1450,8 +1450,8 @@ public final class NodeFollower {
           }
           // bean.block.Adopted for each switched-in block comes from the chain store's adoption
           // seam (FullNodeMain#openChainDb), not from here. Round 11 item 2: the
-          // ChainDB.AddBlockEvent line was already emitted at the store switch (ReorgCoordinator),
-          // so there is nothing left to trace here.
+          // ChainDB.AddBlockEvent line was already emitted post-commit (ReorgCoordinator), so
+          // there is nothing left to trace here.
           // #168 (LX2): the reorg made this network block canonical — observe its header format
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the

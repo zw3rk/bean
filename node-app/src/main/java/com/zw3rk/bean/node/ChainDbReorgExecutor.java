@@ -1171,8 +1171,10 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // guard below is skipped exactly for an Origin ancestor. restoreGuardAllows already handles
     // it (a tip hash is never empty), so name it known.
     boolean ancestorKnown = chainDb.get(ancestorHash).isPresent() || ancestorHash.length == 0;
+    // Round 11 item 2: a repair, not an adoption — re-folding our own displaced blocks emits
+    // no adoption event (a rejected deep re-anchor stays silent).
     ReorgCoordinator.GuardedSwitch guarded =
-        coordinator.reorgReportingGuarded(
+        coordinator.reorgReportingGuardedWithoutAdoptionTrace(
             ancestorHash,
             ancestorPoint,
             ours,

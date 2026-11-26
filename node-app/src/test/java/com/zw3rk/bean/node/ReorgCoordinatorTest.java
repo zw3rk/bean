@@ -160,11 +160,13 @@ final class ReorgCoordinatorTest {
   }
 
   /**
-   * Round 11 item 2 (red first): the adoption event is emitted AT the chain-store switch — before
-   * the sink fold — like upstream (ChainSel.switchTo traces AddedToCurrentChain right after the
-   * writeTVar, before the mempool sync). The sink observes whether the line is already present at
-   * every apply and at the batch close (where the mempool sink flushes RemoveTxs in production),
-   * so the test pins emit-before-fold and transitively emit-before-RemoveTxs.
+   * Round 11 item 2: the adoption event is emitted post-commit — after the store switch AND the
+   * sink fold, but before the batch close (where the mempool sink flushes RemoveTxs in
+   * production) — like upstream (ChainSel.switchTo traces AddedToCurrentChain after the ledger
+   * commit, before the mempool sync). The sink observes whether the line is already present at
+   * every apply (it must not be: the branch may still fail) and at the batch close (it must be),
+   * so the test pins fold-before-emit-before-RemoveTxs. A rejected branch emits nothing here;
+   * its kept prefix is traced post-hoc by the follower.
    */
   private static String newtip(int n, int variant) {
     return LocliTraceHookup.hex(hashV(n, variant)) + "@" + (100L * n);
@@ -180,7 +182,8 @@ final class ReorgCoordinatorTest {
       List<Boolean> adoptVisibleAtApply = new ArrayList<>();
       List<Boolean> adoptVisibleAtBatchClose = new ArrayList<>();
       sink.onApply = slot -> adoptVisibleAtApply.add(out.toString().contains(newtip(4, 0)));
-      sink.onBatchClose = () -> adoptVisibleAtBatchClose.add(out.toString().contains(newtip(4, 0)));
+      sink.onBatchClose =
+          () -> adoptVisibleAtBatchClose.add(out.toString().contains(newtip(4, 0)));
       LocliTraceEmitter previous =
           LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
       try {
@@ -202,7 +205,9 @@ final class ReorgCoordinatorTest {
           lines.get(0).contains("\"kind\":\"AddedToCurrentChain\""), "forward extend: " + lines);
       assertTrue(lines.get(0).contains(newtip(4, 0)), "the new tip, not the ancestor: " + lines);
       assertEquals(
-          List.of(true), adoptVisibleAtApply, "the line precedes the branch apply: " + out);
+          List.of(false),
+          adoptVisibleAtApply,
+          "the branch may still fail during the fold: no line yet: " + out);
       assertEquals(
           List.of(true),
           adoptVisibleAtBatchClose,
@@ -218,7 +223,10 @@ final class ReorgCoordinatorTest {
       ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
       StringBuilder out = new StringBuilder();
       List<Boolean> adoptVisibleAtApply = new ArrayList<>();
+      List<Boolean> adoptVisibleAtBatchClose = new ArrayList<>();
       sink.onApply = slot -> adoptVisibleAtApply.add(out.toString().contains(newtip(4, 1)));
+      sink.onBatchClose =
+          () -> adoptVisibleAtBatchClose.add(out.toString().contains(newtip(4, 1)));
       LocliTraceEmitter previous =
           LocliTraceHookup.setInstalledForTests(new LocliTraceEmitter(out));
       try {
@@ -237,8 +245,12 @@ final class ReorgCoordinatorTest {
       assertTrue(lines.get(0).contains("SwitchedToAFork"), "displacing switch: " + lines);
       assertTrue(lines.get(0).contains(newtip(4, 1)), "the new tip, not the ancestor: " + lines);
       assertTrue(
-          adoptVisibleAtApply.stream().allMatch(b -> b),
-          "the line precedes every branch apply: " + out);
+          adoptVisibleAtApply.stream().noneMatch(b -> b),
+          "the branch may still fail during the fold: no line yet: " + out);
+      assertEquals(
+          List.of(true),
+          adoptVisibleAtBatchClose,
+          "the line precedes the batch close (RemoveTxs flush point): " + out);
     }
   }
 

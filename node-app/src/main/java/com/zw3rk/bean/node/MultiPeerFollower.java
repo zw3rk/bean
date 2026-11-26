@@ -5596,8 +5596,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
         // over the same fork point.
         rollbackAdoptedHeaderFormat(report.rollbackDepth());
-        // Round 11 item 2: the success case was already emitted at the store switch (one switch
-        // is one event); only a rejected branch's kept prefix still needs its post-hoc line (see
+        // Round 11 item 2: the success case was already emitted post-commit by the coordinator;
+        // only a rejected branch's kept prefix still needs its post-hoc line (see
         // traceCommitted).
         observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
@@ -5767,7 +5767,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
-    // Round 11 item 2: emitted at the store switch; see traceCommitted for the rejected prefix.
+    // Round 11 item 2: emitted post-commit by the coordinator; see traceCommitted for the
+    // rejected prefix.
     observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
     long adoptedRun = adopted;
     chainDb
@@ -5891,8 +5892,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    *     the trusted chain, {@link ChainSelection.Outcome#HELD_UNJUDGED} when the enforcing ledger
    *     gate could not judge it (C5), else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held,
    *     never banned). The deep report is kept either way: a rejection's retained prefix is
-   *     traced here; a switch's committed tip was already traced at the store switch (round 11
-   *     item 2). A backoff returns no report.
+   *     traced here; a switch's committed tip was already traced post-commit by the coordinator
+   *     (round 11 item 2). A backoff returns no report.
    */
   private ReanchorResult reAnchorToTrustedPeer(
       String peer,
@@ -6201,14 +6202,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /**
    * Round 11 item 2: the post-hoc half of the adoption trace. The success case is emitted at the
-   * chain-store switch ({@link ReorgCoordinator}, one switch is one event); this covers only a
-   * rejected branch's kept prefix, whose tip the switch-time line named wrong (the full branch
-   * tip). Nothing when the attempt appended nothing (already on chain, restored our chain, or the
+   * post-commit ({@link ReorgCoordinator}, one committed switch is one event); this covers only
+   * a rejected branch's kept prefix (the coordinator cannot emit there — the fold threw before
+   * the commit point). Nothing when the attempt appended nothing (already on chain, restored our
+   * chain, or the
    * rejected block was first). A kept forward prefix is {@code AddedToCurrentChain}; a kept
    * prefix of a displacing branch is {@code SwitchedToAFork}.
    */
   static void traceCommitted(ChainDbReorgExecutor.ExecReport report) {
+    // Round 11 item 2: only a rejected branch's kept prefix reaches this method. A success
+    // report returns here — the coordinator already emitted post-commit.
     if (report == null
+        || report.rejected() == null
         || report.appended() == ChainDbReorgExecutor.Appended.NOTHING
         || report.committed() == null) {
       return;
