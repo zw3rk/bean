@@ -209,7 +209,13 @@ final class DebugEpochStateStreamedTest {
   private static byte[] materialised(
       DebugEpochStateSplice.Inputs in, SnapshotUtxoView utxo, long cap) {
     byte[] epochState = DebugEpochStateSplice.assemble(in, utxo, cap);
-    return LocalStateQuery.result(StakingQueryCodec.wrapCbor(epochState));
+    // The real materialised path returns through queryIfCurrent, which prefixes the
+    // QueryIfCurrent-success envelope (array(1), 0x81) before the server prepends [4].
+    byte[] tag24 = StakingQueryCodec.wrapCbor(epochState);
+    byte[] out = new byte[1 + tag24.length];
+    out[0] = (byte) 0x81;
+    System.arraycopy(tag24, 0, out, 1, tag24.length);
+    return LocalStateQuery.result(out);
   }
 
   /**
@@ -226,6 +232,23 @@ final class DebugEpochStateStreamedTest {
           Arrays.equals(expected, actual),
           n + " entries: streamed reply must equal the materialised reply");
     }
+  }
+
+  /**
+   * (+) the streamed reply carries the stock N2C framing a cardano-cli expects: MsgResult [4,
+   * [result]] with the QueryIfCurrent-success envelope (array(1), 0x81) around the tag-24
+   * epoch state. Without the envelope the CLI fails the whole reply with DeserialiseFailure
+   * "expected list len" on the tag (stock golden Result_Conway_EpochNo is 810a).
+   */
+  @Test
+  void streamedReplyCarriesQueryIfCurrentEnvelope() {
+    byte[] actual = streamed(minimalInputs(), stubUtxo(1), 1L << 40);
+    assertTrue(actual.length > 5, "reply must contain framing plus content");
+    assertEquals((byte) 0x82, actual[0], "MsgResult list");
+    assertEquals((byte) 0x04, actual[1], "MsgResult tag");
+    assertEquals((byte) 0x81, actual[2], "QueryIfCurrent-success envelope");
+    assertEquals((byte) 0xD8, actual[3], "GetCBOR Serialised tag");
+    assertEquals((byte) 0x18, actual[4], "tag 24");
   }
 
   /** (-) the streamed cap fails closed past its budget instead of spooling without bound. */

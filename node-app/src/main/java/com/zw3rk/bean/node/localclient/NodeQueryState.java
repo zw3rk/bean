@@ -346,7 +346,8 @@ public interface NodeQueryState {
 
   /**
    * The streamed {@code GetCBOR(DebugEpochState)} form (R4/B2): write the full {@code [4,
-   * result]} message bytes (framing included) to {@code out} with bounded heap and return true.
+   * [result]]} message bytes (MsgResult plus the QueryIfCurrent-success envelope, framing
+   * included) to {@code out} with bounded heap and return true.
    * The default returns false without writing anything (the dispatcher then falls back to {@link
    * #debugEpochStateCbor}); ledger-backed snapshot states override this; per-session pinned
    * states forward it to the live state.

@@ -970,7 +970,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
         };
-    // QueryIfCurrent success (current era) = [1, result].
+    // QueryIfCurrent success (current era) = [result] (array(1): stock golden
+    // Result_Conway_EpochNo is 810a).
     byte[] response = new byte[1 + result.length];
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);

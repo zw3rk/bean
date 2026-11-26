@@ -245,9 +245,13 @@ public final class DebugEpochStateSplice {
       }
       try {
         // The MsgResult framing ([4, result], verbatim item — cf. LocalStateQuery.result),
-        // then the tag-24 wrap header: the epoch-state bytes follow as prefix + spool + suffix.
+        // then the QueryIfCurrent-success envelope ([result], array(1) — stock golden
+        // Result_Conway_EpochNo is 810a), then the tag-24 wrap header: the epoch-state bytes
+        // follow as prefix + spool + suffix. Omitting the 0x81 makes a stock cardano-cli fail
+        // the whole reply with DeserialiseFailure "expected list len" on the tag.
         out.write(0x82);
         out.write(0x04);
+        out.write(0x81);
         out.write(new CborWriter().writeTag(24).writeByteStringHeader(total).toByteArray());
       } catch (IOException e) {
         throw new Unservable("tag-8 emit failed: " + e.getMessage());
