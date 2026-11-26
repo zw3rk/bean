@@ -6513,7 +6513,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * without reading the clock, so the resume side is free when off; {@code recordWait} itself is
    * a no-op when off. Package-visible for tests.
    */
-  static void recordHandoff(SyncTimers timers, long fetchTaskDoneNanos, int blocks) {
+  public static void recordHandoff(SyncTimers timers, long fetchTaskDoneNanos, int blocks) {
     if (fetchTaskDoneNanos == 0L) {
       return;
     }

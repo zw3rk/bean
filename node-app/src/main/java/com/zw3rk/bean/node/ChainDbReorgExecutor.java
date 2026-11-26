@@ -141,6 +141,14 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     default void enqueueMonitor(Object capture) {}
 
     /**
+     * Round 11 item 3: this validator's gate-timing recorder, or null when it records nothing.
+     * The executor prints its summary line per sync-timers interval.
+     */
+    default com.zw3rk.bean.node.MultiPeerGateTiming gateTiming() {
+      return null;
+    }
+
+    /**
      * {@code refuse} is the only thing the executor acts on. A monitoring configuration reports
      * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
      * deliberately not the same thing as having validated the branch.
@@ -149,6 +157,21 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       public static Verdict valid() {
         return new Verdict(Decision.VALID, false, "");
       }
+    }
+  }
+
+  /**
+   * Round 11 item 3: one gate summary line per sync-timers interval, to the timers' sink. No-op
+   * unless both the timers and the gate recorder are armed (two boolean tests when off).
+   * Package-visible for tests.
+   */
+  public static void maybeEmitGateSummary(SyncTimers timers, BranchLedgerValidator ledgerGate) {
+    if (!timers.enabled() || ledgerGate == null) {
+      return;
+    }
+    com.zw3rk.bean.node.MultiPeerGateTiming gateTiming = ledgerGate.gateTiming();
+    if (gateTiming != null) {
+      gateTiming.summaryIfDue(timers.sampleEveryBlocks()).ifPresent(timers::emitDiagnostic);
     }
   }
 
@@ -895,11 +918,13 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       SyncTimers.Span gateSpan = timers.start();
       monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      maybeEmitGateSummary(timers, ledgerGate);
     } else if (ledgerGate != null) {
       SyncTimers.Span gateSpan = timers.start();
       BranchLedgerValidator.Verdict verdict =
           ledgerGate.validate(ancestorPoint, forwardExtend, chunk);
       timers.stop(SyncTimers.Phase.FOLLOW_GATE, gateSpan, chunk.size());
+      maybeEmitGateSummary(timers, ledgerGate);
       if (verdict.refuse()
           && forwardExtend
           && chainDb

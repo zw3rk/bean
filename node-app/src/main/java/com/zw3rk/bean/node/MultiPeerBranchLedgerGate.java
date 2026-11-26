@@ -488,6 +488,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return timing;
   }
 
+  /** Round 11 item 3: the executor's hook for the per-interval gate summary line. */
+  @Override
+  public MultiPeerGateTiming gateTiming() {
+    return timing;
+  }
+
   public long validatedBranches() {
     return validated.get();
   }

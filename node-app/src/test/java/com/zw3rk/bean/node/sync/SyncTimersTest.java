@@ -31,7 +31,11 @@ import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.ChainDbReorgExecutor;
+import com.zw3rk.bean.node.MultiPeerFollower;
+import com.zw3rk.bean.node.MultiPeerGateTiming;
 import com.zw3rk.bean.node.ParallelSettledReplay;
+import com.zw3rk.bean.node.ReorgCoordinator;
 import com.zw3rk.bean.node.SettledSinkReplay;
 import com.zw3rk.bean.node.sync.SyncTimers.Phase;
 import com.zw3rk.bean.storage.ChainDb;
@@ -586,6 +590,163 @@ final class SyncTimersTest {
     timers.replayEnded();
     assertEquals(3, lines[0], "two interval lines and the replay total were attempted");
     assertEquals(point(2000), sink.at, "and every block was applied");
+  }
+
+  // ── round 11 item 3: sampleEvery, shutdown flush, follow.handoff, gate summary ──────────
+
+  private static void restoreSampleEvery(String previous) {
+    if (previous == null) {
+      System.clearProperty(SyncTimers.SAMPLE_EVERY_PROPERTY);
+    } else {
+      System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, previous);
+    }
+  }
+
+  @Test
+  void sampleEveryPropertyDefaultsClampsAndParses() {
+    String previous = System.getProperty(SyncTimers.SAMPLE_EVERY_PROPERTY);
+    try {
+      System.clearProperty(SyncTimers.SAMPLE_EVERY_PROPERTY);
+      assertEquals(
+          SyncTimers.SAMPLE_EVERY_BLOCKS, SyncTimers.sampleEvery(), "unset means the default");
+      System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, "1");
+      assertEquals(1, SyncTimers.sampleEvery(), "1 = every block");
+      System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, "  50  ");
+      assertEquals(50, SyncTimers.sampleEvery(), "surrounding blanks are trimmed");
+      System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, "0");
+      assertEquals(1, SyncTimers.sampleEvery(), "below 1 clamps to 1");
+      System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, "-3");
+      assertEquals(1, SyncTimers.sampleEvery(), "negatives clamp to 1");
+      for (String bad : List.of("", "   ", "every", "1.5")) {
+        System.setProperty(SyncTimers.SAMPLE_EVERY_PROPERTY, bad);
+        assertEquals(
+            SyncTimers.SAMPLE_EVERY_BLOCKS, SyncTimers.sampleEvery(), "unparsable: " + bad);
+      }
+    } finally {
+      restoreSampleEvery(previous);
+    }
+  }
+
+  @Test
+  void sampleEveryOnePrintsEveryBlock() {
+    FakeClock clock = new FakeClock();
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add, 1);
+    assertEquals(1, timers.sampleEveryBlocks());
+    BlockSink core = timers.timedApply(new Recording());
+    for (int i = 1; i <= 3; i++) {
+      core.applyBlock(point(i), new byte[0]);
+    }
+    assertEquals(3, lines.size(), "sampleEvery=1 prints every block");
+    assertTrue(lines.get(0).startsWith("[sync-timers] apply blocks 1..1 "), lines.get(0));
+    assertTrue(lines.get(1).startsWith("[sync-timers] apply blocks 2..2 "), lines.get(1));
+    assertTrue(lines.get(2).startsWith("[sync-timers] apply blocks 3..3 "), lines.get(2));
+  }
+
+  @Test
+  void flushEmitsTheTrailingIntervalAndIsSilentWhenEmpty() {
+    FakeClock clock = new FakeClock();
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add);
+    BlockSink core = timers.timedApply(new Recording());
+    for (int i = 1; i <= 3; i++) {
+      core.applyBlock(point(i), new byte[0]);
+    }
+    assertEquals(0, lines.size(), "three blocks never reach the default boundary");
+    timers.flush();
+    assertEquals(1, lines.size(), "the shutdown flush emits the trailing interval");
+    assertTrue(lines.get(0).startsWith("[sync-timers] apply blocks 1..3 "), lines.get(0));
+    timers.flush();
+    assertEquals(1, lines.size(), "a flush with no new blocks is silent");
+  }
+
+  @Test
+  void handoffSpanIsRecordedPerBlock() {
+    FakeClock clock = new FakeClock();
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add, 2);
+    timers.recordWait(Phase.FOLLOW_HANDOFF, 3_000_000L, 2);
+    assertEquals(2L, timers.recordedBlocks(Phase.FOLLOW_HANDOFF));
+    BlockSink core = timers.timedApply(new Recording());
+    core.applyBlock(point(1), new byte[0]);
+    core.applyBlock(point(2), new byte[0]);
+    assertEquals(1, lines.size());
+    assertEquals("1.500/0.000/0.0", value(lines.get(0), "follow.handoff"), lines.get(0));
+  }
+
+  @Test
+  void offTimersStayFree() {
+    SyncTimers off = SyncTimers.OFF;
+    assertNull(off.start(), "off: a span never opens");
+    off.recordWait(Phase.FOLLOW_HANDOFF, 9_000_000L, 3);
+    assertEquals(0L, off.recordedBlocks(Phase.FOLLOW_HANDOFF), "off: nothing is recorded");
+    off.emitDiagnostic("[gate-timers] x");
+    off.flush();
+    // A zero handoff stamp never reaches the clock, and the helper is a no-op when off.
+    MultiPeerFollower.recordHandoff(off, 0L, 3);
+    assertEquals(0L, off.recordedBlocks(Phase.FOLLOW_HANDOFF));
+  }
+
+  @Test
+  void recordHandoffAttributesTheWaitToTheHandoffPhase() {
+    FakeClock clock = new FakeClock();
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add, 2);
+    MultiPeerFollower.recordHandoff(timers, System.nanoTime() - 5_000_000L, 2);
+    assertEquals(2L, timers.recordedBlocks(Phase.FOLLOW_HANDOFF));
+    BlockSink core = timers.timedApply(new Recording());
+    core.applyBlock(point(1), new byte[0]);
+    core.applyBlock(point(2), new byte[0]);
+    assertEquals(1, lines.size());
+    assertTrue(
+        lines.get(0).contains("follow.handoff="), "the handoff span reaches the line: " + lines);
+  }
+
+  @Test
+  void gateSummaryReachesTheTimersSinkPerInterval() {
+    FakeClock clock = new FakeClock();
+    List<String> lines = new ArrayList<>();
+    SyncTimers timers = SyncTimers.enabledForTest(clock, lines::add, 2);
+    MultiPeerGateTiming timing = new MultiPeerGateTiming();
+    ChainDbReorgExecutor.BranchLedgerValidator gate =
+        new ChainDbReorgExecutor.BranchLedgerValidator() {
+          @Override
+          public ChainDbReorgExecutor.BranchLedgerValidator.Verdict validate(
+              boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+            return ChainDbReorgExecutor.BranchLedgerValidator.Verdict.valid();
+          }
+
+          @Override
+          public MultiPeerGateTiming gateTiming() {
+            return timing;
+          }
+        };
+    // Neither a missing gate nor disabled timers may emit.
+    ChainDbReorgExecutor.maybeEmitGateSummary(timers, null);
+    ChainDbReorgExecutor.maybeEmitGateSummary(SyncTimers.OFF, gate);
+    assertEquals(0, lines.size());
+    // One judged block is below the interval: silent.
+    timing.addGateTotal(10_000_000L);
+    timing.recordBlock(1L, 0, 6_000_000L, 3_000_000L);
+    timing.addReconstruct(1_000_000L);
+    ChainDbReorgExecutor.maybeEmitGateSummary(timers, gate);
+    assertEquals(0, lines.size());
+    // The second block completes the interval: gate 30/2, phase-1 18/2, phase-2 7/2,
+    // reconstruct 3/2, decode-rest 30-18-7-3=2 over 2 blocks.
+    timing.addGateTotal(20_000_000L);
+    timing.recordBlock(2L, 0, 12_000_000L, 4_000_000L);
+    timing.addReconstruct(2_000_000L);
+    ChainDbReorgExecutor.maybeEmitGateSummary(timers, gate);
+    assertEquals(1, lines.size());
+    assertTrue(
+        lines
+            .get(0)
+            .contains(
+                "gate=15.000 phase1=9.000 phase2=3.500 reconstruct=1.500 decode-rest=1.000"),
+        lines.get(0));
+    // Cadence: nothing until the next full interval.
+    ChainDbReorgExecutor.maybeEmitGateSummary(timers, gate);
+    assertEquals(1, lines.size());
   }
 
   // ── fixtures ────────────────────────────────────────────────────────────────────────────────
