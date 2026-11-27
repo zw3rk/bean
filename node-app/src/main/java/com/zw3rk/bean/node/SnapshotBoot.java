@@ -80,6 +80,7 @@ final class SnapshotBoot {
       LiveUtxo snapshotUtxo,
       ChainDb chainDb,
       BlockSink replaySink,
+      HeaderMonitor replayNonceMonitor,
       SyncTimers syncTimers) {
     // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
     // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
@@ -98,6 +99,12 @@ final class SnapshotBoot {
         && settledReplayCoreSink != null
         && snapshotUtxo != null
         && snapshotUtxo.currentPoint() != null) {
+      // The replayed headers also evolve the single-peer header monitor (NonceFoldSink): without
+      // the fold a boot from a pre-freeze snapshot after the randomness freeze leaves the
+      // candidate at its snapshot value, so the next epoch nonce η is wrong (enforce wedge at
+      // the boundary + wrong --next). A null monitor keeps the pure ledger replay for sinks
+      // that never serve nonce-derived queries (ParallelSettledReplay null-guards the sink).
+      BlockSink nonceAwareSink = new NonceFoldSink(replaySink, replayNonceMonitor);
       // RT3: refuse to fold a gapped store. A restart that fresh-folds from the snapshot needs
       // every block above it; history retention used to prune them (its floor was the overlay's
       // resume point, which this path does not resume from), and the replay then folded the
@@ -112,9 +119,10 @@ final class SnapshotBoot {
       // single-threaded.
       // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
       if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
+        ParallelSettledReplay.rebuild(
+            chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
       } else {
-        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint(), syncTimers);
+        SettledSinkReplay.rebuild(chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
       }
     }
   }

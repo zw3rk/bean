@@ -150,6 +150,7 @@ final class FinishStage {
         snapshotUtxo,
         chainDb,
         replaySink,
+        headerMonitor,
         bootConfig.syncTimers());
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous

@@ -725,6 +725,79 @@ public final class HeaderMonitor {
   }
 
   /**
+   * Advance the maintained nonce to {@code epoch}, if newer (normally one boundary): the new epoch
+   * nonce is the previous epoch's frozen candidate ⭒ its last-block nonce. CON-13: exactly ONE
+   * transition per header, however many epoch numbers are crossed — upstream {@code
+   * tickChainDepState} ticks on the boolean {@code isNewEpoch} transition, not once per skipped
+   * epoch number (see the same fix in {@code PeerHeaderValidator} and {@code GenesisVrfReplay}).
+   * Shared by the live {@link #check} path and the boot-time replay fold ({@link
+   * #foldReplayedHeader}), so both evolve η identically.
+   */
+  private void tickToEpoch(long epoch) {
+    // LEADOFF-1 pinned oracle (Regression_z_leadoff T+2): same virgin synthetic-seed arm as
+    // `PeerHeaderValidator.tickTo` — real from-genesis seeds are all-NEUTRAL, so live paths
+    // take the single transition in the `else if` below.
+    if (lastFoldedSlot < 0
+        && nonces.lab().equals(Nonce.NEUTRAL)
+        && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
+      while (currentEpoch < epoch) {
+        nonces = nonces.tickEpoch();
+        currentEpoch++;
+      }
+    } else if (currentEpoch < epoch) {
+      nonces = nonces.tickEpoch();
+      currentEpoch = epoch;
+    }
+    publish(); // after every tick write: nonces and epoch move together for lock-free readers
+  }
+
+  /**
+   * Fold one settled header from the boot-time fast-restart replay into the Praos nonces — the
+   * same tick ({@link #tickToEpoch}) and {@link PraosNonces#applyBlock} contribution the live
+   * {@link #check} path folds, minus validation: disk-settled headers were validated when first
+   * followed (the ledger replay trusts them the same way), and the replay thread must not emit
+   * divergences, advance opcert counters, or touch Leios predecessor state.
+   *
+   * <p>Without this the monitor only ever sees post-boot live headers: a boot from a pre-freeze
+   * snapshot after the randomness freeze leaves the candidate at its snapshot value forever, so
+   * the next epoch nonce η is wrong — the follow then VRF-rejects the canonical first block of
+   * the next epoch (enforce wedge) and every schedule derived from it is wrong. Folding the
+   * replayed range closes exactly that hole: the freeze is witnessed from local disk, no network
+   * re-follow needed.
+   *
+   * <p>Boot-thread-confined like the replay sink (never concurrent with the follow thread), in
+   * chain order. The idempotency guard mirrors {@link #check}: a header at or before the last
+   * folded slot is skipped (same-slot hash comparison included), so a re-run over an overlapping
+   * range cannot double-count a contribution.
+   */
+  void foldReplayedHeader(BlockHeader header) {
+    long slot = header.slot();
+    if (slot <= lastFoldedSlot) {
+      byte[] foldedHash = foldedHeaderHashAt(slot);
+      if (foldedHash != null && !Arrays.equals(foldedHash, header.headerHash())) {
+        throw new IllegalStateException(
+            "replay folded a conflicting header at already-folded slot "
+                + slot
+                + " without a rollback — refusing to corrupt η");
+      }
+      return;
+    }
+    tickToEpoch(epochs.epochOf(slot));
+    byte[] prevHash = header.prevHash().length == 0 ? null : header.prevHash();
+    Nonce labNonce = prevHash == null ? Nonce.NEUTRAL : new Nonce(prevHash);
+    nonces =
+        nonces.applyBlock(
+            header.vrfOutput(),
+            labNonce,
+            slot,
+            epochs.firstSlotOf(currentEpoch + 1),
+            randomnessStabilisationWindow);
+    lastFoldedSlot = slot;
+    recordCheckpoint(header);
+    publish();
+  }
+
+  /**
    * Convenience for tests / byte[] callers: decode the Conway header, then validate it. The monitor
    * must never disrupt the follow loop, so a malformed/non-Conway header is logged and treated as
    * "not validated" ({@code false}) rather than throwing.
@@ -1029,27 +1102,7 @@ public final class HeaderMonitor {
     // of every post-tick enforce refusal, so a refused header must restore them too.
     long preCheckMaxProtocolMajor = maxProtocolMajor;
 
-    // Advance the maintained nonce to this header's epoch, if newer (normally one boundary):
-    // the new epoch nonce is the previous epoch's frozen candidate ⭒ its last-block nonce.
-    // CON-13: exactly ONE transition per header, however many epoch numbers are crossed —
-    // upstream `tickChainDepState` ticks on the boolean `isNewEpoch` transition, not once per
-    // skipped epoch number (see the same fix in `PeerHeaderValidator` and `GenesisVrfReplay`).
-    long epoch = epochs.epochOf(slot);
-    // LEADOFF-1 pinned oracle (Regression_z_leadoff T+2): same virgin synthetic-seed arm as
-    // `PeerHeaderValidator.tickTo` — real from-genesis seeds are all-NEUTRAL, so live paths
-    // take the single transition in the `else if` below.
-    if (lastFoldedSlot < 0
-        && nonces.lab().equals(Nonce.NEUTRAL)
-        && !nonces.lastEpochBlock().equals(Nonce.NEUTRAL)) {
-      while (currentEpoch < epoch) {
-        nonces = nonces.tickEpoch();
-        currentEpoch++;
-      }
-    } else if (currentEpoch < epoch) {
-      nonces = nonces.tickEpoch();
-      currentEpoch = epoch;
-    }
-    publish(); // after every tick write: nonces and epoch move together for lock-free readers
+    tickToEpoch(epochs.epochOf(slot));
     byte[] epochNonce = nonces.epoch().value();
     // CON19-2: the issuer's pre-check opcert counter (null when the issuer is newly seen) — the
     // CONS-5 advance below runs ahead of every post-tick enforce refusal.
