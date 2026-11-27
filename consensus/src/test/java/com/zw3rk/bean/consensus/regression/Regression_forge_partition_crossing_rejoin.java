@@ -42,12 +42,13 @@ import org.junit.jupiter.api.Test;
  * "incomparable — keep ours" and the node skates past into ahead-again, where every gate fails
  * open.
  *
- * <p>The fix widens the equal-height rejoin to the cross-revision <b>VRF union</b> ({@link
- * ChainOrder#preferCandidateUnion}): where the two upstream Praos revisions differ — out of the
- * 5-slot window, where Conway abstains but pre-Conway compares the VRF — the node accepts what
- * either accepts. A switch it makes is therefore always one a real upstream node makes too; where
- * both revisions keep ours (our VRF wins or ties, a shorter chain) the node still keeps ours, so
- * #175's churn fix is preserved byte-for-byte.
+ * <p>The fix widens the equal-height rejoin to the <b>VRF union</b> ({@link
+ * ChainOrder#preferCandidateUnion}), i.e. the unrestricted (pre-Conway) VRF order. Upstream selects
+ * the tiebreaker flavour by era, so no Conway/Dijkstra-era upstream node makes the out-of-window
+ * switch; this is bean-only policy, justified by #171 (an own tip no peer mirrors is a guaranteed
+ * orphan) and staged OFF/MONITOR/ENFORCE (default OFF). Where the unrestricted order keeps ours
+ * (our VRF wins or ties, a shorter chain) the node still keeps ours, so #175's churn fix is
+ * preserved byte-for-byte.
  *
  * <p>Scope: the abandon path only (the no-relay multi-peer producer). The strict follower path and
  * the forge-side VRF gate ({@code ForgeSyncGate}, pinned byte-exact by {@code Regression_143})
