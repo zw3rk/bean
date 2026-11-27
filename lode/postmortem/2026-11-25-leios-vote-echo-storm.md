@@ -20,9 +20,8 @@ title: "Postmortem: Leios vote echo storm — relay gossip re-admitted evicted v
   (owner design "Bloom + exact hybrid"): Fable APPROVE WITH NITS, shipped
   fleet-wide as image sha256:26d2c703… with gossip OFF (kill switch
   05:49:44Z 11-26; see A1). Root cause established from code + relay
-  heartbeats; ignition order still open. Guarded gossip-off validation
-  measured ~11:47Z by the coordinator — numbers pending, see the
-  placeholder under Validation.
+  heartbeats; ignition order still open. Guarded-image gossip-off
+  validation (2026-11-27 14:00–20:00Z): no regression — see A1.
 - **Components:** cardano-bean `LeiosVoteBuffer` (ring eviction forgets dedup),
   bean-ops `SwarmVoteGossip` (sibling re-admit; `LEIOS_VOTE_GOSSIP=1`), relay
   vote-ingest seam. Producer casting is exonerated.
@@ -174,7 +173,7 @@ cheapest injection point into the vote path.
   only vs the real ~4.5 distinct committee votes/s). Stage 2 HELD for
   re-sizing (target ~60 min retention, ≥2x headroom); gru+sjc keep gossip
   on. Round 5 rebuilt the guard fail-closed exact (sibling seam; stopped,
-  uncommitted), redesigned by round 6 (`31e23308`+`fd891aa`, owner hybrid);
+  uncommitted), redesigned by round 6 (`31e23308`+`fd8391aa`, owner hybrid);
   round 7 (`7badbc83`+`c372ed2c`) folded the round-6 review (notably the
   policy catch: the hand-written SipHash-2-4 replaced by JDK HmacSHA256).
   Final rollout state under A1 below.
@@ -295,7 +294,7 @@ cheapest injection point into the vote path.
   shipped as `70e3d8dd` → `3af40942`+`ece6b7b2` → `5997e2eb`+`250361e6`
   (sig-digest seen cache, per-generation cap, chunked ingest, `leios-guard`
   counters, with storm regression) → `3acbd229`+`e59fa4cc` (r4 resize) →
-  `31e23308`+`fd891aa` (r6 owner-hybrid redesign); stage 1 (gru+sjc, gossip re-enabled,
+  `31e23308`+`fd8391aa` (r6 owner-hybrid redesign); stage 1 (gru+sjc, gossip re-enabled,
   image sha256:55ae4059…) was quiet 01:03–01:17Z but re-ignited ~01:17–01:43Z
   (fail-open on full generation + ~7x sizing error; gossip off 01:42:54Z).
   Rounds 5–7 rebuilt the guard per the owner "Bloom + exact hybrid"
@@ -316,9 +315,18 @@ cheapest injection point into the vote path.
   ring lifetime ~50 s at 131072 B — the lag-outs are ring-capacity bound,
   not gossip. Final state: guarded image fleet-wide, gossip OFF (owner
   rule: keep gossip only if a controlled A/B beats gossip-off delivery).
-- [PLACEHOLDER — coordinator fills after the ~11:47Z run: guarded-image
-  gossip-off delivery (ever-arrived / before-cert / zero-at-quorum) vs the
-  99.2% / 97.1% / 1.9% old-image gossip-off baseline.]
+- Guarded-image gossip-off validation, 2026-11-27 14:00–20:00Z (the planned
+  11-26 ~11:47Z run was lost to a coordinator session restart; MEASURE
+  method, 336 voted EBs / 282 certified in the ~2 h active sub-window):
+  ever-arrived 99.70% (6680/6700), before-cert 95.85% (5406/5640),
+  zero-at-quorum 6/282 = 2.1% (all six are timing races — our votes landed
+  0.03–0.4 s after the cert), per-RB {20/20: 334, 0/20: 1 unjoined EB},
+  delay p50/p90/p99 2.30/2.73/3.80 s; our share of d5 VoteAcquired 17.0%.
+  Versus the old-image gossip-off baseline 99.2% / 97.1% / 1.9%: no
+  regression (before-cert −1.2 pt on a small sample). Two network-wide
+  Leios stalls (14:04–16:01Z, 18:04–20:00Z: no EB announced while blocks
+  continued, ~2 h each on even-hour boundaries, also 11-25 10:07–12:00Z and
+  22:05–00:00Z) were excluded; no producer outage in the window.
 - A2 (coordinator; OPEN, confirmed round 4): relay version/env history (`flyctl releases -a
   bean-relays`, per-machine env) to pin the storm's start; retained-history
   source for before/after heartbeats (sentry/ClickHouse ingest or dashboard
