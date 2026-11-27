@@ -186,7 +186,8 @@ public final class ConwayTx {
             // The era-neutral entries pass 9: the era is unknown there (a Conway transaction may
             // carry tag 0/1), so only a caller that knows it is Dijkstra gets the refusal.
             protocolMajor >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
-            ConwayOutputCodec.POST_CONWAY_ADDRESS_VERSION),
+            ConwayOutputCodec.POST_CONWAY_ADDRESS_VERSION,
+            Integer.MAX_VALUE),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),
         envelope.body(),
         envelope.witnessSet(),
@@ -621,8 +622,8 @@ public final class ConwayTx {
         Governance.Rules.LENIENT,
         false,
         false,
-        ConwayOutputCodec.outputAddressVersion(
-            preConway, TxEnvelope.CONWAY_DECODER_VERSION, false));
+        ConwayOutputCodec.outputAddressVersion(preConway, TxEnvelope.CONWAY_DECODER_VERSION, false),
+        Integer.MAX_VALUE);
   }
 
   /**
@@ -642,6 +643,11 @@ public final class ConwayTx {
    */
   public static Transaction decodeBody(
       byte[] body, boolean preConway, BodyLevel level, int decoderVersion) {
+    // The Alonzo and Babbage SparseKeyed TxBody decoders reject fields from later eras.
+    int maxBodyKey = Integer.MAX_VALUE;
+    if (preConway && decoderVersion >= 5 && decoderVersion < TxEnvelope.CONWAY_DECODER_VERSION) {
+      maxBodyKey = decoderVersion < 7 ? 15 : 18;
+    }
     return decodeBody(
         body,
         preConway,
@@ -652,7 +658,8 @@ public final class ConwayTx {
         // 12 is Dijkstra, whose certificate decoder refuses tags 0 and 1.
         decoderVersion >= TxEnvelope.DIJKSTRA_DECODER_VERSION,
         // A pre-Conway body's outputs are read at its era's version when the caller knows it.
-        ConwayOutputCodec.outputAddressVersion(preConway, decoderVersion));
+        ConwayOutputCodec.outputAddressVersion(preConway, decoderVersion),
+        maxBodyKey);
   }
 
   /**
@@ -674,11 +681,19 @@ public final class ConwayTx {
       Governance.Rules rules,
       boolean word64RatioTerms,
       boolean dijkstraEra,
-      int outputAddressVersion) {
+      int outputAddressVersion,
+      int maxBodyKey) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
         return decodeBody0(
-            body, preConway, level, rules, word64RatioTerms, dijkstraEra, outputAddressVersion);
+            body,
+            preConway,
+            level,
+            rules,
+            word64RatioTerms,
+            dijkstraEra,
+            outputAddressVersion,
+            maxBodyKey);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -702,7 +717,14 @@ public final class ConwayTx {
       }
     }
     return decodeBody0(
-        body, preConway, level, rules, word64RatioTerms, dijkstraEra, outputAddressVersion);
+        body,
+        preConway,
+        level,
+        rules,
+        word64RatioTerms,
+        dijkstraEra,
+        outputAddressVersion,
+        maxBodyKey);
   }
 
   /**
@@ -809,7 +831,8 @@ public final class ConwayTx {
       Governance.Rules rules,
       boolean word64RatioTerms,
       boolean dijkstraEra,
-      int outputAddressVersion) {
+      int outputAddressVersion,
+      int maxBodyKey) {
     // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
     // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
     // the verbatim body below.
@@ -857,6 +880,10 @@ public final class ConwayTx {
     forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
+          if (key > maxBodyKey) {
+            throw new IllegalStateException(
+                "transaction_body key " + key + " is not valid in this era");
+          }
           if (key >= 0 && key <= 2) {
             state.required[key] = true;
           }

@@ -23,6 +23,7 @@ import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.Case;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.cert;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.h;
 import static com.zw3rk.bean.ledger.conway.TailFieldFixtures.segments;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -82,6 +83,19 @@ final class TypedFieldRefusalBlockPathTest {
             IllegalStateException.class, () -> ConwayBlockBody.decode(segments(unknownKey)));
     assertFalse(refused instanceof TxFieldRefused);
     assertTrue(refused.getMessage().contains("key 10"), refused.getMessage());
+  }
+
+  @Test
+  void historicalBodiesRejectKeysFromLaterEras() {
+    var top = ConwayTx.BodyLevel.TOP_LEVEL;
+    byte[] totalCollateral = hex("a40080018002001100");
+    byte[] treasuryValue = hex("a40080018002001500");
+    assertThrows(
+        IllegalStateException.class, () -> ConwayTx.decodeBody(totalCollateral, true, top, 5));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(totalCollateral, true, top, 7));
+    assertThrows(
+        IllegalStateException.class, () -> ConwayTx.decodeBody(treasuryValue, true, top, 7));
+    assertDoesNotThrow(() -> ConwayTx.decodeBody(treasuryValue, false, top, 9));
   }
 
   @Test
