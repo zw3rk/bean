@@ -948,6 +948,13 @@ final class LedgerAccountingGovernanceState {
               .migrateIntoProtocolVersion10()
               .withEnactedMajor(VoteDelegationState.POST_BOOTSTRAP_MAJOR);
     }
+    if (install) {
+      // The ledger's certificate index must move delegators under the enacted version too.
+      // Otherwise unregistering an old DRep can clear an account that already moved away.
+      byte[] enactedProtocol = Objects.requireNonNull(outcome.pparams(), "candidate protocol");
+      ledger.setDRepDelegationProtocolMajor(
+          Math.toIntExact(protocolMajorOf(enactedProtocol)), nextDelegation.registeredDReps());
+    }
 
     CommitteeEvolution committee = evolveCommittee(outcome.enactedIds());
     // LED8-1 / ZD37: no pending authorization outlives a boundary. One whose cold this boundary
@@ -995,11 +1002,6 @@ final class LedgerAccountingGovernanceState {
             // leaves: after its deposit returns, withdrawals, delegation migration and committee
             // change (setFreshDRepPulsingState runs on epochState2, Epoch.hs:371-376).
             freeze(ledger, nextGov, nextDelegation, committee.members()));
-    // The provider owns rawProtocol. Monitor mode deliberately advances the real RATIFY state just
-    // like enforce mode; install controls only whether the returned candidate replaces those bytes.
-    if (install) {
-      Objects.requireNonNull(outcome.pparams(), "candidate protocol");
-    }
     // Every action removed at this boundary (enacted, expired, and the siblings and descendants
     // they take down), the set whose deposits return: what Koios/db-sync call "dropped".
     return new Boundary(
