@@ -484,6 +484,16 @@ public record Transaction(
   public record ValidityInterval(OptionalLong start, OptionalLong end) {
     public static final ValidityInterval ALWAYS =
         new ValidityInterval(OptionalLong.empty(), OptionalLong.empty());
+
+    /** Whether the unsigned slot is at or after the inclusive lower bound. */
+    public boolean hasStartedAt(long slot) {
+      return start.isEmpty() || Long.compareUnsigned(slot, start.getAsLong()) >= 0;
+    }
+
+    /** Whether the unsigned slot is at or beyond the exclusive upper bound. */
+    public boolean hasExpiredAt(long slot) {
+      return end.isPresent() && Long.compareUnsigned(slot, end.getAsLong()) >= 0;
+    }
   }
 
   /**

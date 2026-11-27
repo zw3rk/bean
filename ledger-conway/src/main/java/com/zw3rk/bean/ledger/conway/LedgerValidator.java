@@ -5490,7 +5490,7 @@ public final class LedgerValidator implements AdmissionRules {
    * caller skips a negative {@code at} (no tip known), as the public check does.
    */
   static boolean expiredAt(Transaction.ValidityInterval interval, long at) {
-    return interval.end().isPresent() && Long.compareUnsigned(at, interval.end().getAsLong()) >= 0;
+    return interval.hasExpiredAt(at);
   }
 
   /**
@@ -5509,8 +5509,7 @@ public final class LedgerValidator implements AdmissionRules {
     // invalid_before) in [2^63, 2^64-1] arrives as a negative long. Signed comparisons
     // would read every representable slot as expired against such a bound; unsigned
     // comparison keeps the tx inside its interval exactly as upstream computes it.
-    if (interval.start().isPresent()
-        && Long.compareUnsigned(at, interval.start().getAsLong()) < 0) {
+    if (!interval.hasStartedAt(at)) {
       // OutsideValidityIntervalUTxO (UTXO Sum 2): the tx's ValidityInterval + the current slot
       // (#102).
       throw new ValidationException(

@@ -20,8 +20,9 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.TxPartGrammar;
-import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
 import com.zw3rk.bean.ledger.byron.ByronTxRules;
@@ -31,6 +32,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -423,7 +425,7 @@ public final class MultiEraReplay {
    * ImmutableChunk#blockSlices}). Identical result to {@link #decodeOne(byte[])} but reads straight
    * from the chunk segment — no per-block {@code byte[]} materialisation, and only the items the
    * fold actually consumes (bodies, witness sets, invalid set) are copied out for the shared {@link
-   * ConwayTx} decoders, never the header or auxiliary-data items.
+   * ConwayTx} decoders. For Alonzo transaction checks, reads the header to obtain the slot.
    */
   static Object decodeOneSlice(MemorySegment raw) {
     return decodeOne(raw, null);
@@ -504,7 +506,8 @@ public final class MultiEraReplay {
           java.lang.foreign.ValueLayout.JAVA_BYTE);
       return segwitOfNonSegregated(blockBody);
     }
-    // Capture only the three items the fold uses; skip header (0) and aux (3) without copying.
+    long headerStart = r.position();
+    long headerLength = 0;
     MemorySegment bodies = null;
     MemorySegment witnessSets = null;
     MemorySegment invalid = null;
@@ -513,11 +516,11 @@ public final class MultiEraReplay {
       long start = r.position();
       if (i == 0) {
         r.skipValue();
+        headerLength = r.position() - start;
       } else {
         TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion);
       }
-      // Slice only the segments the fold keeps (bodies, witness sets, invalid flags):
-      // header (0) and aux (3) are skipped without materialising a view.
+      // Slice only the body segments the fold keeps.
       if (i == 1) {
         bodies = seg.asSlice(start, r.position() - start);
       } else if (i == 2) {
@@ -543,6 +546,26 @@ public final class MultiEraReplay {
     List<WitnessSet> sets =
         ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : decoderVersion, decoderVersion);
     Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
+    if (arm == Era.ALONZO.blockArm() && !txs.isEmpty()) {
+      long slot =
+          TPraosHeader.decode(CborSegments.bytes(seg.asSlice(headerStart, headerLength))).slot();
+      for (Transaction tx : txs) {
+        // Alonzo UTXO checks both predicates before UTXOS branches on the validity flag.
+        Transaction.ValidityInterval interval = tx.validityInterval();
+        if (!interval.hasStartedAt(slot) || interval.hasExpiredAt(slot)) {
+          throw new CborException(
+              "Alonzo OutsideValidityIntervalUTxO: slot "
+                  + Long.toUnsignedString(slot)
+                  + " for transaction "
+                  + java.util.HexFormat.of().formatHex(tx.txId()));
+        }
+        if (tx.inputs().isEmpty()) {
+          throw new CborException(
+              "Alonzo InputSetEmptyUTxO: transaction "
+                  + java.util.HexFormat.of().formatHex(tx.txId()));
+        }
+      }
+    }
     return new Segwit(txs, sets, inv);
   }
 
