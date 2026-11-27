@@ -120,7 +120,23 @@ public final class OverlayLeadership {
     // a Byron-prefixed network. Use the EpochSchedule overload there (ZD210).
     long epochLength = genesis.epochLength();
     return expectedActiveOverlayDelegate(
-        slot, d, genesis, Math.floorDiv(slot, epochLength) * epochLength);
+        slot, d, genesis, Math.floorDiv(slot, epochLength) * epochLength, genesis.genDelegs());
+  }
+
+  /**
+   * Exact overlay assignment using the genesis-delegation mapping in force at the candidate's
+   * epoch. The map is keyed by genesis cold-key hash; keys are sorted before schedule assignment,
+   * matching cardano-ledger. This overload lets historical replay use state reconstructed at the
+   * candidate parent instead of assuming the immutable genesis mapping still applies.
+   */
+  public static Optional<String> expectedActiveOverlayDelegate(
+      long slot,
+      Ratio d,
+      ShelleyGenesis genesis,
+      long firstSlotOfEpoch,
+      java.util.Map<String, ShelleyGenesis.GenDelegate> epochGenDelegs) {
+    return expectedActiveOverlayDelegateForMapping(
+        slot, d, genesis, firstSlotOfEpoch, epochGenDelegs);
   }
 
   /**
@@ -131,7 +147,11 @@ public final class OverlayLeadership {
   public static Optional<String> expectedActiveOverlayDelegate(
       long slot, Ratio d, ShelleyGenesis genesis, EpochSchedule epochs) {
     return expectedActiveOverlayDelegate(
-        slot, d, genesis, epochs.firstSlotOf(epochs.epochOf(slot)));
+        slot,
+        d,
+        genesis,
+        epochs.firstSlotOf(epochs.epochOf(slot)),
+        genesis.genDelegs());
   }
 
   /** The {@code double d} form of the {@link EpochSchedule} overload (ZD210). */
@@ -140,8 +160,12 @@ public final class OverlayLeadership {
     return expectedActiveOverlayDelegate(slot, asRatio(d), genesis, epochs);
   }
 
-  private static Optional<String> expectedActiveOverlayDelegate(
-      long slot, Ratio d, ShelleyGenesis genesis, long firstSlotOfEpoch) {
+  private static Optional<String> expectedActiveOverlayDelegateForMapping(
+      long slot,
+      Ratio d,
+      ShelleyGenesis genesis,
+      long firstSlotOfEpoch,
+      java.util.Map<String, ShelleyGenesis.GenDelegate> epochGenDelegs) {
     double asc = genesis.activeSlotsCoeff();
     if (d.numerator().signum() <= 0 || asc <= 0.0) {
       return Optional.empty(); // d == 0: fully decentralised — every slot is a stake slot
@@ -154,12 +178,12 @@ public final class OverlayLeadership {
     if (ascInv <= 0 || Math.floorMod(position, ascInv) != 0) {
       return Optional.empty(); // an overlay slot, but non-active (no genesis delegate scheduled)
     }
-    List<String> gkeys = genesis.genDelegs().keySet().stream().sorted().toList();
+    List<String> gkeys = epochGenDelegs.keySet().stream().sorted().toList();
     if (gkeys.isEmpty()) {
       return Optional.empty();
     }
     int index = (int) Math.floorMod(position / ascInv, (long) gkeys.size());
-    return Optional.of(genesis.genDelegs().get(gkeys.get(index)).delegateKeyHash());
+    return Optional.of(epochGenDelegs.get(gkeys.get(index)).delegateKeyHash());
   }
 
   /**
