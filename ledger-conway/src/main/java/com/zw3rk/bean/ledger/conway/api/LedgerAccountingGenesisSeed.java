@@ -23,10 +23,13 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.HardForkPParams;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder;
+import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -306,7 +309,7 @@ final class LedgerAccountingGenesisSeed {
     Map<String, Object> blockUnits = obj(genesis, "maxBlockExUnits");
     return new HardForkPParams.AlonzoGenesisParams(
         longField(genesis, "lovelacePerUTxOWord"),
-        HardForkPParams.emptyCostModels(),
+        alonzoGenesisCostModels(genesis),
         ratioObject(obj(prices, "prMem")),
         ratioObject(obj(prices, "prSteps")),
         word64Field(transactionUnits, "exUnitsMem"),
@@ -316,6 +319,86 @@ final class LedgerAccountingGenesisSeed {
         longField(genesis, "maxValueSize"),
         longField(genesis, "collateralPercentage"),
         longField(genesis, "maxCollateralInputs"));
+  }
+
+  /**
+   * The Alonzo genesis cost-model seed. This network-era genesis format deploys PlutusV1; named
+   * objects are flattened in the shared canonical ParamName order, while a flat vector is already
+   * in wire order. The result is the same CBOR cost_models map consumed by the ledger array.
+   */
+  private static byte[] alonzoGenesisCostModels(Map<String, Object> genesis) {
+    Object rawModels = genesis.get("costModels");
+    if (rawModels == null) {
+      return HardForkPParams.emptyCostModels();
+    }
+    Map<String, Object> models = asObject(rawModels, "alonzo-genesis field 'costModels'");
+    for (String language : models.keySet()) {
+      if (!language.equals("PlutusV1")) {
+        throw new IllegalArgumentException(
+            "alonzo-genesis: unsupported cost-model language '" + language + "'");
+      }
+    }
+    Object rawV1 = models.get("PlutusV1");
+    if (rawV1 == null) {
+      return new CostModels(Map.of()).encodeCbor();
+    }
+    long[] vector = flattenAlonzoV1(rawV1);
+    return new CostModels(Map.of(CostModels.PLUTUS_V1, vector)).encodeCbor();
+  }
+
+  private static long[] flattenAlonzoV1(Object raw) {
+    List<String> order = CostModelParamOrder.names(PlutusLanguage.PLUTUS_V1);
+    if (raw instanceof List<?> list) {
+      long[] values = new long[list.size()];
+      for (int i = 0; i < values.length; i++) {
+        values[i] = exactGenesisInteger(list.get(i), "costModels.PlutusV1[" + i + "]");
+      }
+      return values;
+    }
+    Map<String, Object> named = asObject(raw, "alonzo-genesis costModels.PlutusV1");
+    long[] values = new long[named.size()];
+    int next = 0;
+    for (String canonical : order) {
+      String lookup = canonical;
+      if (canonical.startsWith("blake2b_256-")) {
+        lookup = "blake2b-" + canonical.substring("blake2b_256-".length());
+      } else if (canonical.startsWith("verifyEd25519Signature-")) {
+        lookup = "verifySignature-" + canonical.substring("verifyEd25519Signature-".length());
+      }
+      Object value = named.get(lookup);
+      if (value != null) {
+        if (next == values.length) {
+          throw new IllegalArgumentException(
+              "alonzo-genesis costModels.PlutusV1 has extra entries");
+        }
+        values[next++] = exactGenesisInteger(value, "costModels.PlutusV1." + lookup);
+      }
+    }
+    if (next != values.length) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis costModels.PlutusV1 has "
+              + (values.length - next)
+              + " unknown or duplicate parameter name(s)");
+    }
+    return values;
+  }
+
+  private static long exactGenesisInteger(Object value, String what) {
+    if (!(value instanceof Number number)) {
+      throw new IllegalArgumentException("alonzo-genesis: expected integer for " + what);
+    }
+    try {
+      if (number instanceof BigDecimal decimal) {
+        return decimal.toBigIntegerExact().longValueExact();
+      }
+      if (number instanceof Long integer) {
+        return integer;
+      }
+      throw new ArithmeticException("unexpected JSON number type " + number.getClass().getName());
+    } catch (ArithmeticException outOfRange) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis: integer out of range for " + what, outOfRange);
+    }
   }
 
   static HardForkPParams.ConwayGenesisParams conwayGenesisParams(String conwayJson) {
