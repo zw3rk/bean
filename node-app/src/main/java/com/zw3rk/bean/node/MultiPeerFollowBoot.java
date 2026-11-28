@@ -105,6 +105,31 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * R6/F2: the tag-13 (GetCBOR DebugChainDepState) settled-lag guard. The settled checkpointer
+   * folds only to the settled tip — k blocks behind — so for the first k blocks of each epoch it
+   * still serves η<sub>N</sub> while GetEpochNo (read off the live tip) already says N+1, and
+   * {@code cardano-cli --current} then prints a WRONG slot list (before the checkpointer binding,
+   * tag-13 answered NeutralNonce and the CLI refused — safe). The supplier serves the settled
+   * nonces only while the settled fold's epoch still matches the selected chain's epoch (the
+   * tip-aligned {@link LiveEpochNonce}, published on every adoption); on a mismatch it answers
+   * {@code null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour) instead of a
+   * stale η. An unpublished tip epoch ({@code Long.MIN_VALUE}, before the first adoption) serves
+   * the settled nonces — the pre-guard behaviour, when nothing newer is known.
+   */
+  static java.util.function.Supplier<PraosNonces> tipAlignedNonces(
+      java.util.function.Supplier<PraosNonces> settledNonces,
+      java.util.function.LongSupplier settledEpoch,
+      java.util.function.LongSupplier tipEpoch) {
+    return () -> {
+      long tip = tipEpoch.getAsLong();
+      if (tip != Long.MIN_VALUE && settledEpoch.getAsLong() != tip) {
+        return null;
+      }
+      return settledNonces.get();
+    };
+  }
+
+  /**
    * CON12-2: the slot-aware receive-side body-size ceiling for the multi-peer follow: the {@code
    * maxBlockBodySize} bound in force at the candidate block's slot (like single-peer {@code
    * NodeFollower}'s {@code maxBlockBodySizeAt}), so a block in a new epoch after an enacted {@code
@@ -871,12 +896,19 @@ final class MultiPeerFollowBoot {
     // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No
     // blocks
     // minted so far" for a pool that has, in fact, minted.
+    java.util.function.Supplier<PraosNonces> tag13Nonces =
+        liveEpochNonce == null
+            ? nonceCheckpointer::praosNoncesSnapshot
+            : tipAlignedNonces(
+                nonceCheckpointer::praosNoncesSnapshot,
+                nonceCheckpointer::settledEpoch,
+                liveEpochNonce::currentEpoch);
     if (snapshotQueryStateForOcert != null) {
       snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
-      snapshotQueryStateForOcert.bindPraosNonces(nonceCheckpointer::praosNoncesSnapshot);
+      snapshotQueryStateForOcert.bindPraosNonces(tag13Nonces);
     } else if (chainQueryStateForOcert != null) {
       chainQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
-      chainQueryStateForOcert.bindPraosNonces(nonceCheckpointer::praosNoncesSnapshot);
+      chainQueryStateForOcert.bindPraosNonces(tag13Nonces);
     }
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
         validatorFactory(

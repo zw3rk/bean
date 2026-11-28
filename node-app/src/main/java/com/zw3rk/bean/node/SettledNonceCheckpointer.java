@@ -367,4 +367,15 @@ final class SettledNonceCheckpointer {
   synchronized PraosNonces praosNoncesSnapshot() {
     return folder.praosNonces();
   }
+
+  /**
+   * The epoch the settled fold has reached — the epoch {@link #praosNoncesSnapshot} belongs to.
+   * Read by the tag-13 settled-lag guard ({@code MultiPeerFollowBoot#tipAlignedNonces}): for the
+   * first k blocks of each epoch the settled tip is still in the old epoch while the selected
+   * chain (and GetEpochNo) has moved on, and serving the old η then prints a wrong slot list.
+   * Same lock as the snapshot so the epoch and the nonces cannot straddle an advance.
+   */
+  synchronized long settledEpoch() {
+    return folder.currentEpoch();
+  }
 }
