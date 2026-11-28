@@ -822,7 +822,8 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY_V15
+    if (topArity != TOP_ARITY_V16
+        && topArity != TOP_ARITY_V15
         && topArity != TOP_ARITY_V14
         && topArity != TOP_ARITY_V13
         && topArity != TOP_ARITY_V12
@@ -834,6 +835,8 @@ public final class LedgerStateCheckpointCodec {
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
+              + TOP_ARITY_V16
+              + " (or the older "
               + TOP_ARITY_V15
               + " (or the older "
               + TOP_ARITY_V14
@@ -861,7 +864,8 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION_V15
+    if (version != FORMAT_VERSION_V16
+        && version != FORMAT_VERSION_V15
         && version != FORMAT_VERSION_V14
         && version != FORMAT_VERSION_V13
         && version != FORMAT_VERSION_V12
