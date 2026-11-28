@@ -105,6 +105,28 @@ final class MultiPeerFollowBoot {
   }
 
   /**
+   * R6/F2: the tag-13 (GetCBOR DebugChainDepState) settled-lag guard. The settled checkpointer
+   * folds only to the settled tip — k blocks behind — so for the first k blocks of each epoch it
+   * still serves η<sub>N</sub> while GetEpochNo (read off the live tip) already says N+1, and
+   * {@code cardano-cli --current} then prints a WRONG slot list (before the checkpointer binding,
+   * tag-13 answered NeutralNonce and the CLI refused — safe). The supplier serves the settled
+   * nonces only while the settled fold's epoch still matches the chain tip's epoch — the
+   * same {@code epochOf(chainDb tip slot)} quantity GetEpochNo computes; on a mismatch it answers
+   * {@code null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour) instead of a
+   * stale η. The comparison is against the chain tip, not the first adoption: between the
+   * stage-12 bind and the first adoption a restart in the first k blocks of an epoch would
+   * otherwise serve η<sub>N</sub> against GetEpochNo N+1 for those seconds. An unreadable tip
+   * (empty store, {@code Long.MIN_VALUE}) refuses too — fail-closed.
+   */
+  static java.util.function.Supplier<PraosNonces> tipAlignedNonces(
+      java.util.function.Supplier<PraosNonces> settledNonces,
+      java.util.function.LongSupplier settledEpoch,
+      java.util.function.LongSupplier tipEpoch) {
+    return () ->
+        settledEpoch.getAsLong() == tipEpoch.getAsLong() ? settledNonces.get() : null;
+  }
+
+  /**
    * CON12-2: the slot-aware receive-side body-size ceiling for the multi-peer follow: the {@code
    * maxBlockBodySize} bound in force at the candidate block's slot (like single-peer {@code
    * NodeFollower}'s {@code maxBlockBodySizeAt}), so a block in a new epoch after an enacted {@code
@@ -871,10 +893,22 @@ final class MultiPeerFollowBoot {
     // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No
     // blocks
     // minted so far" for a pool that has, in fact, minted.
+    // R7/N1: the tip side is the chain tip's epoch — the quantity GetEpochNo computes —
+    // not the first adoption. A null liveEpochNonce (non-producing follower) keeps the raw
+    // binding, as before.
+    java.util.function.LongSupplier tipEpoch =
+        () -> chainDb.tip().map(t -> epochs.epochOf(t.slotNo())).orElse(Long.MIN_VALUE);
+    java.util.function.Supplier<PraosNonces> tag13Nonces =
+        liveEpochNonce == null
+            ? nonceCheckpointer::praosNoncesSnapshot
+            : tipAlignedNonces(
+                nonceCheckpointer::praosNoncesSnapshot, nonceCheckpointer::settledEpoch, tipEpoch);
     if (snapshotQueryStateForOcert != null) {
       snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
+      snapshotQueryStateForOcert.bindPraosNonces(tag13Nonces);
     } else if (chainQueryStateForOcert != null) {
       chainQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
+      chainQueryStateForOcert.bindPraosNonces(tag13Nonces);
     }
     java.util.function.Supplier<PeerHeaderValidator> validatorFactory =
         validatorFactory(

@@ -209,6 +209,7 @@ final class Regression_ws46_trust_resume_keeps_post_snapshot_committee_hot_keys 
               Map.of(),
               Map.of()),
           SNAPSHOT_KEYS,
+          Map.of(),
           EPOCHS,
           0L,
           0L);

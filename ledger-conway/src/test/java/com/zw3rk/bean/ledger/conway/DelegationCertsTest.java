@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -206,6 +207,66 @@ final class DelegationCertsTest {
     TxDelegations d = DelegationCerts.fromTxBody(w.toByteArray());
     assertEquals(1, d.voteDelegations().size());
     assertEquals(Credential.keyHash(staker), d.voteDelegations().get(0).staker());
+  }
+
+  @Test
+  void resignCommitteeColdRetainsTheAnchorCanonically() {
+    // (15, cold, anchor) once definite and once header-first, through fromTxBody (which
+    // normalises first): both retain the canonical 82 url hash form cardano-ledger re-emits.
+    // A null anchor resigns with no entry. On the old trailing-skip code both retained nothing.
+    byte[] hash = filled(32, 0xD1);
+    byte[] canonical =
+        new CborWriter().writeArrayHeader(2).writeText("https:").writeBytes(hash).toByteArray();
+    byte[] headerFirst =
+        concat(
+            new byte[] {(byte) 0x9F, (byte) 0xFF},
+            new CborWriter().writeText("https:").toByteArray(),
+            new CborWriter().writeBytes(hash).toByteArray());
+
+    TxDelegations d = DelegationCerts.fromTxBody(bodyWithCommitteeAnchors(canonical));
+    assertEquals(2, d.committeeCerts().size(), "resignation + null resignation");
+    assertArrayEquals(
+        canonical,
+        d.committeeCerts().get(0).anchorCbor().orElseThrow(),
+        "definite anchor retained canonically");
+    assertTrue(
+        d.committeeCerts().get(1).anchorCbor().isEmpty(), "null anchor resigns with no entry");
+    assertArrayEquals(
+        canonical,
+        DelegationCerts.fromTxBody(bodyWithCommitteeAnchors(headerFirst))
+            .committeeCerts()
+            .get(0)
+            .anchorCbor()
+            .orElseThrow(),
+        "header-first anchor canonicalises to the same bytes");
+  }
+
+  /** A tx body {@code {4: [(15, cold, anchorItem), (15, cold, null)]}} with raw anchor bytes. */
+  private static byte[] bodyWithCommitteeAnchors(byte[] anchorItem) {
+    byte[] cold = filled(28, 0xD0);
+    CborWriter w = new CborWriter().writeMapHeader(1);
+    w.writeUInt(4).writeArrayHeader(2);
+    w.writeArrayHeader(3).writeUInt(15);
+    cred(w, 0, cold);
+    w.writeEncoded(anchorItem);
+    w.writeArrayHeader(3).writeUInt(15);
+    cred(w, 0, cold);
+    w.writeNull();
+    return w.toByteArray();
+  }
+
+  private static byte[] concat(byte[]... parts) {
+    int n = 0;
+    for (byte[] p : parts) {
+      n += p.length;
+    }
+    byte[] out = new byte[n];
+    int at = 0;
+    for (byte[] p : parts) {
+      System.arraycopy(p, 0, out, at, p.length);
+      at += p.length;
+    }
+    return out;
   }
 
   @Test

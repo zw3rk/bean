@@ -1406,6 +1406,13 @@ its genesis default) instead of closing the connection. `cardano-cli` then fails
 with `LeaderErr StakePoolHasNoStake <poolid>`: on a booting bean node that means "ledger not
 bound yet — retry when the node is synced", not "the pool has no stake".
 
+**Supported `cardano-cli` versions.** The served PState/DState are the ledger-core 1.17 shapes
+(`cardano-ledger` prototype `9df9f98`: flat params grow by the bare BLS item at index 2, state
+rows carry the `[BlsKey, EpochNo]` pair). `cardano-cli` 10.11 and 10.15 decode the tag-8/tag-13
+replies bean serves; 11.x cannot decode them (its N2C client no longer speaks the wire version
+bean serves — it hangs at the handshake, so treat an 11.x hang as a version mismatch, not a
+hung node).
+
 ## History retention (`--history-retention`, `--immutable-chunk`)
 
 By default a node keeps the whole settled chain (archival). `--history-retention WINDOW` bounds the
@@ -1540,3 +1547,18 @@ ships the new key. Until then, boot with the pin off:
   producer stays STRICT. Remove the property once Bean ships the new key.
 - `BEAN_ENFORCE_VALIDATION=0` (`--monitor`) also turns the pin off, but it turns off follow-path
   validation too; do not use it for this.
+
+## DebugEpochState on a producer (tag 8 default-refusal)
+
+`GetCBOR(DebugEpochState)` (N2C tag 8, `cardano-cli query leadership-schedule --next`'s epoch
+state) is refused on a node running with `--producer` unless `--allow-debug-epoch-state` is
+also passed. The gather materialises O(accounts + stake snapshots) while holding the ledger
+tracker lock, so serving it stalls block application for its whole duration — a mainnet
+fire took ~2.2 s wall before a gate refused it, against an `-Xmx8g` heap holding ~5 GB of
+ledger. The refusal is
+fail-closed (the query fails with the flag named); a follower serves tag 8 unchanged.
+
+Measure before opting in: boot the same snapshot as a follower (no `--producer`) and fire one
+tag-8 query at its socket — the node log carries the heap high-water around the serve. Pass
+`--allow-debug-epoch-state` only to take the stall deliberately (never on a block-producing
+mainnet node).

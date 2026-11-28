@@ -108,6 +108,18 @@ public final class CborWriter {
   }
 
   /** Write a byte string (major type 2). */
+  /**
+   * Write only a byte-string head (major type 2) for {@code length} payload bytes, in canonical
+   * shortest form — for a caller that emits the payload itself (e.g. a streamed section whose
+   * bytes are staged elsewhere). Pairs with {@link #writeBytes(byte[])}: {@code
+   * writeByteStringHeader(b.length)} followed by the raw {@code b} encodes exactly {@code
+   * writeBytes(b)}.
+   */
+  public CborWriter writeByteStringHeader(long length) {
+    writeTypeAndArgument(2, length);
+    return this;
+  }
+
   public CborWriter writeBytes(byte[] bytes) {
     writeTypeAndArgument(2, bytes.length);
     writeRaw(bytes);
@@ -182,6 +194,18 @@ public final class CborWriter {
   /** Write the null simple value. */
   public CborWriter writeNull() {
     put((byte) 0xF6);
+    return this;
+  }
+
+  /**
+   * Write a 32-bit float (major type 7, {@code 0xFA} + 4 big-endian bytes). This is cborg's
+   * {@code encodeFloat} exactly (cborg 0.2.10.0 {@code Codec.CBOR.Encoding}: {@code encodeFloat
+   * = Encoding . TkFloat32} — always 32-bit, never shortest-form), hence what cardano-ledger's
+   * {@code EncCBOR Float} (e.g. {@code LogWeight} in {@code NonMyopic} likelihoods) emits.
+   */
+  public CborWriter writeFloat(float value) {
+    put((byte) 0xFA);
+    putInt(Float.floatToIntBits(value));
     return this;
   }
 

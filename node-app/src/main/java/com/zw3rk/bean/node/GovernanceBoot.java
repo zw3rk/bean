@@ -540,6 +540,13 @@ final class GovernanceBoot {
     if (snapshotQueryState != null) {
       snapshotQueryState.bindPulserProposals(
           ratifyMonitor::pulserProposals, seed.epochs()::epochOf);
+      // DEBUG-EPOCHSTATE (tag 8): the enacted chain (EnactState committee/version gates), the
+      // constitution in force, the frozen pulsing inputs per epoch and the enacted withdrawals —
+      // all refuse-gated by the splice when absent.
+      snapshotQueryState.bindEnactedChain(ratifyMonitor::enactedChain);
+      snapshotQueryState.bindConstitution(ratifyMonitor::constitutionInForce);
+      snapshotQueryState.bindPulsingInputs(ratifyMonitor::pulsingInputsForEpoch);
+      snapshotQueryState.bindEnactedWithdrawals(ratifyMonitor::enactedTreasuryWithdrawalsForEpoch);
     }
     // Q10: the block path, the mempool and (through it) the forge re-check judge a
     // HardForkInitiation's version against one source: the served protocol version, which every
@@ -900,12 +907,11 @@ final class GovernanceBoot {
    *     membership and a separately-captured hot-keys map, matching {@link #committeeStateFrom})
    * @param bootGuardrails NDC-3/NDC-4: the guardrails script of the constitution the seed was read
    *     from, or {@code null} when this seed does not know it (a snapshot whose constitution does
-   *     not decode, or a boot from {@code conway-genesis.json}, which this node does not read the
-   *     constitution of)
+   *     not decode, or a genesis document without one)
    * @param bootConstitutionAnchor TRUST-constitution: the constitution's verbatim anchor bytes
-   *     travelling with {@code bootGuardrails} (a snapshot that decoded both halves), or {@code
-   *     null} when the seed knows no anchor. The monitor exports the pair only when both halves
-   *     are known.
+   *     travelling with {@code bootGuardrails} (a snapshot that decoded both halves, or the
+   *     conway-genesis constitution on a from-genesis boot), or {@code null} when the seed knows
+   *     no anchor. The monitor exports the pair only when both halves are known.
    * @param conwayVersionAssumed L1: the seed's protocol version at the Conway translation is
    *     assumed, not known. A from-genesis fold learns no pre-Conway update, so a genesis that
    *     states a major below 9 is lifted to 9.0 there ({@link #atConwayTranslationMajor}), which is
@@ -1606,6 +1612,7 @@ final class GovernanceBoot {
             seed.dRepExpiry(),
             seed.poolStakes()),
         govSeed.committeeHotAuthorizations(),
+        govSeed.committeeResignationAnchors(),
         govSeed.epochs(),
         govSeed.bootstrapEpoch(),
         govSeed.committeeMinSize());
@@ -1854,8 +1861,12 @@ final class GovernanceBoot {
     }
     if (resumed.isPresent()) {
       tracker.seedCommitteeHotAuthorizations(resumed.get());
+      // The TRUST sidecar never carried resignation anchors: the tracker's anchor map is
+      // incomplete from here, so tag 8 refuses rather than serving a partial committee map.
+      tracker.markCommitteeAnchorsUnknown();
     } else if (govSeed != null) {
       tracker.seedCommitteeHotAuthorizations(govSeed.committeeHotAuthorizations());
+      tracker.seedCommitteeResignationAnchors(govSeed.committeeResignationAnchors());
     }
   }
 
@@ -2279,6 +2290,22 @@ final class GovernanceBoot {
               seed.seed().committeeThreshold(),
               seed.seed().committeeElected());
       committee.enteredEpochSeed(seed.bootstrapEpoch());
+      // DEBUG-EPOCHSTATE (tag 8): the enacted membership at the tip's epoch, or empty when the
+      // monitor has not entered it yet (boundary work pending) or a skipped tally poisons it —
+      // tag 8 refuses there instead of serving the previous epoch's committee.
+      final LiveCommittee committeeForQueries = committee;
+      if (snapshotQueryState != null) {
+        snapshotQueryState.bindCommitteeMembership(
+            tipEpoch ->
+                tipEpoch <= committeeForQueries.enteredEpoch()
+                        && tipEpoch < committeeForQueries.staleFromEpoch()
+                    ? java.util.Optional.of(
+                        new CommitteeMembership(
+                            committeeForQueries.members(),
+                            committeeForQueries.quorum(),
+                            committeeForQueries.present()))
+                    : java.util.Optional.empty());
+      }
 
       final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
           proposedIn;
@@ -2374,8 +2401,8 @@ final class GovernanceBoot {
         committee::adopt,
         committee,
         conway.committeeMinSize(),
-        null,
-        null,
+        genesisGuardrails(conway),
+        genesisConstitutionAnchor(conway),
         // L1: read before the fold lifts the holder at the Conway translation.
         protocolMajorBelowConway(genesisPParams.get()));
   }
@@ -2392,6 +2419,25 @@ final class GovernanceBoot {
     } catch (RuntimeException unreadable) {
       return true;
     }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R2): the genesis constitution's guardrails half for the
+   * from-genesis seed, or null when the document carries none (the narrower sibling boots
+   * unknown, as before).
+   */
+  private static RatifyMonitor.Guardrails genesisGuardrails(ConwayGenesis conway) {
+    return conway.constitution() == null
+        ? null
+        : new RatifyMonitor.Guardrails(conway.constitution().guardrails());
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R2): the genesis constitution's verbatim anchor bytes for the
+   * from-genesis seed, or null when the document carries none.
+   */
+  private static byte[] genesisConstitutionAnchor(ConwayGenesis conway) {
+    return conway.constitution() == null ? null : conway.constitution().anchor();
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */
@@ -2643,6 +2689,12 @@ final class GovernanceBoot {
     if (snapshotQueryState != null && governanceTracker != null) {
       final GovernanceTracker gtForQueries = governanceTracker;
       snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
+      // DEBUG-EPOCHSTATE (tag 8): the live committee authorizations, resignation anchors and
+      // their completeness flag for the VState committee map.
+      snapshotQueryState.bindCommitteeHotAuthorizations(gtForQueries::committeeHotAuthorizations);
+      snapshotQueryState.bindCommitteeResignationAnchors(
+          gtForQueries::committeeResignationAnchors);
+      snapshotQueryState.bindCommitteeAnchorsKnown(gtForQueries::committeeAnchorsKnown);
       // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
       // column). WS80: it serves the DRep pulser's proposals for the tip's epoch, as a stock node
       // does — the snapshot's own pulser in the snapshot's epoch (bound here), the RATIFY monitor's

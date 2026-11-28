@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.localclient;
 
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.Optional;
 
@@ -253,6 +254,19 @@ public interface NodeQueryState {
   }
 
   /**
+   * The {@code GetPoolDistr} result (GetCBOR inner tag 21) — the GetCBOR-wrapped consensus-copy
+   * {@code PoolDistr} (a CBOR byte string holding the bare {@code map<poolId,
+   * [individualPoolStake, individualPoolStakeVrf]>}), or {@code null} for the empty form. {@code
+   * maybePoolIdSetCbor} is the inner {@code Maybe(set<poolId>)} filter verbatim ({@code null}
+   * inside, or an empty set, ⇒ all pools — upstream's {@code maybe Set.empty id} rule). The
+   * default is {@code null} (a stub / unsynced node answers the empty distribution); ledger-backed
+   * states override this alongside {@link #poolDistr2Cbor(byte[], boolean)}.
+   */
+  default byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    return null;
+  }
+
+  /**
    * The {@code GetFilteredVoteDelegatees} result ({@code map<credential, DRep>} CBOR) — the DRep
    * each queried stake credential delegates its voting power to, or {@code null} to answer an
    * <em>empty</em> map. {@code stakeCredSetCbor} is the query argument (a set of credentials)
@@ -303,5 +317,47 @@ public interface NodeQueryState {
    */
   default byte[] ocertCountersCbor() {
     return null;
+  }
+
+  /**
+   * The live Praos nonce state ({@code epoch} / {@code evolving} / {@code candidate} / {@code lab}
+   * / {@code lastEpochBlock}) for the SETTLED chain, or {@code null} when no nonce source is bound
+   * (a stub, an unsynced node, or a follow mode that does not track this — see {@code
+   * SettledNonceCheckpointer}). {@code cardano-cli query leadership-schedule --current} reads the
+   * {@code epoch} nonce from {@code GetCBOR(DebugChainDepState)}'s {@code PraosState} to seed the
+   * leader-value check, so a {@code null} here (served as {@code NeutralNonce} placeholders) can
+   * only answer a schedule against the wrong randomness. Ledger-backed states override this; the
+   * follow binds the checkpointer's live fold.
+   */
+  default PraosNonces chainNonces() {
+    return null;
+  }
+
+  /**
+   * The {@code GetCBOR(DebugEpochState)} result (tag 8, the whole epoch state {@code query
+   * leadership-schedule --next} forecasts from), or {@code null} when not servable (a stub, an
+   * unsynced node, or a follow mode whose splice inputs are not bound — the dispatcher then
+   * refuses fail-closed with the splice's reason). Ledger-backed snapshot states override this;
+   * per-session pinned states forward it to the live state.
+   */
+  default byte[] debugEpochStateCbor(boolean dijkstra) {
+    return null;
+  }
+
+  /**
+   * The streamed {@code GetCBOR(DebugEpochState)} form (R4/B2): write the full {@code [4,
+   * [result]]} message bytes (MsgResult plus the QueryIfCurrent-success envelope, framing
+   * included) to {@code out} with bounded heap and return true.
+   * The default returns false without writing anything (the dispatcher then falls back to {@link
+   * #debugEpochStateCbor}); ledger-backed snapshot states override this; per-session pinned
+   * states forward it to the live state.
+   *
+   * @param clientOpen aborts a long scan when the N2C client is gone; null means open
+   */
+  default boolean debugEpochStateStreamed(
+      boolean dijkstra,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    return false;
   }
 }

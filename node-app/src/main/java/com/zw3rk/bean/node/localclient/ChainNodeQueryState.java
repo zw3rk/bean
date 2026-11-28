@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.util.List;
@@ -85,6 +86,7 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // kes-period-info` / `query leadership-schedule`). Mirrors SnapshotNodeQueryState's field; null
   // until bound (then the query answers the empty map, as an unsynced node does).
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
+  private volatile Supplier<PraosNonces> praosNoncesSource;
 
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
@@ -260,6 +262,17 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   @Override
+  public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+    LedgerReadGate gate = ledgerGate;
+    if (gate == null) {
+      return null; // unsynced → wrapped bare empty map
+    }
+    Set<String> filter = StakingQueryCodec.decodeMaybePoolIdSet(maybePoolIdSetCbor);
+    byte[] inner = gate.read(ls -> LedgerStakeQueries.poolDistr1(ls, filter));
+    return inner == null ? null : StakingQueryCodec.wrapCbor(inner);
+  }
+
+  @Override
   public byte[] stakePoolStateCbor(byte[] maybePoolIdSetCbor, boolean includeDelegators) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {
@@ -330,6 +343,20 @@ public final class ChainNodeQueryState implements NodeQueryState {
   }
 
   /**
+   * Bind the read handle onto the live Praos nonce state (the multi-peer follow's {@code
+   * SettledNonceCheckpointer}). Mirrors {@link SnapshotNodeQueryState#bindPraosNonces}.
+   */
+  public void bindPraosNonces(Supplier<PraosNonces> source) {
+    this.praosNoncesSource = source;
+  }
+
+  @Override
+  public PraosNonces chainNonces() {
+    Supplier<PraosNonces> src = praosNoncesSource;
+    return src == null ? null : src.get();
+  }
+
+  /**
    * HC21: a copy of this query state that answers from {@code sources} (the snapshot-less path
    * serves no protocol parameters or governance of its own, so only the tip, UTxO and ledger are
    * pinned).
@@ -339,13 +366,15 @@ public final class ChainNodeQueryState implements NodeQueryState {
     ChainNodeQueryState at = new ChainNodeQueryState(sources.reader(), sources.utxo());
     at.ledgerBind.resolve();
     at.ledgerGate = sources.ledgerGate();
-    at.ocertCountersSource = ocertCountersSource;
     at.networkId = networkId;
     at.maxLovelaceSupply = maxLovelaceSupply;
     at.leiosParamsForEpoch = leiosParamsForEpoch;
     at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
     // F8.7: not the header-envelope sources. They are the live tip's values (the multi-peer
     // follow's header validators read them back; no query does), so a past copy binds neither.
+    // R7/N2: not the live op-cert/nonce sources either (the tear 7a closed on the snapshot
+    // path): a past copy serves NeutralNonce/empty, so tag-13 refuses instead of printing the
+    // live η against a past epoch — fail-closed.
     return at;
   }
 }

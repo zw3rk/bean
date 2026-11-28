@@ -210,6 +210,59 @@ final class StakeDelegationCertsTest {
   }
 
   @Test
+  void drepAnchorIsCanonicalAcrossDefiniteAndHeaderFirstFramings() {
+    // fromTxBody decodes the TxPartGrammar-normalised body: a header-first anchor (9fff url hash
+    // on the wire) reaches the decoder as definite 9802, while its definite twin stays 82. The
+    // retained anchor must be byte-identical — the canonical 82 form cardano-ledger's Rec-based
+    // EncCBOR Anchor (BaseTypes.hs) emits — in both cases. On the old verbatim-retention code the
+    // header-first side retained 9802 and this failed.
+    byte[] hash = filled(32, 0x22);
+    byte[] canonical =
+        new CborWriter().writeArrayHeader(2).writeText("https:").writeBytes(hash).toByteArray();
+    assertEquals(
+        (byte) 0x82, canonical[0], "the canonical anchor is the short definite array form");
+    byte[] urlPart = new CborWriter().writeText("https:").toByteArray();
+    byte[] hashPart = new CborWriter().writeBytes(hash).toByteArray();
+
+    assertArrayEquals(
+        canonical,
+        retainedAnchor(bodyWithAnchor(canonical)),
+        "the definite anchor is retained canonically");
+    byte[] headerFirst = new byte[2 + urlPart.length + hashPart.length];
+    headerFirst[0] = (byte) 0x9F;
+    headerFirst[1] = (byte) 0xFF;
+    System.arraycopy(urlPart, 0, headerFirst, 2, urlPart.length);
+    System.arraycopy(hashPart, 0, headerFirst, 2 + urlPart.length, hashPart.length);
+    assertArrayEquals(
+        canonical,
+        retainedAnchor(bodyWithAnchor(headerFirst)),
+        "the header-first anchor canonicalises to the same bytes");
+  }
+
+  /** A minimal tx body {@code {4: [(16, [0, drep], deposit, anchor)]}} with the raw anchor bytes. */
+  private static byte[] bodyWithAnchor(byte[] anchorItem) {
+    CborWriter w = new CborWriter().writeMapHeader(1);
+    w.writeUInt(4).writeArrayHeader(1);
+    w.writeArrayHeader(4).writeUInt(16);
+    cred(w, 0, filled(28, 0x33));
+    w.writeUInt(2_000_000L);
+    w.writeEncoded(anchorItem);
+    return w.toByteArray();
+  }
+
+  /** The retained anchor of the single tag-16 cert in {@code body}. */
+  private static byte[] retainedAnchor(byte[] body) {
+    TxStakeCerts c = StakeDelegationCerts.fromTxBody(body);
+    assertEquals(2, c.drepCerts().size(), "registration + anchor update");
+    assertTrue(
+        c.drepCerts().get(1) instanceof StakeDelegationCerts.DRepAnchorUpdate,
+        "tag 16 carries an anchor update");
+    return ((StakeDelegationCerts.DRepAnchorUpdate) c.drepCerts().get(1))
+        .anchorCbor()
+        .orElseThrow(() -> new AssertionError("the anchor is present"));
+  }
+
+  @Test
   void poolIdAccessorReturnsDefensiveCopy() {
     byte[] poolId = filled(28, 0xAA);
     PoolDelegation pd = new PoolDelegation(Credential.keyHash(filled(28, 0x11)), poolId);

@@ -347,10 +347,301 @@ public final class SnapshotGovStateLoader {
    * local-state-query reply is byte-exact.
    */
   public static Map<GovActionId, byte[]> loadProposalGovActionStatesRaw(byte[] rawConwayGovState) {
+    return loadGovActionStatesRawAt(rawConwayGovState, false);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the snapshot pulser's {@code psProposals} items verbatim (the
+   * boundary-frozen proposal set the {@code PulsingSnapshot} carries), keyed by gasId in pulser
+   * order. Same capture as {@link #loadProposalGovActionStatesRaw}, but from {@code
+   * dRepPulsingState[0][0]} instead of the live proposals omap.
+   */
+  public static Map<GovActionId, byte[]> loadPulsingSnapshotProposalsRaw(byte[] rawConwayGovState) {
+    return loadGovActionStatesRawAt(rawConwayGovState, true);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the snapshot {@code RatifyState}'s {@code rsEnacted} proposal items
+   * verbatim, in order — what the epoch state's {@code RatifyState} re-emits. The existing {@link
+   * #decodeRatifyState} keeps only the enacted ids (all the seed needs); the splice needs the
+   * items.
+   */
+  public static List<byte[]> decodeRatifyEnactedItems(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // proposals .. futurePParams
+    }
+    r.readArrayHeader(); // DRComplete = [PulsingSnapshot, RatifyState]
+    r.skipValue(); // PulsingSnapshot
+    if (r.readArrayHeader() < 4) {
+      throw new IllegalArgumentException(
+          "RatifyState shorter than [enact, enacted, expired, delayed]");
+    }
+    // EnactState = [committee, constitution, curPParams, prevPParams, treasury, withdrawals,
+    // prevGovActionIds]: 7 fields.
+    if (r.readArrayHeader() != 7) {
+      throw new IllegalArgumentException("EnactState is not a seven-element array");
+    }
+    for (int i = 0; i < 7; i++) {
+      r.skipValue();
+    }
+    List<byte[]> out = new ArrayList<>();
+    forEachItem(r, () -> out.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE)));
+    return out;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the snapshot {@code RatifyState}'s {@code rsEnactState} fields the
+   * epoch state's {@code RatifyState} re-emits verbatim (cardano-ledger {@code Governance/Internal.hs:664-672}
+   * {@code RatifyState = [enactState, enacted, expired, delayed]}, {@code EnactState} the
+   * 7-field {@code [committee, constitution, curPParams, prevPParams, treasury, withdrawals,
+   * prevGovActionIds]}). The existing {@link DecodedRatifyState} keeps only the seed's fields
+   * (curPParams, treasury, relation, enacted ids, expired, delayed); this captures the rest.
+   *
+   * @param committeeThresholdNum the committee quorum numerator (0 and denominator 1 when no
+   *     committee is in force)
+   */
+  public record EnactStateFields(
+      boolean committeePresent,
+      Map<Credential, Long> committeeMembers,
+      long committeeThresholdNum,
+      long committeeThresholdDen,
+      byte[] constitutionAnchor,
+      byte[] guardrailsOrNull,
+      byte[] prevPParams,
+      Map<Credential, Long> withdrawals) {
+    public EnactStateFields {
+      committeeMembers = Map.copyOf(committeeMembers);
+      constitutionAnchor = constitutionAnchor.clone();
+      guardrailsOrNull = guardrailsOrNull == null ? null : guardrailsOrNull.clone();
+      prevPParams = prevPParams.clone();
+      withdrawals = Map.copyOf(withdrawals);
+    }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): decode the snapshot {@code RatifyState}'s {@code rsEnactState}
+   * committee, constitution, previous pparams and withdrawals (see {@link EnactStateFields}).
+   * Served verbatim while the tip is in the snapshot's epoch (no ENACT runs mid-epoch); past
+   * that epoch the splice refuses.
+   */
+  public static EnactStateFields decodeRatifyEnactFields(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // proposals .. futurePParams
+    }
+    r.readArrayHeader(); // DRComplete = [PulsingSnapshot, RatifyState]
+    r.skipValue(); // PulsingSnapshot
+    if (r.readArrayHeader() < 4) {
+      throw new IllegalArgumentException(
+          "RatifyState shorter than [enact, enacted, expired, delayed]");
+    }
+    // EnactState = [committee, constitution, curPParams, prevPParams, treasury, withdrawals,
+    // prevGovActionIds].
+    if (r.readArrayHeader() != 7) {
+      throw new IllegalArgumentException("EnactState is not a seven-element array");
+    }
+    // idx 0: committee = StrictMaybe [members, threshold].
+    boolean committeePresent;
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    long thresholdNum = 0;
+    long thresholdDen = 1;
+    if (r.readArrayHeader() == 0) {
+      committeePresent = false;
+    } else {
+      committeePresent = true;
+      r.readArrayHeader(); // Committee = [members, threshold]
+      StrictCborReader.forEachMapEntry(r, () -> members.put(readCredential(r), r.readUInt()));
+      Ratio threshold = readUnitInterval(r);
+      thresholdNum = threshold.numerator().longValueExact();
+      thresholdDen = threshold.denominator().longValueExact();
+    }
+    // idx 1: constitution = [anchor, guardrails | null].
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalArgumentException("EnactState constitution is not a two-element array");
+    }
+    byte[] anchor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    byte[] guardrailsOrNull;
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      guardrailsOrNull = null;
+    } else {
+      guardrailsOrNull = CborSegments.bytes(r.readByteString());
+    }
+    r.skipValue(); // idx 2: curPParams (DecodedRatifyState carries it)
+    byte[] prevPParams = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // idx 3
+    r.skipValue(); // idx 4: treasury (DecodedRatifyState carries it)
+    // idx 5: withdrawals = {credential => coin}.
+    Map<Credential, Long> withdrawals = new LinkedHashMap<>();
+    StrictCborReader.forEachMapEntry(r, () -> withdrawals.put(readCredential(r), r.readUInt()));
+    r.skipValue(); // idx 6: prevGovActionIds (DecodedRatifyState carries the relation)
+    return new EnactStateFields(
+        committeePresent,
+        members,
+        thresholdNum,
+        thresholdDen,
+        anchor,
+        guardrailsOrNull,
+        prevPParams,
+        withdrawals);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the snapshot's {@code FuturePParams} (ConwayGovState idx 5, upstream
+   * {@code State/Governance.hs:150-155}): {@code [0]} no update, {@code [1, pparams]} a definite
+   * update, {@code [2, maybePparams]} a potential one (the inner maybe is the default {@code
+   * 80}/{@code 81} instance).
+   *
+   * @param pparamsOrNull the verbatim pparams blob for a definite update or a potential {@code
+   *     Just}, null for no update or a potential {@code Nothing}
+   */
+  public record SnapshotFuturePParams(boolean noUpdate, boolean definite, byte[] pparamsOrNull) {
+    public SnapshotFuturePParams {
+      pparamsOrNull = pparamsOrNull == null ? null : pparamsOrNull.clone();
+    }
+
+    @Override
+    public byte[] pparamsOrNull() {
+      return pparamsOrNull == null ? null : pparamsOrNull.clone();
+    }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): decode the snapshot's {@code FuturePParams} (ConwayGovState idx 5).
+   * The splice serves it verbatim while the tip is in the snapshot's epoch (nothing re-runs {@code
+   * predictFuturePParams} mid-epoch); past that epoch the splice refuses.
+   */
+  public static SnapshotFuturePParams decodeFuturePParams(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    if (r.readArrayHeader() < 6) {
+      throw new IllegalArgumentException("ConwayGovState has no futurePParams field");
+    }
+    for (int i = 0; i < 5; i++) {
+      r.skipValue(); // proposals, committee, constitution, curPParams, prevPParams
+    }
+    long n = r.readArrayHeader();
+    if (n != 1 && n != 2) {
+      throw new IllegalArgumentException("FuturePParams is not [tag] or [tag, value]: " + n);
+    }
+    if (n == 1) {
+      // NoUpdate is the bare tag array [0]; anything else in a 1-array is malformed.
+      if (r.readUInt() != 0) {
+        throw new IllegalArgumentException("FuturePParams 1-array without the NoUpdate tag");
+      }
+      return new SnapshotFuturePParams(true, false, null);
+    }
+    long tag = r.readUInt();
+    if (tag == 1) {
+      return new SnapshotFuturePParams(
+          false, true, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    if (tag == 2) {
+      // The candidate rides the default StrictMaybe instance (absent = 80, present = 81 + blob).
+      if (r.readArrayHeader() == 0) {
+        return new SnapshotFuturePParams(false, false, null);
+      }
+      return new SnapshotFuturePParams(
+          false, false, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    throw new IllegalArgumentException("FuturePParams has an unknown tag: " + tag);
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the snapshot pulser's {@code psDRepState} entries verbatim, keyed by
+   * DRep credential in pulser order — the boundary-frozen DRep states the epoch state's {@code
+   * PulsingSnapshot} re-emits. Each value is the raw 4-field {@code DRepState =
+   * [drepExpiry, drepAnchor, drepDeposit, drepDelegs]} item (upstream {@code DRep.hs}), so the
+   * splice re-emits them without re-encoding.
+   */
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): one boundary-frozen {@code DRepState} parsed into its fields (see
+   * {@link #decodePulsingDRepStates} for the source).
+   *
+   * @param anchorOrNull the verbatim anchor item bytes, or null for {@code SNothing}
+   */
+  public record PulsingDRepState(
+      long expiry, byte[] anchorOrNull, long deposit, java.util.List<Credential> delegators) {
+    public PulsingDRepState {
+      anchorOrNull = anchorOrNull == null ? null : anchorOrNull.clone();
+      delegators = List.copyOf(delegators);
+    }
+
+    @Override
+    public byte[] anchorOrNull() {
+      return anchorOrNull == null ? null : anchorOrNull.clone();
+    }
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): parse the {@link #decodePulsingDRepStates} entries into {@code
+   * DRepState} fields. The delegator set rides script-first in the splice (the encoder sorts
+   * again, so any order decodes equivalently).
+   */
+  public static Map<Credential, PulsingDRepState> decodePulsingDRepStateMap(
+      byte[] rawConwayGovState) {
+    Map<Credential, PulsingDRepState> out = new LinkedHashMap<>();
+    decodePulsingDRepStates(rawConwayGovState)
+        .forEach(
+            (drep, raw) -> {
+              CborReader r = new CborReader(MemorySegment.ofArray(raw));
+              long n = r.readArrayHeader();
+              if (n != 4) {
+                throw new IllegalArgumentException("DRepState is not a four-element array: " + n);
+              }
+              long expiry = r.readUInt();
+              // The anchor rides the default StrictMaybe instance (absent = 80, present = 81 +
+              // the item).
+              byte[] anchorOrNull;
+              if (r.readArrayHeader() == 0) {
+                anchorOrNull = null;
+              } else {
+                anchorOrNull = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+              }
+              long deposit = r.readUInt();
+              java.util.List<Credential> delegators = new java.util.ArrayList<>();
+              // The delegator set rides the tag-258 set instance (like every CBOR Set on the
+              // wire); the file-local forEachItem unwraps it.
+              forEachItem(r, () -> delegators.add(readCredential(r)));
+              out.put(drep, new PulsingDRepState(expiry, anchorOrNull, deposit, delegators));
+            });
+    return out;
+  }
+
+  public static Map<Credential, byte[]> decodePulsingDRepStates(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
     r.readArrayHeader(); // ConwayGovState = 7-element array
-    r.readArrayHeader(); // proposals = [roots, omap]
-    decodeRoots(r); // skip roots (consumes them; we only want the omap that follows)
+    for (int i = 0; i <= 5; i++) {
+      r.skipValue(); // proposals, committee, constitution, cur/prev/future pparams
+    }
+    r.readArrayHeader(); // dRepPulsingState = [PulsingSnapshot, RatifyState]
+    r.readArrayHeader(); // PulsingSnapshot = [psProposals, psDRepDistr, psDRepState, psPoolDistr]
+    r.skipValue(); // psProposals
+    r.skipValue(); // psDRepDistr
+    Map<Credential, byte[]> out = new LinkedHashMap<>();
+    StrictCborReader.forEachMapEntry(
+        r,
+        () ->
+            out.put(
+                readCredential(r), r.readRawItem().toArray(ValueLayout.JAVA_BYTE)));
+    return out;
+  }
+
+  private static Map<GovActionId, byte[]> loadGovActionStatesRawAt(
+      byte[] rawConwayGovState, boolean pulser) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState = 7-element array
+    if (pulser) {
+      for (int i = 0; i <= 5; i++) {
+        r.skipValue(); // proposals, committee, constitution, cur/prev/future pparams
+      }
+      r.readArrayHeader(); // dRepPulsingState = [PulsingSnapshot, RatifyState]
+      r.readArrayHeader(); // PulsingSnapshot = [psProposals, psDRepDistr, psDRepState, psPoolDistr]
+    } else {
+      r.readArrayHeader(); // proposals = [roots, omap]
+      decodeRoots(r); // skip roots (consumes them; we only want the omap that follows)
+    }
     // Insertion-ordered (LinkedHashMap) so the served Seq preserves proposalsActions order; keyed
     // by
     // gasId so a caller can drop a proposal the live fold has since enacted/expired.
@@ -554,6 +845,42 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * DEBUG-EPOCHSTATE gate 2: each resigned committee cold credential's verbatim anchor item bytes
+   * from the bootstrap snapshot's {@code VState} (upstream {@code CommitteeState} newtype =
+   * {@code {coldCredential => CommitteeAuthorization}}, where {@code CommitteeAuthorization} is
+   * {@code [0, hotCredential]} (authorised) or {@code [1, anchor/nil]} (resigned); cardano-ledger
+   * a8202cd7f3, {@code Conway/Rules/GovCert.hs:273-277}). A resigned entry with a {@code null}
+   * anchor ({@code SNothing}) contributes no entry — absent key, same as the fold. Authorised
+   * entries contribute nothing.
+   */
+  public static Map<Credential, byte[]> decodeCommitteeResignationAnchors(byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    r.skipValue(); // vsDReps
+    Map<Credential, byte[]> out = new LinkedHashMap<>();
+    StrictCborReader.forEachMapEntry(
+        r,
+        () -> {
+          Credential cold = readCredential(r);
+          r.readArrayHeader(); // CommitteeAuthorization = [tag, payload]
+          long tag = r.readUInt();
+          if (tag == 0) { // CommitteeHotCredential hotCredential
+            r.skipValue();
+          } else { // CommitteeMemberResigned anchor: StrictMaybe, 80 = none, 81 + item
+            long anchorLen = r.readArrayHeader();
+            if (anchorLen == 1) {
+              out.put(cold, CborSegments.bytes(r.readRawItem()));
+            } else {
+              for (long i = 0; i < anchorLen; i++) {
+                r.skipValue(); // tolerant: unexpected shape carries no anchor
+              }
+            }
+          }
+        });
+    return out;
+  }
+
+  /**
    * L-RATFRZ: the DRep credentials registered in a snapshot's {@code VState} ({@code vsDReps}'s
    * keys) — the CURRENT registrations at the snapshot point, which the live vote-delegation fold
    * continues from. (The pulser's {@code psDRepState} is the same map frozen a boundary earlier.)
@@ -585,6 +912,46 @@ public final class SnapshotGovStateLoader {
           out.put(drep, r.readUInt()); // drepDeposit
           for (long i = 3; i < n; i++) {
             r.skipValue(); // drepDelegs
+          }
+        });
+    return out;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 1: each registered DRep's verbatim anchor item bytes from the
+   * bootstrap snapshot's {@code VState} (upstream {@code DRep.hs}: {@code DRepState =
+   * [drepExpiry, drepAnchor, drepDeposit, drepDelegs]}). A {@code null} anchor ({@code
+   * SNothing}) contributes no entry — absent key, same as the fold. A short DRepState (fewer
+   * than 2 fields) carries no anchor information and contributes nothing.
+   */
+  public static Map<Credential, byte[]> decodeDRepAnchors(byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    Map<Credential, byte[]> out = new LinkedHashMap<>();
+    StrictCborReader.forEachMapEntry(
+        r,
+        () -> {
+          Credential drep = readCredential(r);
+          long n = r.readArrayHeader(); // DRepState
+          if (n < 2) {
+            for (long i = 0; i < n; i++) {
+              r.skipValue();
+            }
+            return;
+          }
+          r.skipValue(); // drepExpiry
+          // drepAnchor is a StrictMaybe under the default instance (EncCBOR.hs:313-314): SNothing
+          // = 80 (empty list), SJust anchor = 81 + the [url, dataHash] item.
+          long anchorLen = r.readArrayHeader();
+          if (anchorLen == 1) {
+            out.put(drep, CborSegments.bytes(r.readRawItem()));
+          } else {
+            for (long i = 0; i < anchorLen; i++) {
+              r.skipValue(); // tolerant: unexpected shape carries no anchor
+            }
+          }
+          for (long i = 2; i < n; i++) {
+            r.skipValue(); // drepDeposit, drepDelegs
           }
         });
     return out;
@@ -687,6 +1054,28 @@ public final class SnapshotGovStateLoader {
    *
    * @throws IllegalArgumentException on an unknown sum tag or an indefinite-length container
    */
+  /**
+   * DEBUG-EPOCHSTATE gate 10 (R1): the previous-epoch protocol parameters, from {@code
+   * ConwayGovState} idx 4 — the verbatim {@code PParams} array bytes (a bare array, not a sum like
+   * {@code futurePParams}). Empty when the snapshot predates the field, carries fewer than 5
+   * fields, or the field is null (a synthetic pre-Conway/minimal fixture): the caller then holds
+   * no previous parameters, never a guess.
+   */
+  public static Optional<byte[]> decodePrevPParams(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    if (r.readArrayHeader() < 5) {
+      return Optional.empty(); // no prevPParams field
+    }
+    for (int i = 0; i < 4; i++) {
+      r.skipValue(); // proposals, committee, constitution, curPParams
+    }
+    if (r.peekMajorType() == 7) {
+      r.readNull();
+      return Optional.empty();
+    }
+    return Optional.of(CborSegments.bytes(r.readRawItem()));
+  }
+
   public static Optional<byte[]> decodeNextEpochPParams(byte[] rawConwayGovState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
     if (r.readArrayHeader() < 6) {

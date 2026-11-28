@@ -136,10 +136,38 @@ final class LocalServicesStage {
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();
+    // R6/F5: a producing node refuses tag 8 by default (the gather would stall block application
+    // under the tracker lock); --allow-debug-epoch-state opts in. Armed here so every session —
+    // tip or pinned past-point (atPoint re-arms it) — refuses the same way.
+    if (snapshotQueryState != null) {
+      snapshotQueryState.setRefuseDebugEpochState(
+          cfg.producerMode() && !cfg.allowDebugEpochState());
+    }
     // K-OBSOLETE: the single-peer header monitor refuses (enforce) every header once the ledger has
     // ENACTED a protocol major bean does not support — upstream's ObsoleteNode envelope check.
     if (headerMonitor != null && snapshotQueryState != null) {
       headerMonitor.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryState));
+    }
+    // N2C nonces on the snapshot/single-peer path: no SettledNonceCheckpointer runs here (that is
+    // the multi-peer follow's), so the serving query state would answer NeutralNonce placeholders
+    // and `leadership-schedule --next` would refuse with "Candidate nonce is still evolving".
+    // Bind the header monitor's live PraosState instead — seeded from the snapshot's own nonces
+    // and evolved by every validated header. Volatile-vs-settled staleness is schedule-neutral:
+    // candidate/lab only change at epoch boundaries (fork-stable), and evolving is only
+    // inequality-checked by the CLI. Exactly one of the two states is non-null (N2cWiring builds
+    // the snapshot state on the snapshot path and the chain state on the from-genesis path).
+    // R6/F7: on the multi-peer path the monitor is NEVER fed (the per-peer validators feed
+    // LiveEpochNonce instead), so binding it serves the unfed snapshot seed against an advancing
+    // tip for the whole stage-3→12 boot window — the same stale-η wrong list as the settled lag.
+    // Leave the multi-peer states unbound (NeutralNonce ⇒ the CLI refuses, safe) until
+    // MultiPeerFollowBoot rebinds them to the settled-lag-guarded checkpointer.
+    if (headerMonitor != null && bootConfig.peers().isEmpty()) {
+      if (snapshotQueryState != null) {
+        snapshotQueryState.bindPraosNonces(headerMonitor::nonces);
+      }
+      if (chainQueryState != null) {
+        chainQueryState.bindPraosNonces(headerMonitor::nonces);
+      }
     }
 
     AtomicBoolean running = new AtomicBoolean(true);

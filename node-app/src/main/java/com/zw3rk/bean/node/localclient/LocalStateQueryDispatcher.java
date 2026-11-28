@@ -21,6 +21,8 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -433,6 +436,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * that residual is HC5's open part. The parameters can be pinned because an enactment replaces
    * the served bytes rather than mutating them ({@link SnapshotNodeQueryState#enact}).
    */
+  /**
+   * R6/F7: a session pinned at a point. The tip and protocol parameters are the pinned ones;
+   * every other query delegates to the wrapped state — which is the pinned past-point copy for a
+   * past session and the live state for a tip session. The wrapped past copy carries NO live
+   * nonce/op-cert sources (a past copy binds neither), so a past session cannot read the tip at
+   * its point against a live η — the pre-fix tear.
+   */
   private static final class PinnedTipState implements NodeQueryState {
     private final NodeQueryState live;
     private final Optional<Tip> pinnedTip;
@@ -541,6 +551,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     }
 
     @Override
+    public byte[] poolDistr1Cbor(byte[] maybePoolIdSetCbor) {
+      return live.poolDistr1Cbor(maybePoolIdSetCbor);
+    }
+
+    @Override
     public byte[] voteDelegateesCbor(byte[] stakeCredSetCbor) {
       return live.voteDelegateesCbor(stakeCredSetCbor);
     }
@@ -553,6 +568,24 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     @Override
     public byte[] ocertCountersCbor() {
       return live.ocertCountersCbor();
+    }
+
+    @Override
+    public PraosNonces chainNonces() {
+      return live.chainNonces();
+    }
+
+    @Override
+    public byte[] debugEpochStateCbor(boolean dijkstra) {
+      return live.debugEpochStateCbor(dijkstra);
+    }
+
+    @Override
+    public boolean debugEpochStateStreamed(
+        boolean dijkstra,
+        java.io.OutputStream out,
+        java.util.function.BooleanSupplier clientOpen) {
+      return live.debugEpochStateStreamed(dijkstra, out, clientOpen);
     }
   }
 
@@ -637,6 +670,85 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
       throw new IllegalArgumentException("trailing bytes in LocalStateQuery query");
     }
     return response;
+  }
+
+  /**
+   * The streamed answer (R4/B2): only the tag-8 epoch-state reply streams; every other query
+   * returns false without writing anything, and the server falls back to {@link #answer}. The
+   * shape recognition mirrors {@link #queryIfCurrent} + {@link #getCbor} exactly (same envelope,
+   * same era gate, same ledger park); any deviation falls back so the materialised path keeps
+   * producing its exact reply or refusal.
+   */
+  @Override
+  public boolean answerTo(
+      byte[] queryCbor,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier connectionOpen) {
+    java.util.function.BooleanSupplier previous = CONNECTION_OPEN.get();
+    CONNECTION_OPEN.set(connectionOpen);
+    try {
+      return answerToInner(queryCbor, out, connectionOpen);
+    } finally {
+      if (previous == null) {
+        CONNECTION_OPEN.remove();
+      } else {
+        CONNECTION_OPEN.set(previous);
+      }
+    }
+  }
+
+  private boolean answerToInner(
+      byte[] queryCbor,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier connectionOpen) {
+    CborReader r = new CborReader(MemorySegment.ofArray(queryCbor));
+    int recognisedEra = -1;
+    try {
+      long outerLen = r.readArrayHeader();
+      if (outerLen != 2 || readBoundedTag(r) != 0) {
+        return false;
+      }
+      long armLen = r.readArrayHeader();
+      if (armLen != 2 || readBoundedTag(r) != 0) {
+        return false;
+      }
+      long nsLen = r.readArrayHeader();
+      if (nsLen != 2) {
+        return false;
+      }
+      long rawEra = r.readUInt();
+      if (Long.compareUnsigned(rawEra, LAST_ERA_INDEX) > 0) {
+        return false;
+      }
+      int eraIndex = (int) rawEra;
+      Era queried = Era.forTelescopeIndex(eraIndex).orElseThrow();
+      if (!servesEra(queried, currentEra.get())) {
+        return false;
+      }
+      long innerLen = r.readArrayHeader();
+      if (readBoundedTag(r) != 9 || innerLen != 2) {
+        return false;
+      }
+      byte[] innerQueryCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      if (r.hasRemaining()) {
+        return false;
+      }
+      CborReader inner = new CborReader(MemorySegment.ofArray(innerQueryCbor));
+      long innerQueryLen = inner.readArrayHeader();
+      if (innerQueryLen != 1 || readBoundedTag(inner) != 8) {
+        return false;
+      }
+      if (inner.hasRemaining()) {
+        return false;
+      }
+      recognisedEra = eraIndex;
+    } catch (RuntimeException notTag8) {
+      // Not the tag-8 shape (or not decodable as one): the materialised path answers it —
+      // with its result, era mismatch, or exact refusal — instead.
+      return false;
+    }
+    parkUntilLedgerBound(8);
+    return debugEpochStateTo(recognisedEra == DIJKSTRA_ERA_INDEX, out, connectionOpen);
   }
 
   /**
@@ -865,7 +977,8 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
               throw new UnsupportedOperationException(
                   "Conway query tag " + tag + " needs a loaded ledger (not yet served)");
         };
-    // QueryIfCurrent success (current era) = [1, result].
+    // QueryIfCurrent success (current era) = [result] (array(1): stock golden
+    // Result_Conway_EpochNo is 810a).
     byte[] response = new byte[1 + result.length];
     response[0] = (byte) 0x81;
     System.arraycopy(result, 0, response, 1, result.length);
@@ -1002,9 +1115,94 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static boolean needsBoundLedger(int tag) {
     return switch (tag) {
-      case 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
+      case 8, 10, 16, 17, 22, 28, 31, 37, 40, 41 -> true;
       default -> false;
     };
+  }
+
+  /**
+   * {@code DebugEpochState} (tag 8): serve the splice. The splice refuses fail-closed (its
+   * {@code Unservable} naming the first missing input) instead of fabricating a partial epoch
+   * state; the refusal propagates like the previous unwired arm.
+   */
+  /**
+   * R4 admission: one tag-8 assembly at a time per process. Sessions arrive on fresh
+   * dispatcher instances ({@link #snapshotForSession}), so the flag is static — a second
+   * concurrent tag-8 (another connection, or a retrying client) refuses fail-closed instead
+   * of doubling a GB-scale assembly next to the forging thread. Released in {@code finally},
+   * so a refusal or a crash never wedges later queries.
+   */
+  private static final AtomicBoolean TAG8_IN_FLIGHT = new AtomicBoolean();
+
+  /**
+   * R7/N3: test-only reset for the single-flight gate ({@code Tag8SingleFlightTest} drives the
+   * flag directly instead of poking the static through reflection).
+   */
+  static void resetTag8InFlightForTests() {
+    TAG8_IN_FLIGHT.set(false);
+  }
+
+  /** R7/N3: test-only arm for the single-flight gate (see {@link #resetTag8InFlightForTests}). */
+  static void armTag8InFlightForTests() {
+    TAG8_IN_FLIGHT.set(true);
+  }
+
+  private byte[] debugEpochState(boolean dijkstra) {
+    if (!TAG8_IN_FLIGHT.compareAndSet(false, true)) {
+      throw new DebugEpochStateSplice.Unservable("tag 8 already running (single-flight)");
+    }
+    // R4 forge yield: the assembly walks the whole UTxO on this N2C worker; run it at the
+    // lowest priority (best-effort — the host scheduler decides) and restore afterwards, so a
+    // tag-8 cannot starve block production on a forging node.
+    Thread self = Thread.currentThread();
+    int savedPriority = self.getPriority();
+    boolean lowered = false;
+    if (savedPriority > Thread.MIN_PRIORITY) {
+      self.setPriority(Thread.MIN_PRIORITY);
+      lowered = true;
+    }
+    try {
+      byte[] out = state.debugEpochStateCbor(dijkstra);
+      if (out == null) {
+        throw new DebugEpochStateSplice.Unservable("tag 8 needs snapshot query state");
+      }
+      return out;
+    } finally {
+      if (lowered) {
+        self.setPriority(savedPriority);
+      }
+      TAG8_IN_FLIGHT.set(false);
+    }
+  }
+
+  /**
+   * The streamed tag-8: same admission (single-flight), priority dip and forge yield as {@link
+   * #debugEpochState}, but the reply streams with bounded heap through {@code out} (the full
+   * {@code [4, result]} message, framing included). Returns false without writing anything when
+   * the state has no streamed form (the caller falls back to {@link #answer}).
+   */
+  private boolean debugEpochStateTo(
+      boolean dijkstra,
+      java.io.OutputStream out,
+      java.util.function.BooleanSupplier clientOpen) {
+    if (!TAG8_IN_FLIGHT.compareAndSet(false, true)) {
+      throw new DebugEpochStateSplice.Unservable("tag 8 already running (single-flight)");
+    }
+    Thread self = Thread.currentThread();
+    int savedPriority = self.getPriority();
+    boolean lowered = false;
+    if (savedPriority > Thread.MIN_PRIORITY) {
+      self.setPriority(Thread.MIN_PRIORITY);
+      lowered = true;
+    }
+    try {
+      return state.debugEpochStateStreamed(dijkstra, out, clientOpen);
+    } finally {
+      if (lowered) {
+        self.setPriority(savedPriority);
+      }
+      TAG8_IN_FLIGHT.set(false);
+    }
   }
 
   /**
@@ -1131,6 +1329,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   }
 
   /**
+   * {@code GetPoolDistr} reply = a CBOR-in-CBOR value (tag 24 over a bytestring) holding the
+   * consensus-copy {@code PoolDistr} (bare {@code map<poolId, [individualPoolStake,
+   * individualPoolStakeVrf]>}). The empty form (unsynced) is the bare empty map in the same tag-24
+   * framing as the populated reply — the consensus copy has no trailing total to default (cf.
+   * {@link #legacyPoolDistrOrEmpty}).
+   */
+  private static byte[] poolDistr1OrEmpty(byte[] distr) {
+    if (distr != null) {
+      return distr;
+    }
+    return StakingQueryCodec.wrapCbor(
+        StakingQueryCodec.encodeLegacyPoolDistr(java.util.List.of(), 1));
+  }
+
+  /**
    * {@code GetFilteredVoteDelegatees} result = {@code map<credential, DRep>}. A populated reply
    * comes from the query source; a {@code null} source answers the <b>empty map</b> {@code {}} as
    * the missing-source fallback — "none of the queried credentials delegates their vote", correct
@@ -1168,11 +1381,15 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * {@code GetCBOR query} ({@code Ouroboros.Consensus.Shelley.Ledger.Query} tag 9): the inner query
    * is the argument, and the reply is its result re-serialised as a single CBOR byte string ({@code
    * mkSerialised}). bean serves the GetCBOR-wrapped staking queries here — {@code GetPoolState}
-   * (19), {@code GetStakeSnapshots} (20) and {@code GetPoolDistr2} (36, {@code query
-   * leadership-schedule --current}'s pool distribution) — whose {@link NodeQueryState} methods
+   * (19), {@code GetStakeSnapshots} (20), {@code GetPoolDistr} (21, {@code query
+   * leadership-schedule --current}'s pool distribution on cardano-cli 10.x) and {@code
+   * GetPoolDistr2} (36, the same on newer CLIs) — whose {@link NodeQueryState} methods
    * already return the bytestring-wrapped result; an unsynced node returns the empty inner result,
    * wrapped. Tag 13 ({@code DebugNewEpochState} protocol-state) is served too (see {@link
-   * #protocolState}). Missing-source answers stay empty fallbacks; populated query-source replies
+   * #protocolState}). Tag 8 ({@code DebugEpochState}, {@code query leadership-schedule --next}'s
+   * epoch-state read) is recognised and refuses fail-closed until the live assembly lands (see
+   * {@link #debugEpochState}). Missing-source answers stay empty fallbacks;
+   * populated query-source replies
    * pass through.
    *
    * @param innerQueryCbor the wrapped inner query {@code [tag, Maybe(set<poolId>)]}
@@ -1183,13 +1400,14 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     CborReader r = new CborReader(MemorySegment.ofArray(innerQueryCbor));
     long innerLen = r.readArrayHeader(); // [tag] or [tag, arg]
     int tag = readBoundedTag(r);
-    // N2C27-1: DebugChainDepState (13) takes no argument; GetPoolState (19),
-    // GetStakeSnapshots (20) and GetPoolDistr2 (36) take exactly one (the optional pool-id set).
+    // N2C27-1: DebugEpochState (8) and DebugChainDepState (13) take no argument; GetPoolState
+    // (19), GetStakeSnapshots (20), GetPoolDistr (21) and GetPoolDistr2 (36) take exactly one
+    // (the optional pool-id set).
     byte[] arg;
-    if (tag == 13) {
-      requireLen(innerLen, 1, "DebugChainDepState");
+    if (tag == 13 || tag == 8) {
+      requireLen(innerLen, 1, tag == 13 ? "DebugChainDepState" : "DebugEpochState");
       arg = null;
-    } else if (tag == 19 || tag == 20 || tag == 36) {
+    } else if (tag == 19 || tag == 20 || tag == 21 || tag == 36) {
       requireLen(innerLen, 2, "GetCBOR query tag " + tag);
       arg = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     } else {
@@ -1198,12 +1416,21 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     if (r.hasRemaining()) {
       throw new IllegalArgumentException("trailing bytes in GetCBOR query");
     }
-    if (tag == 19 || tag == 20 || tag == 36) {
+    if (tag == 8 || tag == 19 || tag == 20 || tag == 36) {
       parkUntilLedgerBound(tag);
     }
     return switch (tag) {
+      // DebugEpochState — `query leadership-schedule --next` fires this (GetCBOR-wrapped) to
+      // read the whole epoch state for forecasting. The splice binds every section from held
+      // state and refuses (fail-closed, naming the gap) when an input is missing.
+      case 8 -> debugEpochState(dijkstra);
       case 19 -> poolStateOrEmpty(state.poolStateCbor(arg));
       case 20 -> stakeSnapshotsOrEmpty(state.stakeSnapshotsCbor(arg));
+      // GetPoolDistr — `query leadership-schedule --current` fires this (`queryPoolDistribution`,
+      // cardano-cli 10.x) for the set-snapshot active-stake distribution it feeds the leader-value
+      // check. Same source and filter rule as tag 36, legacy consensus-copy shape (bare map, no
+      // total — upstream answers it via `fromLedgerPoolDistr` over the tag-36 result).
+      case 21 -> poolDistr1OrEmpty(state.poolDistr1Cbor(arg));
       // GetPoolDistr2 — `query leadership-schedule --current` fires this (`queryPoolDistribution`)
       // for the set-snapshot active-stake distribution it feeds the leader-value check. Filtered to
       // the queried pool set with the full total, like upstream's querySetSnapshotStakePoolDistr.
@@ -1563,20 +1790,24 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
 
   /**
    * {@code GetCBOR}-wrapped {@code DebugChainDepState} result — the consensus {@code PraosState}
-   * (Conway and Dijkstra both run Praos, never TPraos), {@code Codec.Serialise}'s generic-derived
-   * versioned wire form (source-verified: {@code Ouroboros.Consensus.Protocol.Praos}'s {@code
-   * Serialise PraosState} instance): {@code [0, [lastSlot, ocertCounters, evolvingNonce,
-   * candidateNonce, epochNonce, previousEpochNonce, labNonce, lastEpochBlockNonce]]} — the leading
+   * (Conway and Dijkstra both run Praos, never TPraos): {@code [0, [lastSlot, ocertCounters,
+   * evolvingNonce, candidateNonce, epochNonce, labNonce, lastEpochBlockNonce]]} — the leading
    * {@code 0} is {@code Util.Versioned}'s format version, not part of {@code PraosState} itself.
-   * The whole thing is wrapped as CBOR-in-CBOR (tag 24) — live-verified: {@code GetCBOR}'s own
-   * result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
+   * The field list is the pre-{@code previousEpochNonce} 7-field form (ouroboros-consensus-protocol
+   * {@code 0.10.0.0} {@code Protocol/Praos.hs:246-260}: no {@code praosStatePreviousEpochNonce};
+   * the 8-field form with it in fourth position postdates the cardano-cli 10.x decoder, which
+   * rejects 8 fields with {@code DeserialiseFailure 3 "Size mismatch ... Expected 7, but found
+   * 8"}). The whole thing is wrapped as CBOR-in-CBOR (tag 24) — live-verified: {@code GetCBOR}'s
+   * own result type is {@code Serialised x}, and {@code Ouroboros.Network.Block}'s {@code instance
    * Serialise (Serialised a)} is {@code [encodeTag 24, encodeBytes bs]}, unlike bean's existing
    * {@code GetPoolState}/{@code GetStakeSnapshots} handlers ({@link #poolStateOrEmpty}/{@link
    * #stakeSnapshotsOrEmpty}) — every GetCBOR reply is the same {@code Serialised} framing (ZD19
-   * removed the bare-bytestring empty form those two used to have). {@code cardano-cli query kes-period-info} / {@code query
-   * leadership-schedule} fire this ({@code queryProtocolState}) to read {@code ocertCounters} — the
-   * per-pool operational-certificate issue-number counter the chain has recorded — and compare it
-   * against the counter in the operator's on-disk (possibly freshly-rotated) certificate.
+   * removed the bare-bytestring empty form those two used to have). {@code cardano-cli query
+   * kes-period-info} / {@code query leadership-schedule} fire this ({@code queryProtocolState}) to
+   * read {@code ocertCounters} — the per-pool operational-certificate issue-number counter the
+   * chain has recorded — and compare it against the counter in the operator's on-disk (possibly
+   * freshly-rotated) certificate; {@code query leadership-schedule --current} additionally reads
+   * the {@code epochNonce} to seed the leader-value check.
    *
    * <p><b>{@code ocertCounters} is real, sourced from {@link NodeQueryState#ocertCountersCbor}.</b>
    * This was believed to be a tracking gap ("bean does not yet track, per pool, the op-cert counter
@@ -1592,20 +1823,40 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * map, so {@code kes-period-info} reads "No blocks minted so far" there — correct for a genuinely
    * unsynced node, misleading only where a real source exists and isn't bound. Everything else
    * {@code kes-period-info} reports (the KES interval/expiry — its primary, safety-relevant output)
-   * comes from {@link #genesisConfig} + the chain tip and is unaffected: {@code lastSlot}/the
-   * nonces are similarly unused placeholders (Origin / NeutralNonce) that {@code
-   * fromConsensusQueryResultShelleyBased} never reads for this query.
+   * comes from {@link #genesisConfig} + the chain tip and is unaffected.
+   *
+   * <p><b>The nonces are real too, sourced from {@link NodeQueryState#chainNonces}.</b> The same
+   * checkpointer folds the settled chain's {@code PraosNonces} (seeded from the snapshot, advanced
+   * by every settled header), bound next to the counters. Unbound (a stub, or a follow mode not
+   * yet wired) answers {@code NeutralNonce} placeholders — {@code leadership-schedule} then
+   * computes against the wrong randomness, so the follow boot is the fix, not the query.
    */
   private byte[] protocolState() {
     CborWriter inner = new CborWriter();
     inner.writeArrayHeader(2).writeUInt(0); // Util.Versioned wrapper, format version 0
-    inner.writeArrayHeader(8); // PraosState's 8 fields
+    inner.writeArrayHeader(7); // PraosState's 7 fields (pre-previousEpochNonce form)
     inner.writeArrayHeader(1).writeUInt(0); // praosStateLastSlot = WithOrigin Origin
     inner.writeEncoded(ocertCountersOrEmpty()); // praosStateOCertCounters
-    for (int i = 0; i < 6; i++) {
-      inner.writeArrayHeader(1).writeUInt(0); // the 6 Nonce fields = NeutralNonce
-    }
+    PraosNonces nonces = state.chainNonces();
+    writeNonce(inner, nonces == null ? null : nonces.evolving());
+    writeNonce(inner, nonces == null ? null : nonces.candidate());
+    writeNonce(inner, nonces == null ? null : nonces.epoch());
+    writeNonce(inner, nonces == null ? null : nonces.lab());
+    writeNonce(inner, nonces == null ? null : nonces.lastEpochBlock());
     return new CborWriter().writeCborInCbor(inner.toByteArray()).toByteArray();
+  }
+
+  /**
+   * A ledger {@code Nonce} on the wire (cardano-ledger {@code BaseTypes.hs} {@code ToCBOR Nonce}:
+   * {@code [0]} = {@code NeutralNonce}, {@code [1, bstr32]} = a value). A {@code null} (unbound
+   * source) is the neutral placeholder.
+   */
+  private static void writeNonce(CborWriter w, Nonce nonce) {
+    if (nonce == null || nonce.isNeutral()) {
+      w.writeArrayHeader(1).writeUInt(0);
+      return;
+    }
+    w.writeArrayHeader(2).writeUInt(1).writeBytes(nonce.value());
   }
 
   /** {@code ocertCounters} — the state's real per-issuer op-cert counters, or the empty map. */

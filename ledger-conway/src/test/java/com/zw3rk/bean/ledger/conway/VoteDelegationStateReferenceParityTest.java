@@ -255,7 +255,7 @@ final class VoteDelegationStateReferenceParityTest {
             List.of(),
             List.of(),
             List.of(),
-            List.of(new CommitteeCert(STAKERS.get(0), Optional.of(STAKERS.get(1)))));
+            List.of(new CommitteeCert(STAKERS.get(0), Optional.of(STAKERS.get(1)), Optional.empty())));
     VoteDelegationState folded = state.applyAll(List.of(committeeOnly), 10);
     assertNotSame(state, folded);
     assertEquals(Contents.of(state), Contents.of(folded));
@@ -380,7 +380,7 @@ final class VoteDelegationStateReferenceParityTest {
     }
     List<CommitteeCert> committee =
         random.nextInt(6) == 0
-            ? List.of(new CommitteeCert(pick(STAKERS, random), Optional.empty()))
+            ? List.of(new CommitteeCert(pick(STAKERS, random), Optional.empty(), Optional.empty()))
             : List.of();
     // Half in the wire order the decoder passes, half through the bucket constructor, whose fold
     // order is the grouped one.

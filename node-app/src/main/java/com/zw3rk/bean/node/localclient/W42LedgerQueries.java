@@ -245,7 +245,13 @@ final class W42LedgerQueries {
           List.of(),
           null);
 
-  private static BlsKeyState blsKey(LedgerState ledger, String hex, PoolParameters params) {
+  /**
+   * The pool's live Leios key with its registration epoch (R4/C: reused by tag-8's epoch-state
+   * rows so both queries resolve the same triple). Null for a keyless pool; the epoch is negative
+   * when the pool has a key but no retained registration epoch (the caller refuses fail-closed
+   * rather than writing epoch 0 or {@code SNothing}).
+   */
+  static BlsKeyState blsKey(LedgerState ledger, String hex, PoolParameters params) {
     Optional<LedgerState.LeiosKeyState> dedicated = ledger.poolLeiosKeyOf(hex);
     if (dedicated.isPresent()) {
       long epoch = registrationEpoch(ledger, hex, dedicated.get().registeredEpoch());

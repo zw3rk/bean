@@ -348,4 +348,43 @@ final class Hc21UndoSiteScenarios {
     assertPinned(s, atBefore, before);
     assertPinned(s, atDecentralised, decentralised);
   }
+
+  /**
+   * DEBUG-EPOCHSTATE gate 1: a deregistration drops the DRep's retained anchor, and rolling back
+   * the deregistration restores it. Covers the removeDRepAnchor undo site.
+   */
+  @Test
+  void aDeregistrationDropsTheRetainedAnchorAndItsRollbackRestoresIt() {
+    Credential drep = key(0xD9);
+    LedgerState s = new LedgerState();
+    s.enableJournal(16);
+    List<Object> afterReg =
+        block(s, point(50), () -> s.applyStakeCerts(certs(regDRepCert(drep, 500_000_000L))));
+    LedgerState.Pin atReg = s.pinAt(point(50)).orElseThrow();
+    block(s, point(51), () -> s.applyStakeCerts(certs(unregDRepCert(drep, 500_000_000L))));
+    assertTrue(
+        !fingerprint(s).equals(afterReg),
+        "the deregistration drops the deposit and the retained anchor");
+    assertPinned(s, atReg, afterReg);
+    s.rollbackTo(point(50));
+    assertEquals(afterReg, fingerprint(s), "rolling back the deregistration restores the anchor");
+    assertPinned(s, atReg, afterReg);
+    s.releasePin(atReg);
+  }
+
+  /** {@code [16, [0, h], coin, [url, hash]]} — reg_drep_cert with an anchor. */
+  private static byte[] regDRepCert(Credential drep, long deposit) {
+    CborWriter w = new CborWriter().writeArrayHeader(4).writeUInt(16);
+    writeCred(w, drep);
+    w.writeUInt(deposit);
+    w.writeArrayHeader(2).writeText("https://example.com").writeBytes(filled(32, 0xE1));
+    return w.toByteArray();
+  }
+
+  /** {@code [17, [0, h], coin]} — unreg_drep_cert. */
+  private static byte[] unregDRepCert(Credential drep, long refund) {
+    CborWriter w = new CborWriter().writeArrayHeader(3).writeUInt(17);
+    writeCred(w, drep);
+    return w.writeUInt(refund).toByteArray();
+  }
 }

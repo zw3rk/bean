@@ -109,7 +109,26 @@ public final class DelegationCerts {
    * <p>The hot credential is the only one a committee vote is cast under, so RATIFY cannot count a
    * member without it.
    */
-  public record CommitteeCert(Credential cold, java.util.Optional<Credential> hot) {}
+  /**
+   * A committee hot-key authorization (tag 14) or cold resignation (tag 15), in certificate
+   * order. {@code anchorCbor} is the resignation's canonical {@code 82 url hash} anchor item
+   * (see {@link ConwayCbor#canonicalAnchorItem}), or empty for an authorization, a {@code null}
+   * ({@code SNothing}) resignation, or a tag-14 authorize.
+   */
+  public record CommitteeCert(
+      Credential cold,
+      java.util.Optional<Credential> hot,
+      java.util.Optional<byte[]> anchorCbor) {
+
+    public CommitteeCert {
+      anchorCbor = anchorCbor.map(b -> b.clone());
+    }
+
+    /** The retained anchor bytes. <b>Returns a copy.</b> */
+    public java.util.Optional<byte[]> anchorCbor() {
+      return anchorCbor.map(b -> b.clone());
+    }
+  }
 
   /**
    * The DRep- and committee-relevant certificate content of one transaction body: the vote
@@ -343,12 +362,22 @@ public final class DelegationCerts {
             case 14 -> { // (14, committee_cold_credential, committee_hot_credential)
               Credential cold = readCredential(r);
               Credential hot = readCredential(r);
-              committeeCerts.add(new CommitteeCert(cold, java.util.Optional.of(hot)));
+              committeeCerts.add(
+                  new CommitteeCert(
+                      cold, java.util.Optional.of(hot), java.util.Optional.empty()));
               read += 2;
             }
             case 15 -> { // (15, committee_cold_credential, anchor/nil)
-              committeeCerts.add(new CommitteeCert(readCredential(r), java.util.Optional.empty()));
-              read += 1; // anchor consumed by the trailing skip
+              // DEBUG-EPOCHSTATE live assembly: retain the resignation anchor canonically
+              // (was: trailing skip). The body is TxPartGrammar-normalised, so a header-first
+              // anchor arrives definite — the shared canonicaliser makes both framings byte
+              // identical, exactly what the VState committee map re-emits.
+              Credential cold = readCredential(r);
+              java.util.Optional<byte[]> anchor =
+                  ConwayCbor.canonicalAnchorItem(
+                      CborSegments.bytes(r.readRawItem()));
+              committeeCerts.add(new CommitteeCert(cold, java.util.Optional.empty(), anchor));
+              read += 2;
             }
             case 16 -> { // (16, drep_credential, coin, anchor/nil)
               Credential drep = readCredential(r);

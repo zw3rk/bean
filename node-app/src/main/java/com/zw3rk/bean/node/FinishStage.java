@@ -144,12 +144,16 @@ final class FinishStage {
         enforceExactChainExtensions,
         snapshotPostureRow);
 
+    // R7/B1: on --peers the single-peer header monitor is dead weight (forge η is the
+    // LiveEpochNonce seeded from the checkpoint at C; nothing reads the monitor), so the replay
+    // runs without it — the gap guard never fires where there is nothing to protect.
     replaySettledChainIntoCoreSink(
         snapshotStateBytes,
         settledReplayCoreSink,
         snapshotUtxo,
         chainDb,
         replaySink,
+        peers.isEmpty() ? headerMonitor : null,
         bootConfig.syncTimers());
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous

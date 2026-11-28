@@ -76,6 +76,7 @@ final class Regression_ndc4_fix4_live_committee_entered_epoch_is_seeded {
                 Map.of(),
                 Map.of()),
             Map.of(),
+            Map.of(),
             EPOCHS,
             7L,
             1L);

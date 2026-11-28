@@ -127,7 +127,11 @@ public final class RatifyMonitor implements BlockSink {
    *     one, and otherwise does not know it until a boundary enacts a constitution or a fresh fold
    *     reads the snapshot.
    */
-  record EnactedChain(
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the enacted chain the splice reads (relation, version, guardrails).
+   * Public so the N2C query path can bind it; the monitor remains the only writer.
+   */
+  public record EnactedChain(
       GovRelation relation,
       Optional<Governance.ProtocolVersion> version,
       boolean asBuilt,
@@ -154,7 +158,7 @@ public final class RatifyMonitor implements BlockSink {
    * it. {@code script} empty is a constitution that names none; the script itself is a 28-byte
    * hash.
    */
-  record Guardrails(Optional<byte[]> script) {}
+  public record Guardrails(Optional<byte[]> script) {}
 
   private volatile EnactedChain enactedChain;
 
@@ -1537,9 +1541,47 @@ public final class RatifyMonitor implements BlockSink {
    * <p>Unlocked because the mempool reads it under its own monitor, and {@link #applyBlock} holds
    * this lock while the enact sink calls into the mempool: a locked read from there would be a
    * lock-order inversion.
+   *
+   * <p>DEBUG-EPOCHSTATE (tag 8): also the splice's enacted-chain source (relation, version,
+   * guardrails); the N2C query path binds this method reference.
    */
-  EnactedChain enactedChain() {
+  public EnactedChain enactedChain() {
     return enactedChain;
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the pulser inputs frozen for {@code epoch} (the distributions the
+   * pulsing snapshot re-emits), or empty when no pulser is stored there. Mirrors {@link
+   * #pulserProposals(long)}.
+   */
+  public synchronized java.util.Optional<GovernanceEnactment.Inputs> pulsingInputsForEpoch(
+      long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    return stored == null ? java.util.Optional.empty() : java.util.Optional.ofNullable(stored.inputs());
+  }
+
+  /**
+   * DEBUG-EPOCHSTATE (tag 8): the constitution in force — the verbatim anchor item plus the
+   * 28-byte guardrails script hash, or empty when not known. The anchor half is the monitor's
+   * TRUST-constitution bytes (byte-identical to upstream's canonical encoding); the hash half is
+   * the enacted chain's guardrails. Both halves are assigned together, so the splice never pairs
+   * a hash with a guessed anchor.
+   */
+  public synchronized java.util.Optional<ConstitutionInForce> constitutionInForce() {
+    EnactedChain chain = enactedChain;
+    if (chain == null || chain.guardrails() == null || constitutionAnchor == null) {
+      return java.util.Optional.empty();
+    }
+    byte[] hashOrNull = chain.guardrails().script().map(h -> h.clone()).orElse(null);
+    return java.util.Optional.of(new ConstitutionInForce(constitutionAnchor.clone(), hashOrNull));
+  }
+
+  /** The two halves of {@link #constitutionInForce}. */
+  public record ConstitutionInForce(byte[] anchorCbor, byte[] scriptHashOrNull) {
+    public ConstitutionInForce {
+      anchorCbor = anchorCbor.clone();
+      scriptHashOrNull = scriptHashOrNull == null ? null : scriptHashOrNull.clone();
+    }
   }
 
   public synchronized long skippedEnactments() {
