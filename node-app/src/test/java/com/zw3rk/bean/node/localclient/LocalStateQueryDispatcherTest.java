@@ -620,8 +620,9 @@ final class LocalStateQueryDispatcherTest {
     // ... Expected 7, but found 8"). `preview` here is the default (GENESIS) NodeQueryState, which
     // has no op-cert-counter or nonce source bound, so ocertCounters is correctly the empty map
     // ("no blocks minted so far" IS true for a fresh/unsynced node) — see
-    // ocertCountersReturnsTheStateMap below for the real, populated case a chain-following node
-    // serves. lastSlot/nonces are similarly unused Origin/NeutralNonce placeholders (see
+    // ocertCountersReturnsTheStateMap below for populated counters and
+    // protocolStateServesBoundChainNonces for populated nonces on a chain-following node.
+    // lastSlot/nonces are similarly unused Origin/NeutralNonce placeholders here (see
     // LocalStateQueryDispatcher#protocolState).
     byte[] out = preview.answer(hex("82 00 82 00 82 06 82 09 81 0d"));
     CborReader r = new CborReader(MemorySegment.ofArray(out));

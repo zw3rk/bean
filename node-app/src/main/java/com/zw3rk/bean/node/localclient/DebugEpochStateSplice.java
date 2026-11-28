@@ -60,6 +60,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -287,6 +288,22 @@ public final class DebugEpochStateSplice {
   }
 
   /**
+   * Where the streamed tag-8 UTxO scan spools: {@code -Dcardano.bean.tag8.spoolDir=<dir>}, or the
+   * JVM temp dir when unset/blank. The spool holds the whole packed UTxO (GB-scale on mainnet),
+   * so point it at a volume with room — never at a small or memory-backed tmp. The directory must
+   * exist and be writable, or the scan refuses instead of spooling somewhere surprising.
+   */
+  static final String SPOOL_DIR_PROPERTY = "cardano.bean.tag8.spoolDir";
+
+  static Path tag8SpoolDir() {
+    String dir = System.getProperty(SPOOL_DIR_PROPERTY, "");
+    if (dir == null || dir.isBlank()) {
+      return Path.of(System.getProperty("java.io.tmpdir"));
+    }
+    return Path.of(dir);
+  }
+
+  /**
    * Scan the UTxO entries into a spool file, one entry resident at a time: each entry is packed
    * exactly as {@link #encodeUtxoStreamed} packs it (same validation, same TxIn order, same
    * forge yield every {@link #UTXO_SCAN_YIELD_EVERY} entries) and framed as the two byte
@@ -300,7 +317,7 @@ public final class DebugEpochStateSplice {
       java.util.function.BooleanSupplier clientOpen) {
     Path tmp;
     try {
-      tmp = Files.createTempFile("bean-tag8-utxo-", ".cbor");
+      tmp = Files.createTempFile(tag8SpoolDir(), "bean-tag8-utxo-", ".cbor");
     } catch (IOException e) {
       throw new Unservable("tag-8 UTxO spool failed: " + e.getMessage());
     }
@@ -448,7 +465,7 @@ public final class DebugEpochStateSplice {
    * The snapshots section (same encoders {@link #assemble} uses), era-gated on the querying
    * client's era. A Dijkstra client gets this chain's {@code SnapShot} rows (stake → {@code
    * [stake, poolId]} pairs, BLS-carrying pool rows) inside the {@code Mark/Set/Go} wrappers —
-   * the form the darwin-5 section oracle compares. A pre-Dijkstra client (cardano-cli 10.11
+   * the form the magic-164 section oracle compares. A pre-Dijkstra client (cardano-cli 10.11
    * vintage) gets the ledger-core 1.17 bare {@code SnapShot} 3-lists instead: the Dijkstra
    * 4-list would fault its snapshot walker (round-4 {@code expected word} +35), and one
    * client decodes the whole reply, so every section shares the PState/DState vintage.
@@ -602,6 +619,24 @@ public final class DebugEpochStateSplice {
     }
   }
 
+  /**
+   * R6/F7: the live tabled set must still contain the snapshot's proposals. Order alone is not a
+   * change — both maps are insertion-ordered and the live set is reordered by enactments/removals
+   * that keep the membership. Only a MEMBERSHIP change refuses (a snapshot proposal that left the
+   * tabled set, or proposals tabled after the snapshot whose roots are unreplayable); a reorder
+   * serves in snapshot order (the roots replay from the snapshot). Package-visible for tests.
+   */
+  static void checkProposalMembership(
+      List<Governance.GovActionId> snapOrder, List<Governance.GovActionId> liveOrder) {
+    if (!liveOrder.equals(snapOrder)
+        && !new HashSet<>(liveOrder).equals(new HashSet<>(snapOrder))) {
+      if (!liveOrder.containsAll(snapOrder)) {
+        throw new Unservable("a snapshot proposal left the tabled set after the snapshot");
+      }
+      throw new Unservable("proposals were tabled after the snapshot (roots unreplayable)");
+    }
+  }
+
   /** Gather every section input. Throws {@link Unservable} naming the first gap. */
   static Inputs gather(SnapshotNodeQueryState state, long tipSlot, boolean dijkstra) {
     var toEpoch = required(state.tag8SlotToEpoch(), "slot-to-epoch map");
@@ -623,12 +658,7 @@ public final class DebugEpochStateSplice {
     }
     List<Governance.GovActionId> snapOrder = List.copyOf(snap.proposals().keySet());
     List<Governance.GovActionId> liveOrder = List.copyOf(liveGov.tabledProposals().keySet());
-    if (!liveOrder.equals(snapOrder)) {
-      if (!liveOrder.containsAll(snapOrder)) {
-        throw new Unservable("a snapshot proposal left the tabled set after the snapshot");
-      }
-      throw new Unservable("proposals were tabled after the snapshot (roots unreplayable)");
-    }
+    checkProposalMembership(snapOrder, liveOrder);
     List<byte[]> govItems = new ArrayList<>(snapOrder.size());
     for (Governance.GovActionId id : snapOrder) {
       govItems.add(state.tag8GovActionItem(id, liveGov));

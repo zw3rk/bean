@@ -436,6 +436,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * that residual is HC5's open part. The parameters can be pinned because an enactment replaces
    * the served bytes rather than mutating them ({@link SnapshotNodeQueryState#enact}).
    */
+  /**
+   * R6/F7: a session pinned at a point. The tip and protocol parameters are the pinned ones;
+   * every other query delegates to the wrapped state — which is the pinned past-point copy for a
+   * past session and the live state for a tip session. The wrapped past copy carries NO live
+   * nonce/op-cert sources (a past copy binds neither), so a past session cannot read the tip at
+   * its point against a live η — the pre-fix tear.
+   */
   private static final class PinnedTipState implements NodeQueryState {
     private final NodeQueryState live;
     private final Optional<Tip> pinnedTip;
