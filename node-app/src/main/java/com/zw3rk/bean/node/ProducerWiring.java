@@ -69,9 +69,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Block-production wiring for {@link FullNodeMain}: starts one {@link ProducerService} per pool
  * (live η + per-pool σ + diffusion + latency) and the σ-drift monitor. Extracted to keep the
- * composition root small (rule 16 / tech-debt #64).
+ * composition root small (rule 16 / tech-debt #64). Public for the forge package's
+ * schedule-skipped trace seam ({@link #emitForgeSlotContext}) and the tip it renders.
  */
-final class ProducerWiring {
+public final class ProducerWiring {
 
   private static final System.Logger LOG = System.getLogger(ProducerWiring.class.getName());
 
@@ -617,9 +618,42 @@ final class ProducerWiring {
    */
   private static volatile java.util.function.Supplier<Optional<StoredBlock>> blockContextTip;
 
-  /** Production/test seam: the tip {@link #blockContextTip} reads (null clears it). */
-  static void setBlockContextTip(java.util.function.Supplier<Optional<StoredBlock>> tip) {
+  /**
+   * Production/test seam: the tip {@link #blockContextTip} reads (null clears it). Public so the
+   * forge-package schedule tests can pin the tip the skipped-slot trio renders.
+   */
+  public static void setBlockContextTip(
+      java.util.function.Supplier<Optional<StoredBlock>> tip) {
     blockContextTip = tip;
+  }
+
+  /**
+   * F2: the per-slot forge context trio — {@code BlockContext} (the live chain tip, rendered
+   * {@code "<hex>@<slot>"} with {@code tipBlockNo} one past the header block number, {@code
+   * "genesis (origin)"}/0 on the empty chain), then {@code LedgerState}, then {@code
+   * LedgerView} — in upstream's order, with the same factories the {@code ForgeLoop}
+   * leadership callback uses, so both paths render byte-identical lines. The tip read is the
+   * lock-free {@code chainDb::tip} installed where the forge trace is; with the trace off the
+   * whole trio costs four volatile reads (the hookup's emit guards) and builds nothing.
+   */
+  public static void emitForgeSlotContext(long slot) {
+    java.util.function.Supplier<Optional<StoredBlock>> tipOf = blockContextTip;
+    if (tipOf != null) {
+      LocliTraceHookup.emit(
+          () -> {
+            Optional<StoredBlock> tip = tipOf.get();
+            if (tip.isEmpty()) {
+              return TraceEvents.forgeBlockContext(slot, "genesis (origin)", 0L);
+            }
+            StoredBlock t = tip.get();
+            return TraceEvents.forgeBlockContext(
+                slot,
+                LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo(),
+                t.blockNo() + 1L);
+          });
+    }
+    LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerState(slot));
+    LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerView(slot));
   }
 
   /**
@@ -635,23 +669,7 @@ final class ProducerWiring {
         @Override
         public void leadershipCheckStarted(long slot) {
           LocliTraceHookup.emit(() -> TraceEvents.forgeStartLeadershipCheck(slot));
-          java.util.function.Supplier<Optional<StoredBlock>> tipOf = blockContextTip;
-          if (tipOf != null) {
-            LocliTraceHookup.emit(
-                () -> {
-                  Optional<StoredBlock> tip = tipOf.get();
-                  if (tip.isEmpty()) {
-                    return TraceEvents.forgeBlockContext(slot, "genesis (origin)", 0L);
-                  }
-                  StoredBlock t = tip.get();
-                  return TraceEvents.forgeBlockContext(
-                      slot,
-                      LocliTraceHookup.hex(t.hash()) + "@" + t.slotNo(),
-                      t.blockNo() + 1L);
-                });
-          }
-          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerState(slot));
-          LocliTraceHookup.emit(() -> TraceEvents.forgeLedgerView(slot));
+          emitForgeSlotContext(slot);
         }
 
         @Override

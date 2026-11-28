@@ -167,7 +167,36 @@ public final class SnapshotUtxoStores {
         basePoint,
         genesisPoint,
         rawBaseFactory,
-        ignored -> {});
+        ignored -> {},
+        false);
+  }
+
+  /**
+   * As {@link #build(Path, Path, int, Path, LedgerPoint, LedgerPoint, RawBaseFactory)} with the F2
+   * live-count gate ({@code false} is the trace-off boot: no seed walk, no per-block counting,
+   * master-approximate sizes).
+   */
+  public static Stores build(
+      Path dbDir,
+      Path tablesFile,
+      int networkId,
+      Path shelleyGenesisFile,
+      LedgerPoint basePoint,
+      LedgerPoint genesisPoint,
+      RawBaseFactory rawBaseFactory,
+      boolean countLive)
+      throws IOException {
+    return build(
+        dbDir,
+        dbDir.resolve("utxo"),
+        tablesFile,
+        networkId,
+        shelleyGenesisFile,
+        basePoint,
+        genesisPoint,
+        rawBaseFactory,
+        ignored -> {},
+        countLive);
   }
 
   static Stores build(
@@ -180,6 +209,31 @@ public final class SnapshotUtxoStores {
       LedgerPoint genesisPoint,
       RawBaseFactory rawBaseFactory,
       Consumer<SnapshotGeneration.FaultPoint> generationFaults)
+      throws IOException {
+    return build(
+        dbDir,
+        rawBaseDirectory,
+        tablesFile,
+        networkId,
+        shelleyGenesisFile,
+        basePoint,
+        genesisPoint,
+        rawBaseFactory,
+        generationFaults,
+        false);
+  }
+
+  static Stores build(
+      Path dbDir,
+      Path rawBaseDirectory,
+      Path tablesFile,
+      int networkId,
+      Path shelleyGenesisFile,
+      LedgerPoint basePoint,
+      LedgerPoint genesisPoint,
+      RawBaseFactory rawBaseFactory,
+      Consumer<SnapshotGeneration.FaultPoint> generationFaults,
+      boolean countLive)
       throws IOException {
     final RawUtxoStore rawUtxo;
     Path utxoDir = rawBaseDirectory;
@@ -253,7 +307,8 @@ public final class SnapshotUtxoStores {
         }
         LedgerPoint lsmBase = tablesFile != null ? basePoint : genesisPoint;
         liveUtxo =
-            new SnapshotUtxoLsm(tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile);
+            new SnapshotUtxoLsm(
+                tablesFile, networkId, rawUtxo, lsmOverlay, lsmBase, lsmPointFile, countLive);
         LOG.log(
             System.Logger.Level.INFO,
             "live UTxO: off-heap LSM (ADR-0022)" + (tablesFile == null ? " from genesis" : ""));
