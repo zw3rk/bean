@@ -92,6 +92,79 @@ public final class ForgeSyncGate {
    */
   static final long FORGE_MAX_SLOTS_BEHIND_WALLCLOCK = 45;
 
+  /**
+   * The default stale-tip probability bound (veto redesign 2026-11-28): a tip {@code L} slots
+   * behind wall-clock is veto-eligible only when P(no block in L slots) = (1−f)^L falls below this
+   * bound, with f the chain's active-slot coefficient from genesis. At f=0.05 (leios/magic-164 and
+   * mainnet) the derived threshold is 180 slots: P = 0.95^180 ≈ 1e-4. The old fixed K=45 sat
+   * inside normal Poisson spacing on a low-density net (a block every ~22 s ⇒ 46+ idle slots are
+   * ordinary), so it vetoed 76 adopted blocks in 40 h on darwin-2 (vetocompare 2026-11-28).
+   */
+  public static final double DEFAULT_STALE_TIP_P_BOUND = 1e-4;
+
+  /**
+   * The veto redesign's lag threshold: the smallest L with (1−f)^L &lt; {@code pBound} — i.e.
+   * {@code ceil(ln(pBound) / ln(1−f))}. Derived from the chain's active-slot coefficient (never a
+   * bean constant), so the false-veto rate is bounded on any network: a healthy tip trails
+   * wall-clock by ~one block interval, and P(a gap this long with no block) is below the bound by
+   * construction. For f=0.05 and the default bound that is 180 slots.
+   *
+   * <p><b>Fail-open.</b> A non-positive (or ≥1) density or bound — misconfiguration, or an
+   * unparseable genesis value — returns {@link Long#MAX_VALUE}, so the lag axis never vetoes and
+   * only the peer-tip-ahead evidence can skip a slot.
+   *
+   * @param activeSlotsPerSecond the chain's active-slot coefficient f (0,1]
+   * @param pBound the veto-eligibility probability bound (0,1)
+   * @return the lag threshold in slots, or {@link Long#MAX_VALUE} when the inputs are degenerate
+   */
+  public static long staleTipLagThreshold(double activeSlotsPerSecond, double pBound) {
+    if (!(activeSlotsPerSecond > 0.0)
+        || activeSlotsPerSecond > 1.0
+        || !(pBound > 0.0)
+        || !(pBound < 1.0)) {
+      return Long.MAX_VALUE; // degenerate density/bound ⇒ lag axis never vetoes (fail-open)
+    }
+    double threshold = Math.log(pBound) / Math.log1p(-activeSlotsPerSecond);
+    if (!(threshold >= 0.0) || threshold >= (double) Long.MAX_VALUE) {
+      return Long.MAX_VALUE;
+    }
+    return (long) Math.ceil(threshold);
+  }
+
+  /**
+   * P(no block in {@code lagSlots} slots) = (1−f)^{@code lagSlots}: the monitor-log field that
+   * shows how implausible the observed gap is under the chain's own density. {@link Double#NaN}
+   * when the inputs are degenerate (no tip, or a non-positive density).
+   */
+  public static double noBlockProbability(long lagSlots, double activeSlotsPerSecond) {
+    if (lagSlots < 0 || !(activeSlotsPerSecond > 0.0) || !(activeSlotsPerSecond <= 1.0)) {
+      return Double.NaN;
+    }
+    return Math.pow(1.0 - activeSlotsPerSecond, (double) lagSlots);
+  }
+
+  /**
+   * The effective stale-tip lag threshold for one producer: an explicit {@code
+   * --forge-max-slots-behind} (CLI or env) wins verbatim — the operator override — otherwise the
+   * threshold is derived from the chain's active-slot coefficient and the configured probability
+   * bound ({@link #staleTipLagThreshold}). "Default to protocol parameters, keep overrides": a
+   * default boot on any net gets the Poisson bound for its own f; an operator who measured their
+   * net keeps a hand-set K.
+   *
+   * @param configuredK the parsed {@code --forge-max-slots-behind} value
+   * @param configuredExplicitly whether the operator set it (else the default is just the unset
+   *     sentinel — it must not shadow the derived threshold)
+   * @param activeSlotsPerSecond the chain's active-slot coefficient f from genesis
+   * @param pBound the configured probability bound
+   */
+  public static long resolveStaleTipThreshold(
+      long configuredK, boolean configuredExplicitly, double activeSlotsPerSecond, double pBound) {
+    if (configuredExplicitly) {
+      return configuredK;
+    }
+    return staleTipLagThreshold(activeSlotsPerSecond, pBound);
+  }
+
   private ForgeSyncGate() {}
 
   /**

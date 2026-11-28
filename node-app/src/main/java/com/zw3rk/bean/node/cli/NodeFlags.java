@@ -224,9 +224,17 @@ public final class NodeFlags {
                   + " --forge-no-delivery-veto (about 15 expected blocks at f=0.05).")
               .env("BEAN_FORGE_NO_DELIVERY_WINDOW_MS"),
           of(PRODUCER, "--forge-max-slots-behind", "K", "45",
-              "Slots behind the wall clock past which the adopted tip is a guaranteed-orphan"
-                  + " parent. Range 0 to 1000000.")
+              "Explicit stale-tip lag threshold: a tip more than K slots behind wall-clock is"
+                  + " veto-eligible. Only takes effect when explicitly set; otherwise the"
+                  + " threshold is derived from the chain's active-slot coefficient and"
+                  + " --forge-veto-stale-p-bound. Range 0 to 1000000.")
               .env("BEAN_FORGE_MAX_SLOTS_BEHIND"),
+          of(PRODUCER, "--forge-veto-stale-p-bound", "P", "1e-4",
+              "Veto-eligibility probability bound: a tip L slots behind wall-clock is"
+                  + " veto-eligible only when P(no block in L slots) = (1-f)^L falls below P,"
+                  + " with f the chain's active-slot coefficient from genesis (f=0.05 gives a"
+                  + " 180-slot threshold). Must lie strictly inside (0,1).")
+              .env("BEAN_FORGE_VETO_STALE_P_BOUND"),
           of(PRODUCER, "--forge-late-spin-ms", "MS", "2000",
               "Milliseconds past the leader slot to wait for a fresh tip before skipping.")
               .env("BEAN_FORGE_LATE_SPIN_MS"),

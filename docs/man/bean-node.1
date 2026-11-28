@@ -254,11 +254,18 @@ Default: 300000.
 Environment: \fBBEAN_FORGE_NO_DELIVERY_WINDOW_MS\fR.
 .TP
 \fB\-\-forge\-max\-slots\-behind\fR \fIK\fR
-Slots behind the wall clock past which the adopted tip is a guaranteed\-orphan parent. Range 0 to 1000000.
+Explicit stale\-tip lag threshold: a tip more than K slots behind wall\-clock is veto\-eligible. Only takes effect when explicitly set; otherwise the threshold is derived from the chain's active\-slot coefficient and \-\-forge\-veto\-stale\-p\-bound. Range 0 to 1000000.
 .br
 Default: 45.
 .br
 Environment: \fBBEAN_FORGE_MAX_SLOTS_BEHIND\fR.
+.TP
+\fB\-\-forge\-veto\-stale\-p\-bound\fR \fIP\fR
+Veto\-eligibility probability bound: a tip L slots behind wall\-clock is veto\-eligible only when P(no block in L slots) = (1\-f)^L falls below P, with f the chain's active\-slot coefficient from genesis (f=0.05 gives a 180\-slot threshold). Must lie strictly inside (0,1).
+.br
+Default: 1e\-4.
+.br
+Environment: \fBBEAN_FORGE_VETO_STALE_P_BOUND\fR.
 .TP
 \fB\-\-forge\-late\-spin\-ms\fR \fIMS\fR
 Milliseconds past the leader slot to wait for a fresh tip before skipping.
@@ -437,6 +444,9 @@ Presets \fB\-\-forge\-no\-delivery\-window\-ms\fR.
 .TP
 \fBBEAN_FORGE_MAX_SLOTS_BEHIND\fR
 Presets \fB\-\-forge\-max\-slots\-behind\fR.
+.TP
+\fBBEAN_FORGE_VETO_STALE_P_BOUND\fR
+Presets \fB\-\-forge\-veto\-stale\-p\-bound\fR.
 .TP
 \fBBEAN_FORGE_LATE_SPIN_MS\fR
 Presets \fB\-\-forge\-late\-spin\-ms\fR.

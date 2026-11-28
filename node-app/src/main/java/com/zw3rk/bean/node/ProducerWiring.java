@@ -4133,7 +4133,8 @@ final class ProducerWiring {
       Optional<StoredBlock> tip,
       long wallClockSlot,
       long nowMillis,
-      long forgeMaxSlotsBehind,
+      long staleTipThreshold,
+      double activeSlotsPerSecond,
       long bestCandidateBlockNo,
       boolean following,
       ForgeTelemetrySink telemetry) {
@@ -4152,16 +4153,35 @@ final class ProducerWiring {
                   wallClockSlot,
                   nowMillis,
                   nowMillis,
-                  forgeMaxSlotsBehind,
+                  staleTipThreshold,
                   bestCandidateBlockNo,
                   following);
-          String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+          // Stale-tip redesign 2026-11-28: the dashboard / vetocompare script parses the
+          // "[forge-veto monitor]" prefix; the lag-axis inputs ride along as fields. lag=-1 and
+          // p_no_block=n/a when there is no tip. peer_tip_ahead is the validated-candidate
+          // evidence — the real stale-fork signal on a low-density net, where a large lag alone
+          // is ordinary Poisson spacing.
+          String lagProse =
+              tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+          long lag = tipSlot == Long.MIN_VALUE ? -1 : wallClockSlot - tipSlot;
+          String pNoBlock =
+              tipSlot == Long.MIN_VALUE
+                  ? "n/a"
+                  : String.format(
+                      java.util.Locale.ROOT,
+                      "%.4g",
+                      ForgeSyncGate.noBlockProbability(lag, activeSlotsPerSecond));
+          boolean peerTipAhead =
+              bestCandidateBlockNo != Long.MIN_VALUE
+                  && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
-                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
+                  java.util.Locale.ROOT,
+                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock"
+                      + " (lag=%d threshold=%d p_no_block=%s peer_tip_ahead=%b) — would %s"
                       + " (forging anyway)",
-                  leaderSlot, lag, action));
+                  leaderSlot, lagProse, lag, staleTipThreshold, pNoBlock, peerTipAhead, action));
         });
     return ForgeLoop.Verdict.forgeOn(tip);
   }
@@ -4366,6 +4386,10 @@ final class ProducerWiring {
       TipEvents tipEvents,
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
+      // Stale-tip redesign 2026-11-28: whether the operator explicitly set the K above (else the
+      // lag threshold is derived from f + forgeVetoStalePBound).
+      boolean forgeMaxSlotsBehindSet,
+      double forgeVetoStalePBound,
       long forgeLateSpinMillis,
       // leios-512 fix #1: the INDEPENDENT AHEAD-on-a-private-fork veto — its own rollout mode plus
       // the delivery-drought view it reads at forge-time (the last genuine peer-delivery stamp,
@@ -4495,6 +4519,19 @@ final class ProducerWiring {
     var tipEvents = spec.tipEvents();
     var forgeVetoMode = spec.forgeVetoMode();
     var forgeMaxSlotsBehind = spec.forgeMaxSlotsBehind();
+    // Stale-tip redesign 2026-11-28: the EFFECTIVE lag threshold — the operator's explicit K when
+    // set, else derived from the chain's own f (praos, from genesis — never a bean constant) and
+    // the configured probability bound. One rule for MONITOR and ENFORCE alike, so the soak
+    // telemetry calibrates exactly what ENFORCE will do ("count first, then flip").
+    double vetoActiveSlots =
+        praos.activeSlotCoeff().numerator().doubleValue()
+            / praos.activeSlotCoeff().denominator().doubleValue();
+    var staleTipThreshold =
+        ForgeSyncGate.resolveStaleTipThreshold(
+            forgeMaxSlotsBehind,
+            spec.forgeMaxSlotsBehindSet(),
+            vetoActiveSlots,
+            spec.forgeVetoStalePBound());
     var forgeLateSpinMillis = spec.forgeLateSpinMillis();
     var aheadForkVetoMode = spec.aheadForkVetoMode();
     var deliveryDrought = spec.deliveryDrought();
@@ -4947,7 +4984,8 @@ final class ProducerWiring {
                     tip,
                     wall,
                     System.currentTimeMillis(),
-                    forgeMaxSlotsBehind,
+                    staleTipThreshold,
+                    vetoActiveSlots,
                     bestCandidateBlockNo.getAsLong(),
                     following,
                     monitorForgeVetoTelemetry.get());
@@ -4960,7 +4998,7 @@ final class ProducerWiring {
               LateForgeSpinner.Result r =
                   LateForgeSpinner.awaitForgeableTip(
                       leaderSlot,
-                      forgeMaxSlotsBehind,
+                      staleTipThreshold,
                       forgeLateSpinMillis,
                       () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
                       System::currentTimeMillis,

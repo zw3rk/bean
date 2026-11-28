@@ -65,6 +65,13 @@ public record NodeConfig(
     String immutableChunk,
     ForgeVetoMode forgeVetoMode,
     long forgeMaxSlotsBehind,
+    // Stale-tip redesign 2026-11-28: whether the operator explicitly set --forge-max-slots-behind
+    // (CLI or env). Explicit ⇒ the value wins verbatim as the lag threshold; unset ⇒ the threshold
+    // is derived from the chain's f and forgeVetoStalePBound (ForgeSyncGate).
+    boolean forgeMaxSlotsBehindSet,
+    // Stale-tip redesign 2026-11-28: the veto-eligibility probability bound P — veto-eligible only
+    // when (1−f)^L < P. Default 1e-4 (ForgeSyncGate.DEFAULT_STALE_TIP_P_BOUND).
+    double forgeVetoStalePBound,
     long forgeLateSpinMillis,
     ForgeVetoMode aheadForkVetoMode,
     ForgeVetoMode noDeliveryVetoMode,
@@ -518,15 +525,23 @@ public record NodeConfig(
     // null ⇒ default 512MB byte budget that also breaks at the epoch boundary (epoch-aligned
     // chunks).
     String immutableChunk = null;
-    // --forge-veto <off|monitor|enforce> + --forge-max-slots-behind <K> + --forge-late-spin-ms <W>
-    // (#137): the event-driven forge veto. K = slots behind wall-clock past which the adopted tip
-    // is a guaranteed-orphan parent; W = millis past the leader slot to wait (woken by a fresh tip)
-    // before skipping. Defaults: OFF (no behaviour change), K=45 (separates the live orphans, 62-87
-    // behind, from landings, 3-17), W=2000 (< the Δ=5s VRF-tiebreak window). See ForgeSyncGate.
+    // --forge-veto <off|monitor|enforce> + --forge-max-slots-behind <K> +
+    // --forge-veto-stale-p-bound <P> + --forge-late-spin-ms <W> (#137, stale-tip redesign
+    // 2026-11-28): the event-driven forge veto. The stale-tip lag threshold is DERIVED from the
+    // chain's active-slot coefficient f (genesis) and the bound P — the smallest L with
+    // (1−f)^L < P (f=0.05, P=1e-4 ⇒ L=180) — unless the operator explicitly set K (CLI or env),
+    // which wins verbatim. W = millis past the leader slot to wait (woken by a fresh tip) before
+    // skipping. Defaults: OFF (no behaviour change), P=1e-4, W=2000 (< the Δ=5s VRF-tiebreak
+    // window). See ForgeSyncGate.
     ForgeVetoMode forgeVetoMode = ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO"));
-    long forgeMaxSlotsBehind =
-        parseIntEnv(
-            "BEAN_FORGE_MAX_SLOTS_BEHIND", System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND"), 45);
+    String forgeMaxSlotsBehindEnv = System.getenv("BEAN_FORGE_MAX_SLOTS_BEHIND");
+    long forgeMaxSlotsBehind = parseIntEnv("BEAN_FORGE_MAX_SLOTS_BEHIND", forgeMaxSlotsBehindEnv, 45);
+    boolean forgeMaxSlotsBehindSet = trimToNull(forgeMaxSlotsBehindEnv) != null;
+    double forgeVetoStalePBound =
+        parseDoubleEnv(
+            "BEAN_FORGE_VETO_STALE_P_BOUND",
+            System.getenv("BEAN_FORGE_VETO_STALE_P_BOUND"),
+            ForgeSyncGate.DEFAULT_STALE_TIP_P_BOUND);
     long forgeLateSpinMillis =
         parseIntEnv("BEAN_FORGE_LATE_SPIN_MS", System.getenv("BEAN_FORGE_LATE_SPIN_MS"), 2_000);
     // leios-512 fix #1 (lode/plan/forge-veto-ahead-on-private-fork.md): an INDEPENDENT
@@ -728,7 +743,11 @@ public record NodeConfig(
         case "--forge-no-delivery-veto" -> noDeliveryVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-no-delivery-window-ms" ->
             noDeliveryVetoWindowMillis = Long.parseLong(args[++i]);
-        case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
+        case "--forge-max-slots-behind" -> {
+          forgeMaxSlotsBehind = Long.parseLong(args[++i]);
+          forgeMaxSlotsBehindSet = true;
+        }
+        case "--forge-veto-stale-p-bound" -> forgeVetoStalePBound = Double.parseDouble(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--follow-pipeline-depth" -> followPipelineDepth = Integer.parseInt(args[++i]);
         case "--peer-governor" -> peerGovernorMode = PeerGovernorMode.parse(args[++i]);
@@ -817,6 +836,13 @@ public record NodeConfig(
         forgeMaxSlotsBehind,
         0L,
         1_000_000L);
+    requireRange(
+        "--forge-veto-stale-p-bound/BEAN_FORGE_VETO_STALE_P_BOUND",
+        forgeVetoStalePBound,
+        0.0,
+        1.0,
+        false,
+        false);
     requireRange("--forge-late-spin-ms/BEAN_FORGE_LATE_SPIN_MS", forgeLateSpinMillis, 0L, 60_000L);
     requireRange(
         "--forge-spin-pre-boundary-ms/BEAN_FORGE_SPIN_PRE_BOUNDARY_MS",
@@ -878,6 +904,8 @@ public record NodeConfig(
         immutableChunk,
         forgeVetoMode,
         forgeMaxSlotsBehind,
+        forgeMaxSlotsBehindSet,
+        forgeVetoStalePBound,
         forgeLateSpinMillis,
         aheadForkVetoMode,
         noDeliveryVetoMode,
@@ -1078,6 +1106,42 @@ public record NodeConfig(
       throw new IllegalArgumentException(name + ": expected " + min + "…" + max + ", got " + value);
     }
     return value;
+  }
+
+  /**
+   * {@link #requireRange(String, int, int, int)} for a {@code double}-valued knob, with explicit
+   * endpoint control: a probability bound must lie strictly inside (0,1) — 0 would veto every
+   * idle slot, 1 would veto none via the lag axis and silently disable the rule.
+   */
+  static double requireRange(
+      String name, double value, double min, double max, boolean minInclusive, boolean maxInclusive) {
+    boolean lowOk = minInclusive ? value >= min : value > min;
+    boolean highOk = maxInclusive ? value <= max : value < max;
+    if (!(lowOk && highOk)) {
+      throw new IllegalArgumentException(
+          name + ": expected " + (minInclusive ? "[" : "(") + min + "…" + max
+              + (maxInclusive ? "]" : ")") + ", got " + value);
+    }
+    return value;
+  }
+
+  /**
+   * As {@link #parseIntEnv}, for a {@code double}-valued knob. Fails loudly on a non-numeric
+   * value rather than silently running the default.
+   */
+  static double parseDoubleEnv(String name, String value, double dflt) {
+    String v = trimToNull(value);
+    if (v == null) {
+      return dflt;
+    }
+    try {
+      return Double.parseDouble(v);
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(
+          name + ": expected a number, got \"" + value
+              + "\" — failing loudly rather than silently running the default (" + dflt + ")",
+          e);
+    }
   }
 
   /** Trim an env value; {@code null}/blank becomes {@code null} (the "unset" sentinel). */

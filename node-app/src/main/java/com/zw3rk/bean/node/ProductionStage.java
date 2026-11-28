@@ -566,9 +566,13 @@ final class ProductionStage {
               // mutation).
               singlePeerForkReorg,
               // #137 event-driven forge veto: the shared tip bus + rollout mode + tunables K/W.
+              // Stale-tip redesign 2026-11-28: + the K-explicit bit and the probability bound P —
+              // the effective lag threshold is derived from f + P unless K was explicitly set.
               tipEvents,
               cfg.forgeVetoMode(),
               cfg.forgeMaxSlotsBehind(),
+              cfg.forgeMaxSlotsBehindSet(),
+              cfg.forgeVetoStalePBound(),
               cfg.forgeLateSpinMillis(),
               // leios-512 fix #1: the independent ahead-fork veto mode + the follower-sourced,
               // self-forge-excluding delivery-drought signal (stamp + net density). Null / 0.0 when
