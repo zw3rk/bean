@@ -354,6 +354,37 @@ final class DebugEpochStateEncoderTest {
   }
 
   /**
+   * R6/F6: the flat-row BLS slot is the BARE {@code BlsKey} item — {@code [pubkey96, pop48]} at
+   * index 2 — per the prototype (cardano-ledger {@code 9df9f98} {@code State/StakePool.hs}
+   * {@code withStakePoolParamsFlatEncoding}: v12+ writes {@code encCBOR lk} bare at index 2, and
+   * omits the slot when the key is absent). It is NOT the record-row {@code BlsKeyState}
+   * {@code [BlsKey, EpochNo]} pair: that pair lives only in the {@code StakePoolState} rows
+   * (pinned by {@code blsStateItemIsKeyPlusEpoch}). In particular the master pin {@code
+   * a8202cd7f3} (state row {@code spsBlsKey :: StrictMaybe BlsKey}) is NOT followed — the served
+   * state rows keep the prototype's pair, which is what the w47 oracle serves.
+   */
+  @Test
+  void flatRowBlsSlotIsTheBareKeyPerPrototype() {
+    byte[] vk = filled(96, 0x66);
+    byte[] pop = filled(48, 0x55);
+    byte[] bls =
+        new CborWriter().writeArrayHeader(2).writeBytes(vk).writeBytes(pop).toByteArray();
+
+    CborWriter dijkstra = new CborWriter();
+    DebugEpochStateEncoder.writeStakePoolParams(
+        dijkstra, POOL, VRF, bls, true, 1000L, 340_000_000L, 1L, 50L, REWARD, 1,
+        List.of(Credential.keyHash(filled(28, 0x33))), RELAYS, null);
+    CborReader r = new CborReader(MemorySegment.ofArray(dijkstra.toByteArray()));
+    assertEquals(10, r.readArrayHeader(), "Dijkstra with BLS: 10 fields");
+    r.skipValue(); // pool id
+    r.skipValue(); // vrf
+    assertArrayEquals(
+        bls,
+        com.zw3rk.bean.cbor.CborSegments.bytes(r.readRawItem()),
+        "field 2 is the verbatim bare BlsKey item, not a state pair");
+  }
+
+  /**
    * (-) a registration without captured relay bytes refuses instead of re-encoding the
    * lossy normalised model. Fails on an encoder that fabricates relays from the model.
    */
