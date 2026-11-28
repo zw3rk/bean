@@ -22,7 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
@@ -38,11 +41,13 @@ import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
+import com.zw3rk.bean.storage.SealPolicy;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -54,6 +59,12 @@ import org.junit.jupiter.api.io.TempDir;
  * --next}). The boot refuses exactly when the gap is provable (a virgin monitor + an overlay past
  * the snapshot point), and the aligned replay still wires every replayed header into the monitor
  * ({@link NonceFoldSink}).
+ *
+ * <p>R7/B1: a TRUST resume closes the gap before the guard runs — the validated nonce checkpoint
+ * at C seeds the virgin monitor at C, so the boot proceeds and the monitor ends exactly where a
+ * fresh fold from the snapshot through the tip lands. On --peers the replay runs with a null
+ * monitor (nothing reads it there). A genuinely unprovable gap (no checkpoint at C) still
+ * refuses with the existing message.
  *
  * <p>Epochs of 10 slots: three linked blocks at slots 5/15/25, the snapshot at the first, so a
  * resume at the second straddles the epoch boundary the same way a mainnet TRUST resume does.
@@ -228,24 +239,46 @@ final class ReplayMonitorGapTest {
     }
   }
 
+  /** The linked blocks at {@code slots} with their bare headers, in a k=1 store. */
+  private record BuiltChain(byte[][] hashes, byte[][] bare) {}
+
   /** Three linked blocks at slots 5/15/25 in a k=1 store; returns their header hashes. */
   private static byte[][] chain(ChainDb db) {
-    byte[][] hashes = new byte[3][];
+    return chain(db, new long[] {5, 15, 25}).hashes();
+  }
+
+  private static BuiltChain chain(ChainDb db, long[] slots) {
+    byte[][] hashes = new byte[slots.length][];
+    byte[][] bare = new byte[slots.length][];
     byte[] prev = BASE_PARENT;
-    long[] slots = {5, 15, 25};
     for (int i = 0; i < slots.length; i++) {
-      byte[] bare = bareHeader(i, slots[i], prev, 0x30 + i);
-      byte[] ns8 = storedHeader(bare);
+      bare[i] = bareHeader(i, slots[i], prev, 0x30 + i);
+      byte[] ns8 = storedHeader(bare[i]);
       BlockHeader h = BlockHeader.decode(ns8);
       assertTrue(
           db.addBlock(
-              new ChainDb.Block(i, slots[i], h.headerHash(), prev, ns8, blockShell(bare))),
+              new ChainDb.Block(i, slots[i], h.headerHash(), prev, ns8, blockShell(bare[i]))),
           "block " + i + " appended");
       hashes[i] = h.headerHash();
       prev = hashes[i];
     }
     db.awaitSettled();
-    return hashes;
+    return new BuiltChain(hashes, bare);
+  }
+
+  /** A fresh monitor folded through {@code bare[from..to]} — the oracle a seeded monitor must match. */
+  private static HeaderMonitor foldThrough(byte[][] bare, int from, int to) {
+    HeaderMonitor m = monitor();
+    for (int i = from; i <= to; i++) {
+      m.foldReplayedHeader(BlockHeader.decodeConway(bare[i]));
+    }
+    return m;
+  }
+
+  /** The nonce checkpoint a settled boot writes at the folded-through point. */
+  private static PraosNonceCheckpoint checkpointAt(long slot, byte[] hash, HeaderMonitor folded) {
+    return new PraosNonceCheckpoint(
+        slot, hash, TEN_SLOT_EPOCHS.epochOf(slot), folded.nonces(), Map.of());
   }
 
   @Test
@@ -258,6 +291,10 @@ final class ReplayMonitorGapTest {
       LedgerPoint resumed = new LedgerPoint(15, h[1]);
       byte[] snapshotStateBytes = snapshotBytes(5, h[0], 0);
       HeaderMonitor virgin = monitor();
+      assertFalse(
+          SnapshotBoot.seedMonitorAtResume(
+              virgin, resumed, Optional.empty(), TEN_SLOT_EPOCHS, db),
+          "no valid checkpoint at the resume point: a genuine gap stays virgin");
       RecordingSink core = new RecordingSink();
       RecordingSink replay = new RecordingSink();
 
@@ -343,6 +380,173 @@ final class ReplayMonitorGapTest {
           List.of(new LedgerPoint(25, h[2])),
           replay.applied,
           "the replay still folds every block strictly above the resume point");
+    }
+  }
+
+  @Test
+  void trustResumeAtCheckpointSeedsTheMonitorAndBoots(@TempDir Path dir) {
+    // R7/B1, the TRUST boot end to end through SnapshotBoot: the overlay resumed at block 1
+    // (slot 15, C) ahead of the snapshot (block 0, slot 5, P), with the validated nonce
+    // checkpoint at C. Seeding closes the (P, C] gap, the guard stands down, and the replay
+    // folds (C, tip] — the monitor ends exactly where a fresh fold from the snapshot lands.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      BuiltChain built = chain(db, new long[] {5, 15, 25});
+      byte[][] h = built.hashes();
+      LedgerPoint resumed = new LedgerPoint(15, h[1]);
+      byte[] snapshotStateBytes = snapshotBytes(5, h[0], 0);
+      HeaderMonitor virgin = monitor();
+      PraosNonceCheckpoint ck = checkpointAt(15, h[1], foldThrough(built.bare(), 0, 1));
+
+      assertTrue(
+          SnapshotBoot.seedMonitorAtResume(
+              virgin, resumed, Optional.of(ck), TEN_SLOT_EPOCHS, db),
+          "the exact checkpoint at the resume point seeds the virgin monitor");
+      HeaderMonitor refAtC = foldThrough(built.bare(), 0, 1);
+      assertEquals(refAtC.nonces(), virgin.nonces(), "seeded η equals a fresh fold through C");
+      assertEquals(
+          refAtC.currentEpoch(), virgin.currentEpoch(), "seeded epoch equals the fold through C");
+
+      RecordingSink core = new RecordingSink();
+      RecordingSink replay = new RecordingSink();
+      assertDoesNotThrow(
+          () ->
+              SnapshotBoot.replaySettledChainIntoCoreSink(
+                  snapshotStateBytes, core, overlayAt(resumed), db, replay, virgin, SyncTimers.OFF),
+          "a TRUST resume with the monitor seeded at C boots");
+      assertEquals(
+          List.of(new LedgerPoint(25, h[2])),
+          replay.applied,
+          "the ledger sink folds every block strictly above the resume point");
+      assertEquals(
+          foldThrough(built.bare(), 0, 2).nonces(),
+          virgin.nonces(),
+          "after the replay the monitor equals a fresh fold from the snapshot through the tip");
+    }
+  }
+
+  @Test
+  void historyRetentionSecondBootAfterSettledCheckpointBoots(@TempDir Path dir) {
+    // R7/B1, the --history-retention restart: five blocks (slots 5..45), the first boot wrote
+    // the settled checkpoint at C (slot 25) and retention pruned everything below it. The
+    // second boot resumes the overlay at C with the snapshot still at P — the (P, C] headers
+    // are gone from disk, so only the checkpoint seed can close the gap. The replay folds
+    // (C, tip] from the retained suffix (RT3 passes: everything above C is present).
+    try (ChainDb db =
+        new ChainDb(
+            new ImmutableDb(dir.resolve("immutable"), new SealPolicy(Long.MAX_VALUE, 10, 0)), 1)) {
+      BuiltChain built = chain(db, new long[] {5, 15, 25, 35, 45});
+      byte[][] h = built.hashes();
+      assertEquals(2L, db.pruneBelow(25L), "retention pruned the two blocks below the checkpoint");
+      LedgerPoint resumed = new LedgerPoint(25, h[2]);
+      byte[] snapshotStateBytes = snapshotBytes(5, h[0], 0);
+      HeaderMonitor virgin = monitor();
+      PraosNonceCheckpoint ck = checkpointAt(25, h[2], foldThrough(built.bare(), 0, 2));
+
+      assertTrue(
+          SnapshotBoot.seedMonitorAtResume(
+              virgin, resumed, Optional.of(ck), TEN_SLOT_EPOCHS, db),
+          "the checkpoint seeds the monitor even with (P, C] pruned from disk");
+      assertEquals(
+          foldThrough(built.bare(), 0, 2).nonces(),
+          virgin.nonces(),
+          "seeded η equals a fresh fold through C");
+
+      RecordingSink core = new RecordingSink();
+      RecordingSink replay = new RecordingSink();
+      assertDoesNotThrow(
+          () ->
+              SnapshotBoot.replaySettledChainIntoCoreSink(
+                  snapshotStateBytes, core, overlayAt(resumed), db, replay, virgin, SyncTimers.OFF),
+          "the second boot after the first settled checkpoint boots on the pruned store");
+      assertEquals(
+          List.of(new LedgerPoint(35, h[3]), new LedgerPoint(45, h[4])),
+          replay.applied,
+          "the ledger sink folds the retained suffix above the resume point");
+      assertEquals(
+          foldThrough(built.bare(), 0, 4).nonces(),
+          virgin.nonces(),
+          "the monitor equals a fresh fold from the snapshot through the tip");
+    }
+  }
+
+  @Test
+  void nullMonitorResumedAheadProceeds(@TempDir Path dir) {
+    // R7/B1, the --peers arm (FinishStage passes a null monitor): nothing on multi-peer reads
+    // the single-peer monitor — forge η is the LiveEpochNonce — so the gap guard stands down
+    // and the ledger replay folds (C, tip] as before.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      byte[][] h = chain(db);
+      LedgerPoint resumed = new LedgerPoint(15, h[1]);
+      byte[] snapshotStateBytes = snapshotBytes(5, h[0], 0);
+      RecordingSink core = new RecordingSink();
+      RecordingSink replay = new RecordingSink();
+
+      assertFalse(
+          SnapshotBoot.seedMonitorAtResume(
+              null, resumed, Optional.empty(), TEN_SLOT_EPOCHS, db),
+          "a null monitor is left alone, never seeded");
+      assertDoesNotThrow(
+          () ->
+              SnapshotBoot.replaySettledChainIntoCoreSink(
+                  snapshotStateBytes, core, overlayAt(resumed), db, replay, null, SyncTimers.OFF),
+          "the --peers replay with a null monitor boots past the resume point");
+      assertEquals(
+          List.of(new LedgerPoint(25, h[2])),
+          replay.applied,
+          "the ledger sink folds every block strictly above the resume point");
+    }
+  }
+
+  @Test
+  void mismatchedCheckpointLeavesTheGapRefusal(@TempDir Path dir) {
+    // R7/B1 backstop: a checkpoint that does not name the resume point (here the snapshot
+    // point P, and separately a C-point checkpoint with the wrong epoch) seeds nothing — the
+    // virgin monitor + C > P still refuses with the existing message. Never weaken a
+    // nonce/consensus check to make a boot pass.
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
+      BuiltChain built = chain(db, new long[] {5, 15, 25});
+      byte[][] h = built.hashes();
+      LedgerPoint resumed = new LedgerPoint(15, h[1]);
+      byte[] snapshotStateBytes = snapshotBytes(5, h[0], 0);
+
+      HeaderMonitor virginAtP = monitor();
+      assertFalse(
+          SnapshotBoot.seedMonitorAtResume(
+              virginAtP,
+              resumed,
+              Optional.of(checkpointAt(5, h[0], foldThrough(built.bare(), 0, 0))),
+              TEN_SLOT_EPOCHS,
+              db),
+          "a checkpoint at another point does not seed the resume");
+
+      HeaderMonitor virginBadEpoch = monitor();
+      PraosNonceCheckpoint badEpoch =
+          new PraosNonceCheckpoint(
+              15, h[1], 0L, foldThrough(built.bare(), 0, 1).nonces(), Map.of());
+      assertFalse(
+          SnapshotBoot.seedMonitorAtResume(
+              virginBadEpoch, resumed, Optional.of(badEpoch), TEN_SLOT_EPOCHS, db),
+          "a checkpoint whose epoch is not the slot's epoch does not seed the resume");
+
+      RecordingSink core = new RecordingSink();
+      RecordingSink replay = new RecordingSink();
+      IllegalStateException refused =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  SnapshotBoot.replaySettledChainIntoCoreSink(
+                      snapshotStateBytes,
+                      core,
+                      overlayAt(resumed),
+                      db,
+                      replay,
+                      virginAtP,
+                      SyncTimers.OFF),
+              "a genuine gap still refuses");
+      assertTrue(
+          refused.getMessage().contains("header monitor"),
+          "the refusal names the monitor/seed gap: " + refused.getMessage());
+      assertTrue(replay.applied.isEmpty(), "nothing folds after the refusal");
     }
   }
 }
