@@ -366,14 +366,15 @@ public final class ChainNodeQueryState implements NodeQueryState {
     ChainNodeQueryState at = new ChainNodeQueryState(sources.reader(), sources.utxo());
     at.ledgerBind.resolve();
     at.ledgerGate = sources.ledgerGate();
-    at.ocertCountersSource = ocertCountersSource;
-    at.praosNoncesSource = praosNoncesSource;
     at.networkId = networkId;
     at.maxLovelaceSupply = maxLovelaceSupply;
     at.leiosParamsForEpoch = leiosParamsForEpoch;
     at.leiosMaxKeyAgeEpochs = leiosMaxKeyAgeEpochs;
     // F8.7: not the header-envelope sources. They are the live tip's values (the multi-peer
     // follow's header validators read them back; no query does), so a past copy binds neither.
+    // R7/N2: not the live op-cert/nonce sources either (the tear 7a closed on the snapshot
+    // path): a past copy serves NeutralNonce/empty, so tag-13 refuses instead of printing the
+    // live η against a past epoch — fail-closed.
     return at;
   }
 }

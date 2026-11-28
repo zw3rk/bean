@@ -24,11 +24,9 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
 import java.io.ByteArrayOutputStream;
-import java.lang.reflect.Field;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -78,20 +76,14 @@ final class Tag8SingleFlightTest {
     return new LocalStateQueryDispatcher(2, state);
   }
 
-  private static AtomicBoolean inFlightFlag() throws Exception {
-    Field f = LocalStateQueryDispatcher.class.getDeclaredField("TAG8_IN_FLIGHT");
-    f.setAccessible(true);
-    return (AtomicBoolean) f.get(null);
-  }
-
   @AfterEach
-  void releaseTheFlag() throws Exception {
-    inFlightFlag().set(false);
+  void releaseTheFlag() {
+    LocalStateQueryDispatcher.resetTag8InFlightForTests();
   }
 
   @Test
-  void secondMaterialisedTag8RefusesNamed() throws Exception {
-    inFlightFlag().set(true);
+  void secondMaterialisedTag8RefusesNamed() {
+    LocalStateQueryDispatcher.armTag8InFlightForTests();
     DebugEpochStateSplice.Unservable refused =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
@@ -103,8 +95,8 @@ final class Tag8SingleFlightTest {
   }
 
   @Test
-  void secondStreamedTag8RefusesNamed() throws Exception {
-    inFlightFlag().set(true);
+  void secondStreamedTag8RefusesNamed() {
+    LocalStateQueryDispatcher.armTag8InFlightForTests();
     DebugEpochStateSplice.Unservable refused =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,
@@ -118,10 +110,10 @@ final class Tag8SingleFlightTest {
   }
 
   @Test
-  void releasedFlagLetsTheNextQueryThrough() throws Exception {
+  void releasedFlagLetsTheNextQueryThrough() {
     // The gate releases: with the flag clear the query proceeds PAST single-flight to the
     // splice, which refuses for its own (missing-input) reason instead.
-    inFlightFlag().set(false);
+    LocalStateQueryDispatcher.resetTag8InFlightForTests();
     DebugEpochStateSplice.Unservable refused =
         assertThrows(
             DebugEpochStateSplice.Unservable.class,

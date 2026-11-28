@@ -1134,6 +1134,19 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private static final AtomicBoolean TAG8_IN_FLIGHT = new AtomicBoolean();
 
+  /**
+   * R7/N3: test-only reset for the single-flight gate ({@code Tag8SingleFlightTest} drives the
+   * flag directly instead of poking the static through reflection).
+   */
+  static void resetTag8InFlightForTests() {
+    TAG8_IN_FLIGHT.set(false);
+  }
+
+  /** R7/N3: test-only arm for the single-flight gate (see {@link #resetTag8InFlightForTests}). */
+  static void armTag8InFlightForTests() {
+    TAG8_IN_FLIGHT.set(true);
+  }
+
   private byte[] debugEpochState(boolean dijkstra) {
     if (!TAG8_IN_FLIGHT.compareAndSet(false, true)) {
       throw new DebugEpochStateSplice.Unservable("tag 8 already running (single-flight)");

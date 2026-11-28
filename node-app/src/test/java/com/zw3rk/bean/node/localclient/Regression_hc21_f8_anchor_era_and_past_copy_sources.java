@@ -29,6 +29,8 @@ import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Governance.ProtocolVersion;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -146,6 +148,15 @@ final class Regression_hc21_f8_anchor_era_and_past_copy_sources {
     ChainReader reader = reader(new ArrayList<>());
     ChainNodeQueryState live = new ChainNodeQueryState(reader, null);
     live.bindHeaderEnvelope(() -> 10L, () -> 1100L);
+    live.bindOcertCounters(() -> java.util.Map.of("ab".repeat(28), 3L));
+    live.bindPraosNonces(
+        () ->
+            new PraosNonces(
+                Nonce.NEUTRAL,
+                Nonce.NEUTRAL,
+                Nonce.NEUTRAL,
+                Nonce.NEUTRAL,
+                Nonce.NEUTRAL));
 
     ChainNodeQueryState at =
         (ChainNodeQueryState)
@@ -153,8 +164,14 @@ final class Regression_hc21_f8_anchor_era_and_past_copy_sources {
 
     assertNull(at.enactedProtocolMajorSource(), "no tip value at a past point");
     assertNull(at.maxBlockHeaderSizeSource(), "no tip value at a past point");
+    // R7/N2: nor the live op-cert/nonce sources (the 7a tear on this path): the past copy
+    // serves NeutralNonce/empty instead of the live η against a past epoch.
+    assertNull(at.chainNonces(), "no live η at a past point");
+    assertNull(at.ocertCountersCbor(), "no live counters at a past point");
     assertNotNull(live.enactedProtocolMajorSource(), "the live state keeps its sources");
     assertNotNull(live.maxBlockHeaderSizeSource());
+    assertNotNull(live.chainNonces(), "the live state keeps its nonces");
+    assertNotNull(live.ocertCountersCbor(), "the live state keeps its counters");
   }
 
   // ---- fixture ---------------------------------------------------------------------------------
