@@ -115,6 +115,12 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
                         /* activeSlotsPerSecond= */ 0.05,
                         NO_CANDIDATE,
                         /* following= */ true,
+                        // Height-only here: the tiebreak suppliers stay disarmed (this test pins
+                        // the deferral, not the fork axis — covered by ForgeVetoStaleRuleTest).
+                        () -> null,
+                        () -> null,
+                        false,
+                        null,
                         sink)));
 
     // The synchronized System.err.printf did NOT run inline on the forge path — the whole point.
@@ -154,7 +160,7 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
       ForgeLoop.Verdict viaSink =
           ProducerWiring.monitorForgeVetoVerdict(
               LEADER, tip, WALL, NOW, K, /* activeSlotsPerSecond= */ 0.05, NO_CANDIDATE, true,
-              recording);
+              () -> null, () -> null, false, null, recording);
       ForgeLoop.Verdict viaDirect =
           captureErrVerdict(
               () ->
@@ -167,6 +173,10 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
                       /* activeSlotsPerSecond= */ 0.05,
                       NO_CANDIDATE,
                       true,
+                      () -> null,
+                      () -> null,
+                      false,
+                      null,
                       ForgeTelemetrySink.DIRECT));
 
       // The decision does not depend on the sink: always forge, always on the handed tip.
@@ -198,6 +208,10 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
                         /* activeSlotsPerSecond= */ 0.05,
                         NO_CANDIDATE,
                         true,
+                        () -> null,
+                        () -> null,
+                        false,
+                        null,
                         ForgeTelemetrySink.DIRECT)));
     assertTrue(err.contains("[forge-veto monitor]"), "DIRECT writes inline (un-wired default)");
     assertTrue(err.contains("would FORGE"), "a fresh tip logs a FORGE decision");

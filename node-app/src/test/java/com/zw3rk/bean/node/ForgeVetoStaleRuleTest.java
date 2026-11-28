@@ -17,15 +17,22 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.consensus.SelectView;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.ForgeSyncGate.ForgeAction;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -206,6 +213,103 @@ final class ForgeVetoStaleRuleTest {
   }
 
   @Test
+  void envSourcedKCountsAsExplicit_positive() {
+    // The live-preview/preprod posture: the flag arrives via the environment, not the CLI.
+    NodeConfig c =
+        NodeConfig.parse(
+            new String[] {"--network", "preview"},
+            Map.of("BEAN_FORGE_MAX_SLOTS_BEHIND", "45"));
+    assertEquals(45, c.forgeMaxSlotsBehind());
+    assertEquals(true, c.forgeMaxSlotsBehindSet(), "an env-set K pins the override");
+    assertEquals(
+        45,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            c.forgeMaxSlotsBehind(), c.forgeMaxSlotsBehindSet(), F_LEIOS, c.forgeVetoStalePBound()),
+        "env K=45 keeps the OLD threshold by design (the recount precondition)");
+  }
+
+  @Test
+  void envSourcedBoundParses_cliBeatsEnv() {
+    NodeConfig fromEnv =
+        NodeConfig.parse(
+            new String[] {"--network", "preview"},
+            Map.of("BEAN_FORGE_VETO_STALE_P_BOUND", "1e-2"));
+    assertEquals(1e-2, fromEnv.forgeVetoStalePBound(), "env-sourced P bound parses");
+    assertEquals(false, fromEnv.forgeMaxSlotsBehindSet(), "an unset K stays unset");
+
+    NodeConfig cliWins =
+        NodeConfig.parse(
+            new String[] {"--forge-max-slots-behind", "30"},
+            Map.of("BEAN_FORGE_MAX_SLOTS_BEHIND", "45"));
+    assertEquals(30, cliWins.forgeMaxSlotsBehind(), "CLI beats env");
+    assertEquals(true, cliWins.forgeMaxSlotsBehindSet());
+  }
+
+  @Test
+  void blankEnvKIsNotExplicit_nonNumericEnvFailsLoudly_negative() {
+    NodeConfig blank =
+        NodeConfig.parse(
+            new String[] {"--network", "preview"}, Map.of("BEAN_FORGE_MAX_SLOTS_BEHIND", "  "));
+    assertEquals(false, blank.forgeMaxSlotsBehindSet(), "a blank env K is not an override");
+    assertEquals(
+        180,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            blank.forgeMaxSlotsBehind(), blank.forgeMaxSlotsBehindSet(), F_LEIOS, P_BOUND),
+        "a blank env K defers to the derived threshold");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            NodeConfig.parse(
+                new String[] {"--network", "preview"},
+                Map.of("BEAN_FORGE_MAX_SLOTS_BEHIND", "soon")),
+        "a non-numeric env K fails loudly, never silently defaulting");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            NodeConfig.parse(
+                new String[] {"--network", "preview"},
+                Map.of("BEAN_FORGE_VETO_STALE_P_BOUND", "wide")),
+        "a non-numeric env bound fails loudly, never silently defaulting");
+  }
+
+  // ---- praos→f wiring (the threshold the producer actually uses) ----------------
+
+  private static PraosParams genesisF(long num, long den) {
+    return new PraosParams(2160, Ratio.of(num, den), 129_600L, 62);
+  }
+
+  @Test
+  void producerThresholdFollowsTheGenesisF_positive() {
+    assertEquals(
+        0.05, ProducerWiring.vetoActiveSlots(genesisF(1, 20)), 0.0, "leios/mainnet f=1/20");
+    assertEquals(
+        180,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            45, false, ProducerWiring.vetoActiveSlots(genesisF(1, 20)), P_BOUND),
+        "the producer's unset-K threshold on f=0.05");
+    assertEquals(
+        88,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            45, false, ProducerWiring.vetoActiveSlots(genesisF(1, 10)), P_BOUND),
+        "a denser genesis f moves the producer's threshold — never a bean constant");
+  }
+
+  @Test
+  void producerThresholdIsNotTheOldConstant_explicitKWins_negative() {
+    assertNotEquals(
+        45,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            45, false, ProducerWiring.vetoActiveSlots(genesisF(1, 20)), P_BOUND),
+        "an unset K must not shadow the derived threshold with the retired 45");
+    assertEquals(
+        45,
+        ForgeSyncGate.resolveStaleTipThreshold(
+            45, true, ProducerWiring.vetoActiveSlots(genesisF(1, 20)), P_BOUND),
+        "an explicit K still wins verbatim, whatever the genesis f");
+  }
+
+  @Test
   void boundRejectsTheDegenerateEndpoints() {
     assertThrows(
         IllegalArgumentException.class,
@@ -231,6 +335,25 @@ final class ForgeVetoStaleRuleTest {
       long threshold,
       double f,
       long bestCandidate) {
+    return loggedLineWithFork(
+        leaderSlot, tip, wallClockSlot, threshold, f, bestCandidate, null, null, false);
+  }
+
+  /**
+   * As {@link #loggedLine}, with the ENFORCE-equivalent fork-choice inputs: our own tip view, the
+   * torn-free best-candidate snapshot, the abandon policy, and the chain order. {@code null}
+   * views (or {@code abandon=false}) disarm the equal-height tiebreak — height-only, as before.
+   */
+  private static String loggedLineWithFork(
+      long leaderSlot,
+      Optional<StoredBlock> tip,
+      long wallClockSlot,
+      long threshold,
+      double f,
+      long bestCandidate,
+      SelectView ours,
+      ForgeSyncGate.BestCandidateTip best,
+      boolean abandon) {
     ByteArrayOutputStream buf = new ByteArrayOutputStream();
     PrintStream saved = System.err;
     try {
@@ -244,6 +367,10 @@ final class ForgeVetoStaleRuleTest {
           f,
           bestCandidate,
           /* following= */ true,
+          () -> ours,
+          () -> best,
+          abandon,
+          ChainOrder.conway(),
           ForgeTelemetrySink.DIRECT);
     } finally {
       System.setErr(saved);
@@ -271,5 +398,53 @@ final class ForgeVetoStaleRuleTest {
     String line = loggedLine(S, tip(500, S - 20), S, 180, F_LEIOS, 501);
     assertTrue(line.contains("peer_tip_ahead=true"), "a strictly higher candidate shows");
     assertTrue(line.contains("would SKIP"), "peer-ahead vetoes below the lag threshold");
+  }
+
+  // ---- Nit 2: MONITOR logs the ENFORCE-equivalent verdict (equal-height VRF tiebreak) ----
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static SelectView forkView(long slot, int issuer, int vrf) {
+    return new SelectView(100, slot, filled(28, issuer), 0, filled(64, vrf));
+  }
+
+  private static ForgeSyncGate.BestCandidateTip candidate(SelectView cand) {
+    return new ForgeSyncGate.BestCandidateTip(cand, filled(32, 0xCC));
+  }
+
+  @Test
+  void monitorLogSkipsAnEqualHeightForkWeWouldLose_positive() {
+    // Lag 20 « 180 with no height deficit: height-only would FORGE. The validated sibling at the
+    // same height wins the VRF tiebreak, so ENFORCE would SKIP — MONITOR must log the same.
+    SelectView ours = forkView(50, 0xA1, 0x80);
+    SelectView cand = forkView(52, 0xB2, 0x40);
+    assertTrue(ChainOrder.conway().preferCandidate(ours, cand), "sanity: we lose the tie");
+    String line =
+        loggedLineWithFork(S, tip(100, S - 20), S, 180, F_LEIOS, 100, ours, candidate(cand), true);
+    assertTrue(line.contains("would SKIP"), "losing the equal-height VRF tie logs SKIP");
+  }
+
+  @Test
+  void monitorLogForgesAnEqualHeightForkWeWouldWin_positive() {
+    SelectView ours = forkView(50, 0xA1, 0x40);
+    SelectView cand = forkView(52, 0xB2, 0x80);
+    assertFalse(ChainOrder.conway().preferCandidate(ours, cand), "sanity: we win the tie");
+    String line =
+        loggedLineWithFork(S, tip(100, S - 20), S, 180, F_LEIOS, 100, ours, candidate(cand), true);
+    assertTrue(line.contains("would FORGE"), "winning the equal-height VRF tie logs FORGE");
+  }
+
+  @Test
+  void monitorLogStaysHeightOnlyWithoutTheAbandonPolicy_negative() {
+    // Same losing tie, but the policy is off (a relayed producer keeps its tie): height-only.
+    SelectView ours = forkView(50, 0xA1, 0x80);
+    SelectView cand = forkView(52, 0xB2, 0x40);
+    String line =
+        loggedLineWithFork(S, tip(100, S - 20), S, 180, F_LEIOS, 100, ours, candidate(cand), false);
+    assertTrue(line.contains("would FORGE"), "without abandon, the tiebreak stays disarmed");
   }
 }
