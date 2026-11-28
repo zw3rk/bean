@@ -183,7 +183,7 @@ final class MultiPeerGateTimingTest {
   // ── round 11 item 3: the per-interval summary line ───────────────────────────────────────
 
   @Test
-  void summaryIsEmptyUntilAFulllIntervalThenReportsMarginalRates() {
+  void summaryIsEmptyUntilAFullIntervalThenReportsMarginalRates() {
     MultiPeerGateTiming timing = new MultiPeerGateTiming();
     assertTrue(timing.summaryIfDue(2).isEmpty(), "nothing judged yet");
     timing.addGateTotal(10_000_000L);

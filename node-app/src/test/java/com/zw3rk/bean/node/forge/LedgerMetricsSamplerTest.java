@@ -128,8 +128,12 @@ final class LedgerMetricsSamplerTest {
       String text = capture.text();
       assertTrue(text.contains("\"ns\":\"LedgerMetrics\""), text);
       assertTrue(text.contains("\"slot\":9"), text);
-      assertTrue(text.contains("\"utxoSize\":1"), text);
+      // utxoSize is the last data key, so the closing brace pins the exact value.
+      assertTrue(text.contains("\"utxoSize\":1}"), text);
       assertTrue(text.contains("\"delegMapSize\":1"), text);
+      // Two blocks (0..1) over slots 5..9: (1-0)/(9-0) = 1/9.
+      assertTrue(text.contains("\"chainDensity\":" + (1.0 / 9.0)), text);
+      assertTrue(text.contains("\"sev\":\"Info\""), text);
     } finally {
       capture.uninstall();
     }
