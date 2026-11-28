@@ -173,6 +173,11 @@ Forge blocks as a stake pool on the validated tip, using the live eta and the po
 .br
 Default: off.
 .TP
+\fB\-\-allow\-debug\-epoch\-state\fR
+Serve GetCBOR(DebugEpochState) (tag 8) even when running as a producer. A producer refuses tag 8 by default: the gather holds the ledger tracker lock for its whole duration and stalls block application. Pass this flag only to take that stall deliberately (never on a block\-producing mainnet node).
+.br
+Default: off.
+.TP
 \fB\-\-pool\-keys\fR \fIDIR[,DIR...]\fR
 Key directories, one per pool, comma\-separated or the flag repeated. All pools share the chain database and follow, each with its own sigma, VRF key and operational certificate.
 .br
@@ -1400,6 +1405,18 @@ INSTANCE, (i). Operational kill switch, default true (only false disables). True
 .TP
 \fBcardano.bean.n2c.utxoScanLog\fR
 INSTANCE, (iii). Default false; boolean. When true, logs one INFO line per by\-address scan (answered, deferred, dropped\-closed, waiting, took). It is written outside the batcher lock. The backlog WARN (16 or more waiting, at most once a minute) is always on. Read once per SnapshotUtxoLsm at construction.
+.TP
+\fBcardano.bean.tag8.spoolDir\fR
+INSTANCE, (i). Unset/blank (default): the JVM temp dir. Set to a directory to spool the streamed tag\-8 UTxO scan there instead — the spool holds the whole packed UTxO (GB\-scale on mainnet), so it needs a volume with room. The directory must exist and be writable, or the scan refuses.
+.TP
+\fBcardano.bean.n2c.tag8timings\fR
+INSTANCE, (i). Default off (unset/anything\-but\-true). When true, the tag\-8 serve records a phase breakdown (gather vs UTxO scan vs finish/emit plus entry count and section bytes) and logs one line per serve; this is the B3 mainnet measurement instrumentation. When off, a serve takes one extra object allocation and no time calls.
+.TP
+\fBcardano.bean.n2c.maxDebugEpochStateBytes\fR
+INSTANCE, (i). The materialised tag\-8 UTxO section cap. Default: heap\-relative (max(16 MB, maxHeap/8), 256 MB ceiling). Override with an explicit byte count; clamped to [1, Integer.MAX_VALUE \- 8].
+.TP
+\fBcardano.bean.n2c.maxStreamedDebugEpochStateBytes\fR
+INSTANCE, (i). The streamed tag\-8 UTxO section cap. Default: 8 GiB. Override with an explicit byte count; clamped to [1, Long.MAX_VALUE].
 .TP
 \fBcardano.bean.param.refuseGenesisFallback\fR
 See the audit document.
