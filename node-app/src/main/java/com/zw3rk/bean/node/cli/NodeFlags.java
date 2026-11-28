@@ -170,6 +170,12 @@ public final class NodeFlags {
           of(PRODUCER, "--producer", null, "off",
               "Forge blocks as a stake pool on the validated tip, using the live eta and the"
                   + " pool's live sigma. Loads keys from --pool-keys. Requires --snapshot."),
+          of(PRODUCER, "--allow-debug-epoch-state", null, "off",
+              "Serve GetCBOR(DebugEpochState) (tag 8) even when running as a producer. A"
+                  + " producer refuses tag 8 by default: the gather holds the ledger tracker"
+                  + " lock for its whole duration and stalls block application. Pass this flag"
+                  + " only to take that stall deliberately (never on a block-producing mainnet"
+                  + " node)."),
           of(PRODUCER, "--pool-keys", "DIR[,DIR...]", "wallet/NETWORK",
               "Key directories, one per pool, comma-separated or the flag repeated. All pools"
                   + " share the chain database and follow, each with its own sigma, VRF key and"

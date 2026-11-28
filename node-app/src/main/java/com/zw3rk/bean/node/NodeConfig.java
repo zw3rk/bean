@@ -41,6 +41,10 @@ public record NodeConfig(
     boolean insecureSnapshot,
     Path ancillaryVkey,
     boolean producerMode,
+    // --allow-debug-epoch-state: serve GetCBOR(DebugEpochState) (tag 8) even when running as a
+    // producer. Default-refused on a producer: the gather materialises O(accounts + snapshots)
+    // under the tracker lock and stalls block application for its whole duration (R6/F5).
+    boolean allowDebugEpochState,
     List<Path> poolKeysDirs,
     int producerProtocolMajor,
     int listenPort,
@@ -445,6 +449,7 @@ public record NodeConfig(
     // only slots the pool leads — needs active stake on a real network (a sole-pool devnet leads
     // every eligible slot). Requires --snapshot (the producer seeds η/σ from it).
     boolean producerMode = false;
+    boolean allowDebugEpochState = false;
     // --pool-keys accepts one or more key dirs (comma-separated, or the flag repeated): one
     // producer
     // per pool, all sharing the ChainDb + the live follow-η, each with its own σ/VRF/opcert (Q3
@@ -692,6 +697,7 @@ public record NodeConfig(
         case "--insecure-snapshot" -> insecureSnapshot = true;
         case "--mithril-ancillary-vkey" -> ancillaryVkey = Path.of(args[++i]);
         case "--producer" -> producerMode = true;
+        case "--allow-debug-epoch-state" -> allowDebugEpochState = true;
         case "--pool-keys" -> {
           for (String d : parseCommaList("--pool-keys", args[++i])) {
             poolKeysDirs.add(Path.of(d));
@@ -849,6 +855,7 @@ public record NodeConfig(
         insecureSnapshot,
         ancillaryVkey,
         producerMode,
+        allowDebugEpochState,
         poolKeysDirs,
         producerProtocolMajor,
         listenPort,

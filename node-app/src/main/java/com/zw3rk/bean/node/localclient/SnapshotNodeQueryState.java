@@ -159,6 +159,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
   private volatile Supplier<PraosNonces> praosNoncesSource;
 
+  // R6/F5: refuse GetCBOR(DebugEpochState) (tag 8) on a producing node unless the operator opted
+  // in with --allow-debug-epoch-state. The gather holds the ledger tracker lock for its whole
+  // duration, stalling block application — a forge stall the producer must take deliberately,
+  // never by accident. Set once from the boot's producer mode + opt-in; a past-point copy
+  // (atPoint) re-arms it below, since a pinned session on a producer refuses tag 8 the same way.
+  private volatile boolean refuseDebugEpochState;
+
   // DEBUG-EPOCHSTATE (tag 8) live inputs, all tip-bound. Deliberately NOT copied by atPoint: a
   // past-point acquire must refuse tag 8, never serve the tip's committee/enactment state. Null
   // until bound (then tag 8 refuses with the missing source named).
@@ -397,8 +404,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     at.snapshotEpoch = snapshotEpoch;
     at.pulserProposalsSource = pulserProposalsSource;
     at.slotToEpoch = slotToEpoch;
-    at.ocertCountersSource = ocertCountersSource;
-    at.praosNoncesSource = praosNoncesSource;
+    // R6/F7: a past copy binds NEITHER the live op-cert counters NOR the live Praos nonces (both
+    // stay null, as on an unbound node): serving the live η against a past epoch would print a
+    // wrong schedule, so tag-13 answers NeutralNonce here and the CLI refuses — fail-closed. The
+    // same tear the pinned-tip session would otherwise read (tip at the point, η live).
+    // R6/F5: a pinned past-point session on a producer refuses tag 8 the same way (the pin does
+    // not lift the forge stall).
+    at.refuseDebugEpochState = refuseDebugEpochState;
     return at;
   }
 
@@ -772,8 +784,28 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return src == null ? null : src.get();
   }
 
+  /**
+   * R6/F5: arm (or disarm) the producer tag-8 refusal. Called once from the boot with {@code
+   * producerMode && !allowDebugEpochState}: a producing node then refuses tag 8 fail-closed
+   * instead of stalling block application under the tracker lock for the gather's whole duration.
+   */
+  public void setRefuseDebugEpochState(boolean refuse) {
+    this.refuseDebugEpochState = refuse;
+  }
+
+  /** Whether tag 8 is currently refused on this state (the producer default-refusal). */
+  public boolean refusesDebugEpochState() {
+    return refuseDebugEpochState;
+  }
+
   @Override
   public byte[] debugEpochStateCbor(boolean dijkstra) {
+    if (refuseDebugEpochState) {
+      throw new DebugEpochStateSplice.Unservable(
+          "tag 8 refused on a producing node: the gather would stall block application under the"
+              + " ledger tracker lock. Restart with --allow-debug-epoch-state to serve it anyway"
+              + " (never on a block-producing mainnet node).");
+    }
     return DebugEpochStateSplice.serve(this, tag8TipSlot(), dijkstra);
   }
 
@@ -782,6 +814,12 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       boolean dijkstra,
       java.io.OutputStream out,
       java.util.function.BooleanSupplier clientOpen) {
+    if (refuseDebugEpochState) {
+      throw new DebugEpochStateSplice.Unservable(
+          "tag 8 refused on a producing node: the gather would stall block application under the"
+              + " ledger tracker lock. Restart with --allow-debug-epoch-state to serve it anyway"
+              + " (never on a block-producing mainnet node).");
+    }
     DebugEpochStateSplice.serveStreamed(this, tag8TipSlot(), dijkstra, out, clientOpen);
     return true;
   }
