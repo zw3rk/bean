@@ -114,26 +114,85 @@ final class NodeFlagRegistryTest {
     assertEquals("unknown argument: --no-such-flag", e.getMessage());
   }
 
-  @Test
-  void everyEnvironmentVariableTheParserReadsIsDocumented() throws IOException {
-    String src = Files.readString(SOURCE);
-    Set<String> read = new TreeSet<>();
-    Matcher m = Pattern.compile("getenv\\(\"(BEAN_[A-Z0-9_]+)\"\\)").matcher(src);
-    while (m.find()) {
-      read.add(m.group(1));
+  /**
+   * Every {@code BEAN_*} variable the parser reads, whether through the live process environment
+   * ({@code getenv("BEAN_…")}) or the test seam ({@code env.get("BEAN_…")}), directly or via a
+   * {@code String} constant ({@code env.get(SOME_ENV)} with {@code SOME_ENV = "BEAN_…"}). The bare
+   * {@code System.getenv()} map hand-off and the {@code parseIntEnv("BEAN_…", …)} name arguments
+   * are not reads on their own: each real read goes through one of the matched call sites.
+   */
+  private static Set<String> envVarsReadIn(String src) {
+    Matcher defs =
+        Pattern.compile("final\\s+String\\s+([A-Za-z0-9_]+)\\s*=\\s*\"(BEAN_[A-Z0-9_]+)\"")
+            .matcher(src);
+    java.util.Map<String, String> constants = new java.util.HashMap<>();
+    while (defs.find()) {
+      constants.put(defs.group(1), defs.group(2));
     }
+    Set<String> read = new TreeSet<>();
+    Matcher m =
+        Pattern.compile("(?:getenv|\\.get)\\(\\s*(?:\"(BEAN_[A-Z0-9_]+)\"|([A-Za-z0-9_]+))\\s*\\)")
+            .matcher(src);
+    while (m.find()) {
+      if (m.group(1) != null) {
+        read.add(m.group(1));
+      } else {
+        String resolved = constants.get(m.group(2));
+        if (resolved != null) {
+          read.add(resolved);
+        }
+      }
+    }
+    return read;
+  }
+
+  private static Set<String> documentedEnvVars() {
     Set<String> documented = new TreeSet<>();
     for (CliFlag f : NodeFlags.FLAGS) {
       if (f.env() != null) {
         documented.add(f.env());
       }
     }
+    return documented;
+  }
+
+  /**
+   * Parser env reads deliberately absent from {@code --help} and the man pages: the dev/test-only
+   * override that defeats the public-network {@code --leios} refusal. Advertising it in the
+   * operator docs would put the footgun next to the switch; its siblings ({@code
+   * BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE} in {@code BootConfigStage}, {@code
+   * BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT} in {@code SnapshotBoot}) are likewise
+   * unadvertised. Asserted by exact equality below, so any new undocumented read — or the
+   * documenting/removal of this one — fails loudly.
+   */
+  private static final Set<String> ENV_NOT_ADVERTISED = Set.of("BEAN_ALLOW_PUBLIC_NETWORK_LEIOS");
+
+  @Test
+  void everyEnvironmentVariableTheParserReadsIsDocumented() throws IOException {
+    String src = Files.readString(SOURCE);
+    Set<String> read = envVarsReadIn(src);
+    Set<String> documented = documentedEnvVars();
     Set<String> missing = new TreeSet<>(read);
     missing.removeAll(documented);
-    assertEquals(Set.of(), missing, "environment variables read but not documented");
+    assertEquals(
+        ENV_NOT_ADVERTISED, missing, "environment variables read but not documented");
     Set<String> stale = new TreeSet<>(documented);
     stale.removeAll(read);
     assertEquals(Set.of(), stale, "environment variables documented but not read");
+  }
+
+  @Test
+  void anUndocumentedEnvReadIsDetected() {
+    String fixture =
+        "static final String FIXTURE_ENV = \"BEAN_FIXTURE_CONST\";\n"
+            + "boolean a = isEnvTrue(env.get(\"BEAN_NOPE\"));\n"
+            + "String b = System.getenv(\"BEAN_NOPE2\");\n"
+            + "boolean c = isEnvTrue(env.get(FIXTURE_ENV));\n";
+    Set<String> read = envVarsReadIn(fixture);
+    assertEquals(Set.of("BEAN_FIXTURE_CONST", "BEAN_NOPE", "BEAN_NOPE2"), read);
+    Set<String> missing = new TreeSet<>(read);
+    missing.removeAll(documentedEnvVars());
+    assertEquals(Set.of("BEAN_FIXTURE_CONST", "BEAN_NOPE", "BEAN_NOPE2"), missing);
   }
 
   @Test

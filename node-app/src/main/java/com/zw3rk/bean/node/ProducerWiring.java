@@ -4115,8 +4115,10 @@ final class ProducerWiring {
    *
    * <p><b>Fix.</b> MONITOR never blocks — it <em>always</em> forges on the tip {@code forgeSlot}
    * read; only <em>where/when</em> the "would FORGE/SKIP" line is written changes, never the
-   * decision. The {@link ForgeSyncGate#forgeAction height-only ForgeAction} it logs (the same the
-   * inline gate computed) and the {@code lag} string are built <em>inside</em> the submitted task,
+   * decision. The {@link ForgeSyncGate#forgeAction ForgeAction} it logs — the ENFORCE-equivalent
+   * verdict (height-only lag axis plus the equal-height VRF tiebreak under the abandon policy, so
+   * the soak telemetry calibrates exactly what ENFORCE will do) — and the {@code lag} string are
+   * built <em>inside</em> the submitted task,
    * so neither the formatting nor the flush sits in the {@code forge_gate} stage. This mirrors #164
    * (the 🎲 decision log) and #141 (the ⚒️ forge log), which moved their writes off the forge
    * thread the same way.
@@ -4133,17 +4135,46 @@ final class ProducerWiring {
       Optional<StoredBlock> tip,
       long wallClockSlot,
       long nowMillis,
-      long forgeMaxSlotsBehind,
+      long staleTipThreshold,
+      double activeSlotsPerSecond,
       long bestCandidateBlockNo,
       boolean following,
+      java.util.function.Supplier<SelectView> ourTipView,
+      java.util.function.Supplier<ForgeSyncGate.BestCandidateTip> bestCandidate,
+      boolean abandonOwnForkAtEqualHeight,
+      ChainOrder order,
       ForgeTelemetrySink telemetry) {
     long tipSlot = tip.map(StoredBlock::slotNo).orElse(Long.MIN_VALUE);
     long tipBlk = tip.map(StoredBlock::blockNo).orElse(Long.MIN_VALUE);
     // Defer the ForgeAction compute + the synchronized System.err.printf (format + flush) to the
     // async drain, so the forge_gate stage carries none of it. The captured primitives make the
     // logged decision reflect the forge-time state; monitor never blocks (always forgeOn(tip)).
+    // The suppliers below are evaluated INSIDE the deferred task (never on the forge path): the
+    // SelectView projection decodes the already-captured tip header, and the best-candidate
+    // snapshot is the torn-free follower view — no chainDb re-read, so the logged verdict is the
+    // forge-time one ENFORCE would have taken.
     telemetry.submit(
         () -> {
+          // The ENFORCE-equivalent fork choice: height-only, plus the equal-height VRF tiebreak
+          // under the abandon policy (mirrors LateForgeSpinner.awaitForgeableTip). Without it
+          // MONITOR would log FORGE on an equal-height fork ENFORCE would skip, and the recount
+          // would under-count the fork axis wherever --abandon-equal-height-fork is on.
+          boolean forkChoiceOk =
+              ForgeSyncGate.onBestValidatedChain(tipBlk, bestCandidateBlockNo);
+          if (forkChoiceOk
+              && abandonOwnForkAtEqualHeight
+              && ourTipView != null
+              && bestCandidate != null
+              && order != null) {
+            ForgeSyncGate.BestCandidateTip best = bestCandidate.get();
+            SelectView ours = ourTipView.get();
+            if (best != null
+                && ours != null
+                && best.view() != null
+                && best.view().blockNo() == tipBlk) {
+              forkChoiceOk = ForgeSyncGate.onBestValidatedChain(ours, best, true, order);
+            }
+          }
           ForgeSyncGate.ForgeAction action =
               ForgeSyncGate.forgeAction(
                   tipSlot,
@@ -4152,16 +4183,36 @@ final class ProducerWiring {
                   wallClockSlot,
                   nowMillis,
                   nowMillis,
-                  forgeMaxSlotsBehind,
+                  staleTipThreshold,
                   bestCandidateBlockNo,
-                  following);
-          String lag = tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+                  following,
+                  forkChoiceOk);
+          // Stale-tip redesign 2026-11-28: the dashboard / vetocompare script parses the
+          // "[forge-veto monitor]" prefix; the lag-axis inputs ride along as fields. lag=-1 and
+          // p_no_block=n/a when there is no tip. peer_tip_ahead is the validated-candidate
+          // evidence — the real stale-fork signal on a low-density net, where a large lag alone
+          // is ordinary Poisson spacing.
+          String lagProse =
+              tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
+          long lag = tipSlot == Long.MIN_VALUE ? -1 : wallClockSlot - tipSlot;
+          String pNoBlock =
+              tipSlot == Long.MIN_VALUE
+                  ? "n/a"
+                  : String.format(
+                      java.util.Locale.ROOT,
+                      "%.4g",
+                      ForgeSyncGate.noBlockProbability(lag, activeSlotsPerSecond));
+          boolean peerTipAhead =
+              bestCandidateBlockNo != Long.MIN_VALUE
+                  && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
-                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock — would %s"
+                  java.util.Locale.ROOT,
+                  "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock"
+                      + " (lag=%d threshold=%d p_no_block=%s peer_tip_ahead=%b) — would %s"
                       + " (forging anyway)",
-                  leaderSlot, lag, action));
+                  leaderSlot, lagProse, lag, staleTipThreshold, pNoBlock, peerTipAhead, action));
         });
     return ForgeLoop.Verdict.forgeOn(tip);
   }
@@ -4199,6 +4250,34 @@ final class ProducerWiring {
     } catch (RuntimeException e) {
       return null; // never break the forge thread on a tip-decode edge case ⇒ fail open
     }
+  }
+
+  /**
+   * The forge-time own-tip projection for the MONITOR log: decodes the already-captured tip header
+   * (never a chainDb re-read — the async drain may run after the tip advanced, and the forge path
+   * must not carry the decode). Fail-open {@code null}, as in {@link #safeTipView}.
+   */
+  private static SelectView vetoOwnTipView(Optional<StoredBlock> tip) {
+    if (tip.isEmpty()) {
+      return null;
+    }
+    try {
+      return SelectView.from(BlockHeader.decode(tip.get().header()));
+    } catch (RuntimeException e) {
+      return null; // never break the telemetry drain on a tip-decode edge case ⇒ fail open
+    }
+  }
+
+  /**
+   * Stale-tip redesign 2026-11-28: the chain's active-slot coefficient as the veto density — the
+   * exact genesis rational ({@code 0.05 → 1/20}, as cardano-node parses it), never a bean
+   * constant. The one f the validators also use ({@code ProductionStage} K-FPARAM), so the lag
+   * threshold the producer actually enforces ({@link ForgeSyncGate#resolveStaleTipThreshold} via
+   * the call site below) follows the genesis f. Extracted so the praos→f wiring is unit-testable.
+   */
+  static double vetoActiveSlots(PraosParams praos) {
+    return praos.activeSlotCoeff().numerator().doubleValue()
+        / praos.activeSlotCoeff().denominator().doubleValue();
   }
 
   /**
@@ -4366,6 +4445,10 @@ final class ProducerWiring {
       TipEvents tipEvents,
       NodeConfig.ForgeVetoMode forgeVetoMode,
       long forgeMaxSlotsBehind,
+      // Stale-tip redesign 2026-11-28: whether the operator explicitly set the K above (else the
+      // lag threshold is derived from f + forgeVetoStalePBound).
+      boolean forgeMaxSlotsBehindSet,
+      double forgeVetoStalePBound,
       long forgeLateSpinMillis,
       // leios-512 fix #1: the INDEPENDENT AHEAD-on-a-private-fork veto — its own rollout mode plus
       // the delivery-drought view it reads at forge-time (the last genuine peer-delivery stamp,
@@ -4495,6 +4578,14 @@ final class ProducerWiring {
     var tipEvents = spec.tipEvents();
     var forgeVetoMode = spec.forgeVetoMode();
     var forgeMaxSlotsBehind = spec.forgeMaxSlotsBehind();
+    // Stale-tip redesign 2026-11-28: the EFFECTIVE lag threshold — the operator's explicit K when
+    // set, else derived from the chain's own f (praos, from genesis — never a bean constant) and
+    // the configured probability bound. One rule for MONITOR and ENFORCE alike, so the soak
+    // telemetry calibrates exactly what ENFORCE will do ("count first, then flip").
+    double vetoF = vetoActiveSlots(praos);
+    var staleTipThreshold =
+        ForgeSyncGate.resolveStaleTipThreshold(
+            forgeMaxSlotsBehind, spec.forgeMaxSlotsBehindSet(), vetoF, spec.forgeVetoStalePBound());
     var forgeLateSpinMillis = spec.forgeLateSpinMillis();
     var aheadForkVetoMode = spec.aheadForkVetoMode();
     var deliveryDrought = spec.deliveryDrought();
@@ -4947,9 +5038,17 @@ final class ProducerWiring {
                     tip,
                     wall,
                     System.currentTimeMillis(),
-                    forgeMaxSlotsBehind,
+                    staleTipThreshold,
+                    vetoF,
                     bestCandidateBlockNo.getAsLong(),
                     following,
+                    // ENFORCE-equivalence (Nit 2): the deferred task projects the own-tip SelectView
+                    // from the already-captured tip header and reads the torn-free candidate — the
+                    // same inputs the ENFORCE spin consults, evaluated off the forge path.
+                    () -> vetoOwnTipView(tip),
+                    bestCandidateView,
+                    abandonOwnForkAtEqualHeight,
+                    forgeChainOrder,
                     monitorForgeVetoTelemetry.get());
               }
               // ENFORCE: event-driven bounded spin (may block ≤W, woken by a fresh adoption). The
@@ -4960,7 +5059,7 @@ final class ProducerWiring {
               LateForgeSpinner.Result r =
                   LateForgeSpinner.awaitForgeableTip(
                       leaderSlot,
-                      forgeMaxSlotsBehind,
+                      staleTipThreshold,
                       forgeLateSpinMillis,
                       () -> forgeSlotClock.currentSlot(Clock.systemUTC()),
                       System::currentTimeMillis,

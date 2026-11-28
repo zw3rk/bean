@@ -107,7 +107,21 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
             () ->
                 out.add(
                     ProducerWiring.monitorForgeVetoVerdict(
-                        LEADER, tip, WALL, NOW, K, NO_CANDIDATE, /* following= */ true, sink)));
+                        LEADER,
+                        tip,
+                        WALL,
+                        NOW,
+                        K,
+                        /* activeSlotsPerSecond= */ 0.05,
+                        NO_CANDIDATE,
+                        /* following= */ true,
+                        // Height-only here: the tiebreak suppliers stay disarmed (this test pins
+                        // the deferral, not the fork axis — covered by ForgeVetoStaleRuleTest).
+                        () -> null,
+                        () -> null,
+                        false,
+                        null,
+                        sink)));
 
     // The synchronized System.err.printf did NOT run inline on the forge path — the whole point.
     assertEquals("", errDuringCall, "the monitor log must not be written inline in the gate");
@@ -145,12 +159,25 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
       // The recording sink never runs the task, so no inline write; DIRECT runs it inline.
       ForgeLoop.Verdict viaSink =
           ProducerWiring.monitorForgeVetoVerdict(
-              LEADER, tip, WALL, NOW, K, NO_CANDIDATE, true, recording);
+              LEADER, tip, WALL, NOW, K, /* activeSlotsPerSecond= */ 0.05, NO_CANDIDATE, true,
+              () -> null, () -> null, false, null, recording);
       ForgeLoop.Verdict viaDirect =
           captureErrVerdict(
               () ->
                   ProducerWiring.monitorForgeVetoVerdict(
-                      LEADER, tip, WALL, NOW, K, NO_CANDIDATE, true, ForgeTelemetrySink.DIRECT));
+                      LEADER,
+                      tip,
+                      WALL,
+                      NOW,
+                      K,
+                      /* activeSlotsPerSecond= */ 0.05,
+                      NO_CANDIDATE,
+                      true,
+                      () -> null,
+                      () -> null,
+                      false,
+                      null,
+                      ForgeTelemetrySink.DIRECT));
 
       // The decision does not depend on the sink: always forge, always on the handed tip.
       assertTrue(viaSink.forge(), "monitor forges (recording sink)");
@@ -173,7 +200,19 @@ final class Regression_178_forge_gate_monitor_log_off_critical_path {
             () ->
                 out.add(
                     ProducerWiring.monitorForgeVetoVerdict(
-                        LEADER, tip, WALL, NOW, K, NO_CANDIDATE, true, ForgeTelemetrySink.DIRECT)));
+                        LEADER,
+                        tip,
+                        WALL,
+                        NOW,
+                        K,
+                        /* activeSlotsPerSecond= */ 0.05,
+                        NO_CANDIDATE,
+                        true,
+                        () -> null,
+                        () -> null,
+                        false,
+                        null,
+                        ForgeTelemetrySink.DIRECT)));
     assertTrue(err.contains("[forge-veto monitor]"), "DIRECT writes inline (un-wired default)");
     assertTrue(err.contains("would FORGE"), "a fresh tip logs a FORGE decision");
     assertFalse(out.isEmpty());
