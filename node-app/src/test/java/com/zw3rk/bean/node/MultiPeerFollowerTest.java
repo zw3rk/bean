@@ -1107,6 +1107,60 @@ final class MultiPeerFollowerTest {
   }
 
   /**
+   * M1 (round-11 review): the sibling of {@link #genesisRootedForksConvergeWhileYoung} that pins
+   * the adoption kind. The loser displaces its own block 0 for the preferred fork, so the
+   * switch is traced {@code SwitchedToAFork} — as upstream does ({@code ChainSel} classifies by
+   * {@code getRollback chainDiff > 0}) — and locli counts the P7 partition convergence as an
+   * adoption.
+   * Before the fix the empty (Origin) ancestor was treated as "never a displacement" and the same
+   * switch was traced {@code AddedToCurrentChain}.
+   */
+  @Test
+  @Timeout(30)
+  void genesisRootedForkConvergenceEmitsSwitchedToAFork(@TempDir java.nio.file.Path dir) {
+    try (TraceCapture trace = new TraceCapture()) {
+      ChainDb db =
+          new ChainDb(
+              new ImmutableDb(dir.resolve("immutable")),
+              3,
+              new ChainExtension.Parent(-1, -1, new byte[0]),
+              false);
+      // Our own block 0: a big VRF output, so the peer's block wins the equal-height tiebreak.
+      byte[] ours = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xA1), 0xFF);
+      assertTrue(db.addBlock(toBlock(ours)), "our own block 0 is stored");
+      assertTrue(db.settledTip().isEmpty(), "nothing settled yet: the immutable tip is genesis");
+      // The peer's competing block 0: same slot, different issuer, numerically smaller VRF output.
+      byte[] peerBlock = hdrWithIssuer(0, 100, new byte[0], filled(32, 0xB2), 0x01);
+      Tip peerTip = new Tip(Point.at(100, hashOf(peerBlock)), 0);
+      ScriptedPeer peer =
+          new ScriptedPeer(
+              Point.ORIGIN,
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.ORIGIN, peerTip),
+                  new ChainSyncMessage.RollForward(peerBlock, peerTip),
+                  new ChainSyncMessage.AwaitReply()));
+
+      // fallbackStart null = the production cold from-genesis boot.
+      MultiPeerFollower f = followerFrom(db, true, peer, null);
+      f.runPeer("peerA", () -> !peer.exhausted());
+
+      assertFalse(
+          f.registry().isBanned("peerA"), "the preferred fork is adopted, not banned");
+      assertArrayEquals(
+          hashOf(peerBlock), db.tip().orElseThrow().hash(), "the loser adopts the preferred fork");
+      List<String> lines = trace.adoption();
+      assertEquals(1, lines.size(), trace.out.toString());
+      assertTrue(
+          lines.get(0).contains("\"ns\":\"ChainDB.AddBlockEvent.SwitchedToAFork\""),
+          "a displacing switch is SwitchedToAFork: " + lines);
+      assertTrue(
+          lines.get(0).contains("\"newtip\":\"" + newtip(peerBlock) + "\""),
+          "the adopted tip: " + lines);
+      assertFalse(lines.get(0).contains("AddedToCurrentChain"), "not a plain extension: " + lines);
+    }
+  }
+
+  /**
    * Round 8 item 1 converse: once the immutable tip is past genesis, a genesis-rooted fork is
    * still refused — the empty anchor no longer fast-forwards, the fragment never opens, and the
    * peer is banned exactly as before (SEC-F-3 unchanged).

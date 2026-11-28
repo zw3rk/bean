@@ -180,6 +180,39 @@ final class MultiPeerGateTimingTest {
     }
   }
 
+  // ── round 11 item 3: the per-interval summary line ───────────────────────────────────────
+
+  @Test
+  void summaryIsEmptyUntilAFulllIntervalThenReportsMarginalRates() {
+    MultiPeerGateTiming timing = new MultiPeerGateTiming();
+    assertTrue(timing.summaryIfDue(2).isEmpty(), "nothing judged yet");
+    timing.addGateTotal(10_000_000L);
+    timing.recordBlock(1L, 0, 6_000_000L, 3_000_000L);
+    timing.addReconstruct(1_000_000L);
+    assertTrue(timing.summaryIfDue(2).isEmpty(), "one block is below the interval");
+    timing.addGateTotal(20_000_000L);
+    timing.recordBlock(2L, 0, 12_000_000L, 4_000_000L);
+    timing.addReconstruct(2_000_000L);
+    String line = timing.summaryIfDue(2).orElseThrow();
+    // Interval totals over 2 blocks: gate 30 ms, phase-1 18 ms, phase-2 7 ms, reconstruct 3
+    // ms — decode-rest 2 ms.
+    assertTrue(line.startsWith("[gate-timers] judged 1..2 per block wall ms: "), line);
+    assertTrue(
+        line.contains("gate=15.000 phase1=9.000 phase2=3.500 reconstruct=1.500 decode-rest=1.000"),
+        line);
+    assertTrue(timing.summaryIfDue(2).isEmpty(), "cadence: silent until the next interval");
+    // The next interval is marginal, not cumulative.
+    timing.addGateTotal(4_000_000L);
+    timing.recordBlock(3L, 0, 2_000_000L, 2_000_000L);
+    timing.recordBlock(4L, 0, 0L, 0L);
+    String second = timing.summaryIfDue(2).orElseThrow();
+    assertTrue(second.startsWith("[gate-timers] judged 3..4 per block wall ms: "), second);
+    assertTrue(
+        second.contains(
+            "gate=2.000 phase1=1.000 phase2=1.000 reconstruct=0.000 decode-rest=0.000"),
+        second);
+  }
+
   private record Fixture(
       BlockValidator validator, ReorgCoordinator.ForkBlock fork, BlockValidator.BranchBlock branchBlock) {}
 

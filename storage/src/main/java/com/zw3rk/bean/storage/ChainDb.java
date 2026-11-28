@@ -1805,18 +1805,38 @@ public final class ChainDb implements AutoCloseable {
    */
   public boolean switchToFork(
       byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
+    return switchToForkReporting(commonAncestorHash, newBlocks, allowDeepRollback).switched();
+  }
+
+  /** Outcome of a fork switch, including whether an applied switch displaced any stored blocks. */
+  public enum ForkSwitch {
+    REFUSED,
+    APPLIED,
+    APPLIED_DISPLACING_BLOCKS;
+
+    public boolean switched() {
+      return this != REFUSED;
+    }
+  }
+
+  /**
+   * As {@link #switchToFork(byte[], List, boolean)}, with displacement reported from the suffix
+   * saved for restoration under the same store monitor as the switch.
+   */
+  public ForkSwitch switchToForkReporting(
+      byte[] commonAncestorHash, List<Block> newBlocks, boolean allowDeepRollback) {
     if (!allowDeepRollback) {
       // Structural fast path, one acquisition: an ancestor still in the volatile fragment rolls
       // back via a tail-trim ({@code truncateAfter}), which can never displace the settling
       // front — so no settle fence is needed and none is taken. The check and the body share this
       // acquisition, so the ancestor cannot settle out from under us in between. (A {@code null}
       // body result is impossible here — the ancestor is in the fragment — but falls through to
-      // the fenced path rather than unboxing to an NPE.)
+      // the fenced path.)
       synchronized (this) {
         if (fragment.byHash(commonAncestorHash) != null) {
           enterSlowPath("switchToFork(fast)");
           try {
-            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            ForkSwitch fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
             if (fast != null) {
               return fast;
             }
@@ -1839,22 +1859,24 @@ public final class ChainDb implements AutoCloseable {
     // (see rollbackTo); the settler pause is taken under `this` first, so no new settle can slip
     // in before the locked switch body.
     if (!beginReanchor()) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     try {
       synchronized (this) {
         if (closed) {
-          return false;
+          return ForkSwitch.REFUSED;
         }
         enterSlowPath("switchToFork(fenced)");
         try {
-          boolean switched =
-              Boolean.TRUE.equals(
-                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
-          if (switched && allowDeepRollback) {
+          ForkSwitch result =
+              switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+          if (result == null) {
+            return ForkSwitch.REFUSED;
+          }
+          if (result.switched() && allowDeepRollback) {
             reseatHighWaterAfterTrustedReanchor();
           }
-          return switched;
+          return result;
         } finally {
           exitSlowPath();
         }
@@ -1905,9 +1927,9 @@ public final class ChainDb implements AutoCloseable {
               return new GuardedFork(true, false, List.of());
             }
             List<StoredBlock> displaced = probe.get();
-            Boolean fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
+            ForkSwitch fast = switchToForkLocked(commonAncestorHash, newBlocks, false, false);
             if (fast != null) {
-              return new GuardedFork(false, fast, displaced);
+              return new GuardedFork(false, fast.switched(), displaced);
             }
           } finally {
             exitSlowPath();
@@ -1931,9 +1953,9 @@ public final class ChainDb implements AutoCloseable {
             return new GuardedFork(true, false, List.of());
           }
           List<StoredBlock> displaced = probe.get();
-          boolean switched =
-              Boolean.TRUE.equals(
-                  switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true));
+          ForkSwitch result =
+              switchToForkLocked(commonAncestorHash, newBlocks, allowDeepRollback, true);
+          boolean switched = result != null && result.switched();
           if (switched && allowDeepRollback) {
             reseatHighWaterAfterTrustedReanchor();
           }
@@ -1956,7 +1978,7 @@ public final class ChainDb implements AutoCloseable {
    * pause instead of re-entering it. A {@code null} return means "no mutation happened, take the
    * fenced path instead".
    */
-  private Boolean switchToForkLocked(
+  private ForkSwitch switchToForkLocked(
       byte[] commonAncestorHash,
       List<Block> newBlocks,
       boolean allowDeepRollback,
@@ -1964,28 +1986,28 @@ public final class ChainDb implements AutoCloseable {
     // One publication for the whole switch (rollback + N appends, and the restore on the failure
     // path): a lock-free tip reader must see the pre-switch chain or the post-switch chain, never
     // the chain part-way through a reorg. Balanced in the finally below.
-    Boolean switched;
+    ForkSwitch result;
     fragment.beginBulk();
     try {
-      switched = switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
+      result = switchToForkBody(commonAncestorHash, newBlocks, allowDeepRollback, fenceHeld);
     } finally {
       fragment.endBulk();
     }
-    if (Boolean.TRUE.equals(switched)) {
+    if (result != null && result.switched()) {
       // The switch is committed and its tip published (endBulk above): report each new block,
       // oldest first (the adoption seam), still under the monitor so reports stay in chain order.
-      // A refused or failed switch (false/null, or a throw) reports nothing.
+      // A refused, deferred or failed switch reports nothing.
       for (Block b : newBlocks) {
         notifyAdopted(b);
       }
     }
-    return switched;
+    return result;
   }
 
   /**
    * The switch proper, run inside {@link VolatileFragment#beginBulk}'s single-publication scope.
    */
-  private Boolean switchToForkBody(
+  private ForkSwitch switchToForkBody(
       byte[] commonAncestorHash,
       List<Block> newBlocks,
       boolean allowDeepRollback,
@@ -2030,7 +2052,7 @@ public final class ChainDb implements AutoCloseable {
             && isGenesisBootstrapped()
             && (allowDeepRollback || !rollbackDepthExceedsK(-1));
     if (!empty && !ancestorInVolatile && !ancestorIsSettledTip && !ancestorIsOrigin) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
 
     // Validate the whole branch through the same contextual extension predicate used by normal
@@ -2040,12 +2062,12 @@ public final class ChainDb implements AutoCloseable {
             ? parentOf(ancestorInFragment)
             : ancestorIsSettledTip ? immutable.tipParent().orElse(null) : bootstrapParent;
     if (expectedParent == null && enforceExactChainExtensions) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     if (empty
         && expectedParent != null
         && !java.util.Arrays.equals(expectedParent.hash(), commonAncestorHash)) {
-      return false;
+      return ForkSwitch.REFUSED;
     }
     for (Block b : newBlocks) {
       // CON-7: exact succession wherever the parent is positioned (in particular the first
@@ -2059,10 +2081,10 @@ public final class ChainDb implements AutoCloseable {
       if (expectedParent != null
           && !ChainExtension.isExtension(
               expectedParent, b.blockNo(), b.slotNo(), b.prevHash(), true, requireExact)) {
-        return false;
+        return ForkSwitch.REFUSED;
       }
       if (expectedParent == null && !java.util.Arrays.equals(b.prevHash(), commonAncestorHash)) {
-        return false;
+        return ForkSwitch.REFUSED;
       }
       expectedParent = new ChainExtension.Parent(b.blockNo(), b.slotNo(), b.hash());
     }
@@ -2088,7 +2110,7 @@ public final class ChainDb implements AutoCloseable {
         // The depth bound refused the roll (unreachable after the ancestor check above, but never
         // re-append onto a chain that was NOT rolled back). rollbackTo refusing means it mutated
         // nothing, so the chain is already intact — no restore needed.
-        return false;
+        return ForkSwitch.REFUSED;
       }
       Runnable midSwitchHook = midSwitchHookForTest;
       if (midSwitchHook != null) {
@@ -2103,10 +2125,10 @@ public final class ChainDb implements AutoCloseable {
           throw new IllegalStateException("validated fork block unexpectedly failed to link");
         }
       }
-      return true;
+      return displaced.isEmpty() ? ForkSwitch.APPLIED : ForkSwitch.APPLIED_DISPLACING_BLOCKS;
     } catch (RuntimeException failure) {
       restoreVolatileSuffix(commonAncestorHash, displaced, allowDeepRollback, fenceHeld);
-      return false;
+      return ForkSwitch.REFUSED;
     }
   }
 

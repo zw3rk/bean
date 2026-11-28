@@ -5476,8 +5476,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 () -> stillPreferredAtCommit(peer, candidateTip));
         ChainSelection.Outcome outcome = report.outcome();
         // The shallow report stays in `report` (rollback depth and the detector's header list).
-        // A trusted deep switch replaces only the report whose committed tip is traced.
-        ChainDbReorgExecutor.ExecReport traced = report;
+        // Round 11 item 2: the committed tip is traced at the store switch, so no report needs
+        // to be carried for tracing anymore.
         boolean trustedSeedReanchorHeld = false;
         if (report.rejected() != null) {
           // A rejection that kept a prefix never reaches the SWITCHED call below. Trace that
@@ -5511,9 +5511,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
               ReanchorResult deep =
                   reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
               outcome = deep.outcome();
-              if (outcome == ChainSelection.Outcome.SWITCHED && deep.report() != null) {
-                traced = deep.report();
-              }
               // A HELD re-anchor (the ancestor settled off the store) must end the tick — see the
               // fall-through guard below.
               trustedSeedReanchorHeld = outcome != ChainSelection.Outcome.SWITCHED;
@@ -5599,7 +5596,9 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         // latched. On the #183 trusted deep re-anchor the depth is the shallow attempt's, measured
         // over the same fork point.
         rollbackAdoptedHeaderFormat(report.rollbackDepth());
-        traceCommitted(traced);
+        // Round 11 item 2: the success case was already emitted post-commit by the coordinator;
+        // only a rejected branch's kept prefix still needs its post-hoc line (see
+        // traceCommitted).
         observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
         // FOLLOW-10: the eager winner-adopt (adoptEagerWinner) was removed — the committed chain
         // store + A1 sink already switched via the coordinator above, and the eager live-view swap
@@ -5768,7 +5767,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // A-MED-14: this escape ABANDONS bean's own (higher) fork, so every adopt it observed on that
     // fork must be un-observed before the fresher branch's format is recorded.
     rollbackAdoptedHeaderFormat(report.rollbackDepth());
-    traceCommitted(report);
+    // Round 11 item 2: emitted post-commit by the coordinator; see traceCommitted for the
+    // rejected prefix.
     observeAdoptedHeaderFormat(committedHeaders(fragSnap.headers(), report));
     long adoptedRun = adopted;
     chainDb
@@ -5892,8 +5892,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    *     the trusted chain, {@link ChainSelection.Outcome#HELD_UNJUDGED} when the enforcing ledger
    *     gate could not judge it (C5), else {@link ChainSelection.Outcome#REJECTED_TOO_DEEP} (held,
    *     never banned). The deep report is kept either way: a rejection's retained prefix is
-   *     traced here, and a switch's committed tip is traced by the caller from this report, not
-   *     from the shallow one it still holds. A backoff returns no report.
+   *     traced here; a switch's committed tip was already traced post-commit by the coordinator
+   *     (round 11 item 2). A backoff returns no report.
    */
   private ReanchorResult reAnchorToTrustedPeer(
       String peer,
@@ -6201,14 +6201,19 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * One locli line for the tip {@code report} left appended. Nothing when the attempt appended
-   * nothing (already on chain, restored our chain, or the rejected block was first). A forward
-   * extension displaces nothing and is {@code AddedToCurrentChain}. A commit that displaced our
-   * blocks is {@code SwitchedToAFork}, even when the pre-fetch {@code rollbackDepth} was 0. One
-   * store switch is one event, for {@code report.committed()} only.
+   * Round 11 item 2: the post-hoc half of the adoption trace. The success case is emitted at the
+   * post-commit ({@link ReorgCoordinator}, one committed switch is one event); this covers only
+   * a rejected branch's kept prefix (the coordinator cannot emit there — the fold threw before
+   * the commit point). Nothing when the attempt appended nothing (already on chain, restored our
+   * chain, or the
+   * rejected block was first). A kept forward prefix is {@code AddedToCurrentChain}; a kept
+   * prefix of a displacing branch is {@code SwitchedToAFork}.
    */
   static void traceCommitted(ChainDbReorgExecutor.ExecReport report) {
+    // Round 11 item 2: only a rejected branch's kept prefix reaches this method. A success
+    // report returns here — the coordinator already emitted post-commit.
     if (report == null
+        || report.rejected() == null
         || report.appended() == ChainDbReorgExecutor.Appended.NOTHING
         || report.committed() == null) {
       return;
@@ -6444,7 +6449,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                   h.blockNo(), h.slot(), rejected.cause()));
           return Optional.empty();
         }
-        case CheckedFetch.Verified verified -> checked = verified.blocks();
+        case CheckedFetch.Verified verified -> {
+          checked = verified.blocks();
+          recordHandoff(syncTimers, verified.fetchTaskDoneNanos(), verified.blocks().size());
+        }
       }
       // Plan item 3: the body is hash-verified and not yet adopted. Fire-and-forget.
       if (!headers.isEmpty() && !checked.isEmpty()) {
@@ -6495,8 +6503,29 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     /** The body for {@code at} failed its check; the peer's connection has been ended. */
     record Rejected(BlockHeader at, Throwable cause) implements CheckedFetch {}
 
-    /** Every body matched the header that named it, in order. */
-    record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks) implements CheckedFetch {}
+    /**
+     * Every body matched the header that named it, in order. {@code fetchTaskDoneNanos} stamps
+     * when the fetch task finished the check (round 11 item 3: the follow.handoff span); 0 when
+     * the timers are off, so the resume side pays no clock read.
+     */
+    record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks, long fetchTaskDoneNanos)
+        implements CheckedFetch {}
+  }
+
+  /**
+   * Round 11 item 3: attribute the fetch task → follow thread handoff to {@link
+   * SyncTimers.Phase#FOLLOW_HANDOFF} for {@code blocks} blocks. A zero stamp (timers off) returns
+   * without reading the clock, so the resume side is free when off; {@code recordWait} itself is
+   * a no-op when off. Package-visible for tests.
+   */
+  public static void recordHandoff(SyncTimers timers, long fetchTaskDoneNanos, int blocks) {
+    if (fetchTaskDoneNanos == 0L) {
+      return;
+    }
+    timers.recordWait(
+        SyncTimers.Phase.FOLLOW_HANDOFF,
+        Math.max(0L, System.nanoTime() - fetchTaskDoneNanos),
+        blocks);
   }
 
   /**
@@ -6578,7 +6607,10 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         timers.stop(SyncTimers.Phase.FOLLOW_BODY_CHECK, bodyCheck, 1);
       }
     }
-    return Optional.of(new CheckedFetch.Verified(verified));
+    // Round 11 item 3: stamp the fetch-task completion for the follow.handoff span. One boolean
+    // test when the timers are off (stamp 0, no clock read anywhere on this path).
+    long fetchTaskDoneNanos = syncTimers.enabled() ? System.nanoTime() : 0L;
+    return Optional.of(new CheckedFetch.Verified(verified, fetchTaskDoneNanos));
   }
 
   /**
