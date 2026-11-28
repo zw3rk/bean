@@ -36,12 +36,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * R6/F2: the tag-13 settled-lag guard ({@link MultiPeerFollowBoot#tipAlignedNonces}). The settled
- * checkpointer folds only to the settled tip — k blocks behind — so for the first k blocks of
- * each epoch it still serves η<sub>N</sub> while GetEpochNo (read off the live tip) already says
- * N+1, and {@code cardano-cli --current} then prints a WRONG slot list. The guard serves the
- * settled nonces only while the settled epoch matches the selected chain's epoch, else
- * {@code null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour).
+ * R6/F2 (R7/N1): the tag-13 settled-lag guard ({@link MultiPeerFollowBoot#tipAlignedNonces}).
+ * The settled checkpointer folds only to the settled tip — k blocks behind — so for the first k
+ * blocks of each epoch it still serves η<sub>N</sub> while GetEpochNo (read off the live tip)
+ * already says N+1, and {@code cardano-cli --current} then prints a WRONG slot list. The guard
+ * serves the settled nonces only while the settled epoch matches the chain tip's epoch — the
+ * same {@code epochOf(chainDb tip slot)} quantity GetEpochNo computes — else {@code null}
+ * (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour).
  */
 final class TipAlignedNoncesTest {
 
@@ -79,13 +80,14 @@ final class TipAlignedNoncesTest {
   }
 
   @Test
-  void servesBeforeTheFirstAdoption() {
-    // Regression: with no published tip epoch yet (Long.MIN_VALUE) nothing newer is known, so
-    // the guard keeps the pre-guard behaviour instead of refusing every query on a fresh boot.
+  void refusesWhenTipEpochUnknown() {
+    // R7/N1: the MIN_VALUE serve arm is gone. An unreadable tip (empty store) refuses
+    // fail-closed instead of serving the settled η against an unknown GetEpochNo — the old
+    // arm served here, reopening the stage-12→first-adoption window.
     PraosNonces settled = nonces(0x10);
     Supplier<PraosNonces> guarded =
         MultiPeerFollowBoot.tipAlignedNonces(() -> settled, () -> 669L, () -> Long.MIN_VALUE);
-    assertSame(settled, guarded.get(), "unpublished tip serves the settled nonces");
+    assertNull(guarded.get(), "an unknown tip epoch refuses, never serves a stale η");
   }
 
   // ---- boundary-lag fixture: a real settled fold in epoch 0, tip published in epoch 1 --------
@@ -124,24 +126,25 @@ final class TipAlignedNoncesTest {
         .toByteArray();
   }
 
+  private static byte[] appendBlock(ChainDb db, long blockNo, long slot, byte[] prevHash) {
+    byte[] b = blockBytes(blockNo, slot, prevHash);
+    BlockHeader h = BlockHeader.decode(b);
+    assertTrue(
+        db.addBlock(new ChainDb.Block(blockNo, slot, h.headerHash(), prevHash, b, new byte[] {0x01})),
+        "block " + blockNo + " appended");
+    return h.headerHash();
+  }
+
   @Test
   void boundaryLagFixtureRefusesTheStaleEta(@TempDir Path dir) {
-    // Two linked blocks straddling the epoch boundary (slots 5 and 15, 10-slot epochs); k=1
-    // settles the first, so the checkpointer's fold sits in epoch 0 while the selected chain has
-    // adopted epoch 1 — exactly the first-k-blocks window the review names.
+    // R7/N1: the stage-12→first-adoption window through the real chain tip (the production
+    // supplier: epochOf(chainDb tip slot), what GetEpochNo computes). Blocks at slots 5 and 15
+    // (10-slot epochs, k=1) settle the first, so the settled fold sits in epoch 0 while the tip
+    // is already in epoch 1 — tag-13 refuses. A third block at slot 18 (still epoch 1) settles
+    // the slot-15 block, the epochs realign, and the settled nonces serve again.
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 1)) {
-      byte[] b0 = blockBytes(0, 5, BASE_HASH);
-      byte[] b1 = blockBytes(1, 15, BlockHeader.decode(b0).headerHash());
-      assertTrue(
-          db.addBlock(new ChainDb.Block(0, 5, BlockHeader.decode(b0).headerHash(), BASE_HASH, b0,
-              new byte[] {0x01})),
-          "block 0 appended");
-      assertTrue(
-          db.addBlock(
-              new ChainDb.Block(
-                  1, 15, BlockHeader.decode(b1).headerHash(), BlockHeader.decode(b0).headerHash(),
-                  b1, new byte[] {0x01})),
-          "block 1 appended");
+      byte[] h0 = appendBlock(db, 0, 5, BASE_HASH);
+      byte[] h1 = appendBlock(db, 1, 15, h0);
       db.awaitSettled();
 
       SettledNonceCheckpointer checkpointer =
@@ -161,28 +164,32 @@ final class TipAlignedNoncesTest {
           "k=1 settles all but the tip: the settled tip is the slot-5 block");
       assertEquals(0L, checkpointer.settledEpoch(), "the settled fold sits in epoch 0");
 
-      LiveEpochNonce live = new LiveEpochNonce();
       Supplier<PraosNonces> guarded =
           MultiPeerFollowBoot.tipAlignedNonces(
               checkpointer::praosNoncesSnapshot,
               checkpointer::settledEpoch,
-              live::currentEpoch);
-      assertSame(
-          checkpointer.praosNoncesSnapshot(),
-          guarded.get(),
-          "before the first adoption the settled nonces are served");
-
-      live.set(1L, filled(32, 0xAB), filled(32, 0xCD), true);
+              () ->
+                  db.tip()
+                      .map(t -> TEN_SLOT_EPOCHS.epochOf(t.slotNo()))
+                      .orElse(Long.MIN_VALUE));
       assertNull(
           guarded.get(),
-          "the adopted chain reached epoch 1 while the settled fold is still in epoch 0:"
-              + " tag-13 must refuse, not serve η(0) against GetEpochNo == 1");
+          "settled epoch 0 vs tip epoch 1 (a restart in the first k blocks of the epoch,"
+              + " volatile suffix in N+1): tag-13 must refuse, not serve η(0) against"
+              + " GetEpochNo == 1");
 
-      live.set(0L, filled(32, 0xAB), filled(32, 0xCD), true);
+      appendBlock(db, 2, 18, h1);
+      db.awaitSettled();
+      checkpointer.advance(db);
+      assertEquals(
+          15L,
+          db.settledTip().orElseThrow().slotNo(),
+          "k=1 settles all but the tip: the settled tip is now the slot-15 block");
+      assertEquals(1L, checkpointer.settledEpoch(), "the settled fold reached epoch 1");
       assertSame(
           checkpointer.praosNoncesSnapshot(),
           guarded.get(),
-          "epochs realigned: the settled nonces are served again");
+          "epochs realigned at the tip: the settled nonces are served again");
     }
   }
 

@@ -110,23 +110,20 @@ final class MultiPeerFollowBoot {
    * still serves η<sub>N</sub> while GetEpochNo (read off the live tip) already says N+1, and
    * {@code cardano-cli --current} then prints a WRONG slot list (before the checkpointer binding,
    * tag-13 answered NeutralNonce and the CLI refused — safe). The supplier serves the settled
-   * nonces only while the settled fold's epoch still matches the selected chain's epoch (the
-   * tip-aligned {@link LiveEpochNonce}, published on every adoption); on a mismatch it answers
+   * nonces only while the settled fold's epoch still matches the chain tip's epoch — the
+   * same {@code epochOf(chainDb tip slot)} quantity GetEpochNo computes; on a mismatch it answers
    * {@code null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour) instead of a
-   * stale η. An unpublished tip epoch ({@code Long.MIN_VALUE}, before the first adoption) serves
-   * the settled nonces — the pre-guard behaviour, when nothing newer is known.
+   * stale η. The comparison is against the chain tip, not the first adoption: between the
+   * stage-12 bind and the first adoption a restart in the first k blocks of an epoch would
+   * otherwise serve η<sub>N</sub> against GetEpochNo N+1 for those seconds. An unreadable tip
+   * (empty store, {@code Long.MIN_VALUE}) refuses too — fail-closed.
    */
   static java.util.function.Supplier<PraosNonces> tipAlignedNonces(
       java.util.function.Supplier<PraosNonces> settledNonces,
       java.util.function.LongSupplier settledEpoch,
       java.util.function.LongSupplier tipEpoch) {
-    return () -> {
-      long tip = tipEpoch.getAsLong();
-      if (tip != Long.MIN_VALUE && settledEpoch.getAsLong() != tip) {
-        return null;
-      }
-      return settledNonces.get();
-    };
+    return () ->
+        settledEpoch.getAsLong() == tipEpoch.getAsLong() ? settledNonces.get() : null;
   }
 
   /**
@@ -896,13 +893,16 @@ final class MultiPeerFollowBoot {
     // it into whichever N2C query state is live, so `query kes-period-info` stops reading "No
     // blocks
     // minted so far" for a pool that has, in fact, minted.
+    // R7/N1: the tip side is the chain tip's epoch — the quantity GetEpochNo computes —
+    // not the first adoption. A null liveEpochNonce (non-producing follower) keeps the raw
+    // binding, as before.
+    java.util.function.LongSupplier tipEpoch =
+        () -> chainDb.tip().map(t -> epochs.epochOf(t.slotNo())).orElse(Long.MIN_VALUE);
     java.util.function.Supplier<PraosNonces> tag13Nonces =
         liveEpochNonce == null
             ? nonceCheckpointer::praosNoncesSnapshot
             : tipAlignedNonces(
-                nonceCheckpointer::praosNoncesSnapshot,
-                nonceCheckpointer::settledEpoch,
-                liveEpochNonce::currentEpoch);
+                nonceCheckpointer::praosNoncesSnapshot, nonceCheckpointer::settledEpoch, tipEpoch);
     if (snapshotQueryStateForOcert != null) {
       snapshotQueryStateForOcert.bindOcertCounters(nonceCheckpointer::opcertCountersSnapshot);
       snapshotQueryStateForOcert.bindPraosNonces(tag13Nonces);
