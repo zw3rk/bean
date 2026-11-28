@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -805,6 +806,35 @@ public final class HeaderMonitor {
     lastFoldedSlot = slot;
     recordCheckpoint(header);
     publish();
+  }
+
+  /**
+   * R7/B1: seed this virgin monitor at a validated resume point from the persisted {@link
+   * PraosNonceCheckpoint} there — the checkpoint's <em>actual</em> η/epoch/op-cert state at that
+   * point, so a TRUST resume whose overlay is ahead of the snapshot (C &gt; P) does not replay from
+   * a snapshot seed that never saw (P, C]. Marks the monitor folded to the checkpoint's slot (with
+   * its post-header checkpoint retained, so a rollback to exactly C restores this state) — the
+   * boot-time replay then folds only (C, tip], and {@link SnapshotBoot}'s gap guard sees a
+   * non-virgin monitor and stands down.
+   *
+   * <p>Call only with a checkpoint the boot already validated for <em>this</em> resume (its point is
+   * the resume point, its state pairs with that point, it is on our chain): this method trusts its
+   * argument the way the constructor trusts the snapshot seed. Boot-thread-confined like {@link
+   * #foldReplayedHeader} (never concurrent with the follow thread).
+   */
+  void seedFromCheckpoint(PraosNonceCheckpoint checkpoint) {
+    nonces = checkpoint.nonces();
+    currentEpoch = checkpoint.epoch();
+    ocertCounters.clear();
+    ocertCounters.putAll(checkpoint.opcertCounters());
+    cachedOcertSnapshot = null; // rebuilt lazily by the next validationState()
+    lastFoldedSlot = checkpoint.slot();
+    history.clear();
+    publish();
+    history.addLast(
+        new Checkpoint(
+            new LedgerPoint(checkpoint.slot(), checkpoint.hash()), validationState()));
+    trimHistory();
   }
 
   /**

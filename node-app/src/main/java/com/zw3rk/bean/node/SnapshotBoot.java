@@ -24,6 +24,7 @@ import static com.zw3rk.bean.node.FullNodeMain.slotTimeFromGenesis;
 
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
@@ -131,6 +132,53 @@ final class SnapshotBoot {
         SettledSinkReplay.rebuild(chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
       }
     }
+  }
+
+  /**
+   * R7/B1: seed a virgin single-peer monitor at the resume point from the resume's nonce
+   * checkpoint, closing the (P, C] gap the gap guard below would otherwise refuse. Seeds only on
+   * an exact, provable match — the checkpoint names exactly {@code resumeFrom} (slot and hash),
+   * its epoch is the epoch that slot falls in (the ZD11/ZD62 state-to-point pairing), and it is
+   * resumable on this store ({@link FullNodeMain#resumableCheckpoint}: on our chain, not ahead of
+   * our tip). Anything else (absent, another point, a mismatched epoch, unresumable) leaves the
+   * monitor virgin and returns {@code false}, so the guard below still refuses a genuinely
+   * unprovable gap. A non-virgin monitor (whatever fed it owns the (P, C] accounting) and a null
+   * monitor (the multi-peer replay, which never reads it) are left alone. Returns whether the
+   * monitor was seeded. Package-visible for tests.
+   */
+  static boolean seedMonitorAtResume(
+      HeaderMonitor monitor,
+      LedgerPoint resumeFrom,
+      Optional<PraosNonceCheckpoint> nonceCk,
+      EpochSchedule epochs,
+      ChainDb chainDb) {
+    if (monitor == null
+        || monitor.hasFolded()
+        || resumeFrom == null
+        || nonceCk == null
+        || nonceCk.isEmpty()
+        || epochs == null
+        || chainDb == null) {
+      return false;
+    }
+    PraosNonceCheckpoint ck = nonceCk.get();
+    if (ck.slot() != resumeFrom.slot() || !Arrays.equals(ck.hash(), resumeFrom.hash())) {
+      return false;
+    }
+    if (ck.epoch() != epochs.epochOf(ck.slot())) {
+      return false;
+    }
+    if (FullNodeMain.resumableCheckpoint(chainDb, ck).isEmpty()) {
+      return false;
+    }
+    monitor.seedFromCheckpoint(ck);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ seeded the header monitor at the resume point (slot %d, epoch %d) from the nonce"
+                + " checkpoint — the (snapshot, resume] headers need no re-fold",
+            ck.slot(), ck.epoch()));
+    return true;
   }
 
   /**
