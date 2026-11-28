@@ -4374,6 +4374,12 @@ final class ProducerWiring {
       NodeConfig.ForgeVetoMode aheadForkVetoMode,
       java.util.function.Supplier<ForgeSyncGate.DeliveryDroughtView> deliveryDrought,
       java.util.function.DoubleSupplier activeSlotsPerSecond,
+      // Forge-on-partition guard (b): the INDEPENDENT bounded no-delivery veto — its own rollout
+      // mode plus the suppression window (millis). Reads the same delivery-drought view (stamp +
+      // baseline); unlike the ahead-fork veto it needs no peer-ahead evidence and unlike the
+      // partition veto no confirmed reconnect failure — a pure delivery-clock bound. Default OFF.
+      NodeConfig.ForgeVetoMode noDeliveryVetoMode,
+      long noDeliveryVetoWindowMillis,
       // FAD-11: when the producer relies on an owned public relay, skip leader slots until the
       // startup health gate proves the relay fan-out carries this producer's current tip.
       java.util.function.BooleanSupplier relayHealthReady,
@@ -4493,6 +4499,8 @@ final class ProducerWiring {
     var aheadForkVetoMode = spec.aheadForkVetoMode();
     var deliveryDrought = spec.deliveryDrought();
     var activeSlotsPerSecond = spec.activeSlotsPerSecond();
+    var noDeliveryVetoMode = spec.noDeliveryVetoMode();
+    var noDeliveryVetoWindowMillis = spec.noDeliveryVetoWindowMillis();
     var relayHealthReady = spec.relayHealthReady();
     var leios = spec.leios();
     var leiosHeaderMode = spec.leiosHeaderMode();
@@ -4774,6 +4782,60 @@ final class ProducerWiring {
               }
               if (aheadEnforce) {
                 return ForgeGateVerdicts.Verdict.AHEAD_FORK_VETO;
+              }
+            }
+          }
+          // Forge-on-partition guard (b): the bounded no-delivery veto (INDEPENDENT of
+          // --forge-veto-ahead-fork: gated by its own --forge-no-delivery-veto, default OFF).
+          // Suppress a leader slot once no network-delivered block has landed for the window —
+          // the pure delivery-clock bound that fires behind-or-level too, where the ahead-fork
+          // veto (needs bean ahead of every peer) and the partition veto (needs a confirmed
+          // reconnect failure) stay quiet. Runs per slot, before leadership, like the ahead
+          // veto above.
+          if (noDeliveryVetoMode != NodeConfig.ForgeVetoMode.OFF) {
+            ForgeSyncGate.DeliveryDroughtView noDeliveryView = deliveryDrought.get();
+            // F1: drive the veto from the delivery-ANCHORED clock (reset only on a genuine
+            // network delivery), never the follower's rebased working stamp — the working stamp
+            // is re-armed on every partition-watch fire / stall reconnect, so a veto read from
+            // it never trips. F3: liveness is presence + recency (peers connected NOW, or a tip
+            // observed within the window), never the sticky ever-observed flag.
+            MultiPeerFollower.NetworkDeliveryStamp noDeliveryStamp =
+                ForgeSyncGate.noDeliveryVetoStamp(noDeliveryView);
+            long noDeliveryNow = System.currentTimeMillis();
+            long noDeliverySlot = forgeSlotClock.currentSlot(Clock.systemUTC());
+            ForgeSyncGate.NoDeliveryVetoDecision noDelivery =
+                ForgeSyncGate.noDeliveryVetoDecision(
+                    noDeliveryVetoMode,
+                    noDeliveryView != null && noDeliveryView.deliveryBaselineSeen(),
+                    noDeliveryView == null ? -1 : noDeliveryView.connectedPeerCount(),
+                    networkTipObservedAtMillis.getAsLong(),
+                    noDeliveryStamp == null ? Long.MIN_VALUE : noDeliveryStamp.atMillis(),
+                    noDeliveryNow,
+                    noDeliveryVetoWindowMillis);
+            if (noDelivery != ForgeSyncGate.NoDeliveryVetoDecision.FORGE) {
+              boolean noDeliveryEnforce =
+                  noDelivery == ForgeSyncGate.NoDeliveryVetoDecision.VETO;
+              long w = lastSyncWarnSlot.get();
+              if (dueForSyncWarn(w, noDeliverySlot)
+                  && lastSyncWarnSlot.compareAndSet(w, noDeliverySlot)) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    String.format(
+                        java.util.Locale.ROOT,
+                        "⛔ forge-gate veto [no-delivery-veto %s] slot %d: no network-delivered"
+                            + " block for %ds (window %ds) — %s",
+                        noDeliveryEnforce ? "ENFORCE" : "MONITOR",
+                        noDeliverySlot,
+                        noDeliveryStamp == null
+                            ? -1L
+                            : (noDeliveryNow - noDeliveryStamp.atMillis()) / 1000,
+                        noDeliveryVetoWindowMillis / 1000,
+                        noDeliveryEnforce
+                            ? "not forging while it holds, so a stale tip cannot orphan"
+                            : "would not forge; forging anyway (monitor)"));
+              }
+              if (noDeliveryEnforce) {
+                return ForgeGateVerdicts.Verdict.NO_DELIVERY_VETO;
               }
             }
           }

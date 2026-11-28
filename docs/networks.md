@@ -180,7 +180,8 @@ BEAN_JAVA_OPTS="-Xmx5g -XX:+ExitOnOutOfMemoryError" bin/cardano-bean \
 
 The production producers also use `--forge-spin-to-boundary --forge-spin-pre-boundary-ms 25`, which
 wakes the forge loop precisely at the slot boundary at the cost of a short busy spin. See USAGE.md
-for the forge veto flags (`--forge-veto`, `--forge-veto-ahead-fork`); they are off by default.
+for the forge veto flags (`--forge-veto`, `--forge-veto-ahead-fork`, `--forge-no-delivery-veto`
+with `--forge-no-delivery-window-ms`); they are off by default.
 
 A producer reaches the network through its relays: list your relays in `--peers`, and have your
 relays list the producer. `--relay`, `--relay-auth-skey` and `--relay-auth-cert` connect a producer

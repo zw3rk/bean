@@ -1373,10 +1373,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * torn). Stamped ONLY when {@link #selectAndMaybeSwitch} commits a SWITCHED outcome (a
    * peer-fetched branch — the sole path by which network blocks reach our chain); a self-forged
    * {@code ChainDb.addBlock} append never stamps it. That separation is the whole fix for the
-   * self-forge blind spot: every stall watchdog keys on {@code tipVersion}, which our own forges
-   * bump, so a partitioned producer (peers connected, zero deliveries) reset the stall clock with
-   * its own solo forges forever. The follow loop reads this stamp to judge the network-delivery
-   * DROUGHT independently of tip movement (see the partition-watch block in {@link #follow}).
+   * self-forge blind spot: the tip-FREEZE watchdogs run on the delivery-keyed {@link
+   * #stallProgressVersion} (before the delivery baseline, on {@code tipVersion} — a partitioned
+   * producer with no baseline yet still resets on its own forges, exactly as before), while the
+   * adopt-stuck alarm and the #23 liveness shed keep {@code tipVersion} by contract. The follow
+   * loop reads this stamp to judge the network-delivery DROUGHT independently of tip movement
+   * (see the partition-watch block in {@link #follow}).
    *
    * <p>{@code appendsAtStamp} is {@link ChainDb#appendCount()} when the stamp was taken, so bean's
    * own forges since then are counted directly ({@link #selfForgedSince}) instead of as tip height
@@ -1397,6 +1399,63 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   @Override
   public NetworkDeliveryStamp lastNetworkDeliveryStamp() {
     return lastNetworkDelivery;
+  }
+
+  /**
+   * The PROBLEM-1 delivery baseline for the forge-side drought gates ({@link
+   * ForgeSyncGate.DeliveryDroughtView#deliveryBaselineSeen}): whether ≥1 genuine network delivery
+   * was observed since process start.
+   */
+  @Override
+  public boolean deliveryBaselineSeen() {
+    return networkDeliveryBaselineSeen();
+  }
+
+  /**
+   * F1: the forge-side no-delivery veto's clock — the delivery-anchored stamp (reset ONLY on a
+   * genuine network delivery), NOT the partition watch's rebased working stamp ({@link
+   * #lastNetworkDeliveryStamp}, re-armed on every fire/reconnect). Reading the veto from the
+   * working stamp re-arms its clock faster than the window and the veto never trips.
+   */
+  @Override
+  public NetworkDeliveryStamp vetoDeliveryAnchor() {
+    return vetoDeliveryAnchor;
+  }
+
+  /**
+   * Forge-on-partition guard (b): the progress version the tip-FREEZE watchdogs run on. Once a
+   * delivery baseline exists it is the delivery epoch — which advances ONLY on a genuine
+   * peer-fetched adoption — so our own solo forges stop resetting the stall clock (the de-masked
+   * "self-forges were masking the stall watchdogs' tip-advance reset"). Before the first delivery
+   * (genesis, bootstrapping, a single-producer devnet) it is the tip version — byte-identical to
+   * today's behaviour, so a solo forger never trips its own stall watchdogs.
+   *
+   * @param baselineSeen whether ≥1 genuine network delivery was observed ({@link
+   *     #networkDeliveryBaselineSeen})
+   * @param deliveryEpoch the current {@link #networkDeliveryEpoch} value
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   */
+  public static long stallProgressVersion(
+      boolean baselineSeen, long deliveryEpoch, long tipVersion) {
+    return baselineSeen ? deliveryEpoch : tipVersion;
+  }
+
+  /**
+   * F5: the generic (#69) watchdog's progress input — the TIP version, deliberately NOT the
+   * delivery-keyed {@link #stallProgressVersion}. #69 escalates to the blunt {@code
+   * forceReconnectAll}, which is only safe when the node makes no progress at all; a self-forge
+   * IS progress for this gate (it keeps the diffusion duplexes warm and may still land), so it
+   * must reset the window — otherwise every forging partition storm-reconnects once per window
+   * (d2: ~24 over 65 min). The evidence-gated fast paths (#177 peer-ahead, #28 delivery-drought)
+   * and the partition watch stay delivery-keyed: the partition class is theirs. A named seam (not
+   * a bare {@code tipVersion} at the call site) so the decision is pinned by {@code
+   * Regression_partition_self_forge_watchdog_blindness} and a future re-keying must touch — and
+   * re-justify — this line.
+   *
+   * @param tipVersion the current adopted-tip version ({@code ChainDb.tipVersion()})
+   */
+  static long genericWatchdogProgress(long tipVersion) {
+    return tipVersion;
   }
 
   /**
@@ -1691,6 +1750,24 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
 
   /** {@code -Dcardano.bean.forge.partitionVetoConfirmFires} — the confirm-fires bar (default 2). */
   static final String PARTITION_CONFIRM_FIRES_PROP = "cardano.bean.forge.partitionVetoConfirmFires";
+
+  /**
+   * F2: phase-2c (crossing rejoin) rollout mode — {@code -Dcardano.bean.follow.crossingRejoin}
+   * ({@code off|monitor|enforce}, default OFF). Read once at construction (immutable thereafter),
+   * like {@link #PARTITION_CONFIRM_FIRES_PROP}. OFF is byte-identical to the pre-2c abandon path.
+   */
+  static final String CROSSING_REJOIN_MODE_PROP = "cardano.bean.follow.crossingRejoin";
+
+  private final MultiPeerSelection.CrossingRejoinMode crossingRejoinMode =
+      MultiPeerSelection.CrossingRejoinMode.parse(System.getProperty(CROSSING_REJOIN_MODE_PROP));
+
+  /**
+   * F2 MONITOR throttle: the last reported would-be rejoin target (peer + height), so the soak
+   * line logs once per NEW decision instead of every selection tick while a crossing persists.
+   * Written only under {@code selectionMonitor} (the selection call sites hold it).
+   */
+  private String lastCrossingMonitorPeer;
+  private long lastCrossingMonitorHeight = Long.MIN_VALUE;
 
   /**
    * Resolve the confirm-fires bar from raw property text: a valid int {@code ≥1} is used; anything
@@ -2445,6 +2522,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         }
       }
       long stallTipVersion = chainDb.tipVersion();
+      // Forge-on-partition guard (b) — the de-masked stall progress: the EVIDENCE-GATED fast
+      // paths below (#177 peer-ahead, #28 delivery-drought) run on the delivery-keyed progress,
+      // so our own solo forges stop resetting their windows (before the first delivery this IS
+      // the tip version — genesis/bootstrapping/devnet behaviour unchanged). The generic #69
+      // watchdog deliberately stays on the TIP version (F5 decision below): its blunt reconnect
+      // is only safe when the node makes no progress at all, and a self-forge IS progress. The
+      // adopt-stuck alarm and the #23 liveness shed keep the tip version: their jobs are local
+      // adopt progress / local business, where a self-forge genuinely is progress (and the shed's
+      // reversibility is keyed on tip advance by contract).
+      long stallProgress =
+          stallProgressVersion(
+              networkDeliveryBaselineSeen(), networkDeliveryEpoch.get(), stallTipVersion);
       // The validated cross-peer height picture for this tick, sampled ONCE and shared by every
       // gate
       // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall
@@ -2461,13 +2550,25 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // forceReconnectAll and tear down every follow + diffusion session during the height race.
       boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
       prevFastPeerAhead = peerAhead;
-      if (watchdog.stalled(stallTipVersion, !threads.isEmpty(), watchdogNow)) {
+      // F5: the generic watchdog runs on the TIP version, not the delivery-keyed progress. On
+      // a partition WITH self-forges the delivery epoch freezes, so a delivery-keyed #69
+      // escalates to a blunt reconnect every window for the whole partition (d2: ~24
+      // forceReconnectAll over 65 min, tearing down the duplexes the landed blocks used; a
+      // permanent storm on a dominant-producer devnet). Our own forges ARE progress for this
+      // gate — they keep the diffusion duplexes warm and may still land — so a self-forge
+      // resets it, exactly as before the de-masking. The partition class stays owned by the
+      // delivery-anchored partition watch below (which still reconnects + arms the veto on a
+      // true drought).
+      if (watchdog.stalled(
+          genericWatchdogProgress(stallTipVersion), !threads.isEmpty(), watchdogNow)) {
         // #136: prefer preserving diffusion over the blunt reconnect — a blanket reconnect on a
         // quiet stall (every peer caught up to us) gets nothing new and tears down our outbound
         // diffusion duplexes, so a forge right after lands 0-pull → born-orphan. BUT a quiet stall
         // that PERSISTS (no fresh peers arrive, no peer ever surfaces a higher tip) must still
         // escalate to the reconnect or the node wedges (the d650e668 regression: stuck >30 min).
-        // Count consecutive fires on the same frozen tip; reset when the tip advances (recovery).
+        // Count consecutive fires on the same frozen tip version; reset when the tip advances
+        // (F5: a self-forge IS progress for this gate, so it resets the count — no escalating
+        // reconnect storm while the node forges through a partition).
         if (stallTipVersion != quietStallTipVersion) {
           quietStallTipVersion = stallTipVersion;
           consecutiveQuietStalls = 0;
@@ -2566,7 +2667,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // that reconnect-thrashed on ordinary gaps. Runs independently of the generic watchdog above
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
       if (fastPeerAheadWatchdog.stalled(
-          stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
+          stallProgress, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -2577,17 +2678,16 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         forceReconnectAll();
         lastNetworkDelivery = null; // partition watch: fresh drought window after the recovery
       }
-      // PARTITION WATCH (the self-forge blind spot; the third, delivery-keyed watchdog). Both
-      // watchdogs above key on tipVersion, which OUR OWN forges bump — so a partitioned producer
-      // (peers connected, keepalives flowing, ZERO network blocks delivered) reset their windows
-      // with its own solo forges forever and soloed a doomed fork indefinitely (observed live
-      // twice on leios/magic-164: ~2,400 blocks behind; earlier 61 orphans in ~12 min). The #177
-      // peer-ahead path could not fire either: the candidate fragments froze at the partition-time
-      // network height while the solo fork grew PAST them. So judge the NETWORK-DELIVERY drought
-      // independently of tip movement: only a SWITCHED commit (peer-fetched blocks) stamps
-      // lastNetworkDelivery; when the drought is implausible under the #197 density — expected
-      // network blocks ≈ activeSlots×drought − our own forges in it (see networkPartitionSuspected)
-      // — escalate the proven blunt reconnect. Density unconfigured (0.0 default) keeps this OFF.
+      // PARTITION WATCH (the self-forge blind spot; the third, delivery-keyed watchdog).
+      // The freeze watchdogs above now run on the delivery-keyed progress (see stallProgress
+      // above), but this watch judges the NETWORK-DELIVERY drought directly: only a SWITCHED
+      // commit (peer-fetched blocks) stamps lastNetworkDelivery; when the drought is
+      // implausible under the #197 density — expected network blocks ≈ activeSlots×drought − our
+      // own forges in it (see networkPartitionSuspected) — escalate the proven blunt
+      // reconnect (observed live twice on leios/magic-164: ~2,400 blocks behind; earlier 61
+      // orphans in ~12 min, when
+      // the tipVersion-keyed watchdogs were still masked by self-forges). Density unconfigured
+      // (0.0 default) keeps this OFF.
       // Partition forge-veto: clear the confirmation streak the instant a genuine NETWORK delivery
       // lands. networkDeliveryEpoch bumps ONLY on a SWITCHED (peer-fetched) adoption — never on a
       // self-forge — so a monotonic change proves delivery resumed and the veto must lift at once.
@@ -2675,7 +2775,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                           ? " (first-suspicion, no delivery baseline yet — forge veto not armed)"
                           : " (first-suspicion — reconnecting, forge veto not yet armed)"));
           forceReconnectAll();
-          // One recovery per drought window: restart this window, and give the tipVersion-keyed
+          // One recovery per drought window: restart this window, and give the freeze
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
           lastNetworkDelivery = stampAt(now, beanTipBlockNoNow);
           watchdog.restartWindow(watchdogNow);
@@ -2740,7 +2840,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       }
       if (deliveryDroughtTick(
           deliveryDroughtWatchdog,
-          stallTipVersion,
+          stallProgress,
           mempoolDepth.getAsInt() > 0,
           // Deliberately the RAW sample, not the FOLLOW-4-filtered one the two reconnect gates take
           // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a
@@ -3636,7 +3736,12 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     return Set.copyOf(sessions.keySet());
   }
 
-  /** Sessions open now (the 📶 sync status line). */
+  /**
+   * Sessions open now (the 📶 sync status line) — and the F3 liveness input of the forge-side
+   * no-delivery veto ({@link ForgeSyncGate.DeliveryDroughtView#connectedPeerCount}): peers
+   * present RIGHT NOW, never a sticky ever-observed flag.
+   */
+  @Override
   public int connectedPeerCount() {
     return sessions.size();
   }
@@ -5261,7 +5366,34 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       // nothing and previously paid a full copy up front. Each removal below detaches first.
       Map<String, SelectView> remainingTips = tips;
       while (!remainingTips.isEmpty()) {
-        Optional<String> winner = selection.bestPeer(ourTip, remainingTips);
+        // F2: phase 2c runs only as the configured CrossingRejoinMode directs (default OFF —
+        // byte-identical to the pre-2c path). MONITOR evaluates the would-be rejoin and logs it
+        // against the kept-ours outcome without acting (soak-then-enforce).
+        final SelectView tipForDecision = ourTip; // ourTip is re-read after a switch below
+        Optional<String> winner =
+            selection.bestPeer(
+                tipForDecision,
+                remainingTips,
+                crossingRejoinMode,
+                cross -> {
+                  // Throttled to one line per NEW would-be target: a persisting crossing must not
+                  // spam every selection tick while the soak collects it.
+                  if (!cross.peer().equals(lastCrossingMonitorPeer)
+                      || cross.candidate().blockNo() != lastCrossingMonitorHeight) {
+                    lastCrossingMonitorPeer = cross.peer();
+                    lastCrossingMonitorHeight = cross.candidate().blockNo();
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        String.format(
+                            "[crossing-rejoin MONITOR] would rejoin to peer %s at height %d slot"
+                                + " %d (out-of-window smaller VRF, no mirror); outcome: kept ours"
+                                + " at height %d (monitor — no adopt)",
+                            cross.peer(),
+                            cross.candidate().blockNo(),
+                            cross.candidate().slot(),
+                            tipForDecision.blockNo()));
+                  }
+                });
         if (winner.isEmpty()) {
           // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
           // producer
@@ -5698,7 +5830,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    */
   private boolean stillPreferredAtCommit(String peer, SelectView candidateTip) {
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
-    return selection.bestPeer(currentTip, Map.of(peer, candidateTip)).isPresent();
+    // F2: the commit re-check honors the same staging — MONITOR must not adopt on 2c grounds a
+    // selection it never made (a null sink evaluates silently there).
+    return selection
+        .bestPeer(currentTip, Map.of(peer, candidateTip), crossingRejoinMode, null)
+        .isPresent();
   }
 
   /**

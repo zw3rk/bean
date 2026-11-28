@@ -399,6 +399,86 @@ final class Regression_partition_self_forge_watchdog_blindness {
   }
 
   /**
+   * The F1 single-block baseline peer: delivers ONE run (h4 — a genuine network delivery that
+   * establishes the veto baseline, PROBLEM 1) then parks silent forever, exactly the live
+   * "delivered, then the ChainSync went quiet" shape. A single adopted run bumps the delivery
+   * epoch exactly once, so the veto anchor is stamped once and can never move again.
+   */
+  private static final class SingleBlockBaselinePeer extends SplitPeerSessionAdapter {
+    private final AtomicInteger closes;
+    private final CountDownLatch parked = new CountDownLatch(1);
+    private final java.util.Deque<ChainSyncMessage> script;
+    private final List<byte[]> streamed = new ArrayList<>();
+    private final byte[] tip3;
+
+    SingleBlockBaselinePeer(AtomicInteger closes, byte[] tip3, byte[] h4) {
+      this.closes = closes;
+      this.tip3 = tip3;
+      this.script =
+          new java.util.ArrayDeque<>(
+              List.of(
+                  new ChainSyncMessage.RollBackward(Point.at(300, tip3), ANY_TIP),
+                  new ChainSyncMessage.RollForward(h4, ANY_TIP),
+                  new ChainSyncMessage.AwaitReply()));
+    }
+
+    void release() {
+      parked.countDown();
+    }
+
+    @Override
+    public ChainSyncMessage findIntersect(List<Point> points) {
+      return new ChainSyncMessage.IntersectFound(Point.at(300, tip3), ANY_TIP);
+    }
+
+    @Override
+    protected ChainSyncMessage receiveSentRequest() {
+      ChainSyncMessage msg = script.pollFirst();
+      if (msg == null) {
+        try {
+          parked.await(); // delivered its block, then the ChainSync goes silent (the partition)
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        throw new ProtocolException("session closed (baseline peer went silent)");
+      }
+      if (msg instanceof ChainSyncMessage.RollForward rf) {
+        streamed.add(rf.header());
+      }
+      return msg;
+    }
+
+    @Override
+    public List<byte[]> fetchRange(Point from, Point to) {
+      List<byte[]> out = new ArrayList<>();
+      for (byte[] ns8 : streamed) {
+        BlockHeader h = BlockHeader.decode(ns8);
+        if (h.slot() >= from.slotNo() && h.slot() <= to.slotNo()) {
+          out.add(
+              new CborWriter()
+                  .writeArrayHeader(2)
+                  .writeUInt(
+                      com.zw3rk.bean.network.protocols.blockfetch.BlockView.CONWAY_BLOCK)
+                  .writeArrayHeader(5)
+                  .writeEncoded(h.rawHeader())
+                  .writeArrayHeader(0)
+                  .writeArrayHeader(0)
+                  .writeMapHeader(0)
+                  .writeArrayHeader(0)
+                  .toByteArray());
+        }
+      }
+      return out;
+    }
+
+    @Override
+    public void close() {
+      closes.incrementAndGet();
+      parked.countDown();
+    }
+  }
+
+  /**
    * feat/partition-forge-veto (end-to-end signal): a producer that FIRST syncs (a genuine network
    * delivery ⇒ the veto baseline, PROBLEM 1) and then partitions — the peer goes silent and the
    * producer keeps self-forging PAST the forced reconnects. With the baseline established, the
@@ -523,7 +603,9 @@ final class Regression_partition_self_forge_watchdog_blindness {
    * touching the proven tipVersion-keyed ones): a self-forge cadence inside the stall window resets
    * {@link FollowStallWatchdog} forever, and the #177 peer-ahead signal is false because the frozen
    * candidates sit BEHIND the growing solo fork — so nothing tipVersion-keyed can ever see a
-   * partition while the producer forges.
+   * partition while the producer forges. Extended by the F5 decision: the generic #69 gate stays
+   * on this tip-keyed feed (a self-forge resets its blunt reconnect — no storm), while the
+   * evidence-gated fast paths stay delivery-keyed (the partition class stays de-masked there).
    */
   @Test
   void theMask_selfForgedTipAdvancesResetTheTipVersionWatchdogs() {
@@ -542,6 +624,41 @@ final class Regression_partition_self_forge_watchdog_blindness {
     }
     // And the peer-ahead fast path: candidates froze at the partition-time network height while
     // the solo fork grew past them — no peer ever looks ahead.
+    // F5 (the de-masking storm, decided): the generic #69 watchdog stays TIP-keyed while the
+    // evidence-gated fast paths stay delivery-keyed. Both feeds through a 40-minute partition
+    // with a self-forge every 60 s (leios f=0.05, ~30% election share): the tip-fed gate never
+    // fires (self-forges ARE progress for the blunt reconnect — no once-per-window reconnect
+    // storm tearing down the diffusion duplexes), while the epoch-fed gate fires (the partition
+    // class is still seen — owned by the delivery-anchored partition watch + the #177/#28 fast
+    // paths, all fed by MultiPeerFollower.stallProgressVersion). The loop feeds #69 via
+    // MultiPeerFollower.genericWatchdogProgress and the fast paths via the delivery-keyed
+    // progress.
+    assertEquals(
+        12_001L,
+        MultiPeerFollower.genericWatchdogProgress(12_001L),
+        "the generic gate's progress IS the tip version (a self-forge resets it)");
+    long gateWindow = MultiPeerFollower.STALL_RECOVERY_MILLIS; // 150 s
+    FollowStallWatchdog tipFed = new FollowStallWatchdog(gateWindow, 0L, 0L);
+    FollowStallWatchdog epochFed = new FollowStallWatchdog(gateWindow, 0L, 0L);
+    long f5TipVersion = 0;
+    final long deliveryEpoch = 0; // frozen: zero network deliveries the whole partition
+    boolean tipFired = false;
+    boolean epochFired = false;
+    for (long t = 4_000; t <= 2_400_000; t += 4_000) {
+      if (t % 60_000 == 0) {
+        f5TipVersion++; // forged — progress for the generic gate, invisible to the epoch
+      }
+      tipFired |= tipFed.stalled(f5TipVersion, true, t);
+      epochFired |= epochFed.stalled(deliveryEpoch, true, t);
+    }
+    assertFalse(
+        tipFired,
+        "a self-forge every 60 s resets the tip-keyed #69 forever — no blunt-reconnect storm"
+            + " through a forging partition (the d2 24-fires shape)");
+    assertTrue(
+        epochFired,
+        "the delivery-keyed fast paths still fire on the same drought — the partition class"
+            + " stays de-masked where the evidence gates own it");
     long soloTip = 3_260_000L; // bean's solo fork, 2,400 blocks past the frozen candidates
     long frozenCandidate = soloTip - 2_400;
     assertFalse(
@@ -833,6 +950,181 @@ final class Regression_partition_self_forge_watchdog_blindness {
         follower.lastNetworkDeliveryStamp() == afterAdopt,
         "a self-forged tip advance never counts as a network delivery");
     db.close();
+  }
+
+  /**
+   * F1 (loop-level replay through {@link MultiPeerFollower#follow}): the no-delivery forge veto
+   * must be driven from the delivery-ANCHORED clock, never the rebased working stamp. A baseline
+   * delivery lands first (the anchor sits at the delivered height); then the peer goes silent and
+   * the producer self-forges through PARTITION fire(s) — every fire rebases {@link
+   * MultiPeerFollower#lastNetworkDeliveryStamp}, and every reconnect nulls it for the next
+   * tick's rebase. After the fire the working stamp is fresh while the anchor still carries the
+   * true drought: the veto decision from the ANCHOR (the wiring's input, read through {@link
+   * ForgeSyncGate.DeliveryDroughtView#vetoDeliveryAnchor} exactly as the forge gate reads it)
+   * suppresses, while the decision from the REBASED stamp forges. On 3dc140429 the gate reads
+   * the rebased stamp, so the 300 s veto would never trip through a real partition — this test
+   * fails there (the anchor-driven input does not exist on the view) and pins the fix here.
+   *
+   * <p>The window is 10 s (not 300 s) purely so the replay runs in seconds; the decision math is
+   * identical. The density is 1000 blocks/s so the first PARTITION fire lands within ~1 s of the
+   * silence, as on the live f=0.05 net within ~150 s.
+   */
+  @Test
+  @Timeout(120)
+  void noDeliveryVetoDrivenFromTheAnchorAcrossPartitionFires(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    final long window = 10_000L;
+    ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
+    byte[] prev = new byte[0];
+    for (int n = 0; n <= 3; n++) {
+      byte[] h = hdr(n, 100L * n, prev, 0x40);
+      db.addBlock(toBlock(h));
+      prev = BlockHeader.decode(h).headerHash();
+    }
+    byte[] tip3 = db.tip().orElseThrow().hash();
+    // A SINGLE-block baseline (h4): exactly one adopted run bumps the delivery epoch, so the
+    // anchor is stamped once and can never move again in this test — no second run can race the
+    // self-forges and re-stamp it at a self-forged height.
+    byte[] h4 = hdr(4, 400, tip3, 0x40);
+
+    AtomicInteger closes = new AtomicInteger();
+    AtomicInteger created = new AtomicInteger();
+    List<Runnable> releases = java.util.Collections.synchronizedList(new ArrayList<>());
+    MultiPeerFollower.PeerSessionFactory factory =
+        address -> {
+          // The FIRST peer delivers the single-block baseline; every reconnected peer is silent,
+          // so the drought persists across the fires and their reconnects.
+          if (created.getAndIncrement() == 0) {
+            SingleBlockBaselinePeer p = new SingleBlockBaselinePeer(closes, tip3, h4);
+            releases.add(p::release);
+            return p;
+          }
+          SilentPeer p = new SilentPeer(closes);
+          releases.add(() -> p.released.countDown());
+          return p;
+        };
+    MultiPeerFollower follower =
+        new MultiPeerFollower(
+            db,
+            new ReorgCoordinator(db, new NoopSink()),
+            new MultiPeerSelection(ChainOrder.conway()),
+            validatorFactory(),
+            8,
+            factory,
+            Point.ORIGIN,
+            0L,
+            MultiPeerConfig.builder().activeSlotsPerSecond(1000.0).build());
+
+    AtomicBoolean running = new AtomicBoolean(true);
+    Thread follow =
+        Thread.ofVirtual()
+            .name("f1-anchor-follow")
+            .start(() -> follower.follow(List.of("baseline-peer"), running::get));
+    try {
+      // 1) The baseline delivery lands (epoch bump) and the loop stamps the anchor BEFORE
+      // self-forging past it.
+      long baseDeadline = System.currentTimeMillis() + 30_000;
+      while (System.currentTimeMillis() < baseDeadline
+          && (!follower.networkDeliveryBaselineSeen()
+              || follower.vetoDeliveryAnchorForTest() == null)) {
+        Thread.sleep(100);
+      }
+      assertTrue(
+          follower.networkDeliveryBaselineSeen(),
+          "the baseline peer's delivered run must establish the network-delivery baseline");
+      MultiPeerFollower.NetworkDeliveryStamp anchorAfterBaseline =
+          follower.vetoDeliveryAnchorForTest();
+      assertTrue(
+          anchorAfterBaseline != null, "the baseline delivery stamps the veto anchor once");
+      assertEquals(
+          4L,
+          anchorAfterBaseline.tipBlockNo(),
+          "the anchor sits at the delivered height (the single-block baseline)");
+
+      // 2) Partition: self-forge through at least one PARTITION fire (each fire rebases the
+      // working stamp and force-reconnects — the post-reconnect rebase case).
+      long blockNo = db.tip().orElseThrow().blockNo() + 1;
+      long slot = db.tip().orElseThrow().slotNo() + 100;
+      long fireDeadline = System.currentTimeMillis() + 60_000;
+      while (System.currentTimeMillis() < fireDeadline
+          && follower.lastPartitionEvidence() == null) {
+        byte[] h = hdr(blockNo, slot, db.tip().orElseThrow().hash(), 0x40);
+        db.addBlock(toBlock(h));
+        blockNo++;
+        slot += 100;
+        Thread.sleep(200);
+      }
+      assertTrue(
+          follower.lastPartitionEvidence() != null,
+          "a PARTITION fire must have rebased the working stamp (and reconnected)");
+
+      // 3) Let the TRUE drought (anchor age) grow past the test window while self-forges keep
+      // flowing — every further fire keeps re-arming the working stamp.
+      long anchorDeadline = System.currentTimeMillis() + 60_000;
+      MultiPeerFollower.NetworkDeliveryStamp anchor;
+      while (true) {
+        anchor = follower.vetoDeliveryAnchorForTest();
+        if (anchor != null && System.currentTimeMillis() - anchor.atMillis() > window) {
+          break;
+        }
+        if (System.currentTimeMillis() >= anchorDeadline) {
+          break;
+        }
+        byte[] h = hdr(blockNo, slot, db.tip().orElseThrow().hash(), 0x40);
+        db.addBlock(toBlock(h));
+        blockNo++;
+        slot += 100;
+        Thread.sleep(200);
+      }
+      assertTrue(
+          anchor != null && System.currentTimeMillis() - anchor.atMillis() > window,
+          "the true drought (anchor age) must grow past the window across fires");
+      assertEquals(
+          anchorAfterBaseline.atMillis(),
+          anchor.atMillis(),
+          "PARTITION fires and their reconnects never move the anchor");
+      assertEquals(
+          anchorAfterBaseline.tipBlockNo(),
+          anchor.tipBlockNo(),
+          "the anchor height never moves either — reset only on a genuine network delivery");
+
+      // 4) The wiring-equivalent decisions at a live peer set (the d2 shape: peers present).
+      ForgeSyncGate.DeliveryDroughtView view = follower;
+      MultiPeerFollower.NetworkDeliveryStamp viewAnchor = view.vetoDeliveryAnchor();
+      assertTrue(viewAnchor != null, "the view exposes the delivery-anchored veto clock (F1)");
+      assertEquals(
+          anchor.atMillis(),
+          viewAnchor.atMillis(),
+          "the view's veto clock IS the anchor the loop maintains");
+      long now = System.currentTimeMillis();
+      MultiPeerFollower.NetworkDeliveryStamp rebased = view.lastNetworkDeliveryStamp();
+      assertTrue(
+          now - rebased.atMillis() < window,
+          "the PARTITION fires re-armed the working stamp inside the window (the F1 silencing)");
+      assertEquals(
+          ForgeSyncGate.NoDeliveryVetoDecision.VETO,
+          ForgeSyncGate.noDeliveryVetoDecision(
+              NodeConfig.ForgeVetoMode.ENFORCE, true, 1, now, viewAnchor.atMillis(), now, window),
+          "the anchor-driven veto suppresses past the window");
+      assertEquals(
+          ForgeSyncGate.NoDeliveryVetoDecision.FORGE,
+          ForgeSyncGate.noDeliveryVetoDecision(
+              NodeConfig.ForgeVetoMode.ENFORCE, true, 1, now, rebased.atMillis(), now, window),
+          "the rebased-stamp input (the 3dc140429 wiring) forges through the same drought");
+    } finally {
+      running.set(false);
+      long joinDeadline = System.currentTimeMillis() + 20_000;
+      while (follow.isAlive() && System.currentTimeMillis() < joinDeadline) {
+        synchronized (releases) {
+          for (Runnable r : releases) {
+            r.run();
+          }
+        }
+        follow.join(250);
+      }
+      assertFalse(follow.isAlive(), "the follow loop must shut down cleanly");
+      db.close();
+    }
   }
 
   /**

@@ -214,6 +214,15 @@ public final class NodeFlags {
                   + " Separate from --forge-veto because that flag's legacy skips are active in"
                   + " off.")
               .env("BEAN_FORGE_VETO_AHEAD_FORK"),
+          of(PRODUCER, "--forge-no-delivery-veto", "off|monitor|enforce", "off",
+              "An independent veto that skips a leader slot once no network-delivered block"
+                  + " has landed for --forge-no-delivery-window-ms. monitor logs the"
+                  + " would-suppress decision but forges anyway.")
+              .env("BEAN_FORGE_NO_DELIVERY_VETO"),
+          of(PRODUCER, "--forge-no-delivery-window-ms", "MS", "300000",
+              "No network-delivered block for this long suppresses a leader slot under"
+                  + " --forge-no-delivery-veto (about 15 expected blocks at f=0.05).")
+              .env("BEAN_FORGE_NO_DELIVERY_WINDOW_MS"),
           of(PRODUCER, "--forge-max-slots-behind", "K", "45",
               "Slots behind the wall clock past which the adopted tip is a guaranteed-orphan"
                   + " parent. Range 0 to 1000000.")

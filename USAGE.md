@@ -968,8 +968,8 @@ lines fire on ordinary slots and are not missed leader slots. They read
 `... is behind a validated peer chain ...` (tip too stale) and `... loses to candidate block ...`
 (worse fork). Older builds logged these as `not leading slot S: ...`. Every evaluation is counted
 on `/metrics` as `bean_forge_gate_verdicts_total{verdict}` (`pass`, `behind_network`,
-`tip_too_stale`, `on_worse_fork`, `ahead_fork_veto`, `protocol_too_old`, `relay_health`,
-`header_diverged`).
+`tip_too_stale`, `on_worse_fork`, `ahead_fork_veto`, `no_delivery_veto`, `protocol_too_old`,
+`relay_health`, `header_diverged`).
 
 ## Ahead-fork forge veto (`--forge-veto-ahead-fork off|monitor|enforce`)
 
@@ -998,6 +998,29 @@ of every peer, no network block adopted for Ds while bean forged S (~E network b
 evidence: <a validated peer chain off ours advanced to block … | no peer tip above the last
 delivered height … | peers hold our blocks, no competing chain: blind tail …>`.
 The `[multipeer] PARTITION:` line carries the same `evidence:` field.
+
+## No-delivery forge veto (`--forge-no-delivery-veto off|monitor|enforce`)
+
+A per-slot forge-gate check (it runs before leadership; it is not a leadership verdict). It vetoes
+forging once no network-delivered block has landed for `--forge-no-delivery-window-ms`
+(`BEAN_FORGE_NO_DELIVERY_WINDOW_MS`, default 300000 — about 15 expected blocks at f=0.05, far past
+any legitimate Poisson gap). Unlike the ahead-fork veto (which needs bean ahead of every peer) and
+the partition veto (which needs a confirmed reconnect failure), this is a pure delivery-clock
+bound: it also fires behind-or-level, where frozen peer views keep every evidence-gated veto
+quiet. Default `off` (no behaviour change); `monitor` logs the would-suppress decision and forges
+anyway (flip to `enforce` only after zero disagreements on real data); `enforce` skips the slot.
+The clock is the delivery-anchored stamp (reset only on a genuine network delivery), never the
+follow's rebased working stamp — fires and reconnects do not re-arm it. Liveness is presence +
+recency (a peer connected NOW, or a tip observed within the window), never a sticky
+ever-observed flag: a producer whose peers all disappear forges on (fail-open), it is never
+vetoed forever. It never fires without a delivery baseline (cold boot, genesis, a
+single-producer devnet), without a delivery stamp, or on a non-positive window — all fail open.
+A dominant producer (95% stake, one small peer): the minority's gaps past the window are common
+(P(gap > 300 s) ≈ 47% at f=0.05 for a 5% peer) and suppress its slots by design — size the window
+to ~15 expected MINORITY blocks on such a net, or leave the gate OFF/MONITOR there.
+
+Log line: `⛔ forge-gate veto [no-delivery-veto ENFORCE|MONITOR] slot N: no network-delivered
+block for Ds (window Ws) — …`.
 
 ## Wait for a known pending block (`-Dcardano.bean.forge.waitForPendingMs`)
 

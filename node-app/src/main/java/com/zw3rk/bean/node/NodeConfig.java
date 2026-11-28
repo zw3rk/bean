@@ -67,6 +67,8 @@ public record NodeConfig(
     long forgeMaxSlotsBehind,
     long forgeLateSpinMillis,
     ForgeVetoMode aheadForkVetoMode,
+    ForgeVetoMode noDeliveryVetoMode,
+    long noDeliveryVetoWindowMillis,
     int followPipelineDepth,
     PeerGovernorMode peerGovernorMode,
     boolean peerSharingDiscovery,
@@ -532,6 +534,16 @@ public record NodeConfig(
     // from --forge-veto because that flag's legacy skips are active in OFF; this must ship OFF.
     ForgeVetoMode aheadForkVetoMode =
         ForgeVetoMode.parse(System.getenv("BEAN_FORGE_VETO_AHEAD_FORK"));
+    // Forge-on-partition guard (b): suppress a leader slot once no network-delivered block has
+    // landed for the window, default OFF (owner-gated MONITOR→ENFORCE). It fires behind
+    // or level, where frozen peer views keep evidence-gated vetoes quiet.
+    ForgeVetoMode noDeliveryVetoMode =
+        ForgeVetoMode.parse(System.getenv("BEAN_FORGE_NO_DELIVERY_VETO"));
+    long noDeliveryVetoWindowMillis =
+        parseIntEnv(
+            "BEAN_FORGE_NO_DELIVERY_WINDOW_MS",
+            System.getenv("BEAN_FORGE_NO_DELIVERY_WINDOW_MS"),
+            (int) ForgeSyncGate.NO_DELIVERY_FORGE_VETO_WINDOW_MILLIS);
     // --follow-pipeline-depth <N> (env BEAN_FOLLOW_PIPELINE_DEPTH): the multi-peer follow's
     // pipelined-ChainSync window depth per peer (adoption-latency.md). 16 (default, the fast path;
     // owner directive 2026-10-07, lode/plan/2026-10-07-fast-sync-node-default.md W1) keeps up to 16
@@ -713,6 +725,9 @@ public record NodeConfig(
         case "--immutable-chunk" -> immutableChunk = args[++i];
         case "--forge-veto" -> forgeVetoMode = ForgeVetoMode.parse(args[++i]);
         case "--forge-veto-ahead-fork" -> aheadForkVetoMode = ForgeVetoMode.parse(args[++i]);
+        case "--forge-no-delivery-veto" -> noDeliveryVetoMode = ForgeVetoMode.parse(args[++i]);
+        case "--forge-no-delivery-window-ms" ->
+            noDeliveryVetoWindowMillis = Long.parseLong(args[++i]);
         case "--forge-max-slots-behind" -> forgeMaxSlotsBehind = Long.parseLong(args[++i]);
         case "--forge-late-spin-ms" -> forgeLateSpinMillis = Long.parseLong(args[++i]);
         case "--follow-pipeline-depth" -> followPipelineDepth = Integer.parseInt(args[++i]);
@@ -865,6 +880,8 @@ public record NodeConfig(
         forgeMaxSlotsBehind,
         forgeLateSpinMillis,
         aheadForkVetoMode,
+        noDeliveryVetoMode,
+        noDeliveryVetoWindowMillis,
         followPipelineDepth,
         peerGovernorMode,
         peerSharingDiscovery,

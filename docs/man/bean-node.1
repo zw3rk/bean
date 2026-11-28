@@ -239,6 +239,20 @@ Default: off.
 .br
 Environment: \fBBEAN_FORGE_VETO_AHEAD_FORK\fR.
 .TP
+\fB\-\-forge\-no\-delivery\-veto\fR \fIoff|monitor|enforce\fR
+An independent veto that skips a leader slot once no network\-delivered block has landed for \-\-forge\-no\-delivery\-window\-ms. monitor logs the would\-suppress decision but forges anyway.
+.br
+Default: off.
+.br
+Environment: \fBBEAN_FORGE_NO_DELIVERY_VETO\fR.
+.TP
+\fB\-\-forge\-no\-delivery\-window\-ms\fR \fIMS\fR
+No network\-delivered block for this long suppresses a leader slot under \-\-forge\-no\-delivery\-veto (about 15 expected blocks at f=0.05).
+.br
+Default: 300000.
+.br
+Environment: \fBBEAN_FORGE_NO_DELIVERY_WINDOW_MS\fR.
+.TP
 \fB\-\-forge\-max\-slots\-behind\fR \fIK\fR
 Slots behind the wall clock past which the adopted tip is a guaranteed\-orphan parent. Range 0 to 1000000.
 .br
@@ -414,6 +428,12 @@ Presets \fB\-\-forge\-veto\fR.
 .TP
 \fBBEAN_FORGE_VETO_AHEAD_FORK\fR
 Presets \fB\-\-forge\-veto\-ahead\-fork\fR.
+.TP
+\fBBEAN_FORGE_NO_DELIVERY_VETO\fR
+Presets \fB\-\-forge\-no\-delivery\-veto\fR.
+.TP
+\fBBEAN_FORGE_NO_DELIVERY_WINDOW_MS\fR
+Presets \fB\-\-forge\-no\-delivery\-window\-ms\fR.
 .TP
 \fBBEAN_FORGE_MAX_SLOTS_BEHIND\fR
 Presets \fB\-\-forge\-max\-slots\-behind\fR.
@@ -794,6 +814,9 @@ LIVE (boot, once), (iii). Default off; only the value true arms it. Per\-phase t
 .TP
 \fBcardano.bean.follow.staleForkReanchor\fR
 LIVE (boot), (ii). Fix 1 rollout mode, gated on the no\-relay multi\-peer producer path
+.TP
+\fBcardano.bean.follow.crossingRejoin\fR
+INSTANCE (resolved once at construction, immutable thereafter per its own javadoc), (ii). Phase\-2c crossing\-rejoin rollout mode (forge\-on\-partition guard (a)), gated on the no\-relay multi\-peer producer abandon path: OFF (default) is byte\-identical to the pre\-2c path, MONITOR logs the would\-be rejoin without acting, ENFORCE rejoins at the crossing
 .TP
 \fBcardano.bean.forge.readiness.warnMillis\fR
 FROZEN, (iii). an observability warn\-threshold, not behaviour\-changing
