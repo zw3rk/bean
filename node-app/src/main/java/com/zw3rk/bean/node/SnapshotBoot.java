@@ -111,6 +111,12 @@ final class SnapshotBoot {
       // retained suffix straight onto the snapshot: a UTxO missing every pruned block, which
       // refused the canonical chain ("no collateral inputs in the UTxO") and wedged the node.
       refuseGappedReplay(chainDb, snapshotUtxo.currentPoint());
+      // R6/F3: refuse a monitor/overlay (P, C] gap. The header monitor is seeded at the snapshot
+      // (P) but the replay folds from the resumed overlay (C) — on a TRUST/relay resume C > P,
+      // the (P, C] headers never reach the monitor, and nextEpochNonceFrozen() is confidently
+      // wrong (a wrong-η enforce wedge or a wrong --next). A virgin monitor proves the gap: it
+      // was seeded at P and folded nothing, so (P, C] is truly missed.
+      refuseMonitorNonceGap(snapshotStateBytes, snapshotUtxo.currentPoint(), replayNonceMonitor);
       // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
       // chain
       // in parallel across the cores while applying it in chain order — byte-identical to the
@@ -145,6 +151,36 @@ final class SnapshotBoot {
               + " restartable, run with -Dcardano.bean.ledger.checkpoint=true"
               + " -Dcardano.bean.ledger.checkpoint.trust=true, so a restart resumes at the settled"
               + " ledger checkpoint instead of folding from the snapshot.");
+    }
+  }
+
+  /**
+   * R6/F3: stop the boot when the replay would fold ahead of the header monitor's seed. The monitor
+   * is seeded at the snapshot (P) but the replay folds from the resumed overlay ({@code resumeFrom},
+   * C) — on a TRUST/relay resume C is past P, the (P, C] headers never reach the monitor, and
+   * {@code nextEpochNonceFrozen()} is then confidently wrong (a wrong-η enforce wedge or a wrong
+   * {@code --next}). A virgin monitor proves the gap: seeded at P, folded nothing, so (P, C] is
+   * truly missed. A {@code null} monitor (a pure ledger replay for sinks that never serve
+   * nonce-derived queries) or a non-virgin one (whatever fed it owns the (P, C] accounting) is not
+   * refused. An unloadable snapshot point ({@code null}, at-origin) cannot name P, so it is not
+   * refused either — the RT3 gap check above still guards the ledger side. Package-visible for
+   * tests.
+   */
+  static void refuseMonitorNonceGap(
+      byte[] snapshotStateBytes, LedgerPoint resumeFrom, HeaderMonitor monitor) {
+    if (monitor == null || monitor.hasFolded()) {
+      return;
+    }
+    LedgerPoint base = SnapshotLoader.loadChainPoint(snapshotStateBytes);
+    if (base != null && !resumeFrom.equals(base)) {
+      throw new IllegalStateException(
+          "the settled replay folds from the resumed overlay at slot "
+              + resumeFrom.slot()
+              + " but the header monitor was seeded at the snapshot at slot "
+              + base.slot()
+              + ": the headers in between would never fold into the monitor, leaving the next"
+              + " epoch nonce confidently wrong. Fresh-fold the overlay from the snapshot (move the"
+              + " --db-dir aside and boot from the snapshot) instead of resuming ahead of it.");
     }
   }
 

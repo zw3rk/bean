@@ -232,6 +232,16 @@ public final class HeaderMonitor {
   private volatile long lastFoldedSlot = Long.MIN_VALUE;
 
   /**
+   * Whether any header has been folded yet — by the boot-time replay ({@link #foldReplayedHeader})
+   * or the live follow ({@code check}). The boot replay's (P, C] gap guard ({@code
+   * SnapshotBoot#refuseMonitorNonceGap}) reads it: a monitor seeded at the snapshot that never
+   * folded, replaying from a resumed overlay ahead of the snapshot, provably missed those headers.
+   */
+  boolean hasFolded() {
+    return lastFoldedSlot >= 0;
+  }
+
+  /**
    * Per-issuer operational-cert counters (issuerHex → last counter), advanced per block (CONS-5).
    */
   private final Map<String, Long> ocertCounters;
