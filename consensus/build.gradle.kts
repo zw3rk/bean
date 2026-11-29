@@ -32,7 +32,9 @@ dependencies {
     // LeiosVoteBlsTest asserts bean's vote scheme against the raw Bls12381 primitives, so the
     // TEST sources — and only they — still name the native module.
     testImplementation(project(":crypto-ffi-sodium"))
-    implementation(project(":storage"))
+    // X6 (fold-l0): LedgerHandle appears in the public signatures of consensus.ledger (LedgerView,
+    // BranchOverlay), and MultiForkUtxoSink (consensus.utxo) exposes storage types too.
+    api(project(":storage"))
     implementation(project(":network-protocols"))
     testImplementation(project(":testkit"))
 }
