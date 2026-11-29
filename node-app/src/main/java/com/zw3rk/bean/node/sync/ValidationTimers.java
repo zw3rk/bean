@@ -9,7 +9,7 @@
  *     http://www.apache.org/licenses/LICENSE-2.0
  *
  * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed in an "AS IS" BASIS,
+ * distributed under the License is distributed on an "AS IS" BASIS,
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
@@ -36,8 +36,9 @@ import java.util.function.Consumer;
  * (plutus v1=.. v2=.. v3=.. native=.. redeemers=..) in W s (B blocks/s):} followed by each phase
  * in ms per block. Every number is a marginal: the accumulator delta over the window divided by
  * the window's blocks. The phases are sequential spans on the driving thread, so their sum is at
- * most the window wall; the remainder is decode-adjacent work the hooks do not time (batch
- * framing, driver loop, progress output).
+ * most the window wall, except {@code body.plutus} in the parallel soak, which is summed worker
+ * time and can exceed wall; otherwise the remainder is decode-adjacent work the hooks do not time
+ * (batch framing, driver loop, progress output).
  *
  * <p><b>Phase map.</b> {@code hdr.*} is one header through {@code HeaderValidator.verify} (the
  * follow path; the from-genesis fold and the turbo path check continuity only, so they record

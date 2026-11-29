@@ -120,7 +120,7 @@ public final class MultiEraReplay {
   private static final String[] PHASES = {"decode", "signatures", "utxo", "value"};
 
   // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
-  // setValidationTimers. Null is the steady state — call sites then pay one reference test each
+  // setValidationTimers. While null, call sites pay one reference test each
   // and no clock is read. The fold attributes its own spans (decode, witness, UTxO, rules) and
   // counts each applied batch's blocks and transactions toward the timers' window.
   private ValidationTimers validationTimers;

@@ -101,8 +101,8 @@ public final class HeaderValidator {
   /**
    * The installed header probe, or {@code null}. A single process-wide slot (like {@link
    * com.zw3rk.bean.crypto.Vrf}'s backend): a measurement driver installs its probe around a run
-   * and clears it after. {@code null} is the steady state — {@link #verify} then pays one
-   * volatile read per header and no clock.
+   * and clears it after. While {@code null}, {@link #verify} pays one volatile read per header and
+   * no clock.
    */
   private static volatile Probe probe;
 
@@ -405,7 +405,7 @@ public final class HeaderValidator {
     long blockKesPeriod = Math.floorDiv(d.slot(), slotsPerKesPeriod);
     boolean windowOk =
         ocert.withinWindow(blockKesPeriod, Math.min(maxKesEvolutions, Sum6Kes.PERIODS));
-    // 2. The cold key authorized the hot KES key.
+    // The cold-key opcert signature (timed together with the window check as OPCERT).
     boolean ocertOk = windowOk && ocert.verify(d.issuerVkey());
     if (probe != null) {
       probe.add(HeaderPhase.OPCERT, System.nanoTime() - opcertStart);
