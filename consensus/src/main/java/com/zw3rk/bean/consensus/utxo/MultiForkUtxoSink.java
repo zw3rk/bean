@@ -14,15 +14,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
-import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
-import com.zw3rk.bean.consensus.utxo.UtxoPin;
-import com.zw3rk.bean.consensus.utxo.UtxoPinSource;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.LedgerHandle;
@@ -90,6 +86,12 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private static final System.Logger LOG = System.getLogger(MultiForkUtxoSink.class.getName());
 
   /**
+   * The from-genesis boot point. It moved here with the sink (X1) because the sink's genesis-base
+   * test reads it; node-app's {@code FullNodeMain.GENESIS_POINT} is this same value.
+   */
+  public static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
+
+  /**
    * The default {@code foldEvery} value the 4-arg constructor passes for call-site parity with
    * {@link SnapshotUtxoLsm}; this sink no longer runs a depth-triggered inline fold (folding is
    * delegated to {@link #persistUpTo(long)}), so it does not drive any fold cadence here.
@@ -120,8 +122,8 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
    * (slot to point), including blocks that carry no diff. While {@link #currentHandleExact} holds
    * the layers of the selected fork are exactly these blocks, so the slot-truncated handle at a
    * recorded point is hash-exact even when no handle was retained for it. Cleared of everything
-   * above a rollback target and of everything below the settled point; never written while the
-   * flag is false (the layers are then not known to belong to the recorded chain).
+   * above a rollback target and of everything below the settled point; never written while the flag
+   * is false (the layers are then not known to belong to the recorded chain).
    */
   private final java.util.TreeMap<Long, LedgerPoint> recorded = new java.util.TreeMap<>();
 
@@ -265,9 +267,10 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
    * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was
    * precomputed off the fold thread. Byte-identical to {@link #applyForward} — same idempotency
    * guard, same {@code forks.apply}, same publish — only the pure decode+hash of the diff was
-   * lifted off this thread. Package-visible; {@link #applyDecoded} drives it.
+   * lifted off this thread. {@link #applyDecoded} drives it; public since X1 only so node-app tests
+   * keep their seam.
    */
-  synchronized void applyForwardDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
+  public synchronized void applyForwardDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
     // Idempotent per point: ignore a block at or before the point we've already applied. Mirrors
     // SnapshotUtxoLsm#apply so the follow path's catch-up↔live overlap / batch re-fetch (which
     // re-delivers blocks) never double-applies a diff to the selected fork.
@@ -348,7 +351,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   }
 
   /** The number of volatile layers on the selected fork (the window the bound keeps small). */
-  synchronized int volatileDepth() {
+  public synchronized int volatileDepth() {
     return volatilePoints.size();
   }
 
@@ -382,8 +385,7 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
       snapshotUtxo.lowerPinThresholds(point);
     }
     Optional<LedgerHandle> exact = handleAt(point);
-    LedgerHandle truncated =
-        exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
+    LedgerHandle truncated = exact.orElseGet(() -> forks.handle(mainId).truncateTo(point.slot()));
     forks.replace(mainId, truncated);
     // Drop everything above the target; a same-slot sibling is not the target (hash-exact).
     while (!volatilePoints.isEmpty() && above(volatilePoints.peekLast(), point)) {
@@ -508,9 +510,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   /**
    * <b>Bounded checkpoint (Option C).</b> Fold + checkpoint the selected fork only up to {@code
    * durableSlot} — the chain store's DURABLE (immutable) tip — instead of the live tip {@link
-   * #persist} uses. Because the {@link com.zw3rk.bean.storage.ChainDb} keeps its most recent
-   * {@code k} blocks in an in-memory volatile fragment that a non-clean restart loses, its durable
-   * tip is structurally {@code live_tip − k}; checkpointing the overlay at the live tip (as {@link
+   * #persist} uses. Because the {@link com.zw3rk.bean.storage.ChainDb} keeps its most recent {@code
+   * k} blocks in an in-memory volatile fragment that a non-clean restart loses, its durable tip is
+   * structurally {@code live_tip − k}; checkpointing the overlay at the live tip (as {@link
    * #persist} did on the 60s cadence, #83) left the durable checkpoint ~k blocks AHEAD of the chain
    * store, forcing a deep {@code REALIGN_TO_TIP} over the {@code (tip, checkpoint]} window on every
    * restart (the #131 realign trigger). Bounding the checkpoint to the durable tip keeps it
@@ -681,11 +683,11 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   }
 
   /**
-   * HC21 Origin: whether this sink started at genesis ({@code FullNodeMain.GENESIS_POINT}, a
-   * from-genesis boot) and has settled nothing since, so its settled handle is the genesis UTxO.
+   * HC21 Origin: whether this sink started at genesis ({@link #GENESIS_POINT}, a from-genesis boot)
+   * and has settled nothing since, so its settled handle is the genesis UTxO.
    */
   private boolean genesisBase() {
-    return FullNodeMain.GENESIS_POINT.equals(basePoint)
+    return GENESIS_POINT.equals(basePoint)
         && basePoint.equals(settledPoint)
         && settledHandle != null;
   }

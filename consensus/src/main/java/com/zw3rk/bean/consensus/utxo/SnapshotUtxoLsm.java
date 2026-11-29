@@ -570,7 +570,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /**
    * F2: report a block the adoptHandle-mode follower applied to its selected fork (the {@link
-   * com.zw3rk.bean.node.MultiForkUtxoSink} path, which never calls {@link #applyDiff}). The parent
+   * com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink} path, which never calls {@link #applyDiff}). The parent
    * handle supplies the pre-images, exactly as {@link #applyDiff} captures them; the delta joins
    * {@link #volatileDeltas} under the block's point, so later drops, folds and restores account for
    * it like a directly applied layer. The adopted live view already contains the layer (the sink

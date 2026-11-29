@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.ledger.conway.Mempool;

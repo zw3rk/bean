@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
@@ -452,7 +453,7 @@ public final class FullNodeMain {
   }
 
   /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
-  static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
+  static final LedgerPoint GENESIS_POINT = MultiForkUtxoSink.GENESIS_POINT;
 
   /** One named, failure-capable step of the ordered node shutdown (A-MED-22). */
   record ShutdownStep(String what, Runnable action) {}

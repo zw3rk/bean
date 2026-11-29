@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.UtxoDiagnostics;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;

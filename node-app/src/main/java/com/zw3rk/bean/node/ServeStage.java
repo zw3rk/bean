@@ -20,6 +20,7 @@ import static com.zw3rk.bean.node.FullNodeMain.runBoundedShutdownSteps;
 import static com.zw3rk.bean.node.FullNodeMain.runIsolatedShutdownSteps;
 
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;

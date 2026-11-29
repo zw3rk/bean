@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.node;
+package com.zw3rk.bean.consensus.utxo;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,11 +26,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
-import com.zw3rk.bean.consensus.utxo.UtxoPin;
-import com.zw3rk.bean.consensus.utxo.UtxoPinInvalidatedException;
-import com.zw3rk.bean.consensus.utxo.UtxoPinScanContendedException;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
