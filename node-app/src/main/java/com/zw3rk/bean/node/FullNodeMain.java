@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.ConsensusConstants;
+import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
@@ -56,6 +57,7 @@ import com.zw3rk.bean.node.perf.jfr.BlockAdoptionEvents;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -1301,6 +1303,11 @@ public final class FullNodeMain {
     // logged and then surfaces as an actionable error at the first VRF/BLS operation.
     NativeCrypto.installLibsodiumVrf();
     NativeCrypto.installLibsodiumBls();
+    // Default-off from-genesis validation-cost split: when armed with
+    // -Dcardano.bean.validation.timers=true, every header the follow path validates attributes
+    // its VRF/KES/opcert/leader sub-checks to the timers' hdr.* phases. Off, setProbe(null) leaves
+    // the validator paying one volatile read per header and no clock.
+    HeaderValidator.setProbe(ValidationTimers.fromSystemProperty().headerProbe());
   }
 
   /**

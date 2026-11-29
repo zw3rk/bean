@@ -235,6 +235,8 @@ public final class TurboChunkSyncMain {
       // judges with.
       GenesisFoldSeed genesisSeed = GenesisFoldSeed.read(o.byronGenesis(), o.shelleyGenesis());
       MultiEraReplay replay = genesisSeed.newFold(16_000_000);
+      ValidationTimers validationTimers = ValidationTimers.fromSystemProperty();
+      replay.setValidationTimers(validationTimers);
       System.out.printf(
           "[turbo] value rule: %s (%s)%n",
           replay.deposits(),
@@ -251,6 +253,7 @@ public final class TurboChunkSyncMain {
               o.genesisHash(),
               genesisSeed,
               o.foldCheckpoint());
+      store.setValidationTimers(validationTimers);
       System.out.printf(
           "[turbo] source=%s chunks=%d from=%d fetch=%d db=%s genesisHash=%s%n",
           o.dir() != null ? o.dir() : o.mirror(),
@@ -283,6 +286,7 @@ public final class TurboChunkSyncMain {
         if (!timers.isEmpty()) {
           System.out.println("[turbo] " + timers);
         }
+        validationTimers.finish("turbo");
       }
       double secs = (System.nanoTime() - start) / 1e9;
       System.out.printf(

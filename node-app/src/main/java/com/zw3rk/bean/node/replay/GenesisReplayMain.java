@@ -26,6 +26,7 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.node.mithril.history.StreamedChunkWindow;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -294,6 +295,8 @@ public final class GenesisReplayMain {
     // Pre-size the UTxO map for the mainnet tip (~12M live entries) to avoid resizes during the
     // run.
     MultiEraReplay replay = newReplay(keyDeposit, poolDeposit);
+    ValidationTimers validationTimers = ValidationTimers.fromSystemProperty();
+    replay.setValidationTimers(validationTimers);
     int seeded = 0;
     for (GenesisUtxo.Entry e : GenesisUtxo.fromByronGenesis(genesis)) {
       // With its address, so the Byron minimum-fee rule knows a redeem (AVVM) output (HC12).
@@ -434,6 +437,9 @@ public final class GenesisReplayMain {
       }
     }
 
+    if (phase2Soak != null) {
+      phase2Soak.setValidationTimers(validationTimers);
+    }
     String lastEra = "";
     int chunk = 0;
     // Chunk source: heap byte[] (Files.readAllBytes + ofArray, default) or off-heap reused direct
@@ -668,6 +674,7 @@ public final class GenesisReplayMain {
           unjudgedMax);
       System.exit(1);
     }
+    validationTimers.finish("genesis-replay");
     LOG.log(
         System.Logger.Level.INFO,
         "[genesis-replay] OK — validated from genesis with no violations");

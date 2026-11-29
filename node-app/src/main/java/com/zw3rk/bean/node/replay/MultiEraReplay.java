@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.sync.ValidationTimers;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -117,6 +118,12 @@ public final class MultiEraReplay {
   private boolean timePhases;
   private final long[] phaseNanos = new long[PHASES.length];
   private static final String[] PHASES = {"decode", "signatures", "utxo", "value"};
+
+  // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
+  // setValidationTimers. Null is the steady state — call sites then pay one reference test each
+  // and no clock is read. The fold attributes its own spans (decode, witness, UTxO, rules) and
+  // counts each applied batch's blocks and transactions toward the timers' window.
+  private ValidationTimers validationTimers;
 
   private long txApplied;
   private long conservationChecked;
@@ -228,6 +235,30 @@ public final class MultiEraReplay {
    */
   public void timePhases(boolean on) {
     this.timePhases = on;
+  }
+
+  /**
+   * Arm the from-genesis validation-cost split ({@code null} disarms). The timers accumulate this
+   * fold's spans into their window and count each applied batch. Changes no verdict: every hook is
+   * a clock read around work the fold does anyway.
+   */
+  public void setValidationTimers(ValidationTimers timers) {
+    this.validationTimers = timers;
+  }
+
+  /** Start a validation-timers span, or {@code null} when they are disarmed. */
+  private ValidationTimers.Span validationSpan() {
+    ValidationTimers timers = this.validationTimers;
+    return timers != null ? timers.start() : null;
+  }
+
+  /** Stop a validation-timers span; a {@code null} timers or span is ignored. */
+  private void stopValidationSpan(
+      ValidationTimers.Phase phase, ValidationTimers.Span span) {
+    ValidationTimers timers = this.validationTimers;
+    if (timers != null) {
+      timers.stop(phase, span);
+    }
   }
 
   /**
@@ -712,8 +743,10 @@ public final class MultiEraReplay {
     // encounter order, so the sequential UTxO fold below is unchanged. Each element is a byte[]
     // (Byron raw, carried as-is) or a decoded Segwit.
     long t = phaseStart();
+    ValidationTimers.Span decodeSpan = validationSpan();
     List<Object> decoded = rawBlocks.parallelStream().map(MultiEraReplay::decodeOne).toList();
     phaseEnd(0, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
     applyDecoded(decoded);
   }
 
@@ -773,7 +806,11 @@ public final class MultiEraReplay {
       return;
     }
     noteLastArm(slices.isEmpty() ? -1 : slices.get(slices.size() - 1).eraTag());
-    applyDecoded(slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList());
+    ValidationTimers.Span decodeSpan = validationSpan();
+    List<Object> decoded =
+        slices.parallelStream().map(s -> decodeOneSlice(s.raw())).toList();
+    stopValidationSpan(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
+    applyDecoded(decoded);
   }
 
   /**
@@ -815,13 +852,18 @@ public final class MultiEraReplay {
       }
     }
     long t = phaseStart();
+    ValidationTimers.Span witnessSpan = validationSpan();
     if (!batch.isEmpty() && !verifyWitnessBatch(batch)) {
       // Rare failure path: re-judge block by block so the counter is per offending block and the
       // first offending transaction is recorded for the refusal message (HC70).
       attributeWitnessViolations(decoded);
     }
     phaseEnd(1, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_WITNESS_VKEY, witnessSpan);
     fold(decoded, requireWitnesses);
+    if (validationTimers != null) {
+      validationTimers.applied(decoded.size(), totalTxs);
+    }
   }
 
   /**
@@ -850,12 +892,15 @@ public final class MultiEraReplay {
       }
     }
     List<SpentBy> consumers = judgeWitnesses ? new ArrayList<>(totalTxs) : null;
+    ValidationTimers.Span utxoSpan = validationSpan();
     List<ConsCheck> checks =
         (allSegwit && !forceSerialFold)
             ? shardParallelFold(decoded, consumers)
             : serialFold(decoded, consumers);
     phaseEnd(2, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_UTXO, utxoSpan);
     t = phaseStart();
+    ValidationTimers.Span ruleSpan = validationSpan();
     if (consumers != null) {
       // C7: every key the consumed outputs and the body name has signed (FoldWitnessRule). A pure
       // function of the transaction, its witness set and the credentials the fold just removed.
@@ -881,6 +926,8 @@ public final class MultiEraReplay {
     // Phase 4 — PARALLEL value conservation. isConserved is a pure function of the resolved input
     // coin + the tx body (no UTxO access), so the checks are independent across cores — lifting the
     // conservation arithmetic off the single serial-fold thread (M8-net #29).
+    stopValidationSpan(ValidationTimers.Phase.BODY_WITNESS_RULE, ruleSpan);
+    ValidationTimers.Span rulesSpan = validationSpan();
     conservationChecked += checks.size();
     conservationViolations +=
         checks.parallelStream()
@@ -896,6 +943,7 @@ public final class MultiEraReplay {
                 })
             .count();
     phaseEnd(3, t);
+    stopValidationSpan(ValidationTimers.Phase.BODY_RULES, rulesSpan);
   }
 
   /** Remember the first transaction that did not conserve value (failure path only). */

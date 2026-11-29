@@ -429,6 +429,10 @@ tasks.register<JavaExec>("fullNode") {
     System.getProperty("cardano.bean.phase2.capture")?.let {
         systemProperty("cardano.bean.phase2.capture", it)
     }
+    // Forward the default-off from-genesis validation-cost split to the forked JVM.
+    System.getProperty("cardano.bean.validation.timers")?.let {
+        systemProperty("cardano.bean.validation.timers", it)
+    }
     // Always-on JDK Flight Recording (lode/plan/live-performance-framework.md §8 B6/E12). With
     // -PbeanJfr=<live|forensic>, start a recording on THIS forked JVM (not the Gradle JVM) using the
     // bundled bean .jfc profile, dumping on exit to -PbeanJfrOut. `maxsize` bounds a long SPO run.
@@ -705,6 +709,8 @@ tasks.register<JavaExec>("genesisReplay") {
         "cardano.bean.replay.heapProbeCensus",
         // Default-off: round-trip every compact carried-UTxO entry against LedgerValidator.entryOf.
         "cardano.bean.replay.compactVerify",
+        // Default-off from-genesis validation-cost split (ValidationTimers window lines).
+        "cardano.bean.validation.timers",
     ).forEach { p ->
         System.getProperty(p)?.let { systemProperty(p, it) }
     }
@@ -788,6 +794,10 @@ tasks.register<JavaExec>("turboSync") {
     maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "20g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
+    // Forward the default-off from-genesis validation-cost split to the forked JVM.
+    System.getProperty("cardano.bean.validation.timers")?.let {
+        systemProperty("cardano.bean.validation.timers", it)
+    }
     if (project.hasProperty("turboArgs")) {
         args((project.property("turboArgs") as String).split(" "))
     }

@@ -128,6 +128,10 @@ public final class ChainStore implements SyncStore {
   private boolean lastIsBoundary; // the last stored block is a Byron epoch boundary block
   private long storedBlocks;
   private long chainLinkViolations;
+  // The from-genesis validation-cost split (ValidationTimers): null unless a driver arms it with
+  // setValidationTimers. The store attributes the batch meta decode, the continuity check and the
+  // append+fsync; the ledger fold (shared {@code replay} instance) attributes its own spans.
+  private ValidationTimers validationTimers;
   // Default off: -Dcardano.bean.sync.epochProbe=<file> writes the fold's UTxO at every epoch
   // boundary (release item 2, the comparison with chain truth). Off, it is one applyBlocks call.
   private final EpochLedgerProbe epochProbe = EpochLedgerProbe.fromProperty();
@@ -232,8 +236,28 @@ public final class ChainStore implements SyncStore {
    * {@link #dropStoredPrefix(DecodedBatch)} and {@link #applyAndStore(DecodedBatch)} decodes every
    * block exactly once instead of re-decoding the remaining suffix after the prefix drop.
    */
+  /**
+   * Arm the from-genesis validation-cost split ({@code null} disarms). Changes no verdict: every
+   * hook is a clock read around work the store does anyway.
+   */
+  public void setValidationTimers(ValidationTimers timers) {
+    this.validationTimers = timers;
+  }
+
+  /** Start a validation-timers span, or {@code null} when they are disarmed. */
+  private ValidationTimers.Span validationSpan() {
+    ValidationTimers timers = this.validationTimers;
+    return timers != null ? timers.start() : null;
+  }
+
   DecodedBatch decodeBatch(List<byte[]> blocks) {
-    return new DecodedBatch(blocks, blocks.parallelStream().map(this::decodeMeta).toList());
+    ValidationTimers.Span decodeSpan = validationSpan();
+    DecodedBatch batch =
+        new DecodedBatch(blocks, blocks.parallelStream().map(this::decodeMeta).toList());
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.BODY_DECODE, decodeSpan);
+    }
+    return batch;
   }
 
   /**
@@ -334,6 +358,7 @@ public final class ChainStore implements SyncStore {
     byte[] expectedPrev = lastHash;
     long prevSlot = lastSlot;
     boolean prevIsBoundary = lastIsBoundary;
+    ValidationTimers.Span linkSpan = validationSpan();
     Meta chainStart = null;
     for (Meta m : metas) {
       if (expectedPrev == null) {
@@ -357,6 +382,9 @@ public final class ChainStore implements SyncStore {
       expectedPrev = m.hash();
       prevSlot = m.slot();
       prevIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
+    }
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.CHAIN_LINK, linkSpan);
     }
     // C7: the fold of a chain starts from the genesis outputs. They are put when the chain's
     // first block is taken, because only that block says whether the chain starts in Byron (the
@@ -448,6 +476,7 @@ public final class ChainStore implements SyncStore {
     // once at the end — the throughput lever for tiny (Byron) blocks, where a fsync per block
     // otherwise dominates. Crash-safe for a bulk sync: a power loss drops the un-fsync'd tail,
     // which the next run re-fetches from the last stored block.
+    ValidationTimers.Span commitSpan = validationSpan();
     for (int i = 0; i < metas.size(); i++) {
       Meta m = metas.get(i);
       db.append(nextBlockNo, m.slot(), m.hash(), m.header(), eraTaggedBlocks.get(i), false);
@@ -458,6 +487,9 @@ public final class ChainStore implements SyncStore {
       lastIsBoundary = m.arm() == BYRON_BOUNDARY_ARM;
     }
     db.sync();
+    if (validationTimers != null) {
+      validationTimers.stop(ValidationTimers.Phase.STORE_COMMIT, commitSpan);
+    }
     foldAhead = false;
     blocksSinceCheckpoint += metas.size();
     if (foldCheckpointFile != null && blocksSinceCheckpoint >= CHECKPOINT_EVERY_BLOCKS) {
