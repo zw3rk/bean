@@ -71,24 +71,29 @@ final class RealNetworkGenesisSeedTest {
     // gone (ppDG = minBound: Babbage/PParams.hs:199, Conway/PParams.hs:857, Dijkstra/PParams.hs:606
     // at cardano-ledger a8202cd7f3), so the seed carries d = 0. Only the two digests move; the
     // totals above are unchanged. The other three networks declare major 2 or 6 (d still exists).
+    // V1: the seed carries the enacted Plutus V1 cost models from the Alonzo genesis instead of
+    // the empty map (upstream parses the genesis models strictly: PlutusV1 only, all 166
+    // parameters). Only the two digests move; the totals above are unchanged. Real-vector
+    // coverage is EnactedPlutusParametersTest (preview named map, 166 params); the flat-vector
+    // form and the fail-closed gates are pinned by AlonzoGenesisCostModelsSeedTest.
     // network, alonzo file, networkId, magic, transitionEpoch, beforeEpochSlots,
     // afterEpochSlots, expected
     "mainnet, mainnet, 1, 764824073, 208, 21600, 432000,"
         + " reserves=13887515255000000 treasury=0 outputs=14505 lovelace=31112484745000000"
-        + " seed=7e40f44891d28a31365322a749c4ebefe80c32a74eb057e04d9dc7b1fb14a578"
-        + " provider=1d676160b8142f794cd80f0adc843e337b63cf924bfe37a45c34ed899594c284",
+        + " seed=bef797c2fe97383edcbc7e6a94b54357eee4c6bf1991108b4744c0646debfad8"
+        + " provider=702c958c2bdc446af1789f1628353853451e44fe12914161726c4ee4d610bc8e",
     "preprod, preprod, 0, 1, 4, 21600, 432000,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
-        + " seed=2d5f682fbcafc8e0a7a1ce6958e6310ca88b267b421029a554143a6d9297ff9b"
-        + " provider=66c36898f357744c13fd411012969b35629ce8c3b7eea69467a90a941f34320e",
+        + " seed=10cfa40780fd8e408197b380fa4b3554f3f55ca9a2440cf14df6e3fef9c7023d"
+        + " provider=f551f74451e5bc77dc14d17c6f2564b965dd8bf906652f9d91515a45425fbeaf",
     "preview, preview, 0, 2, 0, 86400, 86400,"
         + " reserves=15000000000000000 treasury=0 outputs=1 lovelace=30000000000000000"
-        + " seed=33274d7740c264be0bc199567f613870d3c04948ed910f3b2513c5348df761b1"
-        + " provider=ebd920310d201c166e1575411a4023db3004fa77dac76b1910b0a7200d059e7b",
+        + " seed=1222f8912b239e142825db4fe8e7569616ace885fcfd29cb9043194e2614b851"
+        + " provider=2b65ab9709c4c7cb76a7456d4a9339046d0fb257cb2b30f11ad84e0f0ebe8120",
     "leios-164, preview, 0, 164, 0, 21600, 21600,"
         + " reserves=14999999100000000 treasury=0 outputs=2 lovelace=30000000900000000"
-        + " seed=9ac2b1251ba3e45a5bd6a589defb03b988b0bc0f6dfa6a758fd91e194f2512bf"
-        + " provider=99db2f3e7c1799e8c2781089465899cc882c57c4e1665cc18cba337b5e8f4539",
+        + " seed=69d14b56caffcd2dce6a9ad95be667fb756570603bbed17b33f7d11f1604c902"
+        + " provider=df8bed7f870259ce482bf91f75147cd0b9b67e8d892e19670e40d86891f34756",
   })
   void theRealGenesisFilesSeedAsBefore(
       String network,

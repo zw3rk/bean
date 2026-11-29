@@ -346,9 +346,19 @@ final class LedgerAccountingGenesisSeed {
     return new CostModels(Map.of(CostModels.PLUTUS_V1, vector)).encodeCbor();
   }
 
+  /**
+   * Parameters in a PlutusV1 genesis model: {@code costModelInitParamCount PlutusV1} at
+   * cardano-ledger {@code a8202cd7f3} (Conway CDDL {@code 0 : [ 166* int ]}). Upstream reads the
+   * genesis model strictly ({@code parseCostModels False [PlutusV1]}), so both the flat-vector
+   * and the named-object form must carry exactly this many — unlike an enacted flat list, which
+   * may activate only a prefix.
+   */
+  private static final int PLUTUS_V1_GENESIS_PARAM_COUNT = 166;
+
   private static long[] flattenAlonzoV1(Object raw) {
     List<String> order = CostModelParamOrder.names(PlutusLanguage.PLUTUS_V1);
     if (raw instanceof List<?> list) {
+      requirePlutusV1ParamCount(list.size());
       long[] values = new long[list.size()];
       for (int i = 0; i < values.length; i++) {
         values[i] = exactGenesisInteger(list.get(i), "costModels.PlutusV1[" + i + "]");
@@ -356,6 +366,7 @@ final class LedgerAccountingGenesisSeed {
       return values;
     }
     Map<String, Object> named = asObject(raw, "alonzo-genesis costModels.PlutusV1");
+    requirePlutusV1ParamCount(named.size());
     long[] values = new long[named.size()];
     int next = 0;
     for (String canonical : order) {
@@ -381,6 +392,16 @@ final class LedgerAccountingGenesisSeed {
               + " unknown or duplicate parameter name(s)");
     }
     return values;
+  }
+
+  private static void requirePlutusV1ParamCount(int supplied) {
+    if (supplied != PLUTUS_V1_GENESIS_PARAM_COUNT) {
+      throw new IllegalArgumentException(
+          "alonzo-genesis costModels.PlutusV1 has "
+              + supplied
+              + " parameters, expected "
+              + PLUTUS_V1_GENESIS_PARAM_COUNT);
+    }
   }
 
   private static long exactGenesisInteger(Object value, String what) {
