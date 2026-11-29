@@ -434,14 +434,16 @@ final class Regression_babbage_output_address_decodes_at_version_7 {
   /**
    * (+) Only a block known to be Babbage is read at 7: an Alonzo block (5) and a pre-Conway block
    * of unknown era (9, the era-neutral entries) keep the lenient reading, and so do the re-read and
-   * a stored output.
+   * a stored output. The collateral-return body is the one exception: key 16 is a Babbage key, and
+   * the Alonzo decoder refuses it (cardano-ledger `invalidField`), so at 5 it refuses the block.
    */
   @Test
   void otherEraVersionsAndTheRereadKeepTheLenientReading() {
     withSwitchOn(
         () -> {
           for (byte[] address : trailingBytes()) {
-            for (byte[] body : outputForms(address)) {
+            for (byte[] body :
+                List.of(body(mapOutput(address)), body(legacyOutput(address)))) {
               for (int version : new int[] {2, 3, 4, ALONZO, UNKNOWN}) {
                 assertDoesNotThrow(
                     () -> ConwayBlockBody.decode(block(body), true, version),
@@ -449,6 +451,19 @@ final class Regression_babbage_output_address_decodes_at_version_7 {
               }
               assertDoesNotThrow(() -> ConwayTx.decodeBody(body, true), hex(address));
             }
+            byte[] collateral = collateralReturnBody(mapOutput(address));
+            for (int version : new int[] {2, 3, 4, UNKNOWN}) {
+              assertDoesNotThrow(
+                  () -> ConwayBlockBody.decode(block(collateral), true, version),
+                  hex(address) + " at " + version);
+            }
+            IllegalStateException refused =
+                assertThrows(
+                    IllegalStateException.class,
+                    () -> ConwayBlockBody.decode(block(collateral), true, ALONZO),
+                    hex(address) + " at " + ALONZO);
+            assertTrue(refused.getMessage().contains("key 16"), refused.getMessage());
+            assertDoesNotThrow(() -> ConwayTx.decodeBody(collateral, true), hex(address));
             assertDoesNotThrow(() -> ConwayTx.decodeTxOutEntry(mapOutput(address)), hex(address));
           }
         });
