@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.CollateralFeeStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
@@ -63,7 +64,7 @@ final class Regression_ws56_warm_rebuild_equals_the_cold_fold {
     CollateralFeeStore fees = CollateralFeeStore.inMemory();
     fees.markCompleteFromGenesis(); // the live UTxO sink recorded every block (none forfeits)
     Ws56GenesisChainFixtures.assertWarmRestartMatchesTheColdFold(
-        stored, dir, FullNodeMain.GENESIS_POINT, fees, null);
+        stored, dir, LedgerPoint.GENESIS, fees, null);
   }
 
   /**
@@ -80,7 +81,7 @@ final class Regression_ws56_warm_rebuild_equals_the_cold_fold {
             dir.resolve("genesis-base"),
             List.of(new RawUtxoStore.Entry(new byte[32], 0, genesisOutput())).iterator())) {
       Ws56GenesisChainFixtures.assertWarmRestartMatchesTheColdFold(
-          stored, dir, FullNodeMain.GENESIS_POINT, fees, genesis);
+          stored, dir, LedgerPoint.GENESIS, fees, genesis);
     }
     assertTrue(fees.completeFromGenesis(), "the backfill completed the record");
     assertFalse(Files.exists(dir.resolve("warm-scratch")), "and removed its scratch UTxO");
@@ -89,7 +90,7 @@ final class Regression_ws56_warm_rebuild_equals_the_cold_fold {
   /** The fixture is not vacuous (see {@link Ws56GenesisChainFixtures#assertTheColdFoldEnacts}). */
   @Test
   void theColdFoldEnactsReturnsDepositsAndReplacesTheCommittee(@TempDir Path dir) {
-    Ws56GenesisChainFixtures.assertTheColdFoldEnacts(dir, FullNodeMain.GENESIS_POINT);
+    Ws56GenesisChainFixtures.assertTheColdFoldEnacts(dir, LedgerPoint.GENESIS);
   }
 
   /**

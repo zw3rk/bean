@@ -86,12 +86,6 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   private static final System.Logger LOG = System.getLogger(MultiForkUtxoSink.class.getName());
 
   /**
-   * The from-genesis boot point. It moved here with the sink (X1) because the sink's genesis-base
-   * test reads it; node-app's {@code FullNodeMain.GENESIS_POINT} is this same value.
-   */
-  public static final LedgerPoint GENESIS_POINT = new LedgerPoint(0, new byte[32]);
-
-  /**
    * The default {@code foldEvery} value the 4-arg constructor passes for call-site parity with
    * {@link SnapshotUtxoLsm}; this sink no longer runs a depth-triggered inline fold (folding is
    * delegated to {@link #persistUpTo(long)}), so it does not drive any fold cadence here.
@@ -267,10 +261,9 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
    * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was
    * precomputed off the fold thread. Byte-identical to {@link #applyForward} — same idempotency
    * guard, same {@code forks.apply}, same publish — only the pure decode+hash of the diff was
-   * lifted off this thread. {@link #applyDecoded} drives it; public since X1 only so node-app tests
-   * keep their seam.
+   * lifted off this thread. Package-visible; {@link #applyDecoded} drives it.
    */
-  public synchronized void applyForwardDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
+  synchronized void applyForwardDiff(LedgerPoint point, Map<UtxoKey, UtxoLookup> diff) {
     // Idempotent per point: ignore a block at or before the point we've already applied. Mirrors
     // SnapshotUtxoLsm#apply so the follow path's catch-up↔live overlap / batch re-fetch (which
     // re-delivers blocks) never double-applies a diff to the selected fork.
@@ -683,11 +676,11 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   }
 
   /**
-   * HC21 Origin: whether this sink started at genesis ({@link #GENESIS_POINT}, a from-genesis boot)
-   * and has settled nothing since, so its settled handle is the genesis UTxO.
+   * HC21 Origin: whether this sink started at genesis ({@link LedgerPoint#GENESIS}, a from-genesis
+   * boot) and has settled nothing since, so its settled handle is the genesis UTxO.
    */
   private boolean genesisBase() {
-    return GENESIS_POINT.equals(basePoint)
+    return LedgerPoint.GENESIS.equals(basePoint)
         && basePoint.equals(settledPoint)
         && settledHandle != null;
   }

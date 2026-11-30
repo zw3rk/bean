@@ -1229,7 +1229,7 @@ final class MultiPeerFollowerTest {
     MemorySettled settled = new MemorySettled();
     MultiForkUtxoSink gateSink =
         new MultiForkUtxoSink(
-            new MultiForkUtxo(settled, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+            new MultiForkUtxo(settled, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
     LedgerStateTracker gateTracker =
         new LedgerStateTracker(
             new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);

@@ -69,7 +69,7 @@ import org.junit.jupiter.api.io.TempDir;
  * retained block and refused {@code []}.
  *
  * <p>Fixture: a from-genesis boot (the UTxO is the genesis UTxO at {@code
- * FullNodeMain.GENESIS_POINT}, the ledger and governance trackers have folded nothing and name no
+ * LedgerPoint.GENESIS}, the ledger and governance trackers have folded nothing and name no
  * anchor), wired by {@link PastPointWiring}, k = 4. Block 1 spends the genesis output, so the
  * genesis state is visible.
  */
@@ -199,9 +199,9 @@ final class Regression_hc21_origin_acquires_the_genesis_state_from_genesis {
                   .iterator());
       overlay = LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY);
       lsm =
-          new SnapshotUtxoLsm(null, NET, base, overlay, FullNodeMain.GENESIS_POINT, K, 1000, null);
+          new SnapshotUtxoLsm(null, NET, base, overlay, LedgerPoint.GENESIS, K, 1000, null);
       MultiForkUtxo forks = new MultiForkUtxo(lsm.settledBacking(), "main");
-      sink = new MultiForkUtxoSink(forks, "main", lsm, FullNodeMain.GENESIS_POINT, K, 1000, null);
+      sink = new MultiForkUtxoSink(forks, "main", lsm, LedgerPoint.GENESIS, K, 1000, null);
       ChainReader reader =
           new ChainReader() {
             @Override

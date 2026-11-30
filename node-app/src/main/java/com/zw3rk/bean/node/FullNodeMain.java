@@ -25,7 +25,6 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
-import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
@@ -451,9 +450,6 @@ public final class FullNodeMain {
     }
     return LeiosVoteClosureCheck.Mode.MONITOR;
   }
-
-  /** Origin point for a snapshot-less (from-genesis) net — the follow + UTxO start at slot 0. */
-  static final LedgerPoint GENESIS_POINT = MultiForkUtxoSink.GENESIS_POINT;
 
   /** One named, failure-capable step of the ordered node shutdown (A-MED-22). */
   record ShutdownStep(String what, Runnable action) {}
@@ -1860,7 +1856,7 @@ public final class FullNodeMain {
    * <ul>
    *   <li><b>Empty chain</b> ({@code chainTip == null}) → {@link Mempool#ORIGIN}, but only when
    *       every <em>present</em> derived component is also empty. A component sitting at {@link
-   *       #GENESIS_POINT} counts as empty: on a snapshot-less boot the live UTxO LSM reports its
+   *       LedgerPoint#GENESIS} counts as empty: on a snapshot-less boot the live UTxO LSM reports its
    *       construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
    *       that folded anything has advanced past that base. Derived state that has folded
    *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
@@ -1885,8 +1881,8 @@ public final class FullNodeMain {
       com.zw3rk.bean.ledger.conway.LedgerPoint utxoPoint) {
     if (chainTip == null) {
       boolean trackerEmpty =
-          !trackerPresent || trackerPoint == null || GENESIS_POINT.equals(trackerPoint);
-      boolean utxoEmpty = !utxoPresent || utxoPoint == null || GENESIS_POINT.equals(utxoPoint);
+          !trackerPresent || trackerPoint == null || LedgerPoint.GENESIS.equals(trackerPoint);
+      boolean utxoEmpty = !utxoPresent || utxoPoint == null || LedgerPoint.GENESIS.equals(utxoPoint);
       return trackerEmpty && utxoEmpty ? Mempool.ORIGIN : null;
     }
     boolean trackerAgrees = !trackerPresent || chainTip.equals(trackerPoint);

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.MAX_LOVELACE_SUPPLY;
 import static com.zw3rk.bean.node.FullNodeMain.spoVotingPoolStakes;
 
@@ -2364,14 +2363,14 @@ final class GovernanceBoot {
     // no snapshot "boot instant" to date that from on a from-genesis boot, so basePoint is ALWAYS
     // null here (SnapshotBundleLoader assigns it only inside its snapshot-present branch); a
     // from-genesis fold has no earlier instant than the chain's own origin either, so origin
-    // (FullNodeMain.GENESIS_POINT, slot 0) dates it.
+    // (LedgerPoint.GENESIS, slot 0) dates it.
     //
     // WS56: WS52 H1 turned this arm off (owner decision 2026-09-29, "revert now, fix properly"):
     // a warm restart used to rebuild σ alone and start governance, the committee and the monitor
     // at genesis, so a monitor armed here made σ depend on restart history. The warm rebuild now
     // folds governance, σ and this monitor together (LedgerStage.rebuildFromGenesis), and a warm
     // restart equals the cold fold (Regression_ws56_warm_rebuild_equals_the_cold_fold).
-    LedgerPoint origin = basePoint != null ? basePoint : GENESIS_POINT;
+    LedgerPoint origin = basePoint != null ? basePoint : LedgerPoint.GENESIS;
     ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
     LiveCommittee committee =
         new LiveCommittee(

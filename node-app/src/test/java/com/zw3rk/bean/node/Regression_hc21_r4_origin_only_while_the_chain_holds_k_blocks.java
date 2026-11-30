@@ -178,9 +178,9 @@ final class Regression_hc21_r4_origin_only_while_the_chain_holds_k_blocks {
                   .iterator());
       overlay = LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY);
       lsm =
-          new SnapshotUtxoLsm(null, NET, base, overlay, FullNodeMain.GENESIS_POINT, K, 1000, null);
+          new SnapshotUtxoLsm(null, NET, base, overlay, LedgerPoint.GENESIS, K, 1000, null);
       MultiForkUtxo forks = new MultiForkUtxo(lsm.settledBacking(), "main");
-      sink = new MultiForkUtxoSink(forks, "main", lsm, FullNodeMain.GENESIS_POINT, K, 1000, null);
+      sink = new MultiForkUtxoSink(forks, "main", lsm, LedgerPoint.GENESIS, K, 1000, null);
       ChainReader reader =
           new ChainReader() {
             @Override

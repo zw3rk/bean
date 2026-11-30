@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.ledger;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -26,6 +27,14 @@ import org.junit.jupiter.api.Test;
  * fake ({@link FakeLiveLedgerContractTest}).
  */
 final class LiveLedgerContractNegativeTest {
+
+  /** Runs {@code test}, requires an AssertionError, and pins that its message names {@code why}. */
+  private static void failsBecause(String why, org.junit.jupiter.api.function.Executable test) {
+    AssertionError e = assertThrows(AssertionError.class, test);
+    assertTrue(
+        e.getMessage() != null && e.getMessage().contains(why),
+        "failed for another reason than '" + why + "': " + e.getMessage());
+  }
 
   private static LiveLedgerContract over(FakeLiveLedger.Mode mode) {
     return new LiveLedgerContract() {
@@ -46,16 +55,15 @@ final class LiveLedgerContractNegativeTest {
 
   @Test
   void aTornViewAlsoFailsTheSequentialChecks() {
-    assertThrows(
-        AssertionError.class,
+    failsBecause(
+        "answers for another point",
         () -> over(FakeLiveLedger.Mode.TORN).aViewKeepsItsPointWhileTheLedgerMovesOn());
   }
 
   @Test
   void aFakeWhoseAtTipTakesTheOrderingLockFailsM1() {
-    assertThrows(
-        AssertionError.class,
-        () -> over(FakeLiveLedger.Mode.LOCKING_AT_TIP).tipAndAtTipDoNotWaitForTheWriter());
+    failsBecause(
+        "(M1)", () -> over(FakeLiveLedger.Mode.LOCKING_AT_TIP).tipAndAtTipDoNotWaitForTheWriter());
   }
 
   @Test

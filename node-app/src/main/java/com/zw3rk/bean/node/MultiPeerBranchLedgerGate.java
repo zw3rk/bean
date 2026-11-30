@@ -1177,7 +1177,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /**
    * True when {@code branch} starts at the genesis successor (its first block names the origin as
    * parent: an empty prev_hash, {@code BlockHeader}'s convention) and the ledger this gate judges
-   * against has applied nothing yet (its applied point is {@link FullNodeMain#GENESIS_POINT}, the
+   * against has applied nothing yet (its applied point is {@link LedgerPoint#GENESIS}, the
    * point a snapshot-less live UTxO reports before its first block). Needs the reconstruction to
    * read the applied point; without it the branch stays unjudgeable, as before.
    */
@@ -1185,7 +1185,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (ancestors == null || branch.get(0).stored().prevHash().length != 0) {
       return false;
     }
-    return ancestors.appliedPoint().map(FullNodeMain.GENESIS_POINT::equals).orElse(false);
+    return ancestors.appliedPoint().map(LedgerPoint.GENESIS::equals).orElse(false);
   }
 
   /**

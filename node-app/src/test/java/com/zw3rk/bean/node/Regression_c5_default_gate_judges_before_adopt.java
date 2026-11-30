@@ -287,7 +287,7 @@ final class Regression_c5_default_gate_judges_before_adopt {
     MemorySettled genesis = new MemorySettled();
     genesis.put(SETTLED_ID, 0, keyTxOut(1_000), 0);
     return new MultiForkUtxoSink(
-        new MultiForkUtxo(genesis, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+        new MultiForkUtxo(genesis, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
   }
 
   @Test

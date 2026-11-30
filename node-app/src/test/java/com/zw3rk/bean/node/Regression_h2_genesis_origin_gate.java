@@ -87,7 +87,7 @@ final class Regression_h2_genesis_origin_gate {
       settled.put(GENESIS_ID, 0, keyTxOut(1_000), 0);
       sink =
           new MultiForkUtxoSink(
-              new MultiForkUtxo(settled, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+              new MultiForkUtxo(settled, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
       tracker =
           new LedgerStateTracker(
               new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);
@@ -311,7 +311,7 @@ final class Regression_h2_genesis_origin_gate {
       settled.put(GENESIS_ID, 0, keyTxOut(1_000), 0);
       sink =
           new MultiForkUtxoSink(
-              new MultiForkUtxo(settled, "main"), "main", null, FullNodeMain.GENESIS_POINT, 8, 8);
+              new MultiForkUtxo(settled, "main"), "main", null, LedgerPoint.GENESIS, 8, 8);
       tracker =
           new LedgerStateTracker(
               new LedgerState(), EpochSchedule.forNetwork("preview"), 0, 0, 0, 16);

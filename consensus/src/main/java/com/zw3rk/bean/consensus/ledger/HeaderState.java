@@ -18,7 +18,9 @@ package com.zw3rk.bean.consensus.ledger;
 
 import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The selected chain's Praos header state: what {@code HeaderMonitor.ValidationState} holds today
@@ -43,4 +45,29 @@ public record HeaderState(
     byte[] prevHash,
     Map<String, Long> opcertCounters,
     long maxProtocolMajor,
-    HeaderValidator.LeiosPredecessor leios) {}
+    HeaderValidator.LeiosPredecessor leios) {
+
+  @Override
+  public boolean equals(Object o) {
+    return o instanceof HeaderState h
+        && epoch == h.epoch
+        && lastFoldedSlot == h.lastFoldedSlot
+        && maxProtocolMajor == h.maxProtocolMajor
+        && Objects.equals(nonces, h.nonces)
+        && Arrays.equals(prevHash, h.prevHash)
+        && Objects.equals(opcertCounters, h.opcertCounters)
+        && Objects.equals(leios, h.leios);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(
+        nonces,
+        epoch,
+        lastFoldedSlot,
+        Arrays.hashCode(prevHash),
+        opcertCounters,
+        maxProtocolMajor,
+        leios);
+  }
+}

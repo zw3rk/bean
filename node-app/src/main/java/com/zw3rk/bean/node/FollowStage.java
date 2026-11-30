@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.shouldOpenCipLeios;
 import static com.zw3rk.bean.node.LeiosBootWiring.maxEbTxBytesAt;
@@ -233,7 +232,7 @@ final class FollowStage {
                   foldSinks.foldedUtxoSink(),
                   settledReplayCoreSink,
                   chainDb,
-                  basePoint != null ? basePoint : GENESIS_POINT,
+                  basePoint != null ? basePoint : LedgerPoint.GENESIS,
                   followSinks.localAdoptionSink())
               : null;
       // A keyless relay on a snapshot-less net arrives with a null ledger seed (LedgerStage only

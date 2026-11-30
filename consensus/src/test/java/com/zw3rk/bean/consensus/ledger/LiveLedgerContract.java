@@ -163,7 +163,9 @@ abstract class LiveLedgerContract {
     Tip before = l.tip();
     assertThrows(LiveLedger.RollbackBeyondRetention.class, () -> l.rollbackTo(pointAt(1)));
     assertEquals(before, l.tip(), "a refused rollback changes nothing");
-    assertEquals(pointAt(K + 3), l.atTip().point());
+    try (LedgerView v = l.atTip()) {
+      assertEquals(pointAt(K + 3), v.point());
+    }
     assertTrue(l.canRollbackTo(pointAt(3)), "the retained window is intact");
     assertTrue(l.viewAt(pointAt(5)).isPresent(), "retained views are intact");
   }

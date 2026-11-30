@@ -63,7 +63,7 @@ final class Regression_genesis_rebuild_reconnect_no_rewind {
   private static final int BPK = BloomFilter.DEFAULT_BITS_PER_KEY;
 
   /**
-   * Slot 0, zero-hash genesis point — the snapshot-less overlay base (FullNodeMain.GENESIS_POINT).
+   * Slot 0, zero-hash genesis point — the snapshot-less overlay base (LedgerPoint.GENESIS).
    */
   private static final LedgerPoint GENESIS = new LedgerPoint(0, new byte[32]);
 

@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.genesisClockOverridesNamedTable;
 import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
 import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
@@ -430,7 +429,7 @@ final class SnapshotBoot {
                     + " serving a stale, off-chain UTxO set — magic-164 2026-06-25)",
                 resume == null ? -1 : resume.slot(),
                 tip.map(t -> "tip slot " + t.slot()).orElse("empty")));
-        snapshotUtxo.reset(GENESIS_POINT);
+        snapshotUtxo.reset(LedgerPoint.GENESIS);
         // The rebuild this marker asked for is now under way — clear it, or EVERY boot rebuilds.
         com.zw3rk.bean.node.leios.LeiosRefoldMarker.clear(dbDir);
       }
@@ -739,7 +738,7 @@ final class SnapshotBoot {
     long folded;
     try {
       SnapshotUtxoLsm scratch =
-          new SnapshotUtxoLsm(null, networkId, genesisUtxo, scratchOverlay, GENESIS_POINT, null);
+          new SnapshotUtxoLsm(null, networkId, genesisUtxo, scratchOverlay, LedgerPoint.GENESIS, null);
       CollateralBackfillSink sink =
           new CollateralBackfillSink(
               new CollateralFeeRecorder(scratch, CollateralFeeRecorder.of(scratch), collateralFees),

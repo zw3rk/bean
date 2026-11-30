@@ -36,6 +36,12 @@ public record LedgerPoint(long slot, byte[] hash) {
   public static final LedgerPoint ORIGIN = new LedgerPoint(-1, new byte[0]);
 
   /**
+   * The origin point of a snapshot-less (from-genesis) net: slot 0, all-zero 32-byte hash. The
+   * follow and the UTxO start here; unlike {@link #ORIGIN} it is a real, foldable point.
+   */
+  public static final LedgerPoint GENESIS = new LedgerPoint(0, new byte[32]);
+
+  /**
    * Defensively copies {@code hash} so the value type cannot be mutated through a retained
    * reference; the {@link #hash()} accessor returns the internal array, which must not be mutated.
    */

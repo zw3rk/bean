@@ -130,9 +130,9 @@ final class Regression_hc21_r5_points_the_ledger_skipped_take_the_tip_only_path 
                   .iterator());
       overlay = LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY);
       lsm =
-          new SnapshotUtxoLsm(null, NET, base, overlay, FullNodeMain.GENESIS_POINT, K, 1000, null);
+          new SnapshotUtxoLsm(null, NET, base, overlay, LedgerPoint.GENESIS, K, 1000, null);
       MultiForkUtxo forks = new MultiForkUtxo(lsm.settledBacking(), "main");
-      sink = new MultiForkUtxoSink(forks, "main", lsm, FullNodeMain.GENESIS_POINT, K, 1000, null);
+      sink = new MultiForkUtxoSink(forks, "main", lsm, LedgerPoint.GENESIS, K, 1000, null);
       ChainReader reader =
           new ChainReader() {
             @Override
