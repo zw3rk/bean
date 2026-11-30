@@ -286,6 +286,44 @@ final class NodeBootstrap {
           parentAnnouncement,
       com.zw3rk.bean.storage.CollateralFeeStore collateralFees,
       SyncTimers timers) {
+    return composeFollowSink(
+        utxo,
+        utxoSink,
+        governance,
+        pvEnactor,
+        govEnactor,
+        ledgerState,
+        mempool,
+        ratifyMonitor,
+        ebClosure,
+        parentAnnouncement,
+        collateralFees,
+        timers,
+        null);
+  }
+
+  /**
+   * As above, with the fold-l0 S3 {@link TipPublisher} as the last composite member. The
+   * publisher is a passive observer (empty {@code appliedPoint}, no scopes, no batch work), so a
+   * null publisher builds byte-for-byte the composite above; a live one publishes the volatile
+   * tip after every apply and rollback. It stays last: every state sink must have committed
+   * before the record is republished.
+   */
+  static BlockSink composeFollowSink(
+      LiveUtxo utxo,
+      BlockSink utxoSink,
+      BlockSink governance,
+      ProtocolVersionEnactor pvEnactor,
+      GovernanceEnactor govEnactor,
+      BlockSink ledgerState,
+      Mempool mempool,
+      RatifyMonitor ratifyMonitor,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
+      java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+          parentAnnouncement,
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees,
+      SyncTimers timers,
+      TipPublisher tipPublisher) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -364,6 +402,12 @@ final class NodeBootstrap {
     //   height 11416646 abs_slot 146620809 tx_count 56
     if (ratifyMonitor != null) {
       sinks.add(timers.timed(SyncTimers.Phase.RATIFY, ratifyMonitor));
+    }
+    // S3 (fold-l0 R3): the volatile-tip publisher LAST — after every state sink committed, and
+    // after the RATIFY monitor. Untimed (a handful of volatile/monitor reads) and null-safe, so
+    // every existing caller that passes no publisher gets the exact composite above.
+    if (tipPublisher != null) {
+      sinks.add(tipPublisher);
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }

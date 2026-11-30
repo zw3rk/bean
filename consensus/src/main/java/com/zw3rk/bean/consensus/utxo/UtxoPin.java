@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.storage.LedgerHandle;
 
 /**
  * HC21: the UTxO exactly at one chain point, held for as long as the owner keeps it open. {@link
@@ -38,6 +39,14 @@ public interface UtxoPin extends SnapshotUtxoView, AutoCloseable {
 
   /** An estimate of the heap those entries take, in bytes (0 once closed or invalidated). */
   long logBytes();
+
+  /**
+   * S3 (fold-l0): the pin's handle — the exact {@link LedgerHandle} view of {@link #point()},
+   * re-anchored by the registry after every fold so it stays exact while the live chain moves on.
+   * The view layer serves it as {@code LedgerView.utxo()}; a read after {@link #close()} throws
+   * {@link IllegalStateException}, like every other read on a closed pin.
+   */
+  LedgerHandle handle();
 
   /** Release the pin and its undo log. Idempotent. */
   @Override

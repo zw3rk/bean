@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
 import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
@@ -144,6 +145,24 @@ final class FollowSinkStage {
     final ProtocolVersionEnactor pvEnactor = ledgerContext.pvEnactor();
     final RatifyMonitor ratifyMonitor = armedValidation.ratifyMonitor();
     final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    // S3 (fold-l0 R3): the volatile-tip publisher, owned by the composite as its last member. It
+    // reads the same trackers the composite folds, so it is built only with the full stateful
+    // stack (persist-only boots build no publisher); in L0 the record has no readers yet (S4).
+    // The ordering probe resolves the coordinator lazily: it is created below, wrapping this
+    // composite.
+    final AdoptionSinkCoordinator[] orderingRef = new AdoptionSinkCoordinator[1];
+    final TipPublisher tipPublisher =
+        (snapshotUtxo == null
+                || ledgerStateTracker == null
+                || governanceTracker == null
+                || multiForkSink == null)
+            ? null
+            : new TipPublisher(
+                ledgerStateTracker,
+                headerMonitor,
+                headerMonitor != null ? headerMonitor::enactedProtocolMajor : () -> -1L,
+                () -> orderingRef[0] != null && orderingRef[0].isOrderingHeldByCurrentThread(),
+                multiForkSink.appliedPoint().orElse(LedgerPoint.ORIGIN));
     // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
     BlockSink followSink =
         NodeBootstrap.composeFollowSink(
@@ -165,7 +184,8 @@ final class FollowSinkStage {
             // WS44: the UTxO slot records each block's forfeited collateral for σ.
             bootStorage.collateralFees(),
             // Fast-sync plan W0: each sink of the fan-out timed; nothing added when off.
-            bootConfig.syncTimers());
+            bootConfig.syncTimers(),
+            tipPublisher);
     // WS39: every live application and rollback of the σ+gov pair goes through this composite, so
     // the settled checkpointer's decision log wraps it here, before any replay or follow uses it.
     if (followSink != null) {
@@ -223,8 +243,9 @@ final class FollowSinkStage {
     // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
     // before the network-only forge-adoption observer below: a local apply must advance ledger
     // state/readiness, but must not pretend the network has observed our forge.
-    final BlockSink localAdoptionSink =
+    final AdoptionSinkCoordinator localAdoptionSink =
         followSink == null ? null : new AdoptionSinkCoordinator(followSink);
+    orderingRef[0] = localAdoptionSink;
     followSink = localAdoptionSink;
     // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
     // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no

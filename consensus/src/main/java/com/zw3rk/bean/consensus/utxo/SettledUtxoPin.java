@@ -287,7 +287,13 @@ final class SettledUtxoPin implements UtxoPin {
 
   // ------------------------------------------------------------------ registry side
 
-  LedgerHandle handle() {
+  /**
+   * S3 (fold-l0): the pin's exact handle for {@code LedgerView.utxo()}. The registry re-anchors
+   * this after every fold, so a view held across applies keeps answering its own point.
+   */
+  @Override
+  public LedgerHandle handle() {
+    checkUsable();
     return handle;
   }
 

@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.ledger.HeaderState;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -780,8 +781,13 @@ public final class HeaderMonitor {
    * chain order. The idempotency guard mirrors {@link #check}: a header at or before the last
    * folded slot is skipped (same-slot hash comparison included), so a re-run over an overlapping
    * range cannot double-count a contribution.
+   *
+   * <p>S3 (fold-l0 M3): synchronized, so the tracker's concurrent point-keyed {@link
+   * #headerStateAt} read never races the fold. The boot replay and the tests fold from a single
+   * thread, so this changes no existing behaviour; the live {@code check} path keeps its own
+   * discipline (S4 hardens it when it moves single-peer readers onto the adapter).
    */
-  void foldReplayedHeader(BlockHeader header) {
+  synchronized void foldReplayedHeader(BlockHeader header) {
     long slot = header.slot();
     if (slot <= lastFoldedSlot) {
       byte[] foldedHash = foldedHeaderHashAt(slot);
@@ -1517,6 +1523,39 @@ public final class HeaderMonitor {
 
   synchronized boolean hasCheckpoint(LedgerPoint point) {
     return history.stream().anyMatch(checkpoint -> checkpoint.point().equals(point));
+  }
+
+  /**
+   * S3 (fold-l0 M3): the header state folded at exactly {@code point}, for the tracker's
+   * point-keyed {@code LedgerView.header()} lookup. Read-only: it builds the public value from
+   * the retained checkpoint and never touches the live state (unlike {@link #rollbackTo}, which
+   * rewinds it). Empty when the point is not retained: evicted history, or a monitor that was
+   * never fed — as on {@code --peers} in L0, where the live monitor sees no headers.
+   *
+   * <p>Thread-safety: this takes the monitor, as do the replay fold and the rewind. The live
+   * {@code check} path folds without it (its own, single-threaded discipline), so S4 must
+   * synchronize production folds before moving single-peer readers onto the adapter — otherwise
+   * a follow-thread fold can race this iteration.
+   */
+  synchronized Optional<HeaderState> headerStateAt(LedgerPoint point) {
+    if (point == null) {
+      return Optional.empty();
+    }
+    for (Checkpoint checkpoint : history) {
+      if (checkpoint.point().equals(point)) {
+        ValidationState s = checkpoint.state();
+        return Optional.of(
+            new HeaderState(
+                s.nonces(),
+                s.currentEpoch(),
+                s.lastFoldedSlot(),
+                point.hash(),
+                Map.copyOf(s.ocertCounters()),
+                s.maxProtocolMajor(),
+                s.leiosPredecessor()));
+      }
+    }
+    return Optional.empty();
   }
 
   /**
