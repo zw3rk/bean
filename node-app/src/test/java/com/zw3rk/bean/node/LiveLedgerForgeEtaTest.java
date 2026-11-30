@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ledger.LiveLedger;
@@ -137,6 +138,48 @@ final class LiveLedgerForgeEtaTest {
       // one, and the provider must have deferred on it.
       assertEquals(
           sawPreFreeze, providerDeferredPreFreeze, "pre-freeze blocks defer the provider");
+    }
+  }
+
+  // ---- S4b fix (Fable R1): a rollback across the freeze restores the pre-freeze η ----
+
+  @Test
+  void rollbackAcrossTheFreezeRestoresThePreFreezeEta() throws Exception {
+    try (TrackerLiveLedgerFixtures.Stack stack = TrackerLiveLedgerFixtures.Stack.openSeeded(dir, 8)) {
+      LiveLedger ledger = stack.ledger();
+      long boundary = stack.epochs().firstSlotOf(1);
+      long step = Math.max(1, boundary / 10);
+      java.util.ArrayList<Long> slots = new java.util.ArrayList<>();
+      for (long s = step; s < boundary; s += step) {
+        slots.add(s);
+      }
+      slots.add(boundary);
+      slots.add(boundary + step);
+      java.util.ArrayList<PreDecodedBlock> applied = new java.util.ArrayList<>();
+      int firstPresent = -1;
+      for (int i = 0; i < slots.size(); i++) {
+        PreDecodedBlock pre = TrackerLiveLedgerFixtures.boundaryBlockAt(stack, slots.get(i));
+        ledger.apply(pre);
+        applied.add(pre);
+        if (firstPresent < 0 && ledger.tip().epochNonceFor(1).isPresent()) {
+          firstPresent = i;
+        }
+      }
+      assertTrue(firstPresent >= 3, "the walk freezes E+1 with room to roll back before it");
+      com.zw3rk.bean.ledger.conway.LedgerPoint prePoint = applied.get(firstPresent - 3).point();
+      // Production order after the S4b fix (NodeFollower rewind-then-rollback): the header
+      // monitor rewinds first, then the composite rollback republishes the tip — so the
+      // republished tip carries the rewound η, not the pre-rewind frozen value.
+      assertTrue(
+          stack.monitor().rollbackTo(prePoint), "the monitor journal reaches the rollback point");
+      ledger.rollbackTo(prePoint);
+      assertEquals(prePoint, ledger.tip().point(), "the tip is republished at the rollback point");
+      assertNull(
+          stack.monitor().epochSnapshot().forEpoch(1),
+          "the rewound monitor un-freezes E+1");
+      assertTrue(
+          ledger.tip().epochNonceFor(1).isEmpty(),
+          "the republished tip carries the rewound η, not the stale frozen value");
     }
   }
 

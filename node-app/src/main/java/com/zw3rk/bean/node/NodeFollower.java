@@ -996,23 +996,38 @@ public final class NodeFollower {
                           + rollBackward.point()
                           + ") — resyncing");
                 }
-                if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
-                  ledger.rollbackTo(
-                      new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
-                }
                 // A-HIGH-05: rewind the Praos HEADER state with the other two stores. The monitor's
                 // η/opcert state is what the producer forges with (liveEpochNonce); leaving it at
                 // the rolled-off tip kept those blocks' VRF contributions in the nonces AND made
                 // check()'s forward-only guard skip the replacement branch's headers entirely (they
                 // sit at or below the old tip slot) — a silently wrong η and leadership schedule.
+                //
+                // S4b follow-up (fold-l0): the rewind runs BEFORE the ledger rollback, so the tip
+                // the rollback publishes already carries the rewound η — otherwise the adopted
+                // tip would name the pre-rewind η until the next adoption (the forge's η arm reads
+                // tip().epochNonceFor). If the rewind throws, the ledger is still rolled back
+                // below, so the stores stay mutually consistent for the resync, exactly as before.
                 if (rolled) {
-                  rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
+                  try {
+                    rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
+                  } catch (ProtocolException rewindFailed) {
+                    if (ledger != null && !rollBackward.point().isOrigin()) {
+                      ledger.rollbackTo(
+                          new LedgerPoint(
+                              rollBackward.point().slotNo(), rollBackward.point().hash()));
+                    }
+                    throw rewindFailed;
+                  }
                   // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe their
                   // Leios header format — else a reorged-away run of 12-field headers keeps the
                   // detector's v2 verdict latched and the producer forges born-orphan headers.
                   rollbackAdoptedHeaderFormat(
                       leiosHeaderDetector,
                       tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
+                }
+                if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
+                  ledger.rollbackTo(
+                      new LedgerPoint(rollBackward.point().slotNo(), rollBackward.point().hash()));
                 }
                 // Re-sync the window to the rolled-back tip so it does not request past it.
                 received = chainDb.tip().map(b -> b.blockNo()).orElse(received);
