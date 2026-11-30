@@ -40,6 +40,9 @@ import java.util.OptionalLong;
  * @param accountsVersion {@code RewardAccountView.Accounts.version()} at the tip
  * @param treasury the treasury in lovelace, empty before the ledger knows it
  * @param sigmaReady whether the σ-dependent state is ready for leader election
+ * @param epochNonces the η snapshot the tip was published with (S4b: one {@code
+ *     HeaderMonitor.EpochSnapshot} per adoption, so the forge reads the freeze rule from the
+ *     adopted tip instead of the live monitor)
  */
 public record Tip(
     LedgerPoint point,
@@ -49,15 +52,34 @@ public record Tip(
     HeaderState header,
     long accountsVersion,
     OptionalLong treasury,
-    boolean sigmaReady) {
+    boolean sigmaReady,
+    EpochNonces epochNonces) {
+
+  /**
+   * The η snapshot a tip carries: the epoch it was published for, that epoch's η, the next
+   * epoch's projected η, and whether that projection is frozen (the randomness stabilisation
+   * window has passed at the tip). The rule mirrors {@code HeaderMonitor.EpochSnapshot#forEpoch}
+   * without depending on node state; an unfed monitor ({@code --peers} in L0) publishes epoch
+   * {@code -1} with neutral nonces, for which every non-negative epoch is empty.
+   */
+  public record EpochNonces(long epoch, byte[] live, byte[] next, boolean nextFrozen) {
+    /** η for {@code wanted}: this epoch's, or the immediate next epoch's once frozen. */
+    public Optional<byte[]> forEpoch(long wanted) {
+      if (wanted == epoch) {
+        return Optional.of(live.clone());
+      }
+      if (wanted == epoch + 1 && nextFrozen) {
+        return Optional.of(next.clone());
+      }
+      return Optional.empty();
+    }
+  }
 
   /**
    * The epoch nonce for epoch {@code e}, or empty while it is not yet determined (see the class
    * comment for the instant it first appears).
-   *
-   * @throws UnsupportedOperationException until S3/S4b gives the instant its implementation
    */
   public Optional<byte[]> epochNonceFor(long e) {
-    throw new UnsupportedOperationException("epochNonceFor: implemented in S3/S4b (fold-l0 N3)");
+    return epochNonces.forEpoch(e);
   }
 }

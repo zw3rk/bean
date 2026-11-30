@@ -133,7 +133,12 @@ final class FakeLiveLedger implements LiveLedger {
             Map.of(),
             10,
             HeaderValidator.LeiosPredecessor.UNKNOWN);
-    return new Tip(pointAt(slot), slot, slot / 10, 10, h, slot, OptionalLong.of(slot * 100), true);
+    // S4b: the fake serves its epoch's η as live with the next epoch frozen, so the kit's
+    // concurrent run exercises a present epochNonceFor without a header monitor.
+    Tip.EpochNonces nonces =
+        new Tip.EpochNonces(slot / 10, new byte[32], new byte[32], true);
+    return new Tip(
+        pointAt(slot), slot, slot / 10, 10, h, slot, OptionalLong.of(slot * 100), true, nonces);
   }
 
   private void publish(long slot) {

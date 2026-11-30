@@ -607,7 +607,10 @@ final class ProductionStage {
               // from-genesis boot, where the validator is a MONITOR and must never feed the forge
               // (review of B5: it would re-judge the held mempool and size the body at a default
               // major).
-              forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase())));
+              forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase()),
+              // S4b (fold-l0): the forge's η/σ read the adopted tip (null on a boot with no
+              // stateful stack ⇒ the tracker/monitor arms, as today).
+              followSinks.liveLedger()));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }

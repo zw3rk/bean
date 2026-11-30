@@ -78,6 +78,14 @@ final class TipPublisher implements BlockSink {
           HeaderValidator.LeiosPredecessor.UNKNOWN);
 
   /**
+   * S4b (fold-l0): the η snapshot a tip carries when the header monitor never fed it (as on
+   * {@code --peers} in L0, where the forge keeps its override source — Q5/N4). Epoch {@code -1}
+   * with neutral nonces, so every non-negative epoch reads empty.
+   */
+  static final Tip.EpochNonces UNAVAILABLE_NONCES =
+      new Tip.EpochNonces(-1, new byte[0], new byte[0], false);
+
+  /**
    * How many recent block numbers are retained for rollbacks. Covers the largest security-parameter
    * window (2160) with margin; S8 replaces this with frame-exact numbers.
    */
@@ -185,6 +193,14 @@ final class TipPublisher implements BlockSink {
         headerMonitor == null
             ? UNAVAILABLE_HEADER
             : headerMonitor.headerStateAt(point).orElse(UNAVAILABLE_HEADER);
+    // S4b: one η snapshot per adoption (the HeaderMonitor freeze rule read once, under the
+    // ordering lock, so the forge's tip read cannot straddle a boundary tick — ZD56). An
+    // unfed monitor (as on --peers) publishes the neutral snapshot; the forge keeps its
+    // override source there (Q5/N4).
+    Tip.EpochNonces nonces =
+        headerMonitor == null
+            ? UNAVAILABLE_NONCES
+            : snapshotNonces(headerMonitor.epochSnapshot());
     return new Tip(
         point,
         blockNo,
@@ -193,7 +209,14 @@ final class TipPublisher implements BlockSink {
         header,
         tracker.accountsVersion(),
         treasury,
-        tracker.sigmaDependentStateReady());
+        tracker.sigmaDependentStateReady(),
+        nonces);
+  }
+
+  /** The monitor's freeze rule as the tip's η snapshot (fresh arrays per snapshot). */
+  private static Tip.EpochNonces snapshotNonces(HeaderMonitor.EpochSnapshot snapshot) {
+    return new Tip.EpochNonces(
+        snapshot.epoch(), snapshot.live(), snapshot.next(), snapshot.nextFrozen());
   }
 
   /**

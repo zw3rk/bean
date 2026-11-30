@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.BlockPacker;
 import com.zw3rk.bean.consensus.ChainOrder;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.ForgeTrace;
 import com.zw3rk.bean.consensus.SelectView;
 import com.zw3rk.bean.consensus.SlotClock;
@@ -3971,10 +3972,22 @@ public final class ProducerWiring {
   static java.util.function.BooleanSupplier composeSigmaReadiness(
       java.util.function.BooleanSupplier inner,
       com.zw3rk.bean.consensus.runtime.LedgerStateTracker tracker) {
+    return composeSigmaReadiness(
+        inner, tracker == null ? null : tracker::sigmaDependentStateReady);
+  }
+
+  /**
+   * S4b (fold-l0): the quarantine gate over an explicit σ-readiness source — the adopted tip's
+   * {@code sigmaReady} in production. A null source enforces no quarantine (a boot with no
+   * stateful stack), as a null tracker did.
+   */
+  static java.util.function.BooleanSupplier composeSigmaReadiness(
+      java.util.function.BooleanSupplier inner,
+      java.util.function.BooleanSupplier sigmaReady) {
     java.util.concurrent.atomic.AtomicBoolean warned =
         new java.util.concurrent.atomic.AtomicBoolean(false);
     return () -> {
-      if (tracker != null && !tracker.sigmaDependentStateReady()) {
+      if (sigmaReady != null && !sigmaReady.getAsBoolean()) {
         if (warned.compareAndSet(false, true)) {
           LOG.log(
               System.Logger.Level.WARNING,
@@ -4338,6 +4351,20 @@ public final class ProducerWiring {
    */
   static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
       BlockProducer.FollowEpochNonce override, HeaderMonitor headerMonitor, boolean fromGenesis) {
+    return resolveFollowEpochNonce(override, headerMonitor, fromGenesis, null);
+  }
+
+  /**
+   * S4b (fold-l0): {@link #resolveFollowEpochNonce(BlockProducer.FollowEpochNonce, HeaderMonitor,
+   * boolean)} with the adopted tip's η snapshot for the single-peer snapshot arm. The override
+   * (multi-peer) and from-genesis (self-maintained) arms are unchanged (Q5/N4); without a {@link
+   * LiveLedger} the arm keeps today's monitor snapshot.
+   */
+  static BlockProducer.FollowEpochNonce resolveFollowEpochNonce(
+      BlockProducer.FollowEpochNonce override,
+      HeaderMonitor headerMonitor,
+      boolean fromGenesis,
+      LiveLedger live) {
     if (override != null) {
       return override;
     }
@@ -4346,7 +4373,12 @@ public final class ProducerWiring {
     }
     // ZD56 sibling: the immediate next epoch is served once its η is frozen, like
     // LiveEpochNonce.forEpoch (FOLLOW-6) — else the first slots of E+1 are forfeited (#137).
-    // One snapshot: the reads cannot straddle a boundary tick (ZD56 torn read).
+    // One snapshot per adoption (S4b): the tip's η snapshot applies the same freeze rule the
+    // monitor snapshot below does, resolved once per adopted block instead of per forge slot,
+    // so the read cannot straddle a boundary tick (ZD56 torn read).
+    if (live != null) {
+      return epoch -> live.tip().epochNonceFor(epoch).orElse(null);
+    }
     return epoch -> headerMonitor.epochSnapshot().forEpoch(epoch);
   }
 
@@ -4512,7 +4544,10 @@ public final class ProducerWiring {
       com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
       java.util.function.BooleanSupplier running,
       // WS76 F5: the rules of a forging slot's epoch (BlockValidator::rulesForSlot), or null.
-      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot) {}
+      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot,
+      // S4b (fold-l0): the LiveLedger for the forge's η/σ reads (null ⇒ the tracker/monitor
+      // arms below, as today).
+      LiveLedger liveLedger) {}
 
   /**
    * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
@@ -4571,6 +4606,7 @@ public final class ProducerWiring {
     var target = spec.target();
     var chainDb = spec.chainDb();
     var tracker = spec.tracker();
+    var liveLedger = spec.liveLedger();
     var headerMonitor = spec.headerMonitor();
     var snapshotStateBytes = spec.snapshotStateBytes();
     var shelleyGenesis = spec.shelleyGenesis();
@@ -4709,7 +4745,7 @@ public final class ProducerWiring {
     // snapshot-less devnet seed condition (reused for the consensus seed block further below).
     boolean fromGenesis = snapshotStateBytes == null && shelleyGenesis.isPresent();
     BlockProducer.FollowEpochNonce followEpochNonce =
-        resolveFollowEpochNonce(overrideEpochNonce, headerMonitor, fromGenesis);
+        resolveFollowEpochNonce(overrideEpochNonce, headerMonitor, fromGenesis, liveLedger);
     // G3 enforce-prep: gate forging on the current tip being one bean's header validation accepted.
     // Shared across pools (it depends only on the tip + the monitor). Logs once per divergent tip
     // (throttled by hash). In enforce mode it returns false ⇒ the producer skips the slot rather
@@ -5017,7 +5053,15 @@ public final class ProducerWiring {
           GATE_VERDICTS.count(v);
           return v == ForgeGateVerdicts.Verdict.PASS;
         };
-    java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, tracker);
+    // S4b (fold-l0 §1.1: ProducerWiring:3977 → tip().sigmaReady()): the forge's σ quarantine
+    // gate reads the adopted tip's readiness — the same value the publisher reads from the
+    // tracker under the ordering lock — with no ordering lock on the forge thread (M1). Without
+    // a LiveLedger (a boot with no stateful stack) the gate keeps today's tracker read.
+    java.util.function.BooleanSupplier sigmaReady =
+        liveLedger != null
+            ? () -> liveLedger.tip().sigmaReady()
+            : (tracker == null ? null : tracker::sigmaDependentStateReady);
+    java.util.function.BooleanSupplier mayForge = composeSigmaReadiness(chainMayForge, sigmaReady);
     // #137 event-driven forge veto: the leader-only forgeable gate installed on each pool's
     // ForgeLoop (consulted inside forgeSlot, AFTER leadership + the KES window — so it runs only
     // when bean actually leads this slot, the one point that knows it). OFF ⇒ null (no gate; the
@@ -5454,8 +5498,13 @@ public final class ProducerWiring {
         // after a restart), a query for a not-yet-reached epoch returns an EMPTY distribution. The
         // unavailable result is not cached, while an available distribution pins membership and
         // σ only once the epoch is settled (CON-14).
+        // S4b (fold-l0 §1.1: ProducerWiring:5458-5462 → PoolDistributionSource): the σ lookup
+        // reads the adopted tip's distributions through the LiveLedger — the same tracker
+        // source underneath (TrackerLiveLedger delegates poolDistributionForEpoch), with no
+        // ordering lock on the forge thread (M1).
         com.zw3rk.bean.node.forge.PoolStakeLookup stakeLookup =
-            new com.zw3rk.bean.node.forge.PoolStakeLookup(tracker, beanPoolId);
+            new com.zw3rk.bean.node.forge.PoolStakeLookup(
+                liveLedger != null ? liveLedger : tracker, beanPoolId);
         java.util.function.LongFunction<Ratio> memoizedSigma = stakeLookup::liveSigma;
         java.util.function.LongFunction<Boolean> zeroStakeMembership =
             stakeLookup::memberFromLastLookup;
