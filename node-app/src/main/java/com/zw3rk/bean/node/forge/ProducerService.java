@@ -1799,7 +1799,8 @@ public final class ProducerService {
     }
     BlockProducer.OutcomeReason producerReason = pp.producer().lastOutcomeReason();
     if (producerReason == BlockProducer.OutcomeReason.NO_ETA
-        || producerReason == BlockProducer.OutcomeReason.NO_SIGMA) {
+        || producerReason == BlockProducer.OutcomeReason.NO_SIGMA
+        || producerReason == BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON) {
       return producerReason;
     }
     if (pp.loop() == null) {
@@ -1836,7 +1837,7 @@ public final class ProducerService {
           EXCEPTION ->
           Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;
-      case NO_ETA, NO_SIGMA, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
+      case NO_ETA, NO_SIGMA, EMPTY_CHAIN_PAST_HORIZON, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
     };
   }
 
