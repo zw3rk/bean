@@ -20,7 +20,7 @@ package com.zw3rk.bean.consensus.ledger;
 final class FakeLiveLedgerContractTest extends LiveLedgerContract {
 
   @Override
-  Fixture fixture(int k) {
+  public Fixture fixture(int k) {
     return FakeFixtures.of(FakeLiveLedger.Mode.CORRECT, k);
   }
 }

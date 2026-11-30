@@ -39,7 +39,7 @@ final class LiveLedgerContractNegativeTest {
   private static LiveLedgerContract over(FakeLiveLedger.Mode mode) {
     return new LiveLedgerContract() {
       @Override
-      Fixture fixture(int k) {
+      public Fixture fixture(int k) {
         return FakeFixtures.of(mode, k);
       }
     };

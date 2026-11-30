@@ -18,6 +18,9 @@
 plugins {
     id("cardano-bean.java-conventions")
     id("cardano-bean.local-publication")
+    // S3 (fold-l0): the S1 LiveLedger contract kit moves to the testFixtures source set so the
+    // node-app TrackerLiveLedger runs the same kit. Test-scope only; nothing is published.
+    `java-test-fixtures`
 }
 
 dependencies {
@@ -37,4 +40,6 @@ dependencies {
     api(project(":storage"))
     implementation(project(":network-protocols"))
     testImplementation(project(":testkit"))
+    // The contract kit's own deps (JUnit comes via testkit's api pin).
+    testFixturesImplementation(project(":testkit"))
 }
