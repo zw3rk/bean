@@ -51,6 +51,9 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.6-8")
 
     testImplementation(project(":testkit"))
+    // S3 (fold-l0): run the S1 LiveLedger contract kit against TrackerLiveLedger. Test-scope
+    // only; the dependency-direction gate excludes testImplementation edges.
+    testImplementation(testFixtures(project(":consensus")))
     // Test-only: the from-genesis phase-2 cost-model regressions construct the canonical deployed
     // PlutusV1/V2 cost vectors + flat-encode a UPLC validator (CostModelFromFlat / UplcFlatEncoder).
     // plutus-uplc is a leaf below ledger-conway (which already uses it at runtime); the
