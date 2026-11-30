@@ -202,3 +202,7 @@ com.zw3rk.bean.node.PreviewForwardValidationIT
 com.zw3rk.bean.node.PreviewWitnessIT
 com.zw3rk.bean.node.leios.LeiosRankingBlockIT
 com.zw3rk.bean.node.leios.LeiosVoteIT
+
+# -- fold-l0 S4 subset: the in-composite probe is the @Disabled acceptance marker for the L1/L2
+# -- LAP live ledger (S4a not shipped; owner decision 2026-11-30). Enable it when LAP is live.
+com.zw3rk.bean.node.LiveLedgerInCompositeProbeTest

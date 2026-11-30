@@ -32,24 +32,24 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * BLOCKED (Fable R1 S4a): reads the S4a mempool sources from inside a composite member,
- * replicating the production order (tracker applies, probe reads, publisher publishes
- * last). The probe FAILS today: the source names N-1 while the tracker sits at N, so the
- * MEMPOOL phase revalidates block N against N-1 certs/gov/treasury/epoch and N UTxO — the
- * mixed judgement the NodeBootstrap ordering comment exists to prevent.
+ * Acceptance test for the S4a erratum (owner decision 2026-11-30; full text on {@link
+ * com.zw3rk.bean.consensus.ledger.LiveLedger}): reads the tip from inside a composite member,
+ * replicating the production order (tracker applies, probe reads, publisher publishes last).
+ * The probe FAILS today: the source names N-1 while the tracker sits at N, so a MEMPOOL-phase
+ * revalidate would judge block N against N-1 certs/gov/treasury/epoch and N UTxO — the mixed
+ * judgement the NodeBootstrap ordering comment exists to prevent.
  *
- * <p>Unblock options (owner word required): publish the tip right after SIGMA so
- * in-composite readers see N (an R3 deviation — the publisher would no longer be last);
- * or keep the mempool on the tracker and record the lag as a design erratum. The viewAt
- * alternative is closed: mempool-called sources must not take the ordering lock (M1).
- * Enable this test when the order is fixed; it names the applied block then.
+ * <p>The mempool keeps reading the tracker until LAP becomes the live ledger (L1/L2). Enable
+ * this test then (or when the tip publishes right after SIGMA instead); it names the applied
+ * block then. The viewAt alternative is closed: mempool-called sources must not take the
+ * ordering lock (M1).
  */
 final class LiveLedgerInCompositeProbeTest {
 
   @TempDir Path dir;
 
   @Test
-  @Disabled("Fable R1 S4a blocker: in-composite mempool sources name N-1, not N")
+  @Disabled("S4a erratum 2026-11-30: in-composite tip reads name N-1, not N")
   void mempoolSourcesInsideTheCompositeNameTheAppliedBlock() throws Exception {
     try (TrackerLiveLedgerFixtures.Stack stack = TrackerLiveLedgerFixtures.Stack.openSeeded(dir, 8)) {
       LiveLedger live = stack.ledger();
