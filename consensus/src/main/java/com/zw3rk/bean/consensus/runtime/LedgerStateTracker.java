@@ -1998,7 +1998,15 @@ public final class LedgerStateTracker
         .orElse(java.util.OptionalLong.empty());
   }
 
-  /** The live cert/stake/pool state as of the last applied block. */
+  /**
+   * The live cert/stake/pool state as of the last applied block.
+   *
+   * @deprecated fold-l0 S4e: readers move onto the {@code LiveLedger} (S4a–S4d move the
+   *     mempool, forge, N2C/relay and Leios-poll reads to {@code atTip}, {@code viewAt} and
+   *     {@code tip}). New readers must not use this seam; the remaining uses are counted by
+   *     {@code scripts/check-live-ledger-consumers.sh} and go away at L3.
+   */
+  @Deprecated
   public synchronized LedgerState ledgerState() {
     return ledgerState;
   }

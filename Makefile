@@ -127,6 +127,8 @@ boundary-check:
 	@scripts/test/conformance-upstream-test.sh
 	@scripts/test/check-dependency-direction-test.sh
 	@scripts/check-dependency-direction.sh
+	@scripts/test/live-ledger-consumers-check-test.sh
+	@scripts/check-live-ledger-consumers.sh
 	@scripts/test/println-trend-test.sh
 	@scripts/check-println-trend.sh
 	@scripts/test/config-key-docs-test.sh
