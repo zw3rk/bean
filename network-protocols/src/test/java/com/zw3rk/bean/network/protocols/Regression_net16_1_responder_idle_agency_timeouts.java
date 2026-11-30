@@ -42,9 +42,11 @@ import org.junit.jupiter.api.Timeout;
 /**
  * NET16-1: the N2N responders enforce a client-agency idle timeout ({@code SingClient = 97s} for
  * KeepAlive, {@code SingIdle = 3373s} for ChainSync) while the N2C responder keeps {@code
- * noTimeLimits}. A silent peer that never speaks in {@code SingClient} / {@code StIdle} makes
- * {@code run()} exit cleanly on the timeout; timely requests are still answered; and the
- * LocalChainSync path (initial tip probe, untimed by default) does not time out.
+ * noTimeLimits}. A silent KeepAlive peer makes {@code run()} exit cleanly on the timeout; a
+ * ChainSync peer that has engaged and then goes silent likewise (see the WB-FIX1 test); a ChainSync
+ * peer that never speaks arms no timer (upstream StartOnDemand) and the responder ends only when
+ * the bearer closes; timely requests are still answered; and the LocalChainSync path (initial tip
+ * probe, untimed by default) does not time out.
  */
 final class Regression_net16_1_responder_idle_agency_timeouts {
 
@@ -148,7 +150,7 @@ final class Regression_net16_1_responder_idle_agency_timeouts {
 
   @Test
   @Timeout(30)
-  void silentChainSyncClientMakesRunExitOnTimeout() throws Exception {
+  void silentChainSyncClientDoesNotArmTimeoutButRunExitsWhenBearerCloses() throws Exception {
     wire();
     serverThread =
         Thread.ofVirtual()
@@ -159,7 +161,15 @@ final class Regression_net16_1_responder_idle_agency_timeouts {
                         SHORT_TIMEOUT_MILLIS)
                     ::run);
 
-    // The peer never sends a request: run() must exit cleanly on the idle timeout.
+    // WB-FIX1 (upstream StartOnDemand): the idle deadline arms only after the peer's first
+    // ChainSync message, so a peer that never speaks ChainSync does not time the responder out.
+    serverThread.join(10 * SHORT_TIMEOUT_MILLIS);
+    assertTrue(serverThread.isAlive(), "a never-engaged peer must not arm the idle timeout");
+
+    // Not forever: the responder is bounded by the bearer. Closing the client mux ends the
+    // connection and run() must return promptly (a fully silent connection is bounded by the
+    // KeepAlive responder's 97 s timer, whose exit makes the supervisor close the mux).
+    clientMux.close();
     serverThread.join(10_000);
     assertFalse(serverThread.isAlive(), "a silent peer must not park the responder forever");
   }
