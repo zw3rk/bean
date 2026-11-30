@@ -24,6 +24,7 @@ import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
 import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
 
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
@@ -99,7 +100,11 @@ final class LedgerStage {
       // B1 (shadow only): the from-genesis parameter shadow, or null.
       GenesisParamShadow genesisParams,
       // The from-genesis mempool's parameter follower (OWNER 2026-11-02), or null.
-      FromGenesisParamFollower paramFollower) {}
+      FromGenesisParamFollower paramFollower,
+      // S4a (fold-l0): the LiveLedger, filled by FollowSinkStage once the composite (and its
+      // ordering lock and tip publisher) exists; empty while the pre-follow tracker wiring
+      // serves the readers.
+      java.util.concurrent.atomic.AtomicReference<LiveLedger> liveLedger) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -673,6 +678,10 @@ final class LedgerStage {
     // enacting it against an unbounded pot.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> treasurySource =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // S4a (fold-l0): filled by FollowSinkStage with the LiveLedger once the composite exists.
+    // Until then every reader below serves from the tracker, exactly as today.
+    java.util.concurrent.atomic.AtomicReference<LiveLedger> liveLedger =
+        new java.util.concurrent.atomic.AtomicReference<>();
     // WS46 (b): a TRUST resume seeds both governance trackers with the committee hot keys at the
     // checkpoint's settled point, not the snapshot's.
     final Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys =
@@ -1115,7 +1124,8 @@ final class LedgerStage {
         refoldAttempted,
         paramSeed,
         genesisParams,
-        paramFollower);
+        paramFollower,
+        liveLedger);
   }
 
   /**

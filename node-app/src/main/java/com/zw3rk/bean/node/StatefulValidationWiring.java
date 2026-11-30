@@ -19,10 +19,14 @@ package com.zw3rk.bean.node;
 import static com.zw3rk.bean.node.FullNodeMain.requireProducerValidationStateSource;
 import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
 
+import com.zw3rk.bean.consensus.ledger.LedgerView;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.MultiForkUtxoSink;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -30,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -338,6 +343,30 @@ public final class StatefulValidationWiring {
           "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
               + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
               + " reported as divergences on followed blocks");
+    }
+  }
+
+  /**
+   * ---- fold-l0 S4a (kept without the mempool wiring) ----
+   *
+   * <p>The (certState, point) pair from one {@link LiveLedger#atTip()} capture. Kept on the subset
+   * branch (owner decision 2026-11-30: the mempool stays on the tracker) as the read helper for
+   * the {@code LiveLedgerInCompositeProbeTest} acceptance test: the state's lazy cert read
+   * answers for the capture's own point, or fails closed; an evicted capture throws {@link
+   * LiveLedger.StateUnavailable} — the same fail-closed posture as today's {@code
+   * historyPinStale} rule. Takes no ordering lock (M1): {@code atTip()} reads the volatile tip
+   * record and captures under the component monitors only.
+   */
+  record CertStateAtPoint(CertState state, LedgerPoint point) {}
+
+  /**
+   * One {@link CertStateAtPoint} from the current tip. Package-visible for the in-composite
+   * probe test.
+   */
+  static CertStateAtPoint liveCertStateAtPoint(
+      LiveLedger live, Collection<Credential> credentials, Collection<String> poolIds) {
+    try (LedgerView view = live.atTip()) {
+      return new CertStateAtPoint(view.certState(credentials, poolIds), view.point());
     }
   }
 

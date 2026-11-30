@@ -105,7 +105,11 @@ final class FollowSinkStage {
       BlockSink replaySink,
       BlockSink settledReplayCoreSink,
       SinglePeerForkReorg singlePeerForkReorg,
-      SinglePeerValidationWindow singlePeerValidationWindow) {}
+      SinglePeerValidationWindow singlePeerValidationWindow,
+      // S4a (fold-l0): the LiveLedger over today's trackers, or null on a boot with no
+      // stateful stack (persist-only). S4b+ move the forge, N2C and governance readers onto it.
+      // The mempool stays on the tracker (owner decision 2026-11-30).
+      com.zw3rk.bean.consensus.ledger.LiveLedger liveLedger) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -247,6 +251,27 @@ final class FollowSinkStage {
         followSink == null ? null : new AdoptionSinkCoordinator(followSink);
     orderingRef[0] = localAdoptionSink;
     followSink = localAdoptionSink;
+    // S4a (fold-l0 §4): the LiveLedger over today's trackers. Built only with the full
+    // stateful stack (the publisher's condition, plus the ordering lock the adapter's R2
+    // capture needs): persist-only boots keep the tracker wiring. The tracker stays
+    // authoritative — every LiveLedger read answers from the same tracker state, through the
+    // same component monitors — and tip()/atTip() take no ordering lock (M1). The mempool
+    // keeps its tracker wiring (owner decision 2026-11-30: in-composite atTip() names N-1
+    // while the tracker sits at N); the forge, N2C/relay and Leios polls move onto this in
+    // S4b+.
+    final com.zw3rk.bean.consensus.ledger.LiveLedger liveLedger =
+        (tipPublisher == null || localAdoptionSink == null)
+            ? null
+            : new TrackerLiveLedger(
+                ledgerStateTracker,
+                governanceTracker,
+                headerMonitor,
+                multiForkSink,
+                localAdoptionSink,
+                tipPublisher::tip);
+    if (liveLedger != null) {
+      ledgerContext.liveLedger().set(liveLedger);
+    }
     // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
     // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no
     // denominator rows.
@@ -362,6 +387,7 @@ final class FollowSinkStage {
         guardedReplaySink,
         guardedSettledReplayCoreSink,
         singlePeerForkReorg,
-        singlePeerValidationWindow);
+        singlePeerValidationWindow,
+        liveLedger);
   }
 }
