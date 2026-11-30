@@ -32,7 +32,9 @@ public final class ChainSyncServer implements Responders.Restartable {
   /**
    * Idle timeout while the peer holds agency (upstream {@code defaultChainSyncIdleTimeout = 3373}):
    * see {@link ChainSyncResponder#DEFAULT_IDLE_TIMEOUT_MILLIS}. Overridable via {@code
-   * -Dcardano.bean.chainsync.serverIdleTimeoutMillis}; {@code <= 0} means untimed.
+   * -Dcardano.bean.chainsync.serverIdleTimeoutMillis}; {@code <= 0} means untimed. The deadline
+   * arms only once the peer has sent its first ChainSync message (WB-FIX1, upstream StartOnDemand
+   * parity); a peer that never speaks ChainSync never arms it.
    */
   public static final long DEFAULT_IDLE_TIMEOUT_MILLIS =
       ChainSyncResponder.DEFAULT_IDLE_TIMEOUT_MILLIS;

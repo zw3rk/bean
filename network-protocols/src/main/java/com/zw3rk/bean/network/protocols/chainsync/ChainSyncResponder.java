@@ -71,6 +71,14 @@ public final class ChainSyncResponder {
    * {@link #run} exits, letting the connection supervisor tear the unresponsive peer down.
    * Overridable via {@code -Dcardano.bean.chainsync.serverIdleTimeoutMillis}; {@code <= 0} means
    * untimed.
+   *
+   * <p>The deadline arms only once the peer has sent its first message (WB-FIX1): upstream runs
+   * the N2N ChainSync server {@code StartOnDemand} — the server thread does not even start until
+   * the first data arrives — and the N2C bundle carries no time limits at all, so a peer that
+   * never speaks ChainSync (a submission-only client) must never arm this timer. Timing out an
+   * idle-from-connect channel tore the whole shared Bearer [REDACTED] TxSubmission2 + KeepAlive
+   * active (6-dense-4h / WB-16). A peer that engaged ChainSync and then goes silent still times
+   * out, as upstream does.
    */
   public static final long DEFAULT_IDLE_TIMEOUT_MILLIS = 3_373_000L;
 
@@ -204,12 +212,39 @@ public final class ChainSyncResponder {
   /** Serve requests until the peer is done or the channel closes. */
   public void run() {
     endedCleanly = false;
+    // WB-FIX1: upstream StartOnDemand parity — the idle deadline arms only once the peer has sent
+    // its first message. A submission-only peer never speaks ChainSync; timing out its
+    // idle-from-connect channel would end this responder and collapse the shared bearer (MUX-W2)
+    // while TxSubmission2 + KeepAlive are active. Restarting after ClientDone resets this, as
+    // upstream re-arms the completed mini-protocol StartOnDemand — do not hoist it to a field.
+    boolean engaged = false;
     try {
       while (true) {
-        ChainSyncRequest request =
-            idleTimeoutMillis > 0
-                ? channel.receive(ChainSync::decodeRequest, millisToNanos(idleTimeoutMillis))
-                : channel.receive(ChainSync::decodeRequest);
+        ChainSyncRequest request;
+        if (idleTimeoutMillis > 0 && engaged) {
+          try {
+            request =
+                channel.receive(ChainSync::decodeRequest, millisToNanos(idleTimeoutMillis));
+          } catch (MuxException idle) {
+            if (channel.isOpen()) {
+              // OUR deadline fired on a live channel (not a peer disconnect): this responder is
+              // ending a bearer the supervisor will tear down, so attribute it instead of
+              // staying silent — names the peer, the protocol and the reason.
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "chain-sync: peer "
+                      + peer
+                      + " idle for "
+                      + idleTimeoutMillis
+                      + " ms with no request (chain-sync idle timeout); ending this responder —"
+                      + " the connection supervisor will close the bearer.");
+            }
+            return;
+          }
+        } else {
+          request = channel.receive(ChainSync::decodeRequest);
+        }
+        engaged = true;
         switch (request) {
           case ChainSyncRequest.ClientDone ignored -> {
             endedCleanly = true; // the peer's MsgDone: upstream restarts the responder
