@@ -860,9 +860,19 @@ final class LeiosBootWiring {
 
   /**
    * S4c (fold-l0): the tip's ledger state through the LiveLedger when bound, else the tracker's
-   * — the same live state either way. Callers use the reference exactly as they used {@code
-   * tracker.ledgerState()}: held-monitor reads stay held-monitor reads. A capture that outruns
-   * retention falls back to the tracker (today's {@code historyPinStale} rule).
+   * — the same live state either way.
+   *
+   * <p>Confinement contract (Fable R1): the returned reference must be used exactly as {@code
+   * tracker.ledgerState()} was — under the caller's held tracker monitor, never retained past
+   * it. Both call sites satisfy this: the journal join runs inside the status loop's {@code
+   * synchronized (tracker)} hold, and the committee join synchronizes internally. The {@code
+   * readCore(identity)} shape therefore names the same object today's direct read names, under
+   * the same hold; {@link com.zw3rk.bean.consensus.ledger.LedgerView}'s must-not-retain rule
+   * holds because the reference never escapes the held monitor. The reentrant nesting this
+   * creates (tracker → atTip capture → tracker, plus the governance monitor and the UTxO pin)
+   * cannot invert: atTip takes no ordering lock (M1), the tracker hold is reentrant on this
+   * thread, and neither leaf lock ever takes the tracker. A capture that outruns retention
+   * falls back to the tracker (today's {@code historyPinStale} rule).
    */
   private static LedgerState tipLedgerState(
       java.util.function.Supplier<LiveLedger> live, LedgerStateTracker tracker) {

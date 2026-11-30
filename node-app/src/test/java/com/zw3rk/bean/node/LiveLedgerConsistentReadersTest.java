@@ -128,32 +128,41 @@ final class LiveLedgerConsistentReadersTest {
 
   @Test
   void freeRunningReadsNeverTear() throws Exception {
+    // Robustness, not exactness, leg (Fable R1: the exactness leg is the hand-in-hand test
+    // above): on this seeded fixture the pots carry no treasury and no pools ever register, so
+    // every shape is constant across the walk — the property pinned here is that 400
+    // free-running rounds against a live fold neither throw nor observe a non-monotonic tip
+    // nor a value outside the walk's constant answer (any tear would surface as neither).
     try (TrackerLiveLedgerFixtures.Stack stack = TrackerLiveLedgerFixtures.Stack.openSeeded(dir, 8)) {
       LiveLedger live = stack.ledger();
       Readers readers = readersOver(live, stack.tracker());
+      // The walk's constant answer, read quiescent before the fold starts (seeded pots, no
+      // pools ever register, epoch 0 throughout): the property below is constancy under race.
+      long expectedEpoch = stack.tracker().currentEpoch();
+      long expectedTreasury =
+          stack.tracker().treasuryInEpoch(expectedEpoch).orElse(0L);
       AtomicReference<Throwable> failure = new AtomicReference<>();
       Thread reader =
           Thread.ofPlatform()
               .start(
                   () -> {
                     try {
+                      LedgerPoint last = null;
                       for (int i = 0; i < 400; i++) {
-                        // Every answer belongs to exactly one block: the point read beside it
-                        // brackets the fold position the values came from. A torn read would
-                        // throw (or, for scalars, name an epoch outside the walk).
-                        LedgerPoint before = live.tip().point();
                         long treasury = readers.treasury().getAsLong();
                         long epoch = readers.epoch().getAsLong();
                         assertNotNull(readers.peerPools().get());
                         assertNotNull(readers.egressPools().get());
-                        LedgerPoint after = live.tip().point();
-                        if (epoch != 0) {
+                        LedgerPoint at = live.tip().point();
+                        if (last != null && at.slot() < last.slot()) {
                           throw new AssertionError(
-                              "epoch tore under the fold: " + epoch + " between " + before
-                                  + " and " + after);
+                              "tip moved backwards under the fold: " + last + " then " + at);
                         }
-                        if (treasury < 0) {
-                          throw new AssertionError("negative treasury at " + after);
+                        last = at;
+                        if (epoch != expectedEpoch || treasury != expectedTreasury) {
+                          throw new AssertionError(
+                              "shape left the walk's constant answer: epoch=" + epoch
+                                  + " treasury=" + treasury + " at " + at);
                         }
                       }
                     } catch (Throwable t) {
