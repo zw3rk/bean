@@ -23,6 +23,8 @@ Checks, from bounded log tails (never whole files):
      (any advance = whole-batch death)
   7. EB certification rate: d5 `LeiosCertified` flow vs chain motion
   8. relay presence: expected machine set present and fresh
+  9. EB tx store: survivor size (daily-minimum eb-txs.dat) growth and
+     free space on the producer volume (check_ebtx_store)
 
 Exit codes: 0 ok, 1 WARN, 2 ALERT. Thresholds from MEASURE 2026-11-25
 (block-2 arm: cast ~48/min steady, ours share 11-15%/h, pulse-age ~0ms)
@@ -765,6 +767,111 @@ def check_relay_presence(present_last_seen, now, expected=EXPECTED_RELAYS,
     return level, msgs
 
 
+EBTX_GROWTH_WARN_B = 1_000_000_000      # survivor growth per day
+EBTX_FREE_WARN_KB = 12 * 1024 * 1024    # 12 GiB (compactor keeps ~10 GiB)
+EBTX_FREE_ALERT_KB = 8 * 1024 * 1024    # < 8 GiB (see runbook: stuck at ~10)
+EBTX_WINDOW_DAYS = 3                    # window must exceed the compaction cycle
+EBTX_MIN_DAY_SPAN_S = 20 * 3600         # a "full" day needs >= 20 h of samples
+EBTX_DAY_S = 86400
+
+
+def parse_ebtx_history(text):
+    """TSV `epoch<TAB>size_bytes<TAB>drain(0|1)<TAB>free_kb` -> sorted tuples.
+    size_bytes is the whole store (data + drain file). Bad rows are skipped."""
+    rows = []
+    for ln in text.splitlines():
+        f = ln.split("\t")
+        if len(f) < 4:
+            continue
+        try:
+            rows.append((float(f[0]), int(f[1]), int(f[2]), int(f[3])))
+        except ValueError:
+            continue
+    return sorted(rows)
+
+
+def _ebtx_day_minima(rows, today):
+    """{utc_day: min store size} for past days with >= 20 h of sample span."""
+    span = {}
+    mins = {}
+    for t, sz, _d, _f in rows:
+        day = int(t // EBTX_DAY_S)
+        if day >= today:          # the partial current day never counts
+            continue
+        lo, hi = span.get(day, (t, t))
+        span[day] = (min(lo, t), max(hi, t))
+        mins[day] = min(sz, mins.get(day, sz))
+    return {d: m for d, m in mins.items()
+            if span[d][1] - span[d][0] >= EBTX_MIN_DAY_SPAN_S}
+
+
+def _ebtx_growth_per_day(mins, today):
+    """Survivor growth/day: min over the last 3 full days vs min over the 3
+    days before. A window longer than the compaction cycle always contains
+    a post-compaction low, whatever the cycle phase. None if a window has
+    no qualifying day."""
+    w = EBTX_WINDOW_DAYS
+    recent = [mins[d] for d in range(today - w, today) if d in mins]
+    prior = [mins[d] for d in range(today - 2 * w, today - w) if d in mins]
+    if not recent or not prior:
+        return None
+    return (min(recent) - min(prior)) / float(w)
+
+
+def check_ebtx_store(history, now):
+    """EB tx store watch (owner decision 2026-11-30).
+
+    `history` is TSV text or a list of (epoch, store_size_b, drain, free_kb)
+    where store_size_b = eb-txs.dat + eb-txs.dat.drain (a drain moves bytes
+    between the two files, so only the sum is stable).
+    Survivor size = minimum store size over a 3-day window (compaction runs
+    at 25% garbage, not daily). WARN if the window minimum grew > 1 GB/day
+    against the preceding window, on TWO consecutive evaluations (now and
+    one day earlier) so a single compaction-phase artefact cannot flap.
+    Free space from the latest row: WARN < 12 GiB, ALERT < 8 GiB.
+    Missing data is never an alarm: it reports `note: collecting`.
+    Non-alert lines carry `info:`/`note:` so the router pages on the
+    triggering line.
+    """
+    rows = parse_ebtx_history(history) if isinstance(history, str) \
+        else sorted(history)
+    if not rows:
+        return 0, ["note: collecting: no eb-txs samples yet"]
+    level = 0
+    msgs = []
+    gib = 1024.0 * 1024.0
+    _, size, drain, free_kb = rows[-1]
+    today = int(now // EBTX_DAY_S)
+    g_now = _ebtx_growth_per_day(_ebtx_day_minima(rows, today), today)
+    g_prev = _ebtx_growth_per_day(
+        _ebtx_day_minima([r for r in rows if r[0] < (today) * EBTX_DAY_S],
+                         today - 1), today - 1)
+    if g_now is None or g_prev is None:
+        msgs.append("note: collecting: eb-txs growth needs ~6 days of history "
+                    "(two 3-day windows, evaluated twice)")
+    elif g_now > EBTX_GROWTH_WARN_B and g_prev > EBTX_GROWTH_WARN_B:
+        level = WARN
+        msgs.append(f"eb-txs survivor grew {g_now / 1e9:.2f} GB/day "
+                    f"(3-day window minima; previous day {g_prev / 1e9:.2f}; "
+                    f"limit {EBTX_GROWTH_WARN_B / 1e9:.1f})")
+    else:
+        msgs.append(f"info: eb-txs survivor growth {g_now / 1e6:+.0f} MB/day "
+                    f"(3-day window minima)")
+    note = " (drain in progress)" if drain else ""
+    if free_kb < EBTX_FREE_ALERT_KB:
+        level = max(level, ALERT)
+        msgs.insert(0, f"eb-txs volume free {free_kb / gib:.1f} GiB < 8 GiB: "
+                       f"compaction failing{note}")
+    elif free_kb < EBTX_FREE_WARN_KB:
+        level = max(level, WARN)
+        msgs.insert(0, f"eb-txs volume free {free_kb / gib:.1f} GiB < 12 GiB"
+                       f"{note}")
+    else:
+        msgs.append(f"info: volume free {free_kb / gib:.1f} GiB; store "
+                    f"{size / 1e9:.1f} GB{note}")
+    return level, msgs
+
+
 def check_onchain_inclusion(tsv_text):
     """Ground-truth check over Part A decode rows: `hour rb n_voters n_ours`.
 
@@ -1248,6 +1355,103 @@ def self_test():
                                            network_per_s=16.0)
     expect(streak == 2 and lvl == ALERT and "admitted/new" in " ".join(msgs),
            f"re-admit second tick should ALERT: {msgs}")
+    # EB tx store: day D0 = 20000. Rows every 4 h across each day.
+    _gb, _gib, _D = 10 ** 9, 1024 * 1024, 86400
+
+    def ebtx_hist(days, surv, cycle=1, free_gib=17, peak=13 * _gb, drain_day=None):
+        """days: list of day numbers; surv(day)->survivor bytes. Store grows
+        by `peak` between compactions (every `cycle` days, at 18:00)."""
+        out = []
+        for d in days:
+            for h in range(0, 24, 4):
+                since = (d % cycle) + h / 24.0
+                sz = surv(d) + int(peak * since / cycle)
+                if h == 20 and d % cycle == cycle - 1:
+                    sz = surv(d)
+                out.append(((20000 + d) * _D + h * 3600, sz, 0, free_gib * _gib))
+        return out
+
+    def ev(rows, today=10, frac=3600):
+        return check_ebtx_store(rows, (20000 + today) * _D + frac)
+
+    flat = lambda d: 84 * _gb + 40_000_000 * d
+    lvl, msgs = ev(ebtx_hist(range(0, 10), flat))
+    expect(lvl == 0 and "MB/day" in " ".join(msgs),
+           f"ebtx steady 40 MB/day should be ok: {msgs}")
+    grow = lambda d: 84 * _gb + int(1.5e9 * d)
+    lvl, msgs = ev(ebtx_hist(range(0, 10), grow))
+    expect(lvl == WARN and msgs[0].startswith("eb-txs survivor grew 1.50"),
+           f"ebtx 1.5 GB/day should WARN on the growth line: {msgs}")
+    lvl, msgs = ev(ebtx_hist(range(0, 10), flat, free_gib=7))
+    expect(lvl == ALERT and msgs[0].startswith("eb-txs volume free 7.0"),
+           f"ebtx 7 GiB should ALERT, trigger line first: {msgs}")
+    lvl, msgs = ev(ebtx_hist(range(0, 10), flat, free_gib=11))
+    expect(lvl == WARN and msgs[0].startswith("eb-txs volume free 11.0"),
+           f"ebtx 11 GiB should WARN, trigger line first: {msgs}")
+    # F3: the router's summary (first line without note:/info:) is the trigger.
+    for rows in (ebtx_hist(range(0, 10), flat, free_gib=7),
+                 ebtx_hist(range(0, 2), flat, free_gib=7)):
+        _l, m = ev(rows, today=10 if len(rows) > 20 else 2)
+        summ = next(x for x in m if not x.startswith(("note:", "info:")))
+        expect("< 8 GiB" in summ, f"ebtx ALERT summary must be the free line: {m}")
+    # Regression: gross growth + compaction every day, and every 1.5/2 days
+    # (a 2-day cycle makes alternating UTC days carry the garbage peak).
+    for cyc in (1, 2, 3):
+        for today in (10, 11, 12, 13):
+            lvl, msgs = ev(ebtx_hist(range(0, today), flat, cycle=cyc), today)
+            expect(lvl == 0, f"ebtx cycle {cyc} day {today} must not warn: {msgs}")
+    # Discriminating: peak varies per day (daily-max variant would warn/mis-grow).
+    peaks = [13, 5, 13, 9, 13, 5, 13, 9, 13, 5, 13, 9]
+    rows = []
+    for d in range(0, 10):
+        rows += [((20000 + d) * _D + h * 3600,
+                  flat(d) + (peaks[d] * _gb if h < 20 else 0), 0, 17 * _gib)
+                 for h in range(0, 24, 4)]
+    lvl, msgs = ev(rows)
+    expect(lvl == 0, f"ebtx varying daily peak must not warn: {msgs}")
+    # Today's partial-day samples (lower than any past day) must be ignored,
+    # and so must a high last sample: only past days' minima count.
+    rows = ebtx_hist(range(0, 10), grow)
+    low_today = rows + [((20000 + 10) * _D + 60, 1 * _gb, 0, 17 * _gib)]
+    l1, _m = ev(rows)
+    l2, m2 = ev(low_today)
+    expect(l1 == l2 == WARN, f"ebtx today's low sample must be ignored: {m2}")
+    # UTC midnight edge: 23:59:59 and 00:00:00 land on different days.
+    mid = [((20000 + 3) * _D - 1, 100, 0, 0), ((20000 + 3) * _D, 200, 0, 0)]
+    mins = _ebtx_day_minima(mid + [((20000 + 2) * _D, 100, 0, 0)], 20010)
+    expect(mins == {20002: 100}, f"ebtx sub-20h days must not count: {mins}")
+    two = [((20000 + 3) * _D, 200, 0, 0), ((20000 + 3) * _D + 23 * 3600, 150, 0, 0),
+           ((20000 + 4) * _D - 1, 160, 0, 0), ((20000 + 4) * _D, 500, 0, 0),
+           ((20000 + 4) * _D + 23 * 3600, 400, 0, 0)]
+    mins = _ebtx_day_minima(two, 20010)
+    expect(mins == {20003: 150, 20004: 400}, f"ebtx midnight split: {mins}")
+    # Mid-drain: dat truncated but the store size (dat+drain) is steady.
+    rows = ebtx_hist(range(0, 10), flat)
+    rows = [(t, sz, 1, f) if i % 7 == 3 else (t, sz, 0, f)
+            for i, (t, sz, _d, f) in enumerate(rows)]
+    lvl, msgs = ev(rows)
+    expect(lvl == 0 and "drain" not in " ".join(msgs[:1]),
+           f"ebtx drain-flag rows with steady size must be ok: {msgs}")
+    lvl, msgs = ev(ebtx_hist(range(0, 10), flat, free_gib=7)[:-1]
+                   + [((20000 + 9) * _D + 80000, 84 * _gb, 1, 7 * _gib)])
+    expect(lvl == ALERT and "drain in progress" in msgs[0],
+           f"ebtx drain flag should be named on the alert: {msgs}")
+    # One bad evaluation does not WARN (needs two consecutive).
+    spike = ebtx_hist(range(0, 10), flat)
+    spike = [(t, sz + (3 * _gb if (20000 + 7) * _D <= t < (20000 + 10) * _D else 0), d, f)
+             for (t, sz, d, f) in spike]
+    lvl, msgs = ev(spike, today=10)
+    expect(lvl == 0, f"ebtx single-evaluation growth must not WARN: {msgs}")
+    # Empty / short / partial history: collecting, never a false alarm.
+    for rows, td in (([], 10), ("", 10), (ebtx_hist(range(0, 2), grow), 2),
+                     (ebtx_hist(range(0, 4), grow), 4)):
+        lvl, msgs = ev(rows, today=td)
+        expect(lvl == 0 and "collecting" in " ".join(msgs),
+               f"ebtx short history should be ok/collecting: {msgs}")
+    tsv = "\n".join("\t".join(str(x) for x in r)
+                    for r in ebtx_hist(range(0, 10), grow)) + "\ngarbage\n"
+    lvl, _m = ev(tsv)
+    expect(lvl == WARN, "ebtx TSV text input should parse and WARN")
     if failures:
         print("SELF-TEST FAIL:")
         for f in failures:

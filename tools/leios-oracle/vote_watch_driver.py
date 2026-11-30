@@ -22,6 +22,7 @@ succeeds. `VOTE_WATCH_CONFIG` overrides config.json (self-test only);
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -58,6 +59,10 @@ ALERTS = os.path.join(DATA, "vote-watch-alerts.log")
 STATE = os.path.join(DATA, "vote-watch-state.json")
 BASELINE = os.path.join(DATA, "relay-baseline.json")
 D5TSV = os.path.join(DATA, "d5.tsv")
+EBTX_TSV = os.path.join(DATA, "ebtx-store.tsv")
+# eb-txs.dat on darwin-2 (relative to the ssh user's home); config key `ebtx_path`.
+EBTX_PATH = CFG.get("ebtx_path", "bean/leios/db/leios/eb-txs/eb-txs.dat")
+EBTX_KEEP_S = 14 * 86400
 NTFY_TOPIC_FILE = os.path.expanduser("~/.config/leios-alert/ntfy-topic")
 
 MACH = re.compile(r"app\[[0-9a-f]+\] \x1b\[32m([a-z]+)")
@@ -114,6 +119,84 @@ def acq_rate_per_s(acq_text):
     if span < 60:
         return None
     return len(times) / span
+
+
+def parse_ebtx_probe(rc, out):
+    """Parse the darwin-2 probe output: dat bytes, drain bytes (0 if absent),
+    drain-present flag, free kB of the store volume. Returns
+    (store_bytes, drain_flag, free_kb) or None on any irregularity."""
+    vals = out.split()
+    if rc != 0 or len(vals) != 4:
+        return None
+    try:
+        dat, drain_b, drain_flag, free_kb = (int(v) for v in vals)
+    except ValueError:
+        return None
+    if min(dat, drain_b, free_kb) < 0 or drain_flag not in (0, 1):
+        return None
+    # A drain moves bytes between the two files, so only the sum is stable.
+    # An empty store is a probe race, never a data point.
+    if dat + drain_b == 0:
+        return None
+    return dat + drain_b, drain_flag, free_kb
+
+
+def ebtx_sample(now):
+    """One bounded ssh round trip to darwin-2: size of eb-txs.dat plus
+    eb-txs.dat.drain, drain presence, free kB of the store's own volume.
+    Appends a TSV row to EBTX_TSV (epoch, store_b, drain, free_kb) and prunes
+    rows older than 14 days. Returns True when a sample was recorded."""
+    p = '"$HOME"/' + shlex.quote(EBTX_PATH)
+    # .drain is stat'ed BEFORE .dat: a finishDrain rename landing between the
+    # two calls then double-counts (a minimum ignores that) instead of
+    # reading a truncated .dat with no .drain (an undercount).
+    rc, out = remote(
+        D2, f"p={p}; d=0; f=0; "
+            "if [ -e \"$p.drain\" ]; then "
+            "d=$(stat -f %z \"$p.drain\") && f=1 || d=0; fi; "
+            "stat -f %z \"$p\" || exit 1; echo $d; echo $f; "
+            "df -k \"$(dirname \"$p\")\" | awk 'NR==2{print $4}'", timeout=30)
+    parsed = parse_ebtx_probe(rc, out)
+    if parsed is None:
+        return False
+    size, drain, free_kb = parsed
+    try:
+        with open(EBTX_TSV) as f:
+            keep = [ln for ln in f.read().splitlines() if _ebtx_recent(ln, now)]
+    except OSError:
+        keep = []
+    keep.append(f"{int(now)}\t{size}\t{drain}\t{free_kb}")
+    tmp = EBTX_TSV + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(keep) + "\n")
+    os.replace(tmp, EBTX_TSV)
+    return True
+
+
+def _ebtx_recent(line, now):
+    try:
+        return now - float(line.split("\t")[0]) <= EBTX_KEEP_S
+    except ValueError:
+        return False
+
+
+def ebtx_store_check(now):
+    """Sample darwin-2, then judge the TSV history. One transient ssh
+    failure must not page twice (WARN then OK): the signal moves slowly, so
+    a failed fetch WARNs only once the last good sample is > 30 min old."""
+    got = ebtx_sample(now)
+    try:
+        with open(EBTX_TSV) as f:
+            hist = f.read()
+    except OSError:
+        hist = ""
+    lvl, msgs = w.check_ebtx_store(hist, now)
+    if not got:
+        rows = w.parse_ebtx_history(hist)
+        if not rows or now - rows[-1][0] > 1800:
+            lvl = max(lvl, w.WARN)
+            msgs = ["eb-txs fetch failed (retry next tick)"] + msgs
+    return lvl, msgs
 
 
 def load_state():
@@ -434,6 +517,9 @@ def run_tick(test_notify=False):
         return lvl, msgs[-4:] + [f"({len(msgs)} hourly buckets)"] if msgs else (lvl, msgs)
     add("inclusion", inclusion)
 
+    # 9. EB tx store survivor growth + free space (darwin-2, one ssh trip).
+    add("ebtx-store", lambda: ebtx_store_check(now))
+
     # Transitions-only alerts log + ntfy (never the topic in either).
     # A failed send holds the pre-transition level pending so the next tick
     # retries; the retry suppresses the duplicate alerts-log line. The
@@ -631,6 +717,66 @@ def self_test():
         check("diverged-keeps-pending",
               pop_reverted_pending(pend6, "producer", 2) is False
               and pend6 == {"producer": 0})
+        # 10. ebtx_sample: probe parsing, TSV append + 14-day prune, failures.
+        global EBTX_TSV, remote
+        real_tsv, real_remote = EBTX_TSV, remote
+        EBTX_TSV = os.path.join(tmpd, "ebtx.tsv")
+        try:
+            check("ebtx-parse-ok", parse_ebtx_probe(0, "100\n50\n1\n999\n")
+                  == (150, 1, 999))
+            check("ebtx-parse-nodrain", parse_ebtx_probe(0, "100\n0\n0\n999\n")
+                  == (100, 0, 999))
+            check("ebtx-parse-rc", parse_ebtx_probe(1, "1 0 0 9") is None)
+            check("ebtx-parse-missing-file", parse_ebtx_probe(0, "0 0 9") is None)
+            check("ebtx-parse-nonint", parse_ebtx_probe(0, "x 0 0 9") is None)
+            check("ebtx-parse-zero-store", parse_ebtx_probe(0, "0 0 0 9") is None)
+            check("ebtx-parse-negative", parse_ebtx_probe(0, "1 0 0 -9") is None)
+            now_t = 2_000_000_000.0
+            with open(EBTX_TSV, "w") as f:
+                f.write(f"{int(now_t - 15 * 86400)}\t1\t0\t1\n"
+                        f"{int(now_t - 86400)}\t2\t0\t2\nbad\n")
+            remote = lambda host, inner, timeout=120: (0, "100\n50\n1\n999\n")
+            check("ebtx-sample-records", ebtx_sample(now_t) is True)
+            with open(EBTX_TSV) as f:
+                rows = f.read().splitlines()
+            check("ebtx-sample-prune-append",
+                  rows == [f"{int(now_t - 86400)}\t2\t0\t2",
+                           f"{int(now_t)}\t150\t1\t999"])
+            remote = lambda host, inner, timeout=120: (255, "")
+            check("ebtx-sample-ssh-fail", ebtx_sample(now_t + 1) is False)
+            with open(EBTX_TSV) as f:
+                check("ebtx-fail-writes-nothing", len(f.read().splitlines()) == 2)
+            seen = []
+            remote = lambda host, inner, timeout=120: (seen.append(inner)
+                                                       or (0, "1\n0\n0\n9\n"))
+            ebtx_sample(now_t + 2)
+            check("ebtx-cmd-bounded-and-quoted",
+                  'stat -f %z "$p"' in seen[0] and "df -k" in seen[0]
+                  and '"$HOME"/' in seen[0])
+            # 30-min ssh-failure silence rule.
+            with open(EBTX_TSV, "w") as f:
+                f.write(f"{int(now_t - 600)}\t150\t0\t999\n")
+            remote = lambda host, inner, timeout=120: (255, "")
+            lvl, msgs = ebtx_store_check(now_t)
+            check("ebtx-fail-within-30min-silent",
+                  "fetch failed" not in " ".join(msgs))
+            lvl, msgs = ebtx_store_check(now_t + 1300)
+            check("ebtx-fail-after-30min-warns",
+                  lvl >= w.WARN and msgs[0].startswith("eb-txs fetch failed"))
+            os.remove(EBTX_TSV)
+            lvl, msgs = ebtx_store_check(now_t)
+            check("ebtx-fail-no-history-warns",
+                  lvl >= w.WARN and msgs[0].startswith("eb-txs fetch failed"))
+            # Probe order: .drain is stat'ed before .dat.
+            remote = lambda host, inner, timeout=120: (seen.append(inner)
+                                                       or (0, "1\n0\n0\n9\n"))
+            seen.clear()
+            ebtx_sample(now_t)
+            check("ebtx-drain-stat-before-dat",
+                  seen[0].index('stat -f %z "$p.drain"')
+                  < seen[0].index('stat -f %z "$p" '))
+        finally:
+            EBTX_TSV, remote = real_tsv, real_remote
     finally:
         NTFY_TOPIC_FILE = real_topic_file
     print(f"self-test: {passed}/{total} ok", flush=True)

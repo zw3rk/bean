@@ -89,6 +89,25 @@ Vote-delivery watchdog".
 7. Relay presence: the expected set
    (fra, iad, gru, sjc, sin, nrt) must appear in the tail and be fresh
    (< 5 min); missing or stale machines are WARN, never silently skipped.
+8. EB tx store (`ebtx-store`, `check_ebtx_store`): one ssh trip per tick to
+   darwin-2 records the store size (`eb-txs.dat` + `eb-txs.dat.drain`, so a
+   mid-drain sample is not a false minimum), drain presence and free kB of
+   the store's own volume into `data/ebtx-store.tsv` (14 days). Survivor
+   size = minimum store size over a 3-day window (compaction triggers at 25%
+   garbage, not daily; a 3-day window holds a post-compaction low only for
+   cycles up to ~3 days, ~4 with the two-evaluation rule; at 5 days it
+   falsely WARNs. Count the real cycle from the TSV: at ~7 GB/day gross over
+   ~70 GB survivors the 25% trigger implies ~3.3 days).
+   WARN if that grew > 1 GB/day versus the preceding 3-day window on two
+   consecutive daily evaluations; a past day counts only with >= 20 h of
+   samples; needs ~6 days of history, else `note: collecting`. Free space
+   (latest sample): WARN < 12 GiB, ALERT < 8 GiB. The store is effectively
+   stuck below ~10 GiB free (no collection can start), so ALERT at 8 GiB
+   gives only ~15 h of lead at 13 GB/day; the WARN at 12 GiB is the early
+   signal. If the pre-compaction low point normally dips under 12 GiB the
+   WARN will fire each cycle: count that from the TSV before relying on it.
+   A single failed ssh is silent until the last good sample is 30 min old.
+   Optional config key `ebtx_path` (relative to the ssh user's home).
 
 Spans are derived from first/last log timestamps (a hardcoded 7 min span
 overstated cast 1.57x and understated relay marginals ~20% before the fix).
