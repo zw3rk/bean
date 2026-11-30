@@ -233,7 +233,7 @@ final class Regression_hc21_f3_window_anchor_outlives_the_settle {
       ChainNodeQueryState live = new ChainNodeQueryState(reader, null);
       LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
       // The production wiring: it decides, from the flags, what the sink keeps.
-      PastPointWiring.bind(queries, live, reader, tracker, null, sink, null, null, K);
+      PastPointWiring.bind(queries, live, reader, tracker, null, sink, null, null, K, null);
       // The same resolution over the same sink, with the chain store's header reads stubbed (the
       // dispatcher's resolver reads them from a ChainDb this fixture does not have).
       resolver =

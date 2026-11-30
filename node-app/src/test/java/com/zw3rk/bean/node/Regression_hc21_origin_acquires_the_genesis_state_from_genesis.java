@@ -230,7 +230,7 @@ final class Regression_hc21_origin_acquires_the_genesis_state_from_genesis {
           };
       ChainNodeQueryState live = new ChainNodeQueryState(reader, lsm);
       queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
-      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K);
+      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K, null);
       resolver =
           new PastPointResolver(
               tracker,

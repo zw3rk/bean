@@ -507,7 +507,9 @@ final class FoldSinkStage {
               snapshotStateBytes == null && shelleyGenesis.isPresent(),
               shelleyGenesis,
               network,
-              leiosParamsForEpoch);
+              leiosParamsForEpoch,
+              // S4c: the LiveLedger FollowSinkStage fills once the composite exists.
+              ledgerContext.liveLedger()::get);
       final EbFoldingBlockSink.CertVerifier liveCertVerifier =
           ledgerCertVerifier == null
               ? EbFoldingBlockSink.CertVerifier.NOT_WIRED

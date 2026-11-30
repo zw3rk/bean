@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
@@ -143,6 +144,18 @@ public final class PastPointResolver {
    * the genesis state is in the era the node is in at genesis); {@code null} when unbound.
    */
   private volatile java.util.function.Supplier<Era> liveEra;
+
+  /**
+   * S4c (fold-l0): the LiveLedger, bound by the wiring once FollowSinkStage builds it. Past-point
+   * session reads then run through {@code viewAt(p).readCore} (typed-priors posture, Q5); unset
+   * (or a point outside the adapter's window) keeps today's pinned {@code viewOf} gate.
+   */
+  private volatile Supplier<LiveLedger> liveLedger;
+
+  /** Bind the LiveLedger for past-point session reads; {@code null} keeps today's gate. */
+  public void bindLiveLedger(Supplier<LiveLedger> live) {
+    this.liveLedger = live;
+  }
 
   /**
    * @param ledger the live ledger tracker (its journal defines the window)
@@ -338,6 +351,25 @@ public final class PastPointResolver {
   }
 
   /**
+   * The session's ledger gate at {@code p}: the LiveLedger's capture when bound and retaining
+   * {@code p} (closed with the session), else today's pinned {@code viewOf} gate.
+   */
+  private LedgerReadGate gateAt(
+      LedgerPoint p, LedgerState.Pin pin, List<Runnable> releases) {
+    Supplier<LiveLedger> bound = liveLedger;
+    LiveLedger live = bound == null ? null : bound.get();
+    if (live != null) {
+      Optional<com.zw3rk.bean.consensus.ledger.LedgerView> view = live.viewAt(p);
+      if (view.isPresent()) {
+        releases.add(view.get()::close);
+        return LedgerReadGate.overView(view.get());
+      }
+    }
+    final LedgerStateTracker tracker = ledger;
+    return LedgerReadGate.over(tracker, () -> tracker.ledgerState().viewOf(pin));
+  }
+
+  /**
    * Capture everything a session at {@code p} reads; empty when the UTxO cannot pin {@code p} (a
    * lost window point, F4: nothing else is taken then). A ledger or governance gap at a window
    * point is a defect, and fails closed.
@@ -383,7 +415,12 @@ public final class PastPointResolver {
               ? live.protocolParametersInEpoch(epoch.getAsLong())
               : live.protocolParametersCbor();
       ChainReader reader = new FixedTipChainReader(liveReader, tip);
-      LedgerReadGate gate = LedgerReadGate.over(ledger, () -> ledger.ledgerState().viewOf(pin));
+      // S4c (fold-l0 §1.1: PastPointResolver:386 → viewAt(p).readCore): the session's ledger
+      // reads run through the LiveLedger's capture at p — the same first-touch priors the
+      // pinned viewOf reads underneath, in the typed-priors posture (Q5). Runs under the
+      // ordering lock the acquire already holds (R2). The view is closed on session release;
+      // a read after that throws, as a released pin does.
+      LedgerReadGate gate = gateAt(p, pin, releases);
       NodeQueryState at =
           live.atPoint(
               new PointSources(

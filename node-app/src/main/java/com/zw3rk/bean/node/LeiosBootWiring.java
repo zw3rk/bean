@@ -22,6 +22,8 @@ import static com.zw3rk.bean.node.FullNodeMain.announceClosureDeferMillis;
 import static com.zw3rk.bean.node.FullNodeMain.followEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.voteValidateMode;
 
+import com.zw3rk.bean.consensus.ledger.LedgerView;
+import com.zw3rk.bean.consensus.ledger.LiveLedger;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -603,7 +605,10 @@ final class LeiosBootWiring {
       Mempool mempool,
       EpochSchedule epochs,
       long leiosMaxKeyAgeEpochs,
-      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch) {
+      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch,
+      // S4c (fold-l0): null-safe LiveLedger supplier for the BLS-key join below (the epoch poll
+      // at the top of this method moves in S4d).
+      java.util.function.Supplier<LiveLedger> live) {
     if (tracker == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -647,7 +652,7 @@ final class LeiosBootWiring {
       // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
       // vote under (BEAN-ADR-20260817-10). Fail closed.
       Optional<LeiosBlsStakeDistribution> w32Input =
-          leiosW32Distribution(tracker, pd.get(), epoch, leiosMaxKeyAgeEpochs);
+          leiosW32Distribution(tracker, pd.get(), epoch, leiosMaxKeyAgeEpochs, live);
       if (w32Input.isEmpty()) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -713,7 +718,9 @@ final class LeiosBootWiring {
       boolean fromGenesisSeedPresent,
       Optional<ShelleyGenesis> shelleyGenesis,
       String network,
-      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch) {
+      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch,
+      // S4c (fold-l0): null-safe LiveLedger supplier for the BLS-key joins below.
+      java.util.function.Supplier<LiveLedger> live) {
     if (tracker == null) {
       return null;
     }
@@ -746,10 +753,10 @@ final class LeiosBootWiring {
                             .filter(d -> !d.pools().isEmpty());
                     // WS72 diagnostic (default off): journal the candidate set.
                     if (journal != null && pd.isPresent()) {
-                      journalCandidates(journal, tracker, pd.get(), epoch, maxKeyAge);
+                      journalCandidates(journal, tracker, pd.get(), epoch, maxKeyAge, live);
                     }
                     return pd.flatMap(
-                        d -> leiosCertCommitteeDistribution(tracker, d, epoch, maxKeyAge));
+                        d -> leiosCertCommitteeDistribution(tracker, d, epoch, maxKeyAge, live));
                   }
                 },
                 leiosParamsForEpoch,
@@ -781,9 +788,12 @@ final class LeiosBootWiring {
       LedgerStateTracker tracker,
       PoolDistribution pd,
       long epoch,
-      long maxKeyAge) {
+      long maxKeyAge,
+      // S4c (fold-l0 §1.1: LeiosBootWiring:786 → atTip().readCore): null-safe supplier.
+      java.util.function.Supplier<LiveLedger> live) {
     try {
-      LedgerState ledger = tracker.ledgerState();
+      // S4c: the BLS-key join's store reads serve the adopted tip (same state, M1).
+      LedgerState ledger = tipLedgerState(live, tracker);
       var set = ledger.stakeSnapshots().map(s -> s.set()).orElse(null);
       java.util.Map<String, byte[]> frozen = set == null ? null : set.poolVrfs();
       java.util.Set<String> seated = new java.util.HashSet<>();
@@ -848,6 +858,27 @@ final class LeiosBootWiring {
   }
 
   /**
+   * S4c (fold-l0): the tip's ledger state through the LiveLedger when bound, else the tracker's
+   * — the same live state either way. Callers use the reference exactly as they used {@code
+   * tracker.ledgerState()}: held-monitor reads stay held-monitor reads. A capture that outruns
+   * retention falls back to the tracker (today's {@code historyPinStale} rule).
+   */
+  private static LedgerState tipLedgerState(
+      java.util.function.Supplier<LiveLedger> live, LedgerStateTracker tracker) {
+    LiveLedger ledger = live == null ? null : live.get();
+    if (ledger != null) {
+      try (LedgerView view = ledger.atTip()) {
+        return view.readCore(java.util.function.Function.identity());
+      } catch (LiveLedger.StateUnavailable evicted) {
+        // Fall through to the tracker read, exactly as today.
+      }
+    }
+    synchronized (tracker) {
+      return tracker.ledgerState();
+    }
+  }
+
+  /**
    * The Leios committee input — for certificate observation AND for the producer's vote committee
    * (VOTE-COMMITTEE-LIVE-KEYS): the epoch distribution joined with the keys frozen in the {@code
    * set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and nothing else — no
@@ -863,10 +894,16 @@ final class LeiosBootWiring {
    * thread.
    */
   static Optional<LeiosBlsStakeDistribution> leiosCertCommitteeDistribution(
-      LedgerStateTracker tracker, PoolDistribution pd, long epoch, long maxKeyAge) {
+      LedgerStateTracker tracker,
+      PoolDistribution pd,
+      long epoch,
+      long maxKeyAge,
+      // S4c (fold-l0 §1.1: LeiosBootWiring:869 → atTip().readCore): null-safe supplier.
+      java.util.function.Supplier<LiveLedger> live) {
     try {
       synchronized (tracker) {
-        LedgerState ledger = tracker.ledgerState();
+        // S4c: the frozen-key lookup serves the adopted tip (same state, same monitor, M1).
+        LedgerState ledger = tipLedgerState(live, tracker);
         return Optional.of(
             LeiosBlsStakeLoader.join(
                 pd,
@@ -913,8 +950,10 @@ final class LeiosBootWiring {
       LedgerStateTracker tracker,
       PoolDistribution pd,
       long distributionEpoch,
-      long leiosMaxKeyAgeEpochs) {
-    return leiosCertCommitteeDistribution(tracker, pd, distributionEpoch, leiosMaxKeyAgeEpochs);
+      long leiosMaxKeyAgeEpochs,
+      // S4c (fold-l0): null-safe LiveLedger supplier, threaded from the verifier/producer wiring.
+      java.util.function.Supplier<LiveLedger> live) {
+    return leiosCertCommitteeDistribution(tracker, pd, distributionEpoch, leiosMaxKeyAgeEpochs, live);
   }
 
   /**
@@ -936,7 +975,10 @@ final class LeiosBootWiring {
       LedgerStateTracker tracker,
       LeiosProducerService producer,
       java.util.function.BooleanSupplier running,
-      long leiosMaxKeyAgeEpochs) {
+      long leiosMaxKeyAgeEpochs,
+      // S4c (fold-l0): null-safe LiveLedger supplier for the committee join (the epoch poll
+      // itself moves in S4d).
+      java.util.function.Supplier<LiveLedger> live) {
     LeiosCommitteeRefresher refresher = new LeiosCommitteeRefresher(producer);
     Thread.ofVirtual()
         .name("leios-committee-refresh")
@@ -957,7 +999,9 @@ final class LeiosBootWiring {
                       PoolDistribution dist = pd.get();
                       refresher.onEpoch(
                           epoch,
-                          () -> leiosW32Distribution(tracker, dist, epoch, leiosMaxKeyAgeEpochs));
+                          () ->
+                              leiosW32Distribution(
+                                  tracker, dist, epoch, leiosMaxKeyAgeEpochs, live));
                     }
                   }
                 } catch (RuntimeException e) {

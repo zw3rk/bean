@@ -318,7 +318,7 @@ final class Regression_h2_genesis_origin_gate {
       governance = new GovernanceTracker(GovState.EMPTY, VoteDelegationState.EMPTY);
       // The production default-posture boot: seeds the ORIGIN anchors, then switches typed
       // priors off and binds no resolver.
-      PastPointWiring.bind(null, null, null, tracker, governance, sink, null, null, 16);
+      PastPointWiring.bind(null, null, null, tracker, governance, sink, null, null, 16, null);
       // Our own block 0 spends the genesis output, so the live view differs from genesis: a
       // judgement that fell back to the live tip would answer differently.
       BuiltBlock ours = signedBlock(0, 100, new byte[0], 0xFF, spendTx(GENESIS_ID, 0, keyTxOut(1_000)));

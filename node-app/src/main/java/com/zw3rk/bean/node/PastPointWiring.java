@@ -51,7 +51,10 @@ final class PastPointWiring {
       MultiForkUtxoSink utxo,
       ChainDb chainDb,
       BlockSink adoption,
-      int securityParamK) {
+      int securityParamK,
+      // S4c (fold-l0): null-safe LiveLedger supplier for past-point session reads (read at
+      // acquire time, once FollowSinkStage has built it).
+      java.util.function.Supplier<com.zw3rk.bean.consensus.ledger.LiveLedger> liveLedger) {
     // Fixed at boot: the journal's typed priors must agree with whether a resolver can ever pin.
     boolean serving = Boolean.getBoolean(LocalStateQueryDispatcher.PAST_POINTS_PROPERTY);
     boolean shadow = !serving && Boolean.getBoolean(LocalStateQueryDispatcher.SHADOW_PROPERTY);
@@ -147,6 +150,8 @@ final class PastPointWiring {
     ledger.publishPastPointWindow(securityParamK);
     utxo.retainPastPointWindow(ledger::pastPointAnchorSlotLockFree);
     resolver.bindLiveEra(queries::currentEra);
+    // S4c (fold-l0 §1.1: PastPointResolver:386 → viewAt(p).readCore).
+    resolver.bindLiveLedger(liveLedger);
     queries.bindPastPoints(resolver);
     LOG.log(
         System.Logger.Level.INFO,

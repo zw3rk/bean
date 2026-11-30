@@ -90,7 +90,7 @@ final class Regression_hc21_off_default_holds_nothing {
     LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
     assertTrue(tracker.recordsTypedPriors(), "the library default records priors");
 
-    PastPointWiring.bind(queries, live, reader, tracker, null, null, null, null, 4);
+    PastPointWiring.bind(queries, live, reader, tracker, null, null, null, null, 4, null);
 
     assertFalse(tracker.recordsTypedPriors(), "the default switches the typed priors off");
     for (long slot = 10; slot < 40; slot++) {

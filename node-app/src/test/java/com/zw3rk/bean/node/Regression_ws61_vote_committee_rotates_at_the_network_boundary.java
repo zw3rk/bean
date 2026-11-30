@@ -192,13 +192,14 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
   private static LeiosBlsStakeDistribution voteCommittee(LedgerStateTracker t) {
     long epoch = t.currentEpoch();
     PoolDistribution pd = t.poolDistributionForEpoch(epoch).orElseThrow();
-    return LeiosBootWiring.leiosW32Distribution(t, pd, epoch, MAX_KEY_AGE).orElseThrow();
+    return LeiosBootWiring.leiosW32Distribution(t, pd, epoch, MAX_KEY_AGE, null).orElseThrow();
   }
 
   private static LeiosBlsStakeDistribution certCommittee(LedgerStateTracker t) {
     long epoch = t.currentEpoch();
     PoolDistribution pd = t.poolDistributionForEpoch(epoch).orElseThrow();
-    return LeiosBootWiring.leiosCertCommitteeDistribution(t, pd, epoch, MAX_KEY_AGE).orElseThrow();
+    return LeiosBootWiring.leiosCertCommitteeDistribution(t, pd, epoch, MAX_KEY_AGE, null)
+        .orElseThrow();
   }
 
   private static byte[] seatKeyOf(LeiosBlsStakeDistribution d, byte[] pool) {
@@ -217,7 +218,7 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
                     .flatMap(
                         pd ->
                             LeiosBootWiring.leiosCertCommitteeDistribution(
-                                t, pd, epoch, MAX_KEY_AGE)),
+                                t, pd, epoch, MAX_KEY_AGE, null)),
             epoch -> PARAMS,
             LeiosPrototype.active())
         .apply(t.currentEpoch())
@@ -262,7 +263,8 @@ final class Regression_ws61_vote_committee_rotates_at_the_network_boundary {
                   tracker,
                   tracker.poolDistributionForEpoch(epoch).orElseThrow(),
                   epoch,
-                  MAX_KEY_AGE));
+                  MAX_KEY_AGE,
+                  null));
     }
 
     /** Announce an RB with its EB closure held, select it, and tick inside the vote window. */

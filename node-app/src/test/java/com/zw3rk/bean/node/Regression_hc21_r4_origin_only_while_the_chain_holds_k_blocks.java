@@ -221,7 +221,7 @@ final class Regression_hc21_r4_origin_only_while_the_chain_holds_k_blocks {
           };
       ChainNodeQueryState live = new ChainNodeQueryState(reader, lsm);
       queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
-      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K);
+      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K, null);
       resolver =
           new PastPointResolver(
               tracker,

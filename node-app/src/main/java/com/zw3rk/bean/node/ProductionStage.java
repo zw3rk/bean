@@ -241,7 +241,9 @@ final class ProductionStage {
                 // cannot drift from the chain the node follows and forges.
                 leiosEpochs,
                 leiosMaxKeyAgeEpochs(shelleyGenesis),
-                leiosParamsForEpoch)
+                leiosParamsForEpoch,
+                // S4c: the adopted tip's BLS-key joins (same monitor, M1).
+                () -> followSinks.liveLedger())
             : null;
     // DIJKSTRA-REFSCRIPT-CAPS: the forge's EB overflow share stops at the governed
     // maxRefScriptSizePerEndorserBlock (key 48) in force; ungoverned (w35) stays uncapped.
@@ -378,7 +380,12 @@ final class ProductionStage {
     // committee from poolDistributionForEpoch when it advances.
     if (leiosProducer != null && ledgerStateTracker != null) {
       startLeiosCommitteeRefresher(
-          ledgerStateTracker, leiosProducer, running::get, leiosMaxKeyAgeEpochs(shelleyGenesis));
+          ledgerStateTracker,
+          leiosProducer,
+          running::get,
+          leiosMaxKeyAgeEpochs(shelleyGenesis),
+          // S4c: the adopted tip's BLS-key joins (the epoch poll moves in S4d).
+          () -> followSinks.liveLedger());
     }
     // #116 demo wire (--leios-wire demo): the demo-servable store for the magic-164 prototype's
     // DemoLeiosNotify(18)/DemoLeiosFetch(19). A PRODUCER routes its forged EBs into it

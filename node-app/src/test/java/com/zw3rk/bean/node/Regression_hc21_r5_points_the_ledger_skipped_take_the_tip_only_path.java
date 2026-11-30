@@ -173,7 +173,7 @@ final class Regression_hc21_r5_points_the_ledger_skipped_take_the_tip_only_path 
           };
       ChainNodeQueryState live = new ChainNodeQueryState(reader, lsm);
       queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
-      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K);
+      PastPointWiring.bind(queries, live, reader, tracker, governance, sink, null, null, K, null);
       resolver =
           new PastPointResolver(
               tracker,

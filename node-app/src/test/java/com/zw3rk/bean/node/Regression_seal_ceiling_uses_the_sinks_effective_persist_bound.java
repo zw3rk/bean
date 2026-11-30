@@ -231,7 +231,7 @@ final class Regression_seal_ceiling_uses_the_sinks_effective_persist_bound {
           };
       ChainNodeQueryState live = new ChainNodeQueryState(reader, null);
       LocalStateQueryDispatcher queries = new LocalStateQueryDispatcher(2, live, () -> Era.CONWAY);
-      PastPointWiring.bind(queries, live, reader, tracker, null, sink, chainDb, null, K);
+      PastPointWiring.bind(queries, live, reader, tracker, null, sink, chainDb, null, K, null);
     }
 
     /** Store and adopt blocks {@code from..to}: chain store, UTxO, then ledger. */

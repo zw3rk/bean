@@ -864,12 +864,18 @@ public final class FullNodeMain {
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
       // w44 egress: the pool tier's address index follows the ledger's big-ledger pools.
+      // S4c (fold-l0 §1.1: FullNodeMain:875 → atTip().readCore): the relay projection reads
+      // the adopted tip through the LiveLedger — same tracker state, same monitor (M1).
       if (ledgerContext.ledgerStateTracker() != null) {
         final var egressTracker = ledgerContext.ledgerStateTracker();
+        final var egressGate =
+            com.zw3rk.bean.node.localclient.LedgerReadGate.overLive(
+                ledgerContext.liveLedger()::get,
+                com.zw3rk.bean.node.localclient.LedgerReadGate.over(
+                    egressTracker, egressTracker::ledgerState));
         egress.startPoolRelays(
             () ->
-                com.zw3rk.bean.node.p2p.LedgerPeerSource.poolRelays(
-                    egressTracker.ledgerState()),
+                egressGate.read(com.zw3rk.bean.node.p2p.LedgerPeerSource::poolRelays),
             new com.zw3rk.bean.network.protocols.peerselection.SystemDnsResolver());
       }
       hooks.onStage("peer-selection");
@@ -897,7 +903,9 @@ public final class FullNodeMain {
           foldSinks.multiForkSink(),
           bootStorage.chainDb(),
           followSinks.localAdoptionSink(),
-          bootConfig.securityParamK());
+          bootConfig.securityParamK(),
+          // S4c: the LiveLedger FollowSinkStage just built (read at acquire time).
+          ledgerContext.liveLedger()::get);
       hooks.onStage("production");
       ProductionStage.Production production =
           ProductionStage.start(

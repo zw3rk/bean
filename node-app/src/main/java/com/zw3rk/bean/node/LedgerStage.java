@@ -997,7 +997,9 @@ final class LedgerStage {
                 true,
                 shelleyGenesis,
                 network,
-                bootConfig.leiosParamsForEpoch()));
+                bootConfig.leiosParamsForEpoch(),
+                // S4c: the LiveLedger FollowSinkStage fills later; reads use it when bound.
+                liveLedger::get));
       }
       // B1: the from-genesis parameter state. The mempool runs on it (OWNER 2026-11-02: the
       // network's parameters, every enacted key), handed over before the re-fold so the re-fold
@@ -1093,7 +1095,9 @@ final class LedgerStage {
         ledgerStateTracker,
         poolKeysDirs,
         dbDir,
-        mithrilSignerStop);
+        mithrilSignerStop,
+        // S4c (fold-l0): the LiveLedger once FollowSinkStage builds it.
+        liveLedger::get);
 
     bindLiveLedgerIntoQueries(
         snapshotQueryState,
@@ -1104,7 +1108,10 @@ final class LedgerStage {
         snapshotStateBytes,
         shelleyGenesis
             .map(ShelleyGenesis::maxLovelaceSupply)
-            .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY));
+            .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY),
+        // S4c (fold-l0): the LiveLedger FollowSinkStage fills once the composite exists; the
+        // N2C staking projections read through it from the first query after that.
+        liveLedger::get);
 
     startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
     return new LedgerContext(

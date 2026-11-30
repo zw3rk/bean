@@ -339,7 +339,7 @@ public final class PastPointOracleMain {
         validator.setGovStateSource(governance::govState);
         var served = governed.served();
         GovernanceBoot.bindLiveLedgerIntoQueries(
-            served, null, ledger, governance, networkId, stateBytes, MAX_LOVELACE);
+            served, null, ledger, governance, networkId, stateBytes, MAX_LOVELACE, null);
         java.util.function.Supplier<Era> era =
             () ->
                 chainDb.tip().flatMap(b -> BlockHeader.decode(b.header()).era()).orElse(Era.CONWAY);
@@ -355,7 +355,8 @@ public final class PastPointOracleMain {
             multiFork,
             chainDb,
             null,
-            k);
+            k,
+            null);
         args = arguments(touched, ledger);
         report.put("argCredentials", args.credentials().size());
         report.put("argCredentialsTouched", Math.min(touched.credentials.size(), ARG_CREDENTIALS));

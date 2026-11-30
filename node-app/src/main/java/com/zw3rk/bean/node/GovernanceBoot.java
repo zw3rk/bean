@@ -2635,7 +2635,11 @@ final class GovernanceBoot {
       GovernanceTracker governanceTracker,
       int networkId,
       byte[] snapshotStateBytes,
-      long chainMaxLovelaceSupply) {
+      long chainMaxLovelaceSupply,
+      // S4c (fold-l0): the LiveLedger once FollowSinkStage builds it (null-safe supplier — the
+      // N2C staking projections then read through atTip().readCore, same lock, no ordering
+      // lock). Null on tool paths (PastPointOracleMain) keeps today's tracker gate.
+      java.util.function.Supplier<com.zw3rk.bean.consensus.ledger.LiveLedger> liveLedger) {
     // Wire the live staking ledger into the N2C query state so GetStakePools /
     // Delegations+Rewards
     // / StakeDelegDeposits (`query stake-pools`, `query stake-address-info`, the `transaction
@@ -2663,8 +2667,13 @@ final class GovernanceBoot {
       // maxLovelaceSupply is the basis of the GetStakeDistribution2 circulation denominator
       // (maxLovelaceSupply − reserves); 45e15 across Cardano networks.
       snapshotQueryState.setMaxLovelaceSupply(MAX_LOVELACE_SUPPLY);
+      // S4c (fold-l0 §1.1: GovernanceBoot:2668 → readCore): the staking projections read the
+      // adopted tip through the LiveLedger — the same tracker state underneath, same monitor,
+      // no ordering lock (M1). Until the ledger binds, the tracker gate below, as today.
       snapshotQueryState.bindLedgerState(
-          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+          LedgerReadGate.overLive(
+              liveLedger == null ? () -> null : liveLedger,
+              LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState)));
     } else if (chainQueryState != null && ledgerStateTracker != null) {
       // P1-a: the snapshot-less (from-genesis / magic-164) path. The SAME tracker folds
       // the reward / delegation / pool state here too (FullNodeMain.buildLedgerStateTracker seeds
@@ -2677,8 +2686,11 @@ final class GovernanceBoot {
       final LedgerStateTracker lstForQueries = ledgerStateTracker;
       chainQueryState.setNetworkId(networkId);
       chainQueryState.setMaxLovelaceSupply(chainMaxLovelaceSupply);
+      // S4c (fold-l0 §1.1: GovernanceBoot:2682 → readCore): as the snapshot path above.
       chainQueryState.bindLedgerState(
-          LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState));
+          LedgerReadGate.overLive(
+              liveLedger == null ? () -> null : liveLedger,
+              LedgerReadGate.over(lstForQueries, lstForQueries::ledgerState)));
     }
     // Wire the live vote-delegation state (the GovernanceTracker's VoteDelegationState) into
     // GetFilteredVoteDelegatees (28) — the 3rd query `cardano-cli query stake-address-info`

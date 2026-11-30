@@ -379,7 +379,10 @@ final class BootServices {
       LedgerStateTracker ledgerStateTracker,
       List<Path> poolKeysDirs,
       Path dbDir,
-      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop,
+      // S4c (fold-l0 §1.1: BootServices:432 → readCore): the LiveLedger once FollowSinkStage
+      // builds it (null-safe supplier). Null keeps today's tracker gate.
+      java.util.function.Supplier<com.zw3rk.bean.consensus.ledger.LiveLedger> liveLedger) {
     // ── Bean-native Mithril signer (--mithril-sign, default OFF;
     // lode/plan/bean-native-mithril.md)
     // ─ Retires the external mithril-signer binary: reuses the forge KES/opcert (never a separate
@@ -425,12 +428,16 @@ final class BootServices {
                   mithrilCurrentSlot,
                   dbDir,
                   // S2b: the volatile tip and the live ledger, read-only, for the opt-in entities.
+                  // S4c (fold-l0 §1.1: BootServices:432 → readCore): the entity inputs read the
+                  // adopted tip through the LiveLedger — same tracker state, same monitor (M1).
                   new MithrilSignerService.EntityInputs(
                       chainDb,
                       ledgerStateTracker == null
                           ? null
-                          : LedgerReadGate.over(
-                              ledgerStateTracker, ledgerStateTracker::ledgerState)),
+                          : LedgerReadGate.overLive(
+                              liveLedger == null ? () -> null : liveLedger,
+                              LedgerReadGate.over(
+                                  ledgerStateTracker, ledgerStateTracker::ledgerState))),
                   com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties())
                   .map(
                       loop ->
