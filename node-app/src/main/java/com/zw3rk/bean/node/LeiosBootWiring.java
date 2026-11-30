@@ -617,7 +617,8 @@ final class LeiosBootWiring {
       return null;
     }
     try {
-      long epoch = tracker.ledgerState().currentEpoch();
+      // S4d (fold-l0 §1.1: LeiosBootWiring:615 → tip().epoch()).
+      long epoch = tipEpoch(live, tracker);
       // L-CERT-SEATS: the committee candidate set, not nesPd — every registered pool, zero
       // stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
       Optional<PoolDistribution> pd = tracker.leiosCommitteeDistributionForEpoch(epoch);
@@ -879,6 +880,20 @@ final class LeiosBootWiring {
   }
 
   /**
+   * S4d (fold-l0 §1.1: LeiosBootWiring:615, :949 → {@code tip().epoch()}): the adopted tip's
+   * epoch while a LiveLedger is bound, else the tracker's live epoch — the same value
+   * between adoptions. Epoch-granular; lock-free with no ordering lock (M1).
+   */
+  private static long tipEpoch(
+      java.util.function.Supplier<LiveLedger> live, LedgerStateTracker tracker) {
+    LiveLedger ledger = live == null ? null : live.get();
+    if (ledger != null) {
+      return ledger.tip().epoch();
+    }
+    return tracker.ledgerState().currentEpoch();
+  }
+
+  /**
    * The Leios committee input — for certificate observation AND for the producer's vote committee
    * (VOTE-COMMITTEE-LIVE-KEYS): the epoch distribution joined with the keys frozen in the {@code
    * set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and nothing else — no
@@ -988,7 +1003,8 @@ final class LeiosBootWiring {
             () -> {
               while (running.getAsBoolean()) {
                 try {
-                  long epoch = tracker.ledgerState().currentEpoch();
+                  // S4d (fold-l0 §1.1: LeiosBootWiring:949 → tip().epoch()).
+                  long epoch = tipEpoch(live, tracker);
                   if (refresher.pending(epoch)) {
                     // L-CERT-SEATS: the committee candidate set, not nesPd — every registered
                     // pool, zero stake included (see
