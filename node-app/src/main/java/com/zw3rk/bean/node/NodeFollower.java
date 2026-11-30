@@ -1010,7 +1010,19 @@ public final class NodeFollower {
                 if (rolled) {
                   try {
                     rewindHeaderStateOnRollback(headerMonitor, rollBackward.point());
-                  } catch (ProtocolException rewindFailed) {
+                    // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe
+                    // their Leios header format — else a reorged-away run of 12-field headers
+                    // keeps the detector's v2 verdict latched and the producer forges
+                    // born-orphan headers.
+                    rollbackAdoptedHeaderFormat(
+                        leiosHeaderDetector,
+                        tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
+                  } catch (RuntimeException rewindFailed) {
+                    // Fable R2 nit: catch RuntimeException, not just the declared
+                    // ProtocolException, so an unchecked throw from the rewind or the
+                    // detector rollback still leaves the stores mutually consistent
+                    // (both non-throwing by inspection; this makes the "exactly as
+                    // before" claim literally true).
                     if (ledger != null && !rollBackward.point().isOrigin()) {
                       ledger.rollbackTo(
                           new LedgerPoint(
@@ -1018,12 +1030,6 @@ public final class NodeFollower {
                     }
                     throw rewindFailed;
                   }
-                  // A-MED-14: the rolled-off blocks are no longer canonical, so un-observe their
-                  // Leios header format — else a reorged-away run of 12-field headers keeps the
-                  // detector's v2 verdict latched and the producer forges born-orphan headers.
-                  rollbackAdoptedHeaderFormat(
-                      leiosHeaderDetector,
-                      tipBeforeRollback - chainDb.tip().map(b -> b.blockNo()).orElse(-1L));
                 }
                 if (rolled && ledger != null && !rollBackward.point().isOrigin()) {
                   ledger.rollbackTo(
