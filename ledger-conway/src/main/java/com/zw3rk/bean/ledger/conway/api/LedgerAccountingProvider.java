@@ -1243,8 +1243,9 @@ public final class LedgerAccountingProvider {
   /**
    * TEST-ONLY (S6): per-frame size of the retained {@code LocalUndo} journal, oldest first. Entry
    * counts are exact; {@code codecBytes} is the exact checkpoint-encoding size of the five
-   * per-block frame components (lifetime priors, protocol bytes, fingerprint, touched output
-   * coins), which dominates the frame. The small inserted sets are not encoded.
+   * per-block frame components (lifetime block priors, lifetime reward priors, protocol bytes,
+   * fingerprint, touched output coins), which dominates the frame. The small inserted sets are
+   * not encoded.
    */
   record FrameStats(
       int lifetimeBlockEntries,
@@ -2225,16 +2226,21 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * S6: capture the pre-merge prior of one lifetime-map key into the pending frame. In diff mode
-   * the frame starts empty and this records exactly the merged keys; in legacy copy mode the frame
-   * already holds the whole pre-image and the put is a no-op. Keys absent before the merge go to
-   * the inserted set so the restore can remove them.
+   * S6: capture the pre-merge prior of one lifetime-map key into the pending frame. First touch
+   * wins: a frame whose block crosses several boundaries merges the same pool twice, and only
+   * the pre-block value restores correctly. In diff mode the frame starts empty and this records
+   * exactly the merged keys; in legacy copy mode the frame already holds the whole pre-image and
+   * the guarded put is a no-op. Keys absent before the merge go to the inserted set so the
+   * restore can remove them.
    */
   private static void recordLifetimePrior(
       Map<String, Long> framePriors,
       Set<String> frameInserted,
       String pool,
       Map<String, Long> live) {
+    if (framePriors.containsKey(pool) || frameInserted.contains(pool)) {
+      return;
+    }
     if (live.containsKey(pool)) {
       framePriors.put(pool, live.get(pool));
     } else {
@@ -2306,9 +2312,14 @@ public final class LedgerAccountingProvider {
     era = undo.era();
     frontier = undo.frontier();
     txThisEpoch = undo.txThisEpoch();
-    // S6: identical in both modes. The inserted sets remove exactly the keys this block's
-    // boundary merges created; the priors restore exactly the keys they touched. In copy mode
-    // the priors are the whole pre-image, so this equals the old clear + putAll.
+    // S6: identical in both modes, by construction, so the copy/diff comparison stays
+    // meaningful: the inserted sets remove exactly the keys this block's boundary merges
+    // created; the priors restore exactly the keys they touched. In copy mode the priors are
+    // the whole pre-image, so remove-inserted + putAll equals the old clear + putAll (every
+    // live key not in the pre-image is, by definition, an inserted key of this frame). The
+    // independence of the two modes comes from the recorded checkpoints, not from divergent
+    // restore code: copy folds keep full pre-images, diff folds keep first-touch priors, and
+    // the tests compare both against the per-block bytes recorded before any rollback.
     undo.lifetimeBlockInserted().forEach(lifetimeBlocks::remove);
     lifetimeBlocks.putAll(undo.lifetimeBlocks());
     undo.lifetimeRewardInserted().forEach(lifetimePoolRewards::remove);

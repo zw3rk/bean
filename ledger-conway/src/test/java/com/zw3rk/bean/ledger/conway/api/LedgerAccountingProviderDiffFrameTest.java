@@ -137,6 +137,7 @@ final class LedgerAccountingProviderDiffFrameTest {
       copy.apply(block);
     }
     byte[] diffLiveBefore = liveRawProtocol(diff.provider);
+    byte[] diffLiveClone = diffLiveBefore.clone();
     byte[] diffFrame = lastFrameRawProtocolRef(diff.provider);
     assertSame(diffLiveBefore, diffFrame, "the diff frame aliases the live protocol bytes");
     diff.apply(
@@ -145,6 +146,10 @@ final class LedgerAccountingProviderDiffFrameTest {
         diffLiveBefore,
         liveRawProtocol(diff.provider),
         "in-epoch applies never reassign the protocol bytes");
+    assertArrayEquals(
+        diffLiveClone,
+        liveRawProtocol(diff.provider),
+        "in-epoch applies never mutate the protocol bytes in place");
 
     byte[] copyFrame = lastFrameRawProtocol(copy.provider);
     assertTrue(
@@ -636,6 +641,10 @@ final class LedgerAccountingProviderDiffFrameTest {
             0,
             diffStats.get(index).lifetimeBlockEntries(),
             "in-epoch diff frame, block " + blockIndex);
+        assertEquals(
+            0,
+            diffStats.get(index).lifetimeRewardEntries(),
+            "in-epoch diff frame, block " + blockIndex);
       }
     }
   }
@@ -676,6 +685,10 @@ final class LedgerAccountingProviderDiffFrameTest {
             0,
             diffStats.get(index).lifetimeBlockEntries(),
             "in-epoch diff tx frame, block " + blockIndex);
+        assertEquals(
+            0,
+            diffStats.get(index).lifetimeRewardEntries(),
+            "in-epoch diff tx frame, block " + blockIndex);
       }
     }
 
@@ -683,6 +696,26 @@ final class LedgerAccountingProviderDiffFrameTest {
     // output-coin priors restore identically.
     int last = diff.bytes.size() - 1;
     rollbackBoth(diff, copy, diff.frontiers.get(last - 5), "tx-span depth 5");
+
+    // The second boundary (block 60) merges into non-empty lifetime maps, so its frame holds
+    // real prior values, not just inserted keys. Roll back across it: the per-key priors
+    // restore identically in both modes.
+    int secondBoundary = -1;
+    for (int index = 0; index < diffStats.size(); index++) {
+      int blockIndex = blocks.size() - diffStats.size() + index;
+      if (blockIndex == 2 * perEpoch) {
+        secondBoundary = index;
+      }
+    }
+    assertTrue(secondBoundary >= 0, "the second boundary frame is retained");
+    assertTrue(
+        diffStats.get(secondBoundary).lifetimeBlockEntries() > 0,
+        "the second boundary frame holds block priors");
+    assertTrue(
+        diffStats.get(secondBoundary).lifetimeRewardEntries() > 0,
+        "the second boundary frame holds reward priors");
+    rollbackBoth(
+        diff, copy, diff.frontiers.get(last - 35), "tx-span across the second boundary");
   }
 
   /**
