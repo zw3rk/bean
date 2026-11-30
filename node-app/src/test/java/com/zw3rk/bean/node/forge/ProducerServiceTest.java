@@ -520,8 +520,8 @@ final class ProducerServiceTest {
 
   @Test
   void scheduledLedSlotPastEmptyChainHorizonStaysInTheEligibleDenominator() {
-    // Fable nit: the EMPTY_CHAIN_PAST_HORIZON reason must pass through outcomeReason and map to
-    // unknown/null eligibility exactly like NO_ETA — never forged, never a bare NO_ETA.
+    // Fable nit: the EMPTY_CHAIN_PAST_HORIZON reason must pass through outcomeReason with the
+    // same eligibility mapping as NO_ETA — never forged, never a bare NO_ETA.
     AtomicInteger forgeFnCalls = new AtomicInteger();
     BlockProducer.FollowEpochNonce pastHorizon =
         new BlockProducer.FollowEpochNonce() {
