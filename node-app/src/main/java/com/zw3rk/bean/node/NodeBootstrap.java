@@ -404,10 +404,11 @@ final class NodeBootstrap {
       sinks.add(timers.timed(SyncTimers.Phase.RATIFY, ratifyMonitor));
     }
     // S3 (fold-l0 R3): the volatile-tip publisher LAST — after every state sink committed, and
-    // after the RATIFY monitor. Untimed (a handful of volatile/monitor reads) and null-safe, so
-    // every existing caller that passes no publisher gets the exact composite above.
+    // after the RATIFY monitor. Timed like every other member (a header history lookup plus a
+    // journal walk per publish); null-safe, so every existing caller that passes no publisher
+    // gets the exact composite above.
     if (tipPublisher != null) {
-      sinks.add(tipPublisher);
+      sinks.add(timers.timed(SyncTimers.Phase.TIP_PUBLISH, tipPublisher));
     }
     return sinks.size() == 1 ? sinks.get(0) : new CompositeBlockSink(sinks);
   }

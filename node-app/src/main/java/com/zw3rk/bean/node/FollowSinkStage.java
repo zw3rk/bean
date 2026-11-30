@@ -338,14 +338,29 @@ final class FollowSinkStage {
                 /* abandonOwnForkAtEqualHeight= */ true,
                 singlePeerValidationWindow)
             : null;
+    // S3 (fold-l0 B2): every replay driver — the boot settled replay, the multi-peer catch-up,
+    // the deep re-anchor re-derive — runs through these two sinks. Each call takes the same
+    // adoption ordering lock the follow holds (per call, reentrant), so the replay's per-block
+    // publishes satisfy the tip publisher's debug ordering check. The guard wraps the sinks
+    // instead of routing replay through the coordinator itself, which sits outside the observer
+    // layers (Leios announcements, the nonce engine, egress credits) the replay must bypass —
+    // while the follow path keeps using the coordinator directly, unchanged. A null coordinator
+    // means null sinks (persist-only boots build no stateful stack), and nulls pass through
+    // untouched.
+    final BlockSink guardedReplaySink =
+        localAdoptionSink == null ? replaySink : localAdoptionSink.guardReplaySink(replaySink);
+    final BlockSink guardedSettledReplayCoreSink =
+        localAdoptionSink == null
+            ? settledReplayCoreSink
+            : localAdoptionSink.guardReplaySink(settledReplayCoreSink);
     return new FollowSinks(
         followSink,
         forgeAdoption,
         forgeAdoptionLedger,
         forgePoisonBench,
         localAdoptionSink,
-        replaySink,
-        settledReplayCoreSink,
+        guardedReplaySink,
+        guardedSettledReplayCoreSink,
         singlePeerForkReorg,
         singlePeerValidationWindow);
   }

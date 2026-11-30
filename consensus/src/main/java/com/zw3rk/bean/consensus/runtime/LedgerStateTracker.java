@@ -2128,6 +2128,29 @@ public final class LedgerStateTracker
   }
 
   /**
+   * Fold-l0 S3: whether {@code point} is retained — the journal's anchor (when known) or an exact
+   * retained frame — without the typed-priors gate (see {@link
+   * com.zw3rk.bean.ledger.conway.LedgerState#retainsExactly}). The default node posture runs with
+   * priors off, so the live adapter's retention gates read this. No applied-point clause: the
+   * tip's frame is in the journal whenever anything is folded, and a bare applied-point check
+   * would accept a below-floor point the journal just emptied — diverging from {@code
+   * retainedPoints} with priors on.
+   */
+  public synchronized boolean retainsExactly(LedgerPoint point) {
+    return ledgerState.retainsExactly(point);
+  }
+
+  /**
+   * Fold-l0 S3: the epoch {@code slot} falls in on the fold's own schedule — the authority a
+   * past-point view's epoch is read from (never the live epoch of a later point). {@code -1} when
+   * this tracker was built without a schedule (then no boundary ever ticks either).
+   */
+  public synchronized long epochOfSlot(long slot) {
+    EpochSchedule schedule = epochs;
+    return schedule == null ? -1L : schedule.epochOf(slot);
+  }
+
+  /**
    * HC21: switch the journal's typed priors off for good (no past-point view is ever taken), so the
    * journal costs what it did before HC21; see {@link LedgerState#recordTypedPriors}.
    */

@@ -6513,6 +6513,24 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Fold-l0 S3: whether {@code point} is retained — the journal's anchor (when known) or an exact
+   * retained frame — without the typed-priors gate ({@link #retainedPoints} returns empty with
+   * priors off, but the frames are still journaled: only the per-field priors are dropped). The
+   * default node posture runs with priors off, so retention gates that must work there (the live
+   * adapter's {@code canRollbackTo}/{@code viewAt}) read this, not {@code retainedPoints}. The
+   * caller holds the writer monitor.
+   */
+  public boolean retainsExactly(LedgerPoint point) {
+    if (point == null) {
+      return false;
+    }
+    if (journalAnchorKnown && point.equals(journalAnchor)) {
+      return true;
+    }
+    return journalRetainsExactly(point);
+  }
+
+  /**
    * HC21: pin the state at {@code point}, an exact retained point ({@link #retainedPoints}). The
    * pin stays exact while the chain grows, when a rollback orphans its point, and after its frames
    * leave the journal: it keeps what it needs ({@link Pin}). Release it with {@link #releasePin}.

@@ -46,8 +46,9 @@ import org.junit.jupiter.api.io.TempDir;
  * the fake passes, now over a real from-genesis tracker stack in the default posture (typed
  * priors off), including the concurrent point-consistency test — plus the S3 extras: the
  * digest-equality test (adapter digest = digest from direct tracker reads, and across a
- * rollback), the per-block read-equality test, the M1 lock-order tests and the unfed-monitor
- * ({@code --peers}) sentinel test.
+ * rollback), the per-block read-equality test, the epoch-boundary test (seeded stack: the live
+ * epoch ticks, past-point views keep their point's epoch), the journal/priors agreement test,
+ * the M1 lock-order tests and the unfed-monitor ({@code --peers}) sentinel test.
  */
 final class TrackerLiveLedgerContractTest extends LiveLedgerContract {
 
@@ -188,6 +189,78 @@ final class TrackerLiveLedgerContractTest extends LiveLedgerContract {
               view::protocolParams,
               "S3: no point-addressed pparams source");
         }
+      }
+    }
+  }
+
+  // ---- S3: the epoch boundary (seeded stack) ----
+
+  @Test
+  void epochBoundaryTicksTheLiveEpochAndKeepsPastViewsPointPinned() throws Exception {
+    try (TrackerLiveLedgerFixtures.Stack stack = TrackerLiveLedgerFixtures.Stack.openSeeded(dir, 8)) {
+      var ledger = stack.ledger();
+      for (long s = 0; s <= 2; s++) {
+        ledger.apply(TrackerLiveLedgerFixtures.blockAt(stack, s));
+      }
+      assertEquals(0, ledger.tip().epoch(), "seeded stack folds epoch 0");
+      long boundarySlot = stack.epochs().firstSlotOf(1);
+      LedgerPoint boundaryPoint = TrackerLiveLedgerFixtures.boundaryPoint(boundarySlot);
+      ledger.apply(TrackerLiveLedgerFixtures.boundaryBlockAt(stack, boundarySlot));
+      assertEquals(boundaryPoint, ledger.tip().point());
+      assertEquals(1, ledger.tip().epoch(), "the boundary ticked the live epoch");
+      assertEquals(1, ledger.currentEpoch());
+      try (LedgerView tip = ledger.atTip()) {
+        assertEquals(1, tip.epoch());
+        assertEquals(
+            stack.tracker().treasuryInEpoch(1), tip.treasury(), "treasury in force for epoch 1");
+        assertArrayEquals(
+            directDigest(stack, boundaryPoint), tip.digest(), "digest pins the tip's epoch");
+      }
+      // A pre-boundary point keeps its own epoch with an honestly empty treasury: only the
+      // live epoch has a point-addressed treasury in S3.
+      LedgerPoint before = TrackerLiveLedgerFixtures.pointAt(2);
+      byte[] retaken;
+      try (LedgerView v = ledger.viewAt(before).orElseThrow()) {
+        assertEquals(0, v.epoch(), "the view answers for its point's epoch, not the live one");
+        assertEquals(OptionalLong.empty(), v.treasury());
+        retaken = v.digest();
+      }
+      try (LedgerView v = ledger.viewAt(before).orElseThrow()) {
+        assertArrayEquals(retaken, v.digest(), "the past-point digest is a function of the point");
+      }
+      // A rollback across the boundary restores epoch 0; re-applying re-ticks to 1.
+      ledger.rollbackTo(before);
+      assertEquals(before, ledger.tip().point());
+      assertEquals(0, ledger.tip().epoch());
+      ledger.apply(TrackerLiveLedgerFixtures.boundaryBlockAt(stack, boundarySlot));
+      assertEquals(1, ledger.tip().epoch());
+      try (LedgerView tip = ledger.atTip()) {
+        assertArrayEquals(directDigest(stack, boundaryPoint), tip.digest());
+      }
+    }
+  }
+
+  // ---- S3: the journal gate agrees with typed priors on ----
+
+  @Test
+  void retainedWindowAgreesWithTypedPriorsOn() throws Exception {
+    // Typed priors stay on here (the LocalStateQuery-serving posture): the journal keeps the
+    // same frames, so the adapter's journal gate must name exactly the priors-gated list.
+    try (TrackerLiveLedgerFixtures.Stack stack =
+        TrackerLiveLedgerFixtures.Stack.openWithPriors(dir, 8)) {
+      var ledger = stack.ledger();
+      for (long s = 1; s <= 5; s++) {
+        ledger.apply(TrackerLiveLedgerFixtures.blockAt(stack, s));
+      }
+      for (long s = 0; s <= 6; s++) {
+        LedgerPoint p = TrackerLiveLedgerFixtures.pointAt(s);
+        assertEquals(
+            stack.tracker().retainedPoints().contains(p),
+            ledger.canRollbackTo(p),
+            "journal gate agrees with the priors-gated list at kit slot " + s);
+      }
+      try (LedgerView v = ledger.viewAt(TrackerLiveLedgerFixtures.pointAt(5)).orElseThrow()) {
+        assertEquals(TrackerLiveLedgerFixtures.pointAt(5), v.point());
       }
     }
   }

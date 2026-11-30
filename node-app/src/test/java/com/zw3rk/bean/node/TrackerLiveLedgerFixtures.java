@@ -28,8 +28,11 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RewardParams;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.sync.SyncTimers;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -55,8 +58,14 @@ import java.util.Map;
  * constant {@link BlockFixtures} writes; what the tests pin is that the number is plumbed, not
  * its value.
  *
- * <p>Typed priors stay off (the default posture, B2): views work through the first-touch priors.
- * Nothing here is production wiring; production builds its stack in the boot stages.
+ * <p>Typed priors stay off (the default posture: PastPointWiring disables them before following,
+ * and {@code retainedPoints} goes empty with them — the adapter gates on the journal instead):
+ * views work through the first-touch priors. Nothing here is production wiring; production
+ * builds its stack in the boot stages.
+ *
+ * <p>{@link Stack#openSeeded} additionally seeds the genesis accounting (pots, empty snapshots
+ * at epoch 0, reward params — the LedgerAccountingGenesisSeed shape), so a block at the next
+ * epoch's first slot ticks the boundary the way a from-genesis boot does.
  */
 final class TrackerLiveLedgerFixtures {
 
@@ -87,6 +96,20 @@ final class TrackerLiveLedgerFixtures {
     return PreDecodedBlock.reDecode(pointAt(kitSlot), rawBlock(kitSlot), List.of());
   }
 
+  /** A synthetic empty block at an absolute slot (for the epoch-boundary test). */
+  static LedgerPoint boundaryPoint(long slot) {
+    byte[] header = BlockFixtures.conwayHeader(slot, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+    return new LedgerPoint(slot, Blake2b.hash256(header));
+  }
+
+  /** Fold the header, then hand the composite the raw block at an absolute slot. */
+  static PreDecodedBlock boundaryBlockAt(Stack stack, long slot) {
+    byte[] header = BlockFixtures.conwayHeader(slot, 4, BlockFixtures.bodyHashOf(BlockFixtures.EMPTY_BODY));
+    byte[] raw = BlockFixtures.conwayBlock(header, BlockFixtures.EMPTY_BODY);
+    stack.monitor.foldReplayedHeader(BlockHeader.decodeConway(header));
+    return PreDecodedBlock.reDecode(boundaryPoint(slot), raw, List.of());
+  }
+
   /** The live stack, the composite behind the ordering lock, and the adapter over it. */
   record Stack(
       RawUtxoStore base,
@@ -104,7 +127,35 @@ final class TrackerLiveLedgerFixtures {
       implements AutoCloseable {
 
     static Stack open(Path dir, int k) {
-      try {
+      return open(dir, k, null, true);
+    }
+
+    /**
+     * As {@link #open}, but with typed priors left on (the LocalStateQuery-serving posture), so
+     * a test can pin that the adapter's journal gate names exactly the priors-gated list.
+     */
+    static Stack openWithPriors(Path dir, int k) {
+      return open(dir, k, null, false);
+    }
+
+  /** As {@link #open}, but with the genesis accounting seeded (epoch 0, boundary ticks live). */
+  static Stack openSeeded(Path dir, int k) {
+    return open(
+        dir,
+        k,
+        ledger -> {
+          ledger.seedPots(new Pots(0L, 14_999_999_099_000_000L, 0L));
+          var empty = new StakeSnapshot(Map.of(), Map.of());
+          ledger.seedSnapshots(empty, empty, empty, 0L);
+          ledger.seedRewardParams(
+              new RewardParams(Ratio.of(3, 1000), Ratio.of(1, 5), Ratio.of(3, 10), 150));
+        },
+        true);
+  }
+
+  private static Stack open(
+      Path dir, int k, java.util.function.Consumer<LedgerState> seed, boolean priorsOff) {
+    try {
         RawUtxoStore base =
             RawUtxoStore.build(dir.resolve("base"), List.<RawUtxoStore.Entry>of().iterator());
         LsmUtxoStore overlay =
@@ -115,8 +166,17 @@ final class TrackerLiveLedgerFixtures {
         MultiForkUtxoSink sink =
             new MultiForkUtxoSink(forks, "main", lsm, LedgerPoint.GENESIS, k, 1000, null);
         EpochSchedule epochs = EpochSchedule.forNetwork("preview");
+        LedgerState ledgerState = new LedgerState();
+        if (seed != null) {
+          seed.accept(ledgerState);
+        }
         LedgerStateTracker tracker =
-            new LedgerStateTracker(new LedgerState(), epochs, 0, 0, 0, k);
+            new LedgerStateTracker(ledgerState, epochs, 0, 0, 0, k);
+        if (priorsOff) {
+          // The default node posture (PastPointWiring): typed priors off, so the journal carries
+          // untyped frames and the adapter's journal-based gates are what the tests exercise.
+          tracker.disableTypedPriors();
+        }
         GovernanceTracker governance = new GovernanceTracker();
         HeaderMonitor monitor =
             new HeaderMonitor(
@@ -127,7 +187,12 @@ final class TrackerLiveLedgerFixtures {
                 new PoolDistribution(List.of(), 0),
                 Map.of(),
                 Ratio.of(1, 20),
-                k * 80,
+                // The header history keeps window·f/4 = 4k checkpoints against the journal's k:
+                // the preview ratio (1620 vs a 432-deep journal), so a capture-time writer
+                // burst cannot evict a gated point's header between the retention gate and the
+                // point-keyed lookup. An exactly-k window inverts under header-ahead-of-apply
+                // folds plus a preempted reader (the concurrent kit test pins this).
+                k * 320,
                 129_600,
                 62,
                 (raw, nonce, sigma, coeff, kesPeriods, maxEvolutions, checkLeadership, vrfKey)

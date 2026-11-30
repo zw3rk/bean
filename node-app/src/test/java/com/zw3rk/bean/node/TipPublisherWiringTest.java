@@ -30,7 +30,8 @@ import org.junit.jupiter.api.io.TempDir;
  * S3 (fold-l0): the {@link TipPublisher} inside the production composite order. The composite
  * applies and rolls back through the ordering lock; the publisher — its last member — tracks
  * the tip, republishes the retained block number on rollback, stays transparent to {@code
- * appliedPoint}, and never publishes for a refused apply.
+ * appliedPoint}, and never publishes for a refused apply. A replay through the coordinator's
+ * replay guard publishes the same way without the caller holding the lock (the B2 shape).
  */
 final class TipPublisherWiringTest {
 
@@ -56,6 +57,22 @@ final class TipPublisherWiringTest {
       stack.ordering().rollbackTo(TrackerLiveLedgerFixtures.pointAt(1));
       assertEquals(TrackerLiveLedgerFixtures.pointAt(1), stack.publisher().tip().point());
       assertEquals(1, stack.publisher().tip().blockNo(), "the retained number is republished");
+    }
+  }
+
+  @Test
+  void replayThroughTheOrderingGuardPublishesWithoutHoldingTheLock() throws Exception {
+    // Boot replay drives the core composite without the ordering lock (the follow owns it).
+    // Through the coordinator's replay guard each call takes the lock, so the publisher's
+    // debug ordering check holds and the tip tracks the replay — the B2 shape.
+    try (TrackerLiveLedgerFixtures.Stack stack = TrackerLiveLedgerFixtures.Stack.open(dir, 8)) {
+      var guarded = stack.ordering().guardReplaySink(stack.composite());
+      for (long s = 1; s <= 2; s++) {
+        guarded.applyDecoded(TrackerLiveLedgerFixtures.blockAt(stack, s));
+      }
+      LedgerPoint tip = TrackerLiveLedgerFixtures.pointAt(2);
+      assertEquals(tip, stack.publisher().tip().point(), "the tip tracks the guarded replay");
+      assertEquals(tip, stack.ledger().tip().point(), "the adapter reads the replayed record");
     }
   }
 

@@ -19,9 +19,19 @@ plugins {
     id("cardano-bean.java-conventions")
     id("cardano-bean.local-publication")
     // S3 (fold-l0): the S1 LiveLedger contract kit moves to the testFixtures source set so the
-    // node-app TrackerLiveLedger runs the same kit. Test-scope only; nothing is published.
+    // node-app TrackerLiveLedger runs the same kit. Test-scope only (the N2 note below records
+    // why the variants stay visible in the local staging metadata).
     `java-test-fixtures`
 }
+
+// S3 N2 (accepted, not skipped): the `java` component's module metadata lists the
+// testFixtures variants (verified in consensus/build/publications/bean/module.json), because
+// Gradle 9.4.1's MavenPublication has no variant-skip API (`withVariantsFromConfiguration`
+// is gone — confirmed against the 9.4.1 API jar). This is harmless: the variants resolve
+// only on an explicit testFixtures() request, the POM carries no testkit edge (testFixtures
+// dependencies never map to a Maven scope), project dependencies resolve the configurations
+// directly, and CUT-04 staging is a disposable local repository. Revisit if a skip API
+// returns or a downstream consumer trips on the variants.
 
 dependencies {
     api(project(":ledger-conway"))

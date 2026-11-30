@@ -31,6 +31,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * S3 (fold-l0 R3): the last member of the follow composite. After every apply or rollback — and
@@ -171,9 +172,15 @@ final class TipPublisher implements BlockSink {
   }
 
   private Tip buildTip(LedgerPoint point, long blockNo) {
-    // The tracker's live epoch, not the schedule's: the kit pins tip().epoch() to
-    // currentEpoch(), and the two agree everywhere past the first boundary tick.
-    long epoch = tracker.currentEpoch();
+    // The published point is the just-applied (or just-rolled-back-to) one, so its epoch is the
+    // ledger's live epoch — the Tip.epoch contract, kit-pinned — and the pair comes from one
+    // tracker hold so it can never straddle a boundary tick.
+    final long epoch;
+    final OptionalLong treasury;
+    synchronized (tracker) {
+      epoch = tracker.currentEpoch();
+      treasury = tracker.treasuryInEpoch(epoch);
+    }
     HeaderState header =
         headerMonitor == null
             ? UNAVAILABLE_HEADER
@@ -185,7 +192,7 @@ final class TipPublisher implements BlockSink {
         (int) enactedMajor.getAsLong(),
         header,
         tracker.accountsVersion(),
-        tracker.treasuryInEpoch(epoch),
+        treasury,
         tracker.sigmaDependentStateReady());
   }
 

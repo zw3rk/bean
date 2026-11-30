@@ -118,6 +118,8 @@ public final class SyncTimers {
     MEMPOOL("mempool"),
     /** The recurring RATIFY monitor. */
     RATIFY("ratify"),
+    /** Fold-l0 S3: the volatile-tip publisher (last composite member). */
+    TIP_PUBLISH("tip-publish"),
     /** Inside the governance fold: the first-touch undo delta. */
     GOV_UNDO_CAPTURE("gov.undo"),
     /** Inside the governance fold: {@code GovState.applyAll}. */

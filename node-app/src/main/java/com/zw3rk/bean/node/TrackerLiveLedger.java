@@ -72,7 +72,11 @@ import java.util.function.Supplier;
  * monitor whose admission path calls these sources from inside while the follow thread holds the
  * ordering lock across {@code MempoolPruneBlockSink}. The R2 capture under the ordering lock is
  * for {@link #viewAt} only, which additionally requires the caller to hold no mempool or
- * composite-member monitor (same deadlock, other direction).
+ * composite-member monitor (same deadlock, other direction). The epoch/treasury pair is
+ * captured under one tracker hold, so it can never straddle a boundary tick; at the tip it is
+ * the ledger's live epoch and the treasury in force for it, at a past point the point's own
+ * epoch on the fold's schedule with that epoch's treasury (empty once the ledger has folded
+ * past it — only the live epoch has a point-addressed treasury in S3).
  *
  * <p><b>M3.</b> {@link LedgerView#header()} is a point-keyed history lookup ({@link
  * HeaderMonitor#headerStateAt}), never a live read. The monitor runs outside the ordering lock
@@ -82,8 +86,11 @@ import java.util.function.Supplier;
  * <p><b>Window.</b> The tracker's journal is the binding constraint (the other components retain
  * at least as much: governance history and the header history span the same bound, the sink
  * window is twice it). Both {@link #canRollbackTo} and the {@code viewAt} gate read {@code
- * retainedPoints}, the same list {@code PastPointResolver} serves — so the adapter refuses
- * exactly what today's resolvers refuse.
+ * retainsExactly}: the journal's anchor or an exact retained frame, the same set {@code
+ * retainedPoints} names with typed priors on — but the journal keeps its frames with priors
+ * off, while {@code retainedPoints} goes empty. The default node posture runs with priors off
+ * (PastPointWiring), so the priors-gated list would refuse every point including the tip;
+ * this gate refuses exactly what today's resolvers refuse in either posture.
  *
  * <p><b>Views.</b> A view captures values eagerly (point, epoch, header, governance,
  * delegation, treasury, UTxO pin) and reads accounts and certificates lazily through the
@@ -140,8 +147,9 @@ final class TrackerLiveLedger implements LiveLedger {
    * the capture then throws and is retried against the fresh tip (still no ordering lock),
    * bounded. A capture can also find the header absent for a tip that has since moved on — the
    * bounded retention window (not a tear: every read answered for the captured point, the chain
-   * simply outran it). That capture is retried too, while the tip keeps moving; only a stable
-   * tip with no header — an unfed monitor, as on {@code --peers} — returns the headerless view.
+   * simply outran it). That capture is retried too while the tracker's applied point keeps
+   * moving; only a capture whose point is still applied with no header — an unfed monitor, as
+   * on {@code --peers} — returns the headerless view.
    */
   @Override
   public LedgerView atTip() {
@@ -157,10 +165,13 @@ final class TrackerLiveLedger implements LiveLedger {
         yieldToWriter(i);
         continue;
       }
-      if (view.headerPresent() || tip().point().equals(t)) {
+      // The tracker's own applied point decides stability, not a second volatile tip read: if
+      // the capture point is still applied, a missing header is truly absent (an unfed monitor,
+      // as on --peers) and the headerless view is the answer; otherwise the tip moved on and
+      // took the header with it, so retry at the fresh tip.
+      if (view.headerPresent() || tracker.appliedPoint().map(t::equals).orElse(false)) {
         return view;
       }
-      // The tip moved on and took the header with it; retry at the fresh tip.
       yieldToWriter(i);
     }
     return capture(tip().point());
@@ -190,7 +201,7 @@ final class TrackerLiveLedger implements LiveLedger {
   public Optional<LedgerView> viewAt(LedgerPoint p) {
     return ordering.underOrderingLock(
         () -> {
-          if (p == null || !tracker.retainedPoints().contains(p)) {
+          if (!tracker.retainsExactly(p)) {
             return Optional.empty();
           }
           return Optional.of(capture(p));
@@ -212,7 +223,7 @@ final class TrackerLiveLedger implements LiveLedger {
   }
 
   /**
-   * Check first, then pop: the retained-points check runs inside the same lock hold as the fan-
+   * Check first, then pop: the retention check runs inside the same lock hold as the fan-
    * out, so a refusal changes nothing — the volatile record, the journal and every sink keep
    * their tip. The sinks themselves truncate without checking, so the adapter (not the
    * composite) owns this rule.
@@ -222,7 +233,7 @@ final class TrackerLiveLedger implements LiveLedger {
     try {
       ordering.underOrderingLock(
           () -> {
-            if (p == null || !tracker.retainedPoints().contains(p)) {
+            if (!tracker.retainsExactly(p)) {
               throw new RefusedRollback(
                   new RollbackBeyondRetention("below the floor or off the chain: " + p));
             }
@@ -246,10 +257,7 @@ final class TrackerLiveLedger implements LiveLedger {
 
   @Override
   public boolean canRollbackTo(LedgerPoint p) {
-    if (p == null) {
-      return false;
-    }
-    return tracker.retainedPoints().contains(p);
+    return tracker.retainsExactly(p);
   }
 
   // ---- the interface seams the tracker implements today: direct delegation ----
@@ -297,24 +305,47 @@ final class TrackerLiveLedger implements LiveLedger {
   // ---- internals ----
 
   /**
-   * Capture every component at {@code p}. Each read is point-keyed under its own monitor; a miss
-   * means the point fell out from under the capture (an atTip race) or the gate lied, and fails
-   * closed. Values are captured eagerly; accounts and certificates stay lazy through the
-   * first-touch priors (B2: no typed priors needed).
+   * Capture every component at {@code p}. Each read is point-keyed under its own monitor, one at
+   * a time, never nested (§2.3); a miss means the point fell out from under the capture (an atTip
+   * race) or the gate lied, and fails closed. Values are captured eagerly; accounts and
+   * certificates stay lazy through the first-touch priors (no typed priors needed).
+   *
+   * <p>The epoch/treasury pair comes from one tracker hold, so it can never straddle a boundary
+   * tick. At the applied point it is the ledger's live epoch and the treasury in force for it
+   * (the {@code Tip.epoch} contract, kit-pinned); at a past point it is the point's own epoch on
+   * the fold's schedule with that epoch's treasury — empty once the ledger has folded past it,
+   * because only the live epoch has a point-addressed treasury in S3.
    */
   private TrackerView capture(LedgerPoint p) {
-    // The tracker's live epoch at capture: the schedule's point-epoch and this agree everywhere
-    // past the first boundary tick, and this is what tip().epoch() reports (kit-pinned).
-    long epoch = tracker.currentEpoch();
+    final long epoch;
+    final OptionalLong treasury;
+    synchronized (tracker) {
+      if (!tracker.retainsExactly(p)) {
+        throw new StateUnavailable("no retained ledger state for " + p);
+      }
+      if (tracker.appliedPoint().map(p::equals).orElse(false)) {
+        epoch = tracker.currentEpoch();
+      } else {
+        epoch = tracker.epochOfSlot(p.slot());
+      }
+      treasury = tracker.treasuryInEpoch(epoch);
+    }
     // A missing header is stored absent, not thrown: on --peers the monitor is never fed (M3),
-    // so every view would otherwise be unusable. Only header() fails closed, per use.
+    // so every view would otherwise be unusable. Only header() fails closed, per use. But a
+    // capture that outlived its point — still absent after the point also left the journal (a
+    // writer burst between the gate and this lookup evicted both) — fails closed instead of
+    // answering headerless for a point it no longer covers: atTip retries those, like any
+    // orphaned capture. On an unfed monitor the point stays retained, so the sentinel path is
+    // untouched.
     HeaderState header =
         headerMonitor == null ? null : headerMonitor.headerStateAt(p).orElse(null);
+    if (header == null && !tracker.retainsExactly(p)) {
+      throw new StateUnavailable("capture at " + p + " outran retention");
+    }
     GovernanceTracker.PointState gov =
         governance
             .pointState(p)
             .orElseThrow(() -> new StateUnavailable("no retained governance for " + p));
-    OptionalLong treasury = tracker.treasuryInEpoch(epoch);
     UtxoPin pin =
         utxoSink.pin(p).orElseThrow(() -> new StateUnavailable("no retained UTxO for " + p));
     boolean ok = false;
@@ -331,13 +362,15 @@ final class TrackerLiveLedger implements LiveLedger {
   }
 
   /**
-   * Runs {@code read} against the core ledger state. At the tip this is today's N2C seam (under
-   * this tracker's monitor); at a past point it needs typed priors (Q5) and fails closed without
-   * them. {@code read} must not retain the {@code LedgerState}.
+   * Runs {@code read} against the core ledger state. At the applied point this is today's N2C
+   * seam (under this tracker's monitor); at a past point it needs typed priors (Q5) and fails
+   * closed without them. The tip check runs inside the same monitor hold as the read, so a
+   * rollback between the two cannot misdirect the read at a stale live state. {@code read} must
+   * not retain the {@code LedgerState}.
    */
   private <R> R readCoreAt(LedgerPoint p, Function<LedgerState, R> read) {
-    if (tip().point().equals(p)) {
-      synchronized (tracker) {
+    synchronized (tracker) {
+      if (tracker.appliedPoint().map(p::equals).orElse(false)) {
         return read.apply(tracker.ledgerState());
       }
     }
@@ -495,7 +528,8 @@ final class TrackerLiveLedger implements LiveLedger {
 
   /**
    * The state's digest at the view's point: Blake2b-256 over a canonical preimage of the
-   * point-pinned components — point, the tracker's live epoch at capture, treasury, header
+   * point-pinned components — point, the view's epoch (the live epoch at the tip, the point's
+   * own schedule epoch behind it), treasury, header
    * state (flagged absent when the monitor never fed it, as on {@code --peers}), governance +
    * delegation (the checkpoint codec's deterministic order) and the UTxO entries in TXIN order. Accounts and certificates
    * are query-addressed (no whole-state enumeration in the default posture) and protocol
