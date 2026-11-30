@@ -55,6 +55,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -110,6 +111,22 @@ public final class LedgerAccountingProvider {
   private final Map<String, Long> lifetimeBlocks = new HashMap<>();
   private final Map<String, Long> lifetimePoolRewards = new HashMap<>();
   private final Map<Transaction.Input, Long> liveOutputCoins = new HashMap<>();
+
+  /**
+   * TEST-ONLY (S6) equivalence switch. When false (the production default) the per-block {@code
+   * LocalUndo} frame is a diff: per-key priors for the lifetime maps, and the protocol bytes and
+   * block fingerprint kept by reference. When true the legacy whole-copy frame is built instead, so
+   * equivalence of the two frames can be proven. Never set in production.
+   */
+  private boolean copyFramesForEquivalenceTestOnly;
+
+  /**
+   * TEST-ONLY (S6): select the legacy whole-copy {@code LocalUndo} frame ({@code true}) or the diff
+   * frame ({@code false}, the default). Test code only; never call in production.
+   */
+  void useCopyFramesForEquivalenceTestOnly(boolean copyFrames) {
+    this.copyFramesForEquivalenceTestOnly = copyFrames;
+  }
 
   private String era;
   private Frontier frontier = Frontier.origin();
@@ -847,8 +864,30 @@ public final class LedgerAccountingProvider {
             }
           }
         }
+        // S6: per-key priors for the diff frame, captured where the boundary merges. In the
+        // legacy copy mode the frame already holds the whole pre-image, so the prior puts are
+        // no-ops; the inserted sets are still recorded so both modes restore identically.
+        completedBlocks
+            .keySet()
+            .forEach(
+                pool ->
+                    recordLifetimePrior(
+                        before.lifetimeBlocks(),
+                        before.lifetimeBlockInserted(),
+                        pool,
+                        lifetimeBlocks));
         completedBlocks.forEach((pool, count) -> lifetimeBlocks.merge(pool, count, Long::sum));
         if (rewards != null) {
+          rewards
+              .poolRewards()
+              .keySet()
+              .forEach(
+                  pool ->
+                      recordLifetimePrior(
+                          before.lifetimePoolRewards(),
+                          before.lifetimeRewardInserted(),
+                          pool,
+                          lifetimePoolRewards));
           rewards
               .poolRewards()
               .forEach((pool, amount) -> lifetimePoolRewards.merge(pool, amount, Long::sum));
@@ -1199,6 +1238,41 @@ public final class LedgerAccountingProvider {
       }
       restoreLocal(localJournal.removeLast());
     }
+  }
+
+  /**
+   * TEST-ONLY (S6): per-frame size of the retained {@code LocalUndo} journal, oldest first. Entry
+   * counts are exact; {@code codecBytes} is the exact checkpoint-encoding size of the five
+   * per-block frame components (lifetime priors, protocol bytes, fingerprint, touched output
+   * coins), which dominates the frame. The small inserted sets are not encoded.
+   */
+  record FrameStats(
+      int lifetimeBlockEntries,
+      int lifetimeRewardEntries,
+      int outputCoinEntries,
+      long codecBytes) {}
+
+  /** TEST-ONLY (S6): snapshot of the retained journal's per-frame sizes. Test code only. */
+  List<FrameStats> frameStatsForTestOnly() {
+    List<FrameStats> stats = new ArrayList<>(localJournal.size());
+    for (LocalUndo undo : localJournal) {
+      CborWriter writer = new CborWriter();
+      LedgerAccountingProviderCheckpointCodec.writeStringLongMap(writer, undo.lifetimeBlocks());
+      LedgerAccountingProviderCheckpointCodec.writeStringLongMap(
+          writer, undo.lifetimePoolRewards());
+      LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(writer, undo.rawProtocol());
+      LedgerAccountingProviderCheckpointCodec.writeOptionalBytes(
+          writer, undo.lastBlockFingerprint());
+      LedgerAccountingProviderCheckpointCodec.writeInputLongMap(writer, undo.priorOutputCoins());
+      long codecBytes = writer.toByteArray().length;
+      stats.add(
+          new FrameStats(
+              undo.lifetimeBlocks().size() + undo.lifetimeBlockInserted().size(),
+              undo.lifetimePoolRewards().size() + undo.lifetimeRewardInserted().size(),
+              undo.priorOutputCoins().size() + undo.absentOutputCoins().size(),
+              codecBytes));
+    }
+    return List.copyOf(stats);
   }
 
   /**
@@ -2150,6 +2224,24 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  /**
+   * S6: capture the pre-merge prior of one lifetime-map key into the pending frame. In diff mode
+   * the frame starts empty and this records exactly the merged keys; in legacy copy mode the frame
+   * already holds the whole pre-image and the put is a no-op. Keys absent before the merge go to
+   * the inserted set so the restore can remove them.
+   */
+  private static void recordLifetimePrior(
+      Map<String, Long> framePriors,
+      Set<String> frameInserted,
+      String pool,
+      Map<String, Long> live) {
+    if (live.containsKey(pool)) {
+      framePriors.put(pool, live.get(pool));
+    } else {
+      frameInserted.add(pool);
+    }
+  }
+
   private LocalUndo snapshotLocal(
       Frontier appliedFrontier,
       List<DecodedEffects> transactions,
@@ -2179,20 +2271,26 @@ public final class LedgerAccountingProvider {
         priorOutputCoins.put(input, prior);
       }
     }
+    // S6: the diff frame seeds empty lifetime priors (the boundary merge records exactly the
+    // merged keys) and keeps the protocol bytes and fingerprint by reference; the legacy copy
+    // frame keeps the whole pre-image copies. The output coins were already per-key; the record
+    // keeps one copy instead of two.
     return new LocalUndo(
         appliedFrontier,
         era,
         frontier,
         txThisEpoch,
-        Map.copyOf(lifetimeBlocks),
-        Map.copyOf(lifetimePoolRewards),
-        copy(rawProtocol),
+        copyFramesForEquivalenceTestOnly ? new HashMap<>(lifetimeBlocks) : new HashMap<>(),
+        new HashSet<>(),
+        copyFramesForEquivalenceTestOnly ? new HashMap<>(lifetimePoolRewards) : new HashMap<>(),
+        new HashSet<>(),
+        copyFramesForEquivalenceTestOnly ? copy(rawProtocol) : rawProtocol,
         protocolComplete,
         govState,
         voteDelegation,
         relation,
         governanceState,
-        copy(lastBlockFingerprint),
+        copyFramesForEquivalenceTestOnly ? copy(lastBlockFingerprint) : lastBlockFingerprint,
         pendingTreasuryDonation,
         ledger.pots(),
         ledger.rewardFeeSnapshot(),
@@ -2200,17 +2298,20 @@ public final class LedgerAccountingProvider {
         ledger.govActionLifetime(),
         preConwayState == null ? null : preConwayState.snapshot(),
         rewardPulser,
-        Map.copyOf(priorOutputCoins),
-        Set.copyOf(absentOutputCoins));
+        priorOutputCoins,
+        absentOutputCoins);
   }
 
   private void restoreLocal(LocalUndo undo) {
     era = undo.era();
     frontier = undo.frontier();
     txThisEpoch = undo.txThisEpoch();
-    lifetimeBlocks.clear();
+    // S6: identical in both modes. The inserted sets remove exactly the keys this block's
+    // boundary merges created; the priors restore exactly the keys they touched. In copy mode
+    // the priors are the whole pre-image, so this equals the old clear + putAll.
+    undo.lifetimeBlockInserted().forEach(lifetimeBlocks::remove);
     lifetimeBlocks.putAll(undo.lifetimeBlocks());
-    lifetimePoolRewards.clear();
+    undo.lifetimeRewardInserted().forEach(lifetimePoolRewards::remove);
     lifetimePoolRewards.putAll(undo.lifetimePoolRewards());
     rawProtocol = copy(undo.rawProtocol());
     protocolComplete = undo.protocolComplete();
@@ -2925,13 +3026,20 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  /**
+   * S6: the lifetime prior maps and inserted sets stay mutable between the snapshot and the journal
+   * push: the boundary merge records exactly the keys it touches. Afterwards they are only read
+   * (restore, measurement). The provider is single-writer, so this is safe.
+   */
   private record LocalUndo(
       Frontier appliedFrontier,
       String era,
       Frontier frontier,
       long txThisEpoch,
       Map<String, Long> lifetimeBlocks,
+      Set<String> lifetimeBlockInserted,
       Map<String, Long> lifetimePoolRewards,
+      Set<String> lifetimeRewardInserted,
       byte[] rawProtocol,
       boolean protocolComplete,
       GovState govState,
@@ -2950,8 +3058,9 @@ public final class LedgerAccountingProvider {
       Set<Transaction.Input> absentOutputCoins) {
 
     private LocalUndo {
-      rawProtocol = copy(rawProtocol);
-      lastBlockFingerprint = copy(lastBlockFingerprint);
+      // S6: rawProtocol and lastBlockFingerprint are kept by reference (diff) or copied once at
+      // the call site (legacy copy mode): no copy here. The accessors below still hand out owned
+      // copies, keeping the class's copy-out contract.
       pots = pots == null ? Optional.empty() : pots;
       priorOutputCoins = Map.copyOf(priorOutputCoins);
       absentOutputCoins = Set.copyOf(absentOutputCoins);
