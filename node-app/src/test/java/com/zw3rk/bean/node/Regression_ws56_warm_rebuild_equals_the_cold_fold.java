@@ -47,8 +47,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * updates and the committee once a boundary had enacted.
  *
  * <p>The chain and what is compared are described on {@link Ws56GenesisChainFixtures}. These cases
- * date the boot from {@code GENESIS_POINT}; the production-shaped boot (a {@code null} base point)
- * arms the same monitor once the from-genesis RATIFY seed is re-enabled.
+ * date the boot from {@code LedgerPoint.GENESIS}; the production-shaped boot (a {@code null} base
+ * point) arms the same monitor once the from-genesis RATIFY seed is re-enabled.
  */
 final class Regression_ws56_warm_rebuild_equals_the_cold_fold {
 

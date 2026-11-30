@@ -47,8 +47,8 @@ final class LiveLedgerContractNegativeTest {
 
   @Test
   void aFakeThatTearsAViewFailsTheConsistencyTest() {
-    assertThrows(
-        AssertionError.class,
+    failsBecause(
+        "answers for another point",
         () ->
             over(FakeLiveLedger.Mode.TORN).concurrentViewsAnswerForTheirPointWhileTheWriterMoves());
   }
@@ -68,8 +68,8 @@ final class LiveLedgerContractNegativeTest {
 
   @Test
   void aPartialRollbackFailsTheCheckFirstRule() {
-    assertThrows(
-        AssertionError.class,
+    failsBecause(
+        "a refused rollback changes nothing",
         () ->
             over(FakeLiveLedger.Mode.PARTIAL_ROLLBACK).rollbackPastTheFloorLeavesTheTipUnchanged());
   }

@@ -1856,8 +1856,8 @@ public final class FullNodeMain {
    * <ul>
    *   <li><b>Empty chain</b> ({@code chainTip == null}) → {@link Mempool#ORIGIN}, but only when
    *       every <em>present</em> derived component is also empty. A component sitting at {@link
-   *       LedgerPoint#GENESIS} counts as empty: on a snapshot-less boot the live UTxO LSM reports its
-   *       construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
+   *       LedgerPoint#GENESIS} counts as empty: on a snapshot-less boot the live UTxO LSM reports
+   *       its construction base (slot 0, zero hash) having folded nothing, while a resumed overlay
    *       that folded anything has advanced past that base. Derived state that has folded
    *       something the chain store does not have is a disagreement, not a fresh node. ORIGIN
    *       rather than {@code null} because the gate reads {@code null} as "unknown" and would keep
@@ -1882,7 +1882,8 @@ public final class FullNodeMain {
     if (chainTip == null) {
       boolean trackerEmpty =
           !trackerPresent || trackerPoint == null || LedgerPoint.GENESIS.equals(trackerPoint);
-      boolean utxoEmpty = !utxoPresent || utxoPoint == null || LedgerPoint.GENESIS.equals(utxoPoint);
+      boolean utxoEmpty =
+          !utxoPresent || utxoPoint == null || LedgerPoint.GENESIS.equals(utxoPoint);
       return trackerEmpty && utxoEmpty ? Mempool.ORIGIN : null;
     }
     boolean trackerAgrees = !trackerPresent || chainTip.equals(trackerPoint);

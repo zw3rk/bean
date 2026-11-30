@@ -292,10 +292,10 @@ final class Regression_c5_default_gate_judges_before_adopt {
 
   @Test
   void theFirstBlockOfASnapshotLessChainIsJudgedAndAdopted(@TempDir Path dir) {
-    // (−) before: an empty chain store whose ledger sits at GENESIS_POINT (32 zero bytes) and a
-    // first block whose parent is the origin (an empty prev_hash) matched no known ancestor, so an
-    // enforcing gate held block 0 for ever: a fresh snapshot-less boot (the magic-164 path) could
-    // never adopt anything.
+    // (−) before: an empty chain store whose ledger sits at LedgerPoint.GENESIS (32 zero bytes)
+    // and a first block whose parent is the origin (an empty prev_hash) matched no known ancestor,
+    // so an enforcing gate held block 0 for ever: a fresh snapshot-less boot (the magic-164 path)
+    // could never adopt anything.
     MultiForkUtxoSink origin = atOrigin();
     try (ChainDb db = originChainDb(dir)) {
       BuiltBlock first =

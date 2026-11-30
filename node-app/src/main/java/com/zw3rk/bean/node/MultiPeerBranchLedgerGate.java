@@ -1087,7 +1087,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (!forwardExtend && ancestor == null && extendsUnappliedOrigin(branch)) {
       // C5: the bootstrap branch of a snapshot-less boot (an empty chain store whose ledger has
       // applied nothing) starts at the genesis successor, whose parent is the origin (an empty
-      // prev_hash). The ledger's applied point is then bean's GENESIS_POINT, a 32-zero-byte
+      // prev_hash). The ledger's applied point is then bean's LedgerPoint.GENESIS, a 32-zero-byte
       // stand-in that no header names, so the anchored judge below would never match it and an
       // enforcing gate would hold the first block of the chain for ever. Nothing has been applied,
       // so the live view IS the state the branch extends — the forward-extension case exactly.

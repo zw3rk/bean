@@ -738,7 +738,8 @@ final class SnapshotBoot {
     long folded;
     try {
       SnapshotUtxoLsm scratch =
-          new SnapshotUtxoLsm(null, networkId, genesisUtxo, scratchOverlay, LedgerPoint.GENESIS, null);
+          new SnapshotUtxoLsm(
+              null, networkId, genesisUtxo, scratchOverlay, LedgerPoint.GENESIS, null);
       CollateralBackfillSink sink =
           new CollateralBackfillSink(
               new CollateralFeeRecorder(scratch, CollateralFeeRecorder.of(scratch), collateralFees),

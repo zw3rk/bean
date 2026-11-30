@@ -40,8 +40,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * ZD59 review (node-b): the genesis-base path of {@link DeepReanchorRederive#baseGap} (the
- * darwin-2 Leios producer folds from {@code GENESIS_POINT}): a store that still holds block 0 has
- * no gap and a healthy re-derive does not halt; a front-pruned store is a gap and halts.
+ * darwin-2 Leios producer folds from {@code LedgerPoint.GENESIS}): a store that still holds block 0
+ * has no gap and a healthy re-derive does not halt; a front-pruned store is a gap and halts.
  */
 final class Regression_zd59_genesis_base_gap {
 

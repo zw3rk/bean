@@ -56,7 +56,7 @@ final class Regression_ws56_from_genesis_boot_arms_the_ratify_monitor {
       GovernanceBoot.RatifySeed seed = node.wiring().ratifySeed();
       assertNotNull(seed, "a null base point must not blank the from-genesis RATIFY seed");
       assertEquals("conway-genesis", seed.origin());
-      assertEquals(0L, seed.bootstrapEpoch(), "dated from GENESIS_POINT: epoch 0");
+      assertEquals(0L, seed.bootstrapEpoch(), "dated from LedgerPoint.GENESIS: epoch 0");
     }
   }
 
