@@ -519,6 +519,70 @@ final class ProducerServiceTest {
   }
 
   @Test
+  void scheduledLedSlotPastEmptyChainHorizonStaysInTheEligibleDenominator() {
+    // Fable nit: the EMPTY_CHAIN_PAST_HORIZON reason must pass through outcomeReason and map to
+    // unknown/null eligibility exactly like NO_ETA — never forged, never a bare NO_ETA.
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    BlockProducer.FollowEpochNonce pastHorizon =
+        new BlockProducer.FollowEpochNonce() {
+          @Override
+          public byte[] forEpoch(long epoch) {
+            return new byte[] {9};
+          }
+
+          @Override
+          public boolean isEmptyChainPastHorizon(long slot) {
+            return true;
+          }
+        };
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, forgeFnCalls, pastHorizon, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes =
+        ProducerService.produceScheduled(pools, new int[] {0}, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(
+        BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON, outcomes.get(0).reason());
+    assertEquals(
+        Boolean.TRUE,
+        outcomes.get(0).eligibleLed(),
+        "a scheduled led slot skipped past the horizon remains denominator debt");
+    assertEquals(0, forgeFnCalls.get(), "a past-horizon skip never reaches the forge function");
+  }
+
+  @Test
+  void unscheduledPastEmptyChainHorizonKeepsEligibilityUnknown() {
+    AtomicInteger forgeFnCalls = new AtomicInteger();
+    BlockProducer.FollowEpochNonce pastHorizon =
+        new BlockProducer.FollowEpochNonce() {
+          @Override
+          public byte[] forEpoch(long epoch) {
+            return new byte[] {9};
+          }
+
+          @Override
+          public boolean isEmptyChainPastHorizon(long slot) {
+            return true;
+          }
+        };
+    List<ProducerService.PoolProducer> pools =
+        List.of(
+            stubPool(true, forgeFnCalls, pastHorizon, epoch -> Ratio.of(1, 1)));
+
+    List<ProducerService.PoolForge> outcomes = ProducerService.produceAll(pools, CLOCK, () -> true);
+
+    assertEquals(1, outcomes.size());
+    assertTrue(outcomes.get(0).forged().isEmpty());
+    assertEquals(
+        BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON, outcomes.get(0).reason());
+    assertNull(outcomes.get(0).eligibleLed(), "without a schedule, leadership is unknown");
+    assertEquals(0, forgeFnCalls.get(), "a past-horizon skip never reaches the forge function");
+  }
+
+  @Test
   void sleepsUntilThePreBoundaryWindow() {
     // now=0, boundary=1000ms, pre-boundary=15ms ⇒ sleep 985ms, then spin the last 15ms.
     assertEquals(985, ProducerService.sleepBeforeSpinMillis(0, 1000, 15));

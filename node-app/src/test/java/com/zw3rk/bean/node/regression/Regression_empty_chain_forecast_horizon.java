@@ -125,6 +125,42 @@ final class Regression_empty_chain_forecast_horizon {
   }
 
   @Test
+  void horizonBoundaryIsExactThroughProduce() {
+    // Fable nit: the exact boundary through the real path — slot N-1 forges with eta0, slot N
+    // (the first slot upstream refuses) does not, with the distinct reason.
+    FromGenesisEpochNonce e = engine();
+    AtomicReference<byte[]> seenNonce = new AtomicReference<>(null);
+    assertTrue(
+        producerAt(HORIZON - 1, EpochSchedule.fromGenesis(EPOCH_LENGTH), e, seenNonce)
+            .produce(Clock.systemUTC())
+            .isPresent(),
+        "slot N-1 is inside the horizon: must forge");
+    assertArrayEquals(ETA0, seenNonce.get(), "slot N-1 forges with eta0");
+    BlockProducer atHorizon =
+        producerAt(
+            HORIZON, EpochSchedule.fromGenesis(EPOCH_LENGTH), e, new AtomicReference<>(null));
+    assertTrue(
+        atHorizon.produce(Clock.systemUTC()).isEmpty(), "slot N is refused, like upstream");
+    assertEquals(
+        BlockProducer.OutcomeReason.EMPTY_CHAIN_PAST_HORIZON, atHorizon.lastOutcomeReason());
+  }
+
+  @Test
+  void followSourceWiresGateAndThrottle() {
+    // Fable nit: produce() reaches the refusal through these two interface methods, so exercise
+    // the throttle through the same followSource() object the producer calls — not just the
+    // engine directly. The per-slot refusal counts in pastHorizonRefusesWithDistinctReason prove
+    // produce() invokes the gate; this proves the gate and the throttle are the ones wired in.
+    FromGenesisEpochNonce e = engine();
+    BlockProducer.FollowEpochNonce src = e.followSource();
+    assertFalse(src.isEmptyChainPastHorizon(HORIZON - 1), "slot N-1 is inside the horizon");
+    assertTrue(src.isEmptyChainPastHorizon(HORIZON), "slot N is past the horizon");
+    assertTrue(src.logEmptyChainPastHorizonOncePerEpoch(150, 1), "first refusal in epoch 1 logs");
+    assertFalse(
+        src.logEmptyChainPastHorizonOncePerEpoch(151, 1), "second refusal in epoch 1 stays quiet");
+  }
+
+  @Test
   void threeProducerClusterArmsInsideHorizonOnAnEmptyChainAndForges() {
     // Three producers arm at slots 5 (epoch 0), 10 and 11 (epoch 1) on ONE empty chain's η source,
     // all inside the horizon. All three reach the forge with η₀, so the first block can be forged
@@ -285,7 +321,7 @@ final class Regression_empty_chain_forecast_horizon {
     e.applyBlock(new LedgerPoint(10, filled(0x99)), dijkstraBlock(10, null, vrf64(0x01)));
     assertEquals(0, e.unfoldedBlocks(), "the block folded, not a hole");
     assertNull(e.forEpoch(1), "with a folded block, epoch 1 is unreached ⇒ null (unchanged)");
-    e.rollbackTo(new LedgerPoint(0, new byte[32])); // unwind everything: back to the η₀ seed
+    e.rollbackTo(LedgerPoint.ORIGIN); // unwind everything: back to the η₀ seed
     assertEquals(0, e.currentEpoch(), "a full unwind restores the genesis epoch");
     assertTrue(e.isEmptyChain(), "a full unwind restores the empty-chain state");
     assertArrayEquals(ETA0, e.forEpoch(0), "epoch 0 is η₀ again");
