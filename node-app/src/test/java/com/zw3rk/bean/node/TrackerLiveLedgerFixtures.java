@@ -187,11 +187,15 @@ final class TrackerLiveLedgerFixtures {
                 new PoolDistribution(List.of(), 0),
                 Map.of(),
                 Ratio.of(1, 20),
-                // The header history keeps window·f/4 = 4k checkpoints against the journal's k:
-                // the preview ratio (1620 vs a 432-deep journal), so a capture-time writer
-                // burst cannot evict a gated point's header between the retention gate and the
-                // point-keyed lookup. An exactly-k window inverts under header-ahead-of-apply
-                // folds plus a preempted reader (the concurrent kit test pins this).
+                // The header history keeps window·f/4 checkpoints against the journal's k.
+                // Production runs exactly k (the window is ⌈4k/f⌉, so window·f/4 = k): equal
+                // bounds, which inverts under header-ahead-of-apply folds plus a preempted
+                // reader between the retention gate and the point-keyed lookup (diagnosed as
+                // capture point=90/applied=133 with the point already unretained). The
+                // fixture uses 4k — the production SHAPE with margin — so the concurrent kit
+                // run exercises the adapter instead of that scheduling race; the
+                // outran-retention guard in the capture is what structurally covers the
+                // exactly-k production edge for atTip (S4 owns the real readers there).
                 k * 320,
                 129_600,
                 62,

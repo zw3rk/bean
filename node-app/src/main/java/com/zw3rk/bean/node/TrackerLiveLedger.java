@@ -534,8 +534,11 @@ final class TrackerLiveLedger implements LiveLedger {
    * delegation (the checkpoint codec's deterministic order) and the UTxO entries in TXIN order. Accounts and certificates
    * are query-addressed (no whole-state enumeration in the default posture) and protocol
    * parameters have no point-addressed source in S3, so neither is covered; the F9-full digest
-   * (L1) adds them. Deterministic per point: two views at one point agree, and the adapter's
-   * value equals the same function computed directly from the tracker reads.
+   * (L1) adds them. Deterministic per point within an epoch: a boundary tick moves a past
+   * point's treasury input from the live treasury to empty, so views taken on opposite sides
+   * of the tick differ, and so can views straddling an intra-epoch treasury change (fees,
+   * donations). The adapter's value equals the same function computed directly from the
+   * tracker reads at the same instant.
    */
   static byte[] digestOf(TrackerView view) {
     return digestOf(

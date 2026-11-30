@@ -194,6 +194,8 @@ final class AdoptionSinkCoordinator implements BlockSink {
   /**
    * The per-call lock half of {@link #guardReplaySink}. Reads ({@code appliedPoint}) pass
    * straight through, exactly as today; every mutation and every scope passes under the lock.
+   * Per call — including the batch brackets, unlike the coordinator, which holds across a
+   * batch: no replay driver batches today, so the shapes coincide everywhere the guard runs.
    */
   private final class ReplayGuard implements BlockSink {
     private final BlockSink sink;

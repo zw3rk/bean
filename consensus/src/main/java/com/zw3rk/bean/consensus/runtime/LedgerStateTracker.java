@@ -2143,7 +2143,8 @@ public final class LedgerStateTracker
   /**
    * Fold-l0 S3: the epoch {@code slot} falls in on the fold's own schedule — the authority a
    * past-point view's epoch is read from (never the live epoch of a later point). {@code -1} when
-   * this tracker was built without a schedule (then no boundary ever ticks either).
+   * this tracker was built without a schedule (then no boundary ever ticks either, and a past
+   * view's treasury reads the live pots through {@code treasuryInEpoch(-1)}, as at the tip).
    */
   public synchronized long epochOfSlot(long slot) {
     EpochSchedule schedule = epochs;
