@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
@@ -95,6 +97,34 @@ public final class CompiledProgram {
     public final short group;
     int hits;
     volatile Object jit;
+
+    /**
+     * Level 3 installation state machine on {@link #jit}: {@code null} is cold and eligible for
+     * queuing, {@link #QUEUED} is offered to the compiler queue or being compiled, a {@link
+     * com.zw3rk.bean.plutus.uplc.CompiledRegion.Region} is installed and serving, and {@link
+     * #FAILED} is refused or failed and never retried. Only the {@code null} to {@link #QUEUED}
+     * transition races across evaluator threads, so only it needs a CAS; the compiler thread owns
+     * every transition out of {@link #QUEUED}.
+     */
+    static final Object QUEUED = new Object();
+
+    /** Terminal refusal marker: compilation of this node was refused or failed. Never retried. */
+    static final Object FAILED = new Object();
+
+    private static final VarHandle JIT;
+
+    static {
+      try {
+        JIT = MethodHandles.lookup().findVarHandle(Node.class, "jit", Object.class);
+      } catch (ReflectiveOperationException e) {
+        throw new ExceptionInInitializerError(e);
+      }
+    }
+
+    /** CAS the {@link #jit} slot; the only racy L3 transition (cold to queued). */
+    static boolean casJit(Node node, Object expected, Object update) {
+      return JIT.compareAndSet(node, expected, update);
+    }
 
     Node(byte op, int ix, Node a, Node b, Node[] kids, Object k, short group) {
       this.op = op;
