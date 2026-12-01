@@ -874,12 +874,23 @@ final class LeiosBootWiring {
    * thread, and neither leaf lock ever takes the tracker. A capture that outruns retention
    * falls back to the tracker (today's {@code historyPinStale} rule).
    */
-  private static LedgerState tipLedgerState(
+  static LedgerState tipLedgerState(
       java.util.function.Supplier<LiveLedger> live, LedgerStateTracker tracker) {
     LiveLedger ledger = live == null ? null : live.get();
     if (ledger != null) {
       try (LedgerView view = ledger.atTip()) {
-        return view.readCore(java.util.function.Function.identity());
+        // Finding 1 (L0 S4 review): the tip names N-1 while the tracker sits at N between SIGMA
+        // and TIP_PUBLISH. Then readCore takes the past-point arm and would return a view whose
+        // pin is already released, pairing N-1 keys with the tracker's block-N distribution.
+        // Serve through the LiveLedger only when the view names the tracker's applied point;
+        // otherwise read the tracker, exactly as today.
+        boolean atApplied;
+        synchronized (tracker) {
+          atApplied = tracker.appliedPoint().map(view.point()::equals).orElse(false);
+        }
+        if (atApplied) {
+          return view.readCore(java.util.function.Function.identity());
+        }
       } catch (LiveLedger.StateUnavailable evicted) {
         // Fall through to the tracker read, exactly as today.
       }
