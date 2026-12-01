@@ -4781,8 +4781,9 @@ public final class ProducerWiring {
     // and fork choice can never disagree. Immutable — shared freely across the forge threads.
     final ChainOrder forgeChainOrder = ChainOrder.conway();
     // -Dcardano.bean.forge.waitForPendingMs (default 400; 0 = off): at a led slot wait that long for
-    // a validated-but-unadopted block, then forge on the newest tip. On, a strictly higher peer
-    // chain no longer skips the slot (TIP_TOO_STALE); off, the skip is as before.
+    // a validated-but-unadopted block, then forge on the newest tip. Since vetoge2 one above
+    // never skips the slot (fair slot battle) with the wait on or off; two or more above still
+    // skips (TIP_TOO_STALE) either way.
     final long pendingWaitMs = com.zw3rk.bean.node.forge.ForgePendingWait.configuredWaitMs();
     // -Dcardano.bean.forge.reconcileWait=<ms> (default 0 = off): see ForgeReconcileWait.
     final long reconcileWaitMs =
@@ -4853,8 +4854,10 @@ public final class ProducerWiring {
                     abandonOwnForkAtEqualHeight,
                     forgeChainOrder,
                     following,
-                    // A strictly higher validated chain is a pending block: the leader-only
+                    // A validated chain ahead of ours is a pending block: the leader-only
                     // ForgePendingWait gate waits for it, then forges on the newest tip.
+                    // (Since vetoge2 one above never skips anyway; the wait still helps
+                    // adoption catch up before the forge.)
                     pendingWaitMs > 0);
             if (skip == ForgeSyncGate.LegacySkip.BEHIND_NETWORK) {
               long netTip = Math.min(networkTipSlot.getAsLong(), wallClockSlot);

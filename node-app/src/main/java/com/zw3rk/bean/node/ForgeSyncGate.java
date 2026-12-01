@@ -180,7 +180,9 @@ public final class ForgeSyncGate {
    * orphans root-caused in #101). Being exactly one behind is a fair slot battle instead: the
    * forged block reaches the peer's height and may still win the Praos tiebreak (Leios slot
    * 3819712: peer 170758 pending while our tip was 170757 — we forged our own 170758 and won it),
-   * so a one-behind peer never vetoes.
+   * so a one-behind peer never vetoes. The tiebreak is the restricted VRF window (maxDist 5): only
+   * a peer block within a few slots of our slot is a winnable battle; upstream forges either way,
+   * and so do we.
    *
    * <p><b>Fail-open.</b> When no validated peer candidate is known ({@code Long.MIN_VALUE} — the
    * single-peer / sole-producer path), the gate never blocks: it degrades to today's behaviour
@@ -433,8 +435,9 @@ public final class ForgeSyncGate {
       return LegacySkip.BEHIND_NETWORK;
     }
     if (behindByHeight) {
-      // Exactly one block above bean's tip, from an earlier slot, is the adjacent sibling race the
-      // leader-only wait resolves. A bigger gap cannot be caught up by waiting: still stale.
+      // behindByHeight now means two or more above (vetoge2), so the +1 sibling carve-out below
+      // can no longer fire — kept for wiring compatibility. A gap this big cannot be caught up by
+      // waiting: still stale.
       return forgeOnPendingCandidate
               && isPendingSibling(ourTipView, bestCandidate, wallClockSlot)
           ? LegacySkip.NONE
@@ -538,6 +541,7 @@ public final class ForgeSyncGate {
     }
     if (ourBlockNo < bestCandidateBlockNo) {
       return false; // not ahead — the existing BEHIND_NETWORK / ON_WORSE_FORK gates own this
+      // (exactly one behind is now a fair slot battle owned by no gate, by design — vetoge2)
     }
     return MultiPeerFollower.networkPartitionSuspected(
         nowMillis - delivered.atMillis(),
@@ -791,18 +795,21 @@ public final class ForgeSyncGate {
     /** The caught-up gate fired: bean's tip lags the network tip / wall-clock. */
     BEHIND_NETWORK,
     /**
-     * #177 (recalibrated to peer-ahead-by-height) the network-height floor fired: a validated
-     * cross-peer candidate chain is at a <em>strictly greater</em> block number than bean's adopted
-     * tip ({@link #behindNetworkByHeight}), so bean is provably behind the network and forging on
-     * its lower tip is a guaranteed born-orphan. Distinct from {@link #ON_WORSE_FORK} (an
-     * <em>equal-height</em> sibling that wins the Praos VRF tiebreak): this is the strictly-behind
-     * height axis. The original #177 floor gated on raw wall-clock slot lag, which mis-skipped
-     * legitimate forges on a low-density net (a current head is normally far behind wall-clock);
-     * the peer-ahead-by-height signal fires only when a peer actually has a higher block.
+     * #177 (recalibrated to peer-ahead-by-height, vetoge2: peer ≥2 ahead) the network-height floor
+     * fired: a validated cross-peer candidate chain is at least two blocks above bean's adopted tip
+     * ({@link #behindNetworkByHeight}), so bean is provably behind the network and forging on its
+     * lower tip builds a strictly shorter chain — a guaranteed born-orphan. Exactly one above is a
+     * fair slot battle, never this skip. Distinct from {@link #ON_WORSE_FORK} (an
+     * <em>equal-height</em> sibling that wins the Praos VRF tiebreak, or a peer two or more above on
+     * the height-only path): this is the behind-by-height axis. The original #177 floor gated on
+     * raw wall-clock slot lag, which mis-skipped legitimate forges on a low-density net (a current
+     * head is normally far behind wall-clock); the peer-ahead-by-height signal fires only when a
+     * peer actually is two or more blocks ahead.
      */
     TIP_TOO_STALE,
     /**
-     * The #101 fork-choice gate fired: a validated peer chain is strictly higher (a worse fork).
+     * The #101 fork-choice gate fired: a validated peer chain is two or more blocks higher, or an
+     * equal-height sibling that wins the Praos VRF tiebreak (a worse fork).
      */
     ON_WORSE_FORK
   }
@@ -1205,7 +1212,8 @@ public final class ForgeSyncGate {
    * So the wall-clock axis alone is not evidence of a blind/stalled follow: a stale signal with no
    * peer ahead is a normal inter-block gap, and bean MUST forge on the current head. The correct
    * "we are behind" signal is the network, not the clock — {@link #behindNetworkByHeight} (a
-   * validated cross-peer candidate strictly higher, which a liar cannot inflate). This mirrors the
+   * validated cross-peer candidate two or more blocks higher — one above is a fair slot battle,
+   * not a stall — which a liar cannot inflate). This mirrors the
    * exact #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor, applied here to the
    * backstop too.
    *

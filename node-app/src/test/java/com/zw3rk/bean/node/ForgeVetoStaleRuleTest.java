@@ -178,6 +178,9 @@ final class ForgeVetoStaleRuleTest {
         ForgeAction.SKIP,
         monitorVerdict(20, 152_824, 152_826),
         "two ahead vetoes even far below the lag threshold");
+    // NOTE (residual, kept by name): vetocompare slot 3434319 was a +1 case (tip 152824, peer
+    // 152825, lag 20) the old rule vetoed and vetoge2 forges — a lost slot battle, accepted under
+    // the owner's 2026-12-01 ruling (a fair battle cardano-node also forges).
   }
 
   @Test
