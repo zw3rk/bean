@@ -78,6 +78,7 @@ final class Regression_genesis_raw_base_reader_semantics_token {
         SnapshotGeneration.openOrBuild(
             baseCache,
             genesis,
+            /* auxiliaryFile= */ null,
             PRE_FIX_SOURCE_KIND,
             NETWORK_ID,
             genesisPoint,

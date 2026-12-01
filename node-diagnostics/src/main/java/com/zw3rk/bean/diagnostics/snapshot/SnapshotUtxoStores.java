@@ -28,6 +28,8 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -223,6 +225,34 @@ public final class SnapshotUtxoStores {
         false);
   }
 
+  /**
+   * The Byron genesis beside a {@code shelley-genesis.json}: the workbench {@code
+   * genesis.byron.json} first (what the pinned workbench's {@code ByronGenesisFile} names), then
+   * cardano-node's {@code byron-genesis.json}. Links are followed, like {@code
+   * ConwayGenesis.readSibling}; a link that dangles (or points at a directory) throws instead of
+   * seeding silently without the carry-over. Empty when neither name exists — a fund-less or
+   * Byron-free net seeds Shelley funds alone.
+   */
+  public static Optional<Path> byronGenesisSibling(Path shelleyGenesisFile) throws IOException {
+    if (shelleyGenesisFile == null) {
+      return Optional.empty();
+    }
+    Path dir = shelleyGenesisFile.toAbsolutePath().getParent();
+    if (dir == null) {
+      return Optional.empty();
+    }
+    for (String name : List.of("genesis.byron.json", "byron-genesis.json")) {
+      Path file = dir.resolve(name);
+      if (Files.isRegularFile(file)) {
+        return Optional.of(file);
+      }
+      if (Files.isSymbolicLink(file)) {
+        throw new IOException("byron genesis sibling is a dangling link: " + file);
+      }
+    }
+    return Optional.empty();
+  }
+
   static Stores build(
       Path dbDir,
       Path rawBaseDirectory,
@@ -244,6 +274,7 @@ public final class SnapshotUtxoStores {
           SnapshotGeneration.openOrBuild(
               utxoDir,
               tablesFile,
+              /* auxiliaryFile= */ null,
               SnapshotGeneration.SOURCE_KIND_TABLES,
               networkId,
               basePoint,
@@ -258,10 +289,14 @@ public final class SnapshotUtxoStores {
               "%s off-heap UTxO: %d entries (%s)",
               generation.reused() ? "opened" : "built", rawUtxo.size(), utxoDir));
     } else if (shelleyGenesisFile != null) {
+      // The Byron sibling joins the generation key: a Byron edit (or its appearance or removal)
+      // under unchanged Shelley bytes must re-seed, not reuse a stale base (WB-27).
+      Path byronSibling = byronGenesisSibling(shelleyGenesisFile).orElse(null);
       SnapshotGeneration.Opened generation =
           SnapshotGeneration.openOrBuild(
               utxoDir,
               shelleyGenesisFile,
+              byronSibling,
               // A reader-semantics token, NOT the literal "shelley-genesis": the genesis bytes are
               // already in the key via their digest, but a change in what bean reads out of
               // unchanged bytes is invisible to it. See SnapshotGeneration.SOURCE_KIND_GENESIS.
@@ -276,7 +311,8 @@ public final class SnapshotUtxoStores {
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
-              "🌱 seeded off-heap UTxO from shelley-genesis: %d initialFunds output(s)",
+              "🌱 seeded off-heap UTxO from genesis: %d output(s)"
+                  + " (Shelley initialFunds plus any Byron carry-over)",
               rawUtxo.size()));
     } else {
       rawUtxo = null;

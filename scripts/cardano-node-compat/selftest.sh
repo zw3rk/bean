@@ -64,7 +64,8 @@
 # DOCUMENTED DEVIATION (minimal accepted subset — one gap remains, with a
 # dedicated reject case below):
 #   - ByronGenesisFile is "" in the positive fixtures. Real workbench ALWAYS
-#     names the existing ../genesis/genesis.byron.json; the wrapper takes it
+#     names the existing ../genesis/genesis.byron.json; the wrapper stages it
+#     (db/bean/byron-genesis.json, for the Shelley-start carry-over, WB-27)
 #     ONLY with an all-zero Test*HardForkAtEpoch schedule proving the chain
 #     born past Byron (case byron-vestigial-accepted), and cleanly rejects
 #     it otherwise (exit 2: case byron-genesis-real-shape).
@@ -305,6 +306,13 @@ if grep -q "born past Byron" "$T/stderr.log"; then
   ok "byron-vestigial-warning"
 else
   bad "byron-vestigial-warning" "stderr was: $(cat "$T/stderr.log")"
+fi
+# WB-27: the vestigial byron file is staged for the carry-over, not ignored.
+if [[ -f "$NODE0/db/bean/byron-genesis.json" ]] \
+  && grep -q "heavyDelegation" "$NODE0/db/bean/byron-genesis.json"; then
+  ok "byron-vestigial-staged"
+else
+  bad "byron-vestigial-staged" "db/bean/byron-genesis.json missing or wrong content"
 fi
 
 # 6c. --testnet-magic must match the genesis networkMagic when both given.

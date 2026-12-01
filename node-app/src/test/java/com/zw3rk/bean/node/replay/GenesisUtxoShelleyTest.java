@@ -93,13 +93,27 @@ final class GenesisUtxoShelleyTest {
     assertEquals(FAUCET_COIN, ConwayTx.decodeTxOutEntry(txOut).coin(), "coin round-trips");
   }
 
+  /**
+   * WB-27: zero-coin entries are <em>kept</em>. This test used to pin the skip ({@code a 0-coin
+   * balance is not a UTxO}), which left Bean 10,000,000 outputs short of the reference on {@code
+   * forge-stress-plutus}. cardano-ledger's {@code registerInitialFunds} inserts every pair, so a
+   * zero-coin stuffed fund is a real UTxO entry with the same pseudo-TxIn derivation — and its
+   * {@code {0: addr, 1: 0}} TxOut round-trips through the decoder (ada-only coin 0 is storable;
+   * only multiasset amounts are {@code positive_coin}-gated).
+   */
   @Test
-  void skipsZeroCoinEntries() {
+  void keepsZeroCoinEntries() {
     Map<String, Long> funds = new LinkedHashMap<>();
-    funds.put(FAUCET_ADDR, 0L); // a 0-coin balance is not a UTxO
+    funds.put(FAUCET_ADDR, 0L); // a 0-coin balance IS a UTxO (WB-27)
     funds.put(BASE_ADDR, BASE_COIN);
     List<GenesisUtxo.ShelleyEntry> entries = GenesisUtxo.fromShelleyInitialFunds(funds);
-    assertEquals(1, entries.size());
-    assertEquals(BASE_COIN, entries.get(0).lovelace());
+    assertEquals(2, entries.size());
+    GenesisUtxo.ShelleyEntry zero =
+        entries.stream().filter(e -> e.lovelace() == 0L).findFirst().orElseThrow();
+    byte[] faucetAddr = java.util.HexFormat.of().parseHex(FAUCET_ADDR);
+    assertArrayEquals(faucetAddr, zero.address());
+    assertArrayEquals(Blake2b.hash256(faucetAddr), zero.txId());
+    assertEquals(0, zero.outputIndex());
+    assertEquals(0L, ConwayTx.decodeTxOutEntry(zero.conwayTxOut()).coin(), "coin 0 round-trips");
   }
 }

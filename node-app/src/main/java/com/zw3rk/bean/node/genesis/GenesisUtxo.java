@@ -63,12 +63,15 @@ public final class GenesisUtxo {
    * Build the initial UTxO from a Byron genesis (its {@code nonAvvmBalances}), with each entry's
    * TxId = {@code Blake2b256(address-CBOR)} and output index 0.
    *
-   * <p><b>Zero-lovelace balances produce no UTxO.</b> A Shelley+ transaction output must carry
-   * {@code positive_coin} (≥ 1 lovelace), so a 0-coin genesis balance is not — and never becomes —
-   * a real UTxO entry; cardano-node's ledger UTxO does not contain it. Preview's byron-genesis
-   * lists 8 {@code nonAvvmBalances}, but 7 of them are 0 (bootstrap placeholders) and only one
-   * holds the whole supply. Including the 7 zeros made bean's replayed UTxO carry 7 phantom entries
-   * cardano- node never had. This was caught empirically: the full genesis→snapshot cross-check
+   * <p><b>Zero-lovelace balances produce no UTxO here.</b> cardano-ledger's Byron→Shelley
+   * translation ({@code translateUTxOByronToShelley}) carries only positive balances into Shelley
+   * and drops the zero ones, so a 0-coin Byron balance never becomes a Shelley-start UTxO entry;
+   * cardano-node's ledger UTxO does not contain it. (Contrast the Shelley side: {@code
+   * registerInitialFunds} inserts <em>every</em> initial-funds pair, zero-coin stuffed outputs
+   * included — see {@link #fromShelleyInitialFunds}.) Preview's byron-genesis lists 8 {@code
+   * nonAvvmBalances}, but 7 of them are 0 (bootstrap placeholders) and only one holds the whole
+   * supply. Including the 7 zeros made bean's replayed UTxO carry 7 phantom entries cardano- node
+   * never had. This was caught empirically: the full genesis→snapshot cross-check
    * (lode/research/ledger/genesis-replay-snapshot-crosscheck.md) reconstructed cardano-node's
    * entire 3,064,929-entry UTxO domain with {@code MISSING=0}, the <em>only</em> difference being
    * exactly those 7 zero-coin placeholders ({@code EXTRA=7}). Filtering {@code lovelace == 0} here
@@ -83,7 +86,7 @@ public final class GenesisUtxo {
     for (Map.Entry<String, Long> balance : genesis.nonAvvmBalances().entrySet()) {
       long lovelace = balance.getValue();
       if (lovelace == 0) {
-        continue; // a 0-coin balance is not a UTxO (Shelley+ outputs require positive_coin)
+        continue; // dropped by translateUTxOByronToShelley: never a Shelley-start UTxO entry
       }
       ByronAddress address = ByronAddress.fromBase58(balance.getKey());
       byte[] txId = Blake2b.hash256(address.toCbor());
@@ -95,7 +98,7 @@ public final class GenesisUtxo {
     for (Map.Entry<String, Long> balance : genesis.avvmDistr().entrySet()) {
       long lovelace = balance.getValue();
       if (lovelace == 0) {
-        continue;
+        continue; // as above: the boundary drops zero balances
       }
       byte[] redeemPubKey = Base64.getUrlDecoder().decode(balance.getKey());
       byte[] addressCbor = ByronGenesisUtxo.redeemAddress(redeemPubKey);
@@ -108,6 +111,15 @@ public final class GenesisUtxo {
   /** Total lovelace across the genesis UTxO. */
   public static long totalLovelace(List<Entry> entries) {
     return entries.stream().mapToLong(Entry::lovelace).sum();
+  }
+
+  /** Total lovelace across the Shelley genesis UTxO (a separate name: same erasure as above). */
+  public static long totalShelleyLovelace(List<ShelleyEntry> entries) {
+    long total = 0L;
+    for (ShelleyEntry e : entries) {
+      total = Math.addExact(total, e.lovelace());
+    }
+    return total;
   }
 
   // -------------------------------------------------------------- Shelley genesis
@@ -164,19 +176,45 @@ public final class GenesisUtxo {
    * </pre>
    *
    * <p><b>NB</b> the hash is over the raw address bytes (unlike Byron's {@link #fromByronGenesis},
-   * which hashes the address <em>CBOR</em>). Zero-coin entries are skipped ({@code positive_coin}).
+   * which hashes the address <em>CBOR</em>). Zero-coin entries are <em>kept</em>: cardano-ledger's
+   * genesis injection ({@code registerInitialFunds}, {@code Transition.hs}, and {@code
+   * genesisUTxO}, {@code Genesis.hs} — no zero filter in either, at {@code a8202cd7f3} and at
+   * the workbench pin's ledger) inserts <em>every</em> initial-funds pair as a UTxO entry
+   * — including the zero-coin stuffed outputs a {@code --stuffed-utxo} profile injects (WB-27:
+   * skipping them left Bean 10,000,000 outputs short of the reference on {@code
+   * forge-stress-plutus}). The {@code positive_coin} rule constrains transaction <em>outputs</em>
+   * at validation; genesis injection bypasses rule validation and writes the UTxO map directly.
    * The derivation is validated live: the faucet account's UTxO appears under exactly this TxIn.
    */
   public static List<ShelleyEntry> fromShelleyInitialFunds(Map<String, Long> initialFunds) {
     List<ShelleyEntry> entries = new ArrayList<>(initialFunds.size());
     for (Map.Entry<String, Long> e : initialFunds.entrySet()) {
-      long lovelace = e.getValue();
-      if (lovelace == 0) {
-        continue; // a 0-coin balance is not a UTxO (Shelley+ outputs require positive_coin)
-      }
       byte[] address = HexFormat.of().parseHex(e.getKey());
       byte[] txId = Blake2b.hash256(address); // initialFundsPseudoTxIn: Blake2b256(serialiseAddr)
-      entries.add(new ShelleyEntry(txId, 0, address, lovelace));
+      entries.add(new ShelleyEntry(txId, 0, address, e.getValue()));
+    }
+    return entries;
+  }
+
+  /**
+   * The Byron-carried prefix of a Shelley-start UTxO: the <em>funded</em> balances of a {@code
+   * byron-genesis.json} as {@link ShelleyEntry} outputs, exactly as the reference carries them past
+   * the Byron→Shelley boundary. cardano-ledger's {@code translateUTxOByronToShelley} ({@code
+   * ByronTranslation.hs}) keeps each positive Byron balance under its Byron TxIn and drops only
+   * the zero balances; the Byron TxIn is itself {@code (Blake2b256(address-CBOR), 0)} ({@code
+   * fromTxOut}), so these entries slot into the Shelley seed unchanged. The zero-balance
+   * placeholders stay excluded here — the same filter as {@link #fromByronGenesis}, which this
+   * reuses. A workbench profile carries one funded Byron output per pool (WB-27: the +3 on {@code
+   * forge-stress-plutus}, the +2 on the two-pool miniatures).
+   *
+   * <p>The address bytes are the Byron address CBOR (Bean's canonical Byron form); the entry
+   * otherwise behaves like any Shelley seed entry and decodes through the stored-output reader
+   * (bootstrap addresses carry no stake credential).
+   */
+  public static List<ShelleyEntry> fromByronGenesisCarryOver(ByronGenesis genesis) {
+    List<ShelleyEntry> entries = new ArrayList<>();
+    for (Entry e : fromByronGenesis(genesis)) {
+      entries.add(new ShelleyEntry(e.txId(), 0, e.address().toCbor(), e.lovelace()));
     }
     return entries;
   }

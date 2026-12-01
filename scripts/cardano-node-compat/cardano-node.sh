@@ -68,11 +68,13 @@
 #   --byron-delegation-certificate/--byron-signing-key (+deprecated
 #   --delegation-certificate/--signing-key) CLEAN REJECT (exit 2): bean has no
 #                               Byron era. A config ByronGenesisFile is
-#                               ignored with a warning only when every
+#                               staged (not ignored) only when every
 #                               Test*HardForkAtEpoch in the config is 0
-#                               (chain born past Byron); any post-epoch-0
-#                               fork, or a Byron file with no schedule to
-#                               prove it vestigial, is likewise exit 2.
+#                               (chain born past Byron): bean seeds its
+#                               funded balances as the Shelley-start
+#                               carry-over (WB-27). Any post-epoch-0 fork, or
+#                               a Byron file with no schedule to prove it
+#                               vestigial, is likewise exit 2.
 #   --shelley-kes-agent-socket no bean equivalent: warned-and-ignored (bean
 #                               needs kes.skey on disk); a peered mapping is
 #                               refused as keyless (agent socket is not staged).
@@ -352,7 +354,8 @@ if [[ -n "${BYRON_GEN-}" ]]; then
   elif (( FORK_NONZERO > 0 )); then
     fail "bean has no Byron era: the config schedules post-epoch-0 hard forks, so the chain replays Byron; hand bean a born-past-Byron config"
   else
-    warn "--config ByronGenesisFile $BYRON_GEN ignored (every Test*HardForkAtEpoch is 0: the chain is born past Byron; bean has no Byron era)"
+    [[ -f "$BYRON_GEN" ]] || fail "--config ByronGenesisFile not found: $BYRON_GEN"
+    warn "--config ByronGenesisFile $BYRON_GEN staged (every Test*HardForkAtEpoch is 0: the chain is born past Byron; bean seeds its funded balances as the Shelley-start carry-over, dropping zero placeholders)"
   fi
 fi
 # --- fork schedule: post-epoch-0 hard forks are refused even with no Byron
@@ -468,6 +471,14 @@ mkdir -p "$DB_DIR"
 
 # --- genesis siblings (FIXED names beside --shelley-genesis) ---
 cp "$SHELLEY_GEN" "$DB_DIR/shelley-genesis.json"
+# A config without ByronGenesisFile must not inherit a previous run's carry-over.
+[[ -n "${BYRON_GEN-}" ]] || rm -f "$DB_DIR/byron-genesis.json"
+# WB-27: the born-past-Byron chain carries the Byron genesis funds into the Shelley-start UTxO,
+# so the vestigial file is staged (not ignored) for the carry-over. The fail-closed checks above
+# already rejected every non-vestigial shape, so reaching here with BYRON_GEN set means staged.
+if [[ -n "${BYRON_GEN-}" ]]; then
+  cp "$BYRON_GEN" "$DB_DIR/byron-genesis.json"
+fi
 if [[ -n "${CONWAY_GEN-}" && -f "$CONWAY_GEN" ]]; then
   cp "$CONWAY_GEN" "$DB_DIR/conway-genesis.json"
 else

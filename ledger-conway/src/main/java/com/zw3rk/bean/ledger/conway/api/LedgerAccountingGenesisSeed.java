@@ -520,7 +520,10 @@ final class LedgerAccountingGenesisSeed {
 
   /**
    * As {@link #parseByronGenesisUtxo(String, OptionalLong)}; with {@code keepZeroOutputs} a balance
-   * of zero lovelace is an output too, as it is in the genesis UTxO upstream (X17 (d)).
+   * of zero lovelace is an output too, as it is in the Byron-era genesis UTxO upstream
+   * ({@code fromBalances} inserts every balance; X17 (d)). Past the Byron→Shelley boundary the
+   * reference drops them ({@code translateUTxOByronToShelley}), so {@link #seed} removes
+   * them (E4 pins no Byron zeros ever).
    */
   static Map<InputRef, Long> parseByronGenesisUtxo(
       String json, OptionalLong networkMagic, boolean keepZeroOutputs) {
@@ -640,8 +643,8 @@ final class LedgerAccountingGenesisSeed {
    * <p><b>Not modelled.</b> The pseudo input hashes the address as the genesis spells it. That is
    * {@code serialiseAddr} of the decoded address for every address written the way the ledger
    * writes it; a pointer address or a Byron address in another spelling of the same value would
-   * hash differently upstream. A fund of zero lovelace is an output upstream; it is left out here
-   * unless the zero-output switch is on, as a Byron balance of zero is (X17 d): it holds nothing
+   * hash differently upstream. A fund of zero lovelace is an output upstream and is kept here
+   * unless the zero-output switch is turned off (WB-27; X17 d): it holds nothing
    * and takes nothing from the reserves. One address spelled twice is one output (the later pair)
    * and both coins leave the reserves (X17 e). The stake of these outputs and the genesis staking
    * blocks are seeded by {@link LedgerAccountingGenesisStaking} (X17 c).
@@ -965,13 +968,19 @@ final class LedgerAccountingGenesisSeed {
   static final String KEEP_ZERO_OUTPUTS_PROPERTY = "cardano.bean.genesis.seed.zeroOutputs";
 
   /**
-   * X17 (d), count-first: whether a zero-lovelace genesis output is kept. Off by default, so the
-   * seeded UTxO is the one every earlier build produced; the seed counts and logs the outputs it
-   * drops, and the switch flips once a digest comparison against a stock node's snapshot shows
-   * zero disagreements on preview and preprod.
+   * X17 (d), count-first: whether a zero-lovelace genesis output is kept. On by default, so the
+   * seeded UTxO is the one the reference produces: {@code registerInitialFunds} inserts every
+   * initial-funds pair, including zero-coin stuffed outputs (WB-27). The switch stays as an escape
+   * hatch restoring the pre-WB-27 <em>accounting</em> seed; the live base seed keeps zero funds
+   * unconditionally. Byron zero balances are still never kept past the Byron→Shelley boundary
+   * (see {@link #seed}), whatever this default is.
    */
   static boolean keepZeroOutputsByDefault() {
-    return Boolean.getBoolean(KEEP_ZERO_OUTPUTS_PROPERTY);
+    String property = System.getProperty(KEEP_ZERO_OUTPUTS_PROPERTY);
+    if (property == null) {
+      return true;
+    }
+    return Boolean.parseBoolean(property);
   }
 
   /**
@@ -1001,26 +1010,34 @@ final class LedgerAccountingGenesisSeed {
     Map<InputRef, Long> liveUtxo =
         parseByronGenesisUtxo(byronJson, networkMagic(requiresNetworkMagic, protocolMagic), true);
     long zeroOutputs = liveUtxo.values().stream().filter(coin -> coin == 0L).count();
-    if (!keepZeroOutputs && zeroOutputs > 0L) {
-      liveUtxo = withoutZeroOutputs(liveUtxo);
-    }
+    // WB-27: the reference drops zero Byron balances at the Byron→Shelley boundary
+    // (translateUTxOByronToShelley keeps only positive balances), and this seed never models a
+    // live Byron era — E4 pins no Byron zeros ever — so remove them here, whatever
+    // keepZeroOutputs says. The Shelley zero funds below stay governed by the switch.
+    liveUtxo = withoutZeroOutputs(liveUtxo);
     // What leaves the reserves: every output, and every coin of a fund an address repeats (X17 e).
     long genesisUtxoLovelace = sumLiveUtxo(liveUtxo);
     InitialFunds funds = null;
     if (epochSchedule.transitionEpoch() == 0L) {
+      // WB-27: the merge below models the Byron→Shelley boundary, where the reference adds
+      // every Shelley fund (registerInitialFunds keeps zero-coin funds). The Shelley zero
+      // funds stay governed by the switch (on by default).
       funds = parseShelleyInitialFunds(shelleyJson, genesisDirectory, keepZeroOutputs);
       zeroOutputs += funds.zeroOutputsDropped();
       liveUtxo = withShelleyInitialFunds(liveUtxo, funds.outputs());
       genesisUtxoLovelace = Math.addExact(genesisUtxoLovelace, funds.totalCoins());
     }
     if (!keepZeroOutputs && zeroOutputs > 0L) {
+      // The switch is off: the parse above already dropped the Shelley zero funds, restoring
+      // the pre-WB-27 seed; only the count is reported here.
       LOG.log(
           System.Logger.Level.INFO,
           "genesis seed: left out "
               + zeroOutputs
-              + " zero-lovelace genesis output(s), which upstream keeps; -D"
+              + " zero-lovelace genesis output(s) (Shelley zero funds, which upstream keeps,"
+              + " and Byron zero balances, which upstream drops at the boundary); -D"
               + KEEP_ZERO_OUTPUTS_PROPERTY
-              + "=true keeps them");
+              + "=true keeps the Shelley ones");
     }
     byte[] rawProtocol = assembleShelleyPParamsArray(shelleyJson);
     PreConwayConfig preConwayConfig = parsePreConwayConfig(shelleyJson);

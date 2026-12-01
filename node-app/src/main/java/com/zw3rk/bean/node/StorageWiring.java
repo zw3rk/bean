@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.RawBaseFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
@@ -26,7 +27,9 @@ import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Off-heap live-UTxO storage wiring for {@link FullNodeMain}: builds (or reopens) the sorted mmap
@@ -85,22 +88,52 @@ final class StorageWiring {
 
   /**
    * Read a {@code shelley-genesis.json}'s initial funds (hex address → coin) and derive the genesis
-   * UTxO seed via {@link GenesisUtxo#fromShelleyInitialFunds} — the snapshot-less
-   * (create-testnet-data) bootstrap fed to {@link RawUtxoBootstrap#fromGenesis}.
+   * UTxO seed — every Shelley initial-funds entry ({@link
+   * GenesisUtxo#fromShelleyInitialFunds}, zero-coin stuffed outputs included, WB-27) prefixed with
+   * the funded balances a sibling Byron genesis carries over the Byron→Shelley boundary ({@link
+   * GenesisUtxo#fromByronGenesisCarryOver}) — together the reference's starting UTxO set. The
+   * snapshot-less (create-testnet-data) bootstrap is fed to {@link RawUtxoBootstrap#fromGenesis}.
    *
    * <p>{@link ShelleyGenesisInjection} reads both genesis layouts (top-level {@code initialFunds}
    * and {@code extraConfig.initialFunds.data}) and <b>throws</b> on anything it does not recognise.
    * This method used to match the top-level shape with no else-branch, so a genesis in the newer
    * injection layout — which is what upstream re-pinned magic 164 to — seeded a 0-entry UTxO with
    * no warning at all.
+   *
+   * <p>A Byron sibling that is absent is a real configuration (a fund-less or Byron-free net) and
+   * seeds Shelley funds alone; a sibling that exists but does not parse throws — a corrupt Byron
+   * genesis seeding silently without its carry-over would break starting-state parity with no
+   * signal.
    */
   private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
       throws IOException {
-    return GenesisUtxo.fromShelleyInitialFunds(
+    ShelleyGenesisInjection injection =
         ShelleyGenesisInjection.parse(
-                Files.readString(shelleyGenesisFile),
-                // an `extraConfig.initialFunds.file` sidecar sits beside the genesis file
-                shelleyGenesisFile.toAbsolutePath().getParent())
-            .initialFunds());
+            Files.readString(shelleyGenesisFile),
+            // an `extraConfig.initialFunds.file` sidecar sits beside the genesis file
+            shelleyGenesisFile.toAbsolutePath().getParent());
+    List<GenesisUtxo.ShelleyEntry> seed =
+        new ArrayList<>(GenesisUtxo.fromShelleyInitialFunds(injection.initialFunds()));
+    ByronGenesis byron = readSiblingByronGenesis(shelleyGenesisFile);
+    if (byron != null) {
+      // Upstream carries the Byron UTxO under the Shelley funds (existing UTxO first, then the
+      // injection); a head-insert keeps that order with one array move.
+      seed.addAll(0, GenesisUtxo.fromByronGenesisCarryOver(byron));
+    }
+    return seed;
+  }
+
+  /**
+   * The Byron genesis beside a {@code shelley-genesis.json}, or {@code null} when neither naming
+   * convention is present. Links are followed (like {@code ConwayGenesis.readSibling}); a sibling
+   * that exists but does not parse throws — a corrupt Byron genesis seeding silently without its
+   * carry-over would break starting-state parity with no signal.
+   */
+  private static ByronGenesis readSiblingByronGenesis(Path shelleyGenesisFile) throws IOException {
+    Optional<Path> sibling = SnapshotUtxoStores.byronGenesisSibling(shelleyGenesisFile);
+    if (sibling.isEmpty()) {
+      return null;
+    }
+    return ByronGenesis.parse(Files.readString(sibling.get()));
   }
 }
