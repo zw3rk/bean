@@ -730,7 +730,10 @@ final class LedgerStage {
                 tracker.stageEnactedRewardParams(effectiveEpoch, pp);
               }
             },
-            resumedCommitteeHotKeys);
+            resumedCommitteeHotKeys,
+            // WB-11: the schedule's birth era keeps the seed's version exact on a
+            // configuration-triggered boot (no 9.0 assumption).
+            ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis));
     SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
     // PARAM-RESTORE (phase 2): on a snapshot boot the governed-parameter schedules start from the
     // snapshot's array (not the genesis file), and a TRUST resume adds the enacted history stored
@@ -1055,6 +1058,13 @@ final class LedgerStage {
                 + " state)");
       }
       armHeaderEnvelope(follower, chainQueryState, bootStorage.headerMonitor(), blockValidator);
+      if (follower != null && chainQueryState != null) {
+        // WB-11: serve B1's array over N2C (GetCurrentPParams) — the genesis-derived Conway or
+        // Dijkstra parameters (ledger version, cost models, limits) the chain enacts, read live
+        // per query so a later boundary's enactment is served, not the boot array.
+        chainQueryState.bindGenesisPParams(
+            () -> follower.state().servedArrayFor(follower.currentEpoch()));
+      }
       genesisParams = genesisParamShadow(bootConfig, bootStorage, govWiring, mempool, b1, follower);
       final GenesisParamShadow shadow = genesisParams;
       java.util.function.BiConsumer<Long, List<byte[]>> enactedSink =
@@ -1363,17 +1373,16 @@ final class LedgerStage {
   }
 
   /**
-   * B1's state for a from-genesis boot with a governed (W42) dijkstra genesis, or why there is
-   * none. Never throws.
+   * B1's state for a from-genesis boot, or why there is none. The {@link
+   * com.zw3rk.bean.node.genesis.BirthEra} verdict inside {@link FromGenesisParamFollower#build}
+   * decides: a Dijkstra birth (or a legacy Dijkstra-major genesis) builds the 54-entry Dijkstra
+   * state, a Conway birth (scheduled, or a legacy Conway-major genesis) the 31-entry Conway
+   * state, and anything unbootable — or unreadable — stays unbuilt. Never throws.
    */
   private static FromGenesisParamFollower.Built genesisParamState(
       BootConfigStage.BootConfig bootConfig) {
     if (bootConfig.shelleyGenesisFile() == null || bootConfig.shelleyGenesis().isEmpty()) {
       return FromGenesisParamFollower.Built.notBuilt("no shelley genesis file");
-    }
-    if (bootConfig.leiosParamsSchedule() == null) {
-      return FromGenesisParamFollower.Built.notBuilt(
-          "no governed (W42) dijkstra genesis on this boot");
     }
     return FromGenesisParamFollower.build(
         bootConfig.shelleyGenesisFile(), bootConfig.shelleyGenesis().get());

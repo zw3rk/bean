@@ -213,7 +213,14 @@ final class ProductionStage {
     // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
     ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
     recordForgeRunProvenance(
-        cfg, producerMode, network, snapshotStateBytes, poolKeysDirs, listenPort, peers);
+        cfg,
+        producerMode,
+        network,
+        snapshotStateBytes,
+        poolKeysDirs,
+        listenPort,
+        peers,
+        shelleyGenesis);
 
     // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
     // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT
@@ -617,7 +624,10 @@ final class ProductionStage {
               forgeRulesSource(bootStorage.blockValidator(), bootStorage.fromGenesisMempoolBase()),
               // S4b (fold-l0): the forge's η/σ read the adopted tip (null on a boot with no
               // stateful stack ⇒ the tracker/monitor arms, as today).
-              followSinks.liveLedger()));
+              followSinks.liveLedger(),
+              // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy
+              // rule judges the stamped major alone).
+              ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis)));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }

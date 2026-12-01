@@ -31,8 +31,17 @@
 # Translation summary:
 #   --config FILE               read for genesis pointers (resolved relative
 #                               to the CONFIG FILE directory, not cwd) and
-#                               the Test*HardForkAtEpoch schedule; bean takes
-#                               no config JSON (warned). DijkstraGenesisFile
+#                               the Test*HardForkAtEpoch schedule. The birth
+#                               era is the contiguous epoch-0 trigger prefix
+#                               from Shelley on (an all-zero Shelley..Conway
+#                               prefix is Conway-born even when the shelley
+#                               genesis states major 8: the major only sets
+#                               the initial ledger protocol version, as
+#                               upstream keeps it); a fork-scheduled boot
+#                               stages alonzo-genesis.json, conway-genesis.json
+#                               and config.json beside the shelley genesis so
+#                               the JVM infers the same birth era and serves
+#                               the genesis cost models. DijkstraGenesisFile
 #                               is staged as dijkstra-genesis.json (--leios
 #                               refuses to boot without it).
 #   --topology FILE             P2P (localRoots/publicRoots accessPoints) and
@@ -68,9 +77,9 @@
 #   --byron-delegation-certificate/--byron-signing-key (+deprecated
 #   --delegation-certificate/--signing-key) CLEAN REJECT (exit 2): bean has no
 #                               Byron era. A config ByronGenesisFile is
-#                               staged (not ignored) only when every
-#                               Test*HardForkAtEpoch in the config is 0
-#                               (chain born past Byron): bean seeds its
+#                               staged (not ignored) only when the schedule
+#                               leaves Byron at epoch 0 (TestShelleyHardForkAtEpoch
+#                               0, i.e. a non-empty birth era): bean seeds its
 #                               funded balances as the Shelley-start
 #                               carry-over (WB-27). Any post-epoch-0 fork, or
 #                               a Byron file with no schedule to prove it
@@ -312,16 +321,33 @@ for k in ("ShelleyGenesisFile", "ConwayGenesisFile", "ByronGenesisFile", "Alonzo
                       "DijkstraGenesisFile": "DIJKSTRA_GEN"}[k],
                      shlex.quote(g(k))))
 order = ["Shelley", "Allegra", "Mary", "Alonzo", "Babbage", "Conway", "Dijkstra"]
-present, nonzero, born = 0, 0, ""
+present, nonzero = 0, 0
+triggers = {}
 for era in order:
     v = cfg.get("Test%sHardForkAtEpoch" % era)
     if isinstance(v, bool) or not isinstance(v, (int, float)):
+        triggers[era] = None
         continue
     present += 1
+    triggers[era] = v
     if v != 0:
         nonzero += 1
-    else:
+# Birth era: the furthest era reached by a contiguous epoch-0 trigger prefix
+# from Shelley on. Upstream (ouroboros-consensus HardForkCombinator) starts in
+# Byron and applies each era's Test*HardForkAtEpoch trigger at the first
+# opportunity: a 0 trigger transitions at genesis, so an all-zero prefix means
+# the chain is born in the last zeroed era (e.g. Shelley..Conway all 0 leaves
+# the chain Conway-born; the Shelley genesis major only sets the initial ledger
+# protocol version, still 8 on the reference legs). The first era whose trigger
+# is nonzero or absent stops the walk: the chain lives in an earlier era at
+# genesis and crosses into a later one after epoch 0 (or by version trigger),
+# which bean does not model.
+born = ""
+for era in order:
+    if triggers[era] == 0:
         born = era
+    else:
+        break
 print("FORK_COUNT=%d" % present)
 print("FORK_NONZERO=%d" % nonzero)
 print("FORK_BORN=%s" % shlex.quote(born))
@@ -353,9 +379,11 @@ if [[ -n "${BYRON_GEN-}" ]]; then
     fail "bean has no Byron era: --config ByronGenesisFile points at $BYRON_GEN and the config carries no Test*HardForkAtEpoch schedule to prove it vestigial"
   elif (( FORK_NONZERO > 0 )); then
     fail "bean has no Byron era: the config schedules post-epoch-0 hard forks, so the chain replays Byron; hand bean a born-past-Byron config"
+  elif [[ -z "${FORK_BORN-}" ]]; then
+    fail "bean has no Byron era: the config's schedule never leaves Byron at epoch 0 (TestShelleyHardForkAtEpoch is not 0), so the chain replays Byron; hand bean a born-past-Byron config (every Test*HardForkAtEpoch 0 through the birth era)"
   else
     [[ -f "$BYRON_GEN" ]] || fail "--config ByronGenesisFile not found: $BYRON_GEN"
-    warn "--config ByronGenesisFile $BYRON_GEN staged (every Test*HardForkAtEpoch is 0: the chain is born past Byron; bean seeds its funded balances as the Shelley-start carry-over, dropping zero placeholders)"
+    warn "--config ByronGenesisFile $BYRON_GEN staged (the schedule is born in $FORK_BORN at epoch 0: the chain is born past Byron; bean seeds its funded balances as the Shelley-start carry-over, dropping zero placeholders)"
   fi
 fi
 # --- fork schedule: post-epoch-0 hard forks are refused even with no Byron
@@ -370,22 +398,71 @@ for _ck in MempoolCapacityBytes TargetNumberOfActivePeers UseLedgerAfterSlot Sna
   fi
 done
 unset _ck
-if [[ -n "${ALONZO_GEN-}" ]]; then
-  warn "--config AlonzoGenesisFile is ignored (bean reads no Alonzo genesis)"
-fi
+# (AlonzoGenesisFile staging happens with the genesis siblings below: staged
+# for fork-scheduled boots, ignored with a warning for legacy ones.)
 
 # --- fork schedule vs bean era inference: mismatch exits 2 ---
-if [[ -n "${GEN_MAJOR-}" ]]; then
-  case "${GEN_ERA-}" in
-    Conway | Dijkstra) ;;
-    "") fail "shelley genesis protocolVersion.major $GEN_MAJOR maps to no known era (refusing fail-closed rather than assuming Conway)" ;;
-    *) fail "bean boots Conway/Dijkstra-born chains only: shelley genesis protocolVersion.major $GEN_MAJOR maps to ${GEN_ERA} (needs post-epoch-0 hard forks the boot does not model)" ;;
-  esac
-  if (( FORK_COUNT > 0 )) && [[ -n "$FORK_BORN" ]] && [[ "$FORK_BORN" != "$GEN_ERA" ]]; then
-    fail "config fork schedule is born in $FORK_BORN but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA"
+# No schedule (FORK_COUNT == 0): the genesis major alone decides, as before —
+# a preset/mainnet config carries no Test*HardForkAtEpoch keys. A schedule is
+# present: the birth era comes from the trigger walk (FORK_BORN), NOT the
+# genesis major. Upstream applies an all-zero Test*HardForkAtEpoch prefix at
+# genesis (Cardano.hs: test triggers become CardanoTriggerHardForkAtEpoch; the
+# HFC skips straight to the last zeroed era), while the Shelley genesis major
+# only sets the initial LEDGER protocol version (still 8 on the Conway-born
+# reference legs, whose headers signal the node software version 12). So a
+# major-8 genesis with a Conway-born schedule boots Conway; demanding
+# major == birth era would refuse exactly what upstream accepts.
+if (( FORK_COUNT == 0 )); then
+  if [[ -n "${GEN_MAJOR-}" ]]; then
+    case "${GEN_ERA-}" in
+      Conway | Dijkstra) ;;
+      "") fail "shelley genesis protocolVersion.major $GEN_MAJOR maps to no known era (refusing fail-closed rather than assuming Conway)" ;;
+      *) fail "bean boots Conway/Dijkstra-born chains only: shelley genesis protocolVersion.major $GEN_MAJOR maps to ${GEN_ERA} (needs post-epoch-0 hard forks the boot does not model)" ;;
+    esac
+  else
+    warn "shelley genesis has no protocolVersion.major: skipping the era cross-check"
   fi
-elif (( FORK_COUNT > 0 )); then
-  warn "shelley genesis has no protocolVersion.major: skipping the fork-schedule cross-check"
+else
+  case "${FORK_BORN-}" in
+    Conway | Dijkstra) ;;
+    "")
+      fail "bean boots chains born at epoch 0 only: the config's Test*HardForkAtEpoch schedule has no contiguous epoch-0 prefix from Shelley (a trigger is nonzero or absent before Conway), so the chain replays an earlier era at genesis; hand bean a born-past-Byron config (every Test*HardForkAtEpoch 0 through the birth era)" ;;
+    *)
+      fail "bean boots Conway/Dijkstra-born chains only: the config's Test*HardForkAtEpoch schedule is born in $FORK_BORN (needs post-epoch-0 hard forks the boot does not model)" ;;
+  esac
+  if [[ -z "${GEN_MAJOR-}" ]]; then
+    warn "shelley genesis has no protocolVersion.major: skipping the fork-schedule cross-check"
+  elif [[ -z "${GEN_ERA-}" ]]; then
+    fail "shelley genesis protocolVersion.major $GEN_MAJOR maps to no known era (refusing fail-closed rather than assuming Conway)"
+  else
+    # Era order (HFC telescope): Byron Shelley Allegra Mary Alonzo Babbage
+    # Conway Dijkstra. The ledger major may lag the birth era (major 8 borrows
+    # a Conway-born chain its Babbage version; upstream keeps it: Conway
+    # translation carries bppProtocolVersion over), but it may not lead it: a
+    # Dijkstra major on a Conway-born chain would take bean's Dijkstra paths
+    # (bean keys Dijkstra-ness on the ledger major), and a Dijkstra birth
+    # needs the Dijkstra ledger (major 12, --leios with its genesis).
+    _era_idx() {
+      case "$1" in
+        Byron) echo 0 ;; Shelley) echo 1 ;; Allegra) echo 2 ;; Mary) echo 3 ;;
+        Alonzo) echo 4 ;; Babbage) echo 5 ;; Conway) echo 6 ;; Dijkstra) echo 7 ;;
+        *) echo -1 ;;
+      esac
+    }
+    _born_idx="$(_era_idx "$FORK_BORN")"
+    _gen_idx="$(_era_idx "$GEN_ERA")"
+    if [[ "$FORK_BORN" == "Dijkstra" && "$GEN_ERA" != "Dijkstra" ]]; then
+      fail "config fork schedule is born in Dijkstra but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12, with --leios and its dijkstra genesis)"
+    fi
+    if (( _gen_idx < 0 )) || (( _gen_idx > _born_idx )); then
+      if [[ "$FORK_BORN" == "Dijkstra" ]]; then
+        fail "config fork schedule is born in Dijkstra but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12, with --leios and its dijkstra genesis)"
+      else
+        fail "config fork schedule is born in $FORK_BORN but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean keys Dijkstra-ness on the ledger major, so a Dijkstra major on a Conway-born chain would misroute (upstream accepts the combination; bean cannot follow it)"
+      fi
+    fi
+    unset _era_idx _born_idx _gen_idx
+  fi
 fi
 
 # --- network / magic: flag agrees with the genesis, else genesis wins ---
@@ -481,8 +558,33 @@ if [[ -n "${BYRON_GEN-}" ]]; then
 fi
 if [[ -n "${CONWAY_GEN-}" && -f "$CONWAY_GEN" ]]; then
   cp "$CONWAY_GEN" "$DB_DIR/conway-genesis.json"
+elif (( FORK_COUNT > 0 )); then
+  fail "fork-scheduled boot needs the conway genesis: --config ConwayGenesisFile names ${CONWAY_GEN:-nothing} (cardano-node requires the file; bean seeds its Conway parameters and governance from conway-genesis.json)"
 else
   warn "no ConwayGenesisFile beside the config (governance seed unseeded, prior behaviour)"
+fi
+# The alonzo genesis carries the Plutus cost models a fork-scheduled boot
+# serves (N2C GetCurrentPParams) and validates scripts with; cardano-node
+# requires the file too, so a scheduled boot without it fails. Unscheduled
+# (legacy/preset) boots keep the prior behaviour: the key is ignored with a
+# warning and bean serves its compiled Conway default.
+if (( FORK_COUNT > 0 )); then
+  if [[ -n "${ALONZO_GEN-}" ]]; then
+    [[ -f "$ALONZO_GEN" ]] || fail "--config AlonzoGenesisFile not found: $ALONZO_GEN"
+    cp "$ALONZO_GEN" "$DB_DIR/alonzo-genesis.json"
+  else
+    fail "fork-scheduled boot needs the alonzo genesis: --config names no AlonzoGenesisFile (bean serves its Plutus cost models from alonzo-genesis.json)"
+  fi
+elif [[ -n "${ALONZO_GEN-}" ]]; then
+  warn "--config AlonzoGenesisFile is ignored (bean reads no Alonzo genesis)"
+fi
+# The node config itself, staged beside the shelley genesis: the JVM reads the
+# Test*HardForkAtEpoch schedule from this sibling (NodeConfigFile convention)
+# to infer the same birth era this wrapper just enforced. Staged only for
+# fork-scheduled boots (previously all refused, so no working boot changes
+# what node settings it reads); legacy boots keep prior behaviour.
+if (( FORK_COUNT > 0 )); then
+  cp "$CONFIG" "$DB_DIR/config.json"
 fi
 if [[ -n "${DIJKSTRA_GEN-}" ]]; then
   [[ -f "$DIJKSTRA_GEN" ]] || fail "--config DijkstraGenesisFile not found: $DIJKSTRA_GEN"
@@ -650,6 +752,9 @@ WB_MANIFEST_SLOT="$SHUTDOWN_SLOT" \
 WB_MANIFEST_BLOCK="$SHUTDOWN_BLOCK" \
 WB_MANIFEST_IPC="$SHUTDOWN_IPC" \
 WB_MANIFEST_MEMPOOL="$MEMPOOL_OVERRIDE" \
+WB_MANIFEST_BORN="$FORK_BORN" \
+WB_MANIFEST_SCHEDULED="$FORK_COUNT" \
+WB_MANIFEST_GENMAJOR="${GEN_MAJOR-}" \
 BEAN_COMPAT_RUN_ID="${BEAN_COMPAT_RUN_ID-}" \
 python3 - ${POOLKEY_DIRS[@]+"${POOLKEY_DIRS[@]}"} <<'EOF'
 import json, os, sys
@@ -674,6 +779,9 @@ manifest = {
     "shutdownBlock": env("WB_MANIFEST_BLOCK", ""),
     "shutdownIpc": env("WB_MANIFEST_IPC", ""),
     "mempoolCapacityBytes": env("WB_MANIFEST_MEMPOOL", ""),
+    "forkScheduleTriggers": env("WB_MANIFEST_SCHEDULED", ""),
+    "birthEra": env("WB_MANIFEST_BORN", ""),
+    "genesisProtocolMajor": env("WB_MANIFEST_GENMAJOR", ""),
 }
 json.dump(manifest, open(env("WB_MANIFEST_OUT"), "w"), indent=2)
 EOF

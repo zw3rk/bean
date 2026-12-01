@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.FullNodeMain.LiveCommittee;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
@@ -1180,6 +1181,44 @@ final class GovernanceBoot {
         conwayGenesis,
         shelleyGenesis,
         rewardParamsSink,
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  /**
+   * As above, without a known birth era (a schedule-less boot): the legacy translation lift
+   * applies. Keeps the pre-WB-11 14-argument call shape compiling.
+   */
+  static GovernanceWiring buildGovernance(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint,
+      boolean sigmaResume,
+      LiveUtxo snapshotUtxo,
+      Optional<LedgerCheckpointResume.Validated> ledgerResume,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.LongSupplier treasury,
+      Optional<ConwayGenesis> conwayGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+    return buildGovernance(
+        snapshotStateBytes,
+        snapshotQueryState,
+        network,
+        basePoint,
+        sigmaResume,
+        snapshotUtxo,
+        ledgerResume,
+        blockValidator,
+        mempool,
+        treasury,
+        conwayGenesis,
+        shelleyGenesis,
+        rewardParamsSink,
+        resumedCommitteeHotKeys,
         Optional.empty());
   }
 
@@ -1202,7 +1241,11 @@ final class GovernanceBoot {
       Optional<ConwayGenesis> conwayGenesis,
       Optional<ShelleyGenesis> shelleyGenesis,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
-      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys,
+      // WB-11: the schedule's birth era (empty when unconfigured). A scheduled birth is
+      // configuration-triggered: upstream keeps the genesis protocol version across the
+      // epoch-0 transitions (no 9.0 lift), and the seed's version is known, not assumed.
+      Optional<Era> birthEra) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -1403,11 +1446,14 @@ final class GovernanceBoot {
       // X18: a chain with eras before Conway tracks its DRep expiries from the Conway translation,
       // at protocol major 9 (fromGenesisGovState). The RATIFY monitor's parameters, which hand the
       // enacted major forward to this tracker at every boundary, start there at 9 too.
+      // WB-11: a scheduled (configuration-triggered) birth keeps the genesis version across the
+      // epoch-0 transitions (upstream carries bppProtocolVersion over), so the 9.0 lift must not
+      // run there: the holder already states the version the chain enacts.
       if (governanceTracker != null
           && snapshotStateBytes == null
           && !governanceTracker.govState().drepActivity().tracked()) {
         governanceTracker.trackDRepActivityFromConwayTranslation(
-            () -> genesisPParams.updateAndGet(GovernanceBoot::atConwayTranslationMajor));
+            () -> maybeLiftTranslation(genesisPParams.get(), birthEra));
       }
     }
     seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
@@ -1559,7 +1605,8 @@ final class GovernanceBoot {
             genesisPParams,
             govEpochs,
             basePoint,
-            treasury));
+            treasury,
+            birthEra));
   }
 
   /**
@@ -1687,6 +1734,19 @@ final class GovernanceBoot {
    * these parameters still carried the Shelley genesis major there. Unchanged when the major is
    * already 9 or more, and when {@code pp} is null or unreadable.
    */
+  /**
+   * WB-11: the translation lift with the scheduled-birth exception. A scheduled
+   * (configuration-triggered) boot keeps its genesis version across the epoch-0 transitions
+   * (upstream carries {@code bppProtocolVersion} over), so no lift runs there; without a known
+   * birth era the legacy lift applies. Pure: the holder is read by the caller.
+   */
+  static byte[] maybeLiftTranslation(byte[] pp, java.util.Optional<Era> birthEra) {
+    if (birthEra.isPresent()) {
+      return pp;
+    }
+    return atConwayTranslationMajor(pp);
+  }
+
   static byte[] atConwayTranslationMajor(byte[] pp) {
     if (pp == null) {
       return null;
@@ -2267,7 +2327,10 @@ final class GovernanceBoot {
       java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams,
       EpochSchedule govEpochs,
       LedgerPoint basePoint,
-      java.util.function.LongSupplier treasury) {
+      java.util.function.LongSupplier treasury,
+      // WB-11: the schedule's birth era (empty when unconfigured). A scheduled birth is
+      // configuration-triggered: its version is known, not assumed at the Conway translation.
+      Optional<Era> birthEra) {
     if (governanceTracker == null) {
       return null; // RATIFY needs the live governance state on either arm
     }
@@ -2402,8 +2465,10 @@ final class GovernanceBoot {
         conway.committeeMinSize(),
         genesisGuardrails(conway),
         genesisConstitutionAnchor(conway),
-        // L1: read before the fold lifts the holder at the Conway translation.
-        protocolMajorBelowConway(genesisPParams.get()));
+        // L1: read before the fold lifts the holder at the Conway translation. WB-11: a
+        // scheduled birth is configuration-triggered, so its version is known, not assumed —
+        // the flag stays down even for a genesis major below 9.
+        protocolMajorBelowConway(genesisPParams.get()) && birthEra.isEmpty());
   }
 
   /**

@@ -185,6 +185,36 @@ final class ForgeLoopProtocolMajorArmTest {
         "the Conway arm-7 block is not a Dijkstra ranking block (no leios/peras cert)");
   }
 
+  /**
+   * WB-11: a Conway-born chain stamps its ledger major 8 (the version upstream keeps across its
+   * epoch-0 transitions) while forging Conway arm-7 blocks — the schedule, not the stamp,
+   * decides the shape.
+   */
+  @Test
+  void stampedMajor8WithConwayBirthForgesConwayArmStamping8(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 8);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    ForgeLoop.Forged forged = loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow(
+        () -> new AssertionError("a Conway-born chain must forge with stamped major 8"));
+
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(7, blockUnionArm(cardanoBlock), "Conway birth forges the Conway arm-7 block");
+    assertEquals(8, headerProtocolMajor(forged.header()), "the header stamps ledger major 8");
+    assertEquals(
+        5, conwayBlockElementCount(cardanoBlock), "conway_block has 5 elements, as on mainnet");
+  }
+
+  /** WB-11 regression: without a birth era the legacy rule still refuses a major-8 stamp. */
+  @Test
+  void stampedMajor8WithoutBirthRefuses(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 8);
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    assertTrue(
+        loop.forgeSlot(SLOT, bytes(4, 32), one, one).isEmpty(),
+        "major 8 with no birth era refuses (Babbage replays are not modelled)");
+  }
+
   @Test
   void protocolMajor12ForgesDijkstraArmWithEmptyLeiosCertAndNilPerasCert(@TempDir Path dir)
       throws IOException {

@@ -88,6 +88,24 @@ public final class ChainNodeQueryState implements NodeQueryState {
   private volatile Supplier<Map<String, Long>> ocertCountersSource;
   private volatile Supplier<PraosNonces> praosNoncesSource;
 
+  // WB-11: B1's served parameter array, bound by LedgerStage once the from-genesis follower is
+  // armed. Read live per query (a Supplier, not bytes) so a later boundary's enactment is served,
+  // not the boot array. Null until bound (or on a boot with no follower): GetCurrentPParams then
+  // falls back to the dispatcher's compiled default, as before.
+  private volatile Supplier<byte[]> genesisPParamsSource;
+
+  @Override
+  public byte[] protocolParametersCbor() {
+    Supplier<byte[]> bound = genesisPParamsSource;
+    byte[] b = bound == null ? null : bound.get();
+    return b != null && b.length > 0 ? b : null;
+  }
+
+  /** Bind B1's served array; {@code null} unbinds (the compiled default serves again). */
+  public void bindGenesisPParams(Supplier<byte[]> source) {
+    genesisPParamsSource = source;
+  }
+
   // The network id (0 testnet / 1 mainnet) that fixes the reward-account address header in the
   // GetStakePoolParams reply. Defaults to testnet (magic-164 is a testnet); FullNodeMain sets it
   // from the followed network. Effectively final after construction-time setup. Volatile because

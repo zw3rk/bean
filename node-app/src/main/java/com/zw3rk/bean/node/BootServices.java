@@ -668,7 +668,11 @@ final class BootServices {
       byte[] snapshotStateBytes,
       List<Path> poolKeysDirs,
       int listenPort,
-      List<String> peers) {
+      List<String> peers,
+      // WB-11: the loaded shelley genesis (empty on a snapshot net), so the provenance row
+      // reports the same forge major startBlockProducer resolves (the genesis major on a
+      // from-genesis boot, not the devnet default).
+      java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis) {
     // WP1: record this run's provenance to forge-run-<network>.csv (a NEW sibling of
     // forge-metrics — never widening it), so the forge PDF is self-describing about which
     // bundle/protocol/era/flags actually forged (e.g. Leios major 11, Conway, no
@@ -679,7 +683,7 @@ final class BootServices {
     if (producerMode) {
       int runMajor =
           ProducerWiring.resolveForgeProtocolMajor(
-              cfg.producerProtocolMajor(), snapshotStateBytes);
+              cfg.producerProtocolMajor(), snapshotStateBytes, shelleyGenesis);
       Optional<Era> runEra = Era.forProtocolMajor(runMajor);
       ProducerService.recordRun(
           producerMode,

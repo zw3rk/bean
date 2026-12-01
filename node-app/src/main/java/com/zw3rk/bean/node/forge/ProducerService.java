@@ -769,7 +769,10 @@ public final class ProducerService {
       // for this pool's ForgeLoop, so the forge auto-switches 10→12-field with no operator action.
       com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
       // The pool's pre-built forge body cache (null = none); handed to the producer loop.
-      ForgeBodyPrebuild prebuild) {
+      ForgeBodyPrebuild prebuild,
+      // WB-11: the schedule's birth era (empty when unconfigured). The forge shapes its blocks
+      // by this era, not by the stamped ledger major.
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {
     /** The shape without a pre-build cache. */
     public PoolProducerSpec(
         ChainDb chainDb,
@@ -792,7 +795,8 @@ public final class ProducerService {
         IntSupplier protocolMajorForForge,
         java.util.function.LongSupplier maxBlockBodySize,
         com.zw3rk.bean.consensus.LeiosHeaderMode leiosHeaderMode,
-        com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector) {
+        com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector,
+        java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {
       this(
           chainDb,
           keys,
@@ -815,7 +819,8 @@ public final class ProducerService {
           maxBlockBodySize,
           leiosHeaderMode,
           leiosHeaderDetector,
-          null);
+          null,
+          birthEra);
     }
   }
 
@@ -882,6 +887,10 @@ public final class ProducerService {
       loop.setLeiosCertSource(leiosCertSource);
     }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
+    // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy rule judges
+    // the stamped major alone).
+    java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra = spec.birthEra();
+    loop.setBirthEra(() -> birthEra);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
     // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2

@@ -254,6 +254,13 @@ public final class ForgeLoop {
   private volatile java.util.function.LongSupplier maxBlockBodySize = () -> 0;
   private volatile IntSupplier protocolMajorForForge;
 
+  /**
+   * The schedule's birth era, when a fork schedule is configured ({@code Optional.empty()}
+   * otherwise). Read per forge, not captured at construction.
+   */
+  private volatile java.util.function.Supplier<java.util.Optional<Era>> birthEra =
+      java.util.Optional::empty;
+
   /** Per-stage timing of the most recent forge. */
   public StageTiming lastStageTiming() {
     return lastStageTiming;
@@ -1060,6 +1067,17 @@ public final class ForgeLoop {
   }
 
   /**
+   * Install the schedule's birth era ({@code Optional.empty()} when no fork schedule is
+   * configured). On a fork-scheduled boot the forged block's era comes from the birth era, NOT
+   * the stamped ledger major: a Conway-born chain stamps major 8 (the ledger version upstream
+   * keeps across its epoch-0 transitions) while forging Conway blocks. Without a birth era the
+   * legacy rule judges the stamped major alone. {@code null} restores the absent default.
+   */
+  public void setBirthEra(java.util.function.Supplier<java.util.Optional<Era>> source) {
+    this.birthEra = source == null ? java.util.Optional::empty : source;
+  }
+
+  /**
    * Forge for {@code slot} if the pool leads it and the KES key can sign that slot's period,
    * including {@code bodyTxs} (e.g. {@code mempool.bodyTxs()}; empty ⇒ an empty block). On success
    * the block is appended to the ChainDB (chained onto the current tip) and returned; otherwise the
@@ -1459,33 +1477,48 @@ public final class ForgeLoop {
     VrfCacheStatus vrfCacheStatus = plan.vrfCacheStatus();
     long keyPeriod = plan.keyPeriod();
     long tVrf = plan.tVrf();
-    // 2b. Which era do we forge? Resolve the protocol major we are about to stamp through the Era
-    //     registry, ONCE, before anything irreversible (the KES evolve below). bean forges only
-    //     the forge-implemented eras (Conway 9-11, Dijkstra 12). A major no era covers (e.g. 13,
-    //     the era after Dijkstra) or a pre-Conway major (0-8, owner decision 2026-09-26) refuses:
-    //     the old `.orElse(false)` read either as "not Dijkstra" and forged a Conway block every
-    //     peer rejects (A-ERA-FORGE). The producer-spine gate refuses a too-new ENACTED major only
-    //     when served pparams exist; this check covers every path, because it judges the major
-    //     actually signed.
+    // 2b. Which era do we forge? On a fork-scheduled boot the schedule's birth era decides
+    //     (WB-11: a Conway-born chain stamps its ledger major 8 while forging Conway blocks);
+    //     otherwise resolve the protocol major we are about to stamp through the Era registry,
+    //     ONCE, before anything irreversible (the KES evolve below). bean forges only the
+    //     forge-implemented eras (Conway 9-11, Dijkstra 12). A major no era covers (e.g. 13, the
+    //     era after Dijkstra) or a pre-Conway major (0-8, owner decision 2026-09-26) refuses: the
+    //     old `.orElse(false)` read either as "not Dijkstra" and forged a Conway block every peer
+    //     rejects (A-ERA-FORGE). The producer-spine gate refuses a too-new ENACTED major only when
+    //     served pparams exist; this check covers every path, because it judges the major actually
+    //     signed.
     //     LF1: Dijkstra (12) is forgeable only in a process that runs the Dijkstra era
     //     (--leios); without it the forge ceiling is Conway's 11 (Era#forgeable).
     int protocolMajor = protocolMajorForForge.getAsInt();
-    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor).filter(Era::forgeable);
+    // WB-11: a fork-scheduled boot forges the birth era's blocks (the schedule, not the stamp,
+    // decides the shape); otherwise the stamped major alone decides, as before.
+    Optional<Era> scheduledBirth = birthEra.get();
+    Optional<Era> forgeEra =
+        scheduledBirth.isPresent()
+            ? scheduledBirth.filter(Era::forgeable)
+            : Era.forProtocolMajor(protocolMajor).filter(Era::forgeable);
     if (forgeEra.isEmpty()) {
+      String eraDetail =
+          scheduledBirth
+              .map(
+                  e ->
+                      "birth era "
+                          + e.displayName()
+                          + (e.forgeImplemented() ? ", which needs --leios" : ""))
+              .orElseGet(
+                  () ->
+                      Era.forProtocolMajor(protocolMajor)
+                          .map(
+                              e ->
+                                  e.forgeImplemented()
+                                      ? e.displayName() + ", which needs --leios"
+                                      : e.displayName())
+                          .orElse("no known era"));
       String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d is not a forgeable"
                   + " era (%s) — refusing rather than forging a block of the wrong era",
-              poolLabel,
-              slot,
-              protocolMajor,
-              Era.forProtocolMajor(protocolMajor)
-                  .map(
-                      e ->
-                          e.forgeImplemented()
-                              ? e.displayName() + ", which needs --leios"
-                              : e.displayName())
-                  .orElse("no known era"));
+              poolLabel, slot, protocolMajor, eraDetail);
       LOG.log(System.Logger.Level.WARNING, reason);
       forgeTrace.cannotForge(slot, reason);
       lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);

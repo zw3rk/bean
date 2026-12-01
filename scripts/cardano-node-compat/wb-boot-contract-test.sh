@@ -349,6 +349,51 @@ expect_argv "F3 peerless devnet emits --target peerless:<genesis-magic>" \
   --genesis-dir "$tmp/prod/genesis" --keys-dir "$tmp/prod/keys" \
   --listen 3001 --socket "$tmp/f3.socket" --network devnet --db-dir "$tmp/f3-db"
 
+echo "G. birth-era schedule (WB-11): a major-8 genesis with an all-zero"
+echo "   Shelley..Conway schedule is Conway-born and argv-plausible; a gapped"
+echo "   schedule refuses with exit 2."
+# Fixtures: the committed WB-11 workbench artifacts, renamed to the dry-run's
+# fixed sibling names (shelley/conway/alonzo-genesis.json).
+mkdir -p "$tmp/birth/genesis"
+WB11="$root/node-app/src/test/resources/genesis/wb11-major8"
+cp "$WB11/genesis.shelley.json" "$tmp/birth/genesis/shelley-genesis.json"
+cp "$WB11/genesis.conway.json" "$tmp/birth/genesis/conway-genesis.json"
+cp "$WB11/genesis.alonzo.json" "$tmp/birth/genesis/alonzo-genesis.json"
+python3 - "$tmp" <<'EOF'
+import json, sys
+t = sys.argv[1]
+sched = {"TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+         "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+         "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0}
+json.dump(sched, open(t + "/birth/schedule.json", "w"))
+gap = dict(sched); del gap["TestMaryHardForkAtEpoch"]
+json.dump(gap, open(t + "/birth/schedule-gap.json", "w"))
+# WB-11: a Dijkstra-born schedule with a Conway-ledger major refuses.
+import os
+dij = dict(sched); dij["TestDijkstraHardForkAtEpoch"] = 0
+json.dump(dij, open(t + "/birth/schedule-dijkstra.json", "w"))
+os.makedirs(t + "/birth10/genesis", exist_ok=True)
+g10 = json.load(open(t + "/birth/genesis/shelley-genesis.json"))
+g10["protocolParams"]["protocolVersion"] = {"major": 10, "minor": 0}
+json.dump(g10, open(t + "/birth10/genesis/shelley-genesis.json", "w"))
+for f in ("conway-genesis.json", "alonzo-genesis.json"):
+    open(t + "/birth10/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+EOF
+expect_argv "G1 major-8 Conway-born schedule is argv-plausible" \
+  "--network devnet --shelley-genesis $tmp/birth/genesis/shelley-genesis.json --socket $tmp/g1.socket --listen 3001 --target peerless:42 --pool-keys $tmp/prod/keys/pool1,$tmp/prod/keys/pool2 --producer --db-dir $tmp/g1-db" \
+  --genesis-dir "$tmp/birth/genesis" --keys-dir "$tmp/prod/keys" \
+  --listen 3001 --socket "$tmp/g1.socket" --network devnet --db-dir "$tmp/g1-db" \
+  --node-config "$tmp/birth/schedule.json"
+expect_fail_match "G2 gapped schedule refuses (exit 2)" 2 "birth era:" \
+  --genesis-dir "$tmp/birth/genesis" --keys-dir "$tmp/prod/keys" \
+  --listen 3001 --socket "$tmp/g2.socket" --network devnet --db-dir "$tmp/g2-db" \
+  --node-config "$tmp/birth/schedule-gap.json"
+expect_fail_match "G3 Dijkstra-born schedule with Conway-ledger major refuses (exit 2)" 2 "only on a Dijkstra ledger" \
+  --genesis-dir "$tmp/birth10/genesis" --keys-dir "$tmp/prod/keys" \
+  --listen 3001 --socket "$tmp/g3.socket" --network devnet --db-dir "$tmp/g3-db" \
+  --node-config "$tmp/birth/schedule-dijkstra.json"
+
 if [ "$fail" -ne 0 ]; then
   echo "wb-boot-contract-test: FAILED" >&2
   exit 1

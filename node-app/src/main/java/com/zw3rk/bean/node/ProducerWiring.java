@@ -211,13 +211,23 @@ public final class ProducerWiring {
    * default. Extracted so the WP1 run-provenance row can report the identical value without
    * re-implementing the rule.
    */
-  static int resolveForgeProtocolMajor(int protocolMajorArg, byte[] snapshotStateBytes) {
+  static int resolveForgeProtocolMajor(
+      int protocolMajorArg,
+      byte[] snapshotStateBytes,
+      java.util.Optional<com.zw3rk.bean.node.genesis.ShelleyGenesis> shelleyGenesis) {
     if (protocolMajorArg >= 0) {
       return protocolMajorArg;
     }
     if (snapshotStateBytes != null) {
       return (int)
           Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
+    }
+    // WB-11: a snapshot-less from-genesis boot stamps its shelley-genesis major (the chain's
+    // enacted ledger version, e.g. 8 on a Conway-born workbench chain) — never the devnet
+    // default. The forge loop below reads the live served pparams once those exist; this is
+    // the startup/run-provenance value.
+    if (shelleyGenesis.isPresent()) {
+      return shelleyGenesis.get().protocolMajor();
     }
     return ForgeServeMain.forgeProtocolMajor();
   }
@@ -4564,7 +4574,11 @@ public final class ProducerWiring {
       java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot,
       // S4b (fold-l0): the LiveLedger for the forge's η/σ reads (null ⇒ the tracker/monitor
       // arms below, as today).
-      LiveLedger liveLedger) {}
+      LiveLedger liveLedger,
+      // WB-11: the schedule's birth era (empty when no fork schedule is configured or no
+      // shelley genesis is loaded). The forge shapes its blocks by this era, not by the
+      // stamped ledger major.
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {}
 
   /**
    * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
@@ -4588,6 +4602,24 @@ public final class ProducerWiring {
               + " pool key dir(s) but ZERO pools could be started — refusing to run as a silent"
               + " follower; fix the key dirs or remove --producer");
     }
+  }
+
+  /**
+   * WB-11: the schedule's birth era for the forge: the staged node config's {@code
+   * Test*HardForkAtEpoch} schedule ({@link com.zw3rk.bean.node.genesis.BirthEra} — the same rule
+   * the wrapper enforces) judged against the loaded shelley genesis major. Empty when no shelley
+   * genesis is loaded (a snapshot net) or the combination refuses — the forge then judges the
+   * stamped major alone, as before. Never throws.
+   */
+  static Optional<Era> birthEraFor(
+      NodeConfigFile nodeConfig, Optional<ShelleyGenesis> shelleyGenesis) {
+    if (shelleyGenesis.isEmpty()) {
+      return Optional.empty();
+    }
+    return com.zw3rk.bean.node.genesis.BirthEra.infer(
+            nodeConfig.loaded() ? nodeConfig.keys() : null,
+            shelleyGenesis.get().protocolMajor())
+        .birth();
   }
 
   /**
@@ -4683,6 +4715,7 @@ public final class ProducerWiring {
     var announceBuffer = spec.announceBuffer();
     var blockPushSink = spec.blockPushSink();
     var running = spec.running();
+    var birthEra = spec.birthEra();
 
     java.util.List<Path> keyDirs =
         poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
@@ -4697,21 +4730,27 @@ public final class ProducerWiring {
     // The startup value is only the fallback/run-provenance value. The forge loop below receives a
     // live supplier over served pparams so a mid-run enactment changes the stamped header major on
     // the next forge; an explicit --protocol-major remains a loud devnet/test override.
-    int protocolMajor;
-    if (protocolMajorArg >= 0) {
-      protocolMajor = protocolMajorArg;
-    } else if (snapshotStateBytes != null) {
-      protocolMajor =
-          (int)
-              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes)).major();
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
-                  + " (not tracked across a mid-run hard-fork enactment — see comment)",
-              protocolMajor));
-    } else {
-      protocolMajor = ForgeServeMain.forgeProtocolMajor();
+    // WB-11: resolved by resolveForgeProtocolMajor (override, else snapshot, else the
+    // shelley-genesis major on a from-genesis boot, else the devnet default) so the
+    // run-provenance row reports the identical value.
+    int protocolMajor =
+        resolveForgeProtocolMajor(protocolMajorArg, snapshotStateBytes, shelleyGenesis);
+    if (protocolMajorArg < 0) {
+      if (snapshotStateBytes != null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  --producer: forge protocol major %d detected from the snapshot's enacted pparams"
+                    + " (not tracked across a mid-run hard-fork enactment — see comment)",
+                protocolMajor));
+      } else if (shelleyGenesis.isPresent()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "⚒️  --producer: forge protocol major %d from the shelley genesis (from-genesis"
+                    + " boot: the chain's enacted ledger version)",
+                protocolMajor));
+      }
     }
     java.util.concurrent.atomic.AtomicBoolean warnedProtocolMajorOverride =
         new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -5752,7 +5791,8 @@ public final class ProducerWiring {
                     () -> liveMaxBlockBodySize(servedPParams, genesisPParams.get()),
                     leiosHeaderMode,
                     leiosHeaderDetector,
-                    forgeBody.prebuild()));
+                    forgeBody.prebuild(),
+                    birthEra));
         // magic-164 respin (one-shot certify): a v2 (12-field-header) Dijkstra forge extending an
         // announcing RB embeds the assembled [bitfield, aggregate] cert per the one-shot rule —
         // parent announced ∧ gap met ∧ closure held ∧ 3/4 cert ready (certifyFor). The same source

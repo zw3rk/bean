@@ -224,17 +224,35 @@ else
   ok "agent-only-no-dropped-wording"
 fi
 
-# 1b. the real-shape AlonzoGenesisFile is accepted with an ignored-warning.
-# Own keyed invocation (the relay case now rejects at argv assembly, after
-# config load — so the warning is printed first — and the keyed run proves it).
+# 1b. the real-shape AlonzoGenesisFile on a fork-scheduled config is STAGED
+# (the JVM serves its cost models), not ignored: config-wb.json carries the
+# all-zero Test*HardForkAtEpoch schedule. Own keyed invocation (the relay case
+# now rejects at argv assembly, after config load — and the keyed run proves
+# it). An unscheduled config keeps the ignored-warning (case 1c).
 alonzo_rc=0
 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1b "$WRAP" --config config-wb.json \
   --database-path db --topology topology.json --port 3001 --socket-path node.socket \
   --bulk-credentials-file "$T/bulk.json" 2>"$T/alonzo-err.log" >/dev/null || alonzo_rc=$?
-if (( alonzo_rc == 0 )) && grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
-  ok "alonzo-ignored-warning"
+if (( alonzo_rc == 0 )) && cmp -s "$T/wb/genesis/genesis.alonzo.json" "db/bean/alonzo-genesis.json" \
+  && cmp -s config-wb.json "db/bean/config.json" \
+  && ! grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-err.log"; then
+  ok "alonzo-staged-when-scheduled (+config.json)"
 else
-  bad "alonzo-ignored-warning" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+  bad "alonzo-staged-when-scheduled" "exit=$alonzo_rc stderr was: $(cat "$T/alonzo-err.log")"
+fi
+
+# 1c. the same AlonzoGenesisFile on an UNSCHEDULED config keeps the prior
+# behaviour: ignored with a warning and not staged (bean serves its compiled
+# Conway default there).
+alonzo_legacy_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1c "$WRAP" --config config.json \
+  --database-path db-legacy --port 3001 --socket-path node.socket \
+  >/dev/null 2>"$T/alonzo-legacy-err.log" || alonzo_legacy_rc=$?
+if (( alonzo_legacy_rc == 0 )) && grep -q "AlonzoGenesisFile is ignored" "$T/alonzo-legacy-err.log" \
+  && [[ ! -e "db-legacy/bean/alonzo-genesis.json" && ! -e "db-legacy/bean/config.json" ]]; then
+  ok "alonzo-ignored-when-unscheduled"
+else
+  bad "alonzo-ignored-when-unscheduled" "exit=$alonzo_legacy_rc stderr was: $(cat "$T/alonzo-legacy-err.log")"
 fi
 
 # 2. producer file triple (workbench ../genesis/pools-keys/poolN layout) -> --producer --pool-keys dir.
@@ -546,8 +564,15 @@ g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 12, "minor": 0
 json.dump(g, open(t + "/dij/genesis/shelley-genesis.json", "w"))
 # The dijkstra document lives OUTSIDE the shelley genesis dir on purpose: only
 # the --config DijkstraGenesisFile pointer finds it (no sibling fallback).
+# The workbench always declares the alonzo + conway geneses too (cardano-node
+# requires the files), so the fixture does as well: a fork-scheduled boot
+# stages them.
 json.dump({"dijkstra": True}, open(t + "/dij/dijkstra-d48912.json", "w"))
+json.dump({"lovelacePerUTxOWord": 4310}, open(t + "/dij/genesis/genesis.alonzo.json", "w"))
+json.dump({"govActionLifetime": 3}, open(t + "/dij/genesis/genesis.conway.json", "w"))
 json.dump({"ShelleyGenesisFile": "genesis/shelley-genesis.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json",
            "DijkstraGenesisFile": "dijkstra-d48912.json",
            "TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
            "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
@@ -562,8 +587,11 @@ dij_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/
   --database-path "$T/dij/db" --port 3001 2>"$T/stderr.log")" || dij_rc=$?
 dij_rc="${dij_rc-0}"
 if (( dij_rc == 0 )) && [[ "$dij_out" == *"--leios"* ]] \
-  && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json"; then
-  ok "dijkstra-staged-fixed-name (+ --leios)"
+  && cmp -s "$T/dij/dijkstra-d48912.json" "$T/dij/db/bean/dijkstra-genesis.json" \
+  && cmp -s "$T/dij/genesis/genesis.alonzo.json" "$T/dij/db/bean/alonzo-genesis.json" \
+  && cmp -s "$T/dij/genesis/genesis.conway.json" "$T/dij/db/bean/conway-genesis.json" \
+  && cmp -s "$T/dij/config.json" "$T/dij/db/bean/config.json"; then
+  ok "dijkstra-staged-fixed-name (+ --leios, +alonzo/conway/config)"
 else
   bad "dijkstra-staged-fixed-name (+ --leios)" "exit=$dij_rc out=$dij_out"
 fi
@@ -580,6 +608,8 @@ import json, sys
 m = json.load(open(sys.argv[1]))
 assert m.get("runId") == "manifest-probe", m
 assert m.get("magic") == "42", m
+assert m.get("birthEra") == "", m
+assert m.get("forkScheduleTriggers") == "0", m
 EOF
 then
   ok "manifest-runId (env-passed, valid JSON)"
@@ -945,6 +975,134 @@ else
   bad "same-peerless-target-both-entry-points" "shim:  $shim_peerless
 bwrap: $bwrap_peerless (want peerless:42 from both)"
 fi
+
+# 25. birth-era schedule (WB-11): a major-8 shelley genesis with an all-zero
+# Shelley..Conway schedule is Conway-born and boots (the workbench plutus /
+# ci-test-hydra / ci-bench-plutus* shape: major 8 sets only the initial ledger
+# protocol version, still 8 on the reference legs). Anything else refuses.
+mkdir -p "$T/birth/genesis"
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+import os
+g = json.load(open(t + "/wb/genesis/genesis.shelley.json"))
+g.setdefault("protocolParams", {})["protocolVersion"] = {"major": 8, "minor": 0}
+json.dump(g, open(t + "/birth/genesis/genesis.shelley.json", "w"))
+json.dump({"lovelacePerUTxOWord": 4310,
+           "costModels": {"PlutusV1": [0]},
+           "prices": {"prMem": 1, "prSteps": 1},
+           "maxTxExUnits": {"memory": 1, "steps": 1},
+           "maxBlockExUnits": {"memory": 1, "steps": 1},
+           "collateralPercentage": 150, "maxCollateralInputs": 3,
+           "maxValueSize": 5000},
+          open(t + "/birth/genesis/genesis.alonzo.json", "w"))
+json.dump({"govActionLifetime": 0,
+           "poolVotingThresholds": {"committeeNormal": 0, "committeeNoConfidence": 0,
+             "hardForkInitiation": 0, "motionNoConfidence": 0, "ppSecurityGroup": 0},
+           "dRepVotingThresholds": {"motionNoConfidence": 0, "committeeNormal": 0,
+             "committeeNoConfidence": 0, "updateToConstitution": 0,
+             "hardForkInitiation": 0, "ppNetworkGroup": 0, "ppEconomicGroup": 0,
+             "ppTechnicalGroup": 0, "ppGovGroup": 0, "treasuryWithdrawal": 0},
+           "committeeMinSize": 0, "committeeMaxTermLength": 0,
+           "govActionDeposit": 0, "dRepDeposit": 0, "dRepActivity": 0,
+           "minFeeRefScriptCostPerByte": 0, "plutusV3CostModel": [0],
+           "committee": {"members": {}, "threshold": {"numerator": 0, "denominator": 1}}},
+          open(t + "/birth/genesis/genesis.conway.json", "w"))
+sched = {"TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+         "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0,
+         "TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0}
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth/config.json", "w"))
+import copy
+gap = copy.deepcopy(sched); gap.pop("TestMaryHardForkAtEpoch")
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **gap},
+          open(t + "/birth/config-gap.json", "w"))
+late = copy.deepcopy(sched); late["TestConwayHardForkAtEpoch"] = 5
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **late},
+          open(t + "/birth/config-late.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth/config-noalonzo.json", "w"))
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json", **sched},
+          open(t + "/birth/config-noconway.json", "w"))
+# WB-11: a Dijkstra-born schedule with a Conway-ledger major (10) must refuse:
+# bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12).
+dij = copy.deepcopy(sched); dij["TestDijkstraHardForkAtEpoch"] = 0
+g10 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g10["protocolParams"]["protocolVersion"] = {"major": 10, "minor": 0}
+os.makedirs(t + "/birth10/genesis", exist_ok=True)
+json.dump(g10, open(t + "/birth10/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth10/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **dij},
+          open(t + "/birth10/config.json", "w"))
+EOF
+# major 8 does not name the Byron file: the wb fixture genesis carries no
+# Byron pointer here, so the schedule alone decides.
+birth_out=""; birth_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birth "$WRAP" --config "$T/birth/config.json" \
+  --database-path "$T/birth/db" --port 3001 >"$T/birth.out" 2>"$T/birth.err" || birth_rc=$?
+birth_out="$(cat "$T/birth.out")"
+if (( birth_rc == 0 )) && [[ "$birth_out" == exec*"run-node"* ]] \
+  && cmp -s "$T/birth/genesis/genesis.alonzo.json" "$T/birth/db/bean/alonzo-genesis.json" \
+  && cmp -s "$T/birth/config.json" "$T/birth/db/bean/config.json" \
+  && grep -q '"birthEra": "Conway"' "$T/birth/db/bean/manifest.json" \
+  && grep -q '"genesisProtocolMajor": "8"' "$T/birth/db/bean/manifest.json"; then
+  ok "birth-conway-major8-accepted (+alonzo/config staged, manifest birthEra)"
+else
+  bad "birth-conway-major8-accepted" "exit=$birth_rc out=$birth_out err=$(cat "$T/birth.err")"
+fi
+expect_reject "birth-gap-refused (Mary trigger absent)" "born in Allegra" \
+  --config "$T/birth/config-gap.json" --database-path "$T/birth/db-gap" --port 3001
+expect_reject "birth-late-refused (Conway trigger at 5)" "born at epoch 0 only" \
+  --config "$T/birth/config-late.json" --database-path "$T/birth/db-late" --port 3001
+expect_reject "birth-noalonzo-refused" "needs the alonzo genesis" \
+  --config "$T/birth/config-noalonzo.json" --database-path "$T/birth/db-noalonzo" --port 3001
+expect_reject "birth-noconway-refused" "needs the conway genesis" \
+  --config "$T/birth/config-noconway.json" --database-path "$T/birth/db-noconway" --port 3001
+# major 12 on a Conway-born schedule misroutes bean's Dijkstra-keyed paths.
+python3 - "$T" <<'EOF'
+import json, sys
+t = sys.argv[1]
+g = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g["protocolParams"]["protocolVersion"] = {"major": 12, "minor": 0}
+import os
+os.makedirs(t + "/birth12/genesis", exist_ok=True)
+json.dump(g, open(t + "/birth12/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth12/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+c = json.load(open(t + "/birth/config.json"))
+c["ShelleyGenesisFile"] = "genesis/genesis.shelley.json"
+c["AlonzoGenesisFile"] = "genesis/genesis.alonzo.json"
+c["ConwayGenesisFile"] = "genesis/genesis.conway.json"
+json.dump(c, open(t + "/birth12/config.json", "w"))
+gu = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+gu["protocolParams"]["protocolVersion"] = {"major": 13, "minor": 0}
+os.makedirs(t + "/birth13/genesis", exist_ok=True)
+json.dump(gu, open(t + "/birth13/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth13/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+cu = dict(c)
+json.dump(cu, open(t + "/birth13/config.json", "w"))
+EOF
+expect_reject "birth-dijkstra-major-on-conway-refused" "would misroute" \
+  --config "$T/birth12/config.json" --database-path "$T/birth12/db" --port 3001
+expect_reject "birth-unknown-major-refused" "no known era" \
+  --config "$T/birth13/config.json" --database-path "$T/birth13/db" --port 3001
+expect_reject "birth-conway-ledger-on-dijkstra-refused" "only on a Dijkstra ledger" \
+  --config "$T/birth10/config.json" --database-path "$T/birth10/db" --port 3001
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 # The summary repeats the failed case names, so a capture that keeps only the tail still

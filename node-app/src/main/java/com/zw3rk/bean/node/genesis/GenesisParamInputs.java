@@ -76,6 +76,19 @@ public final class GenesisParamInputs {
     return Files.readString(file);
   }
 
+  /**
+   * WB-11: read the alonzo + conway siblings of {@code shelleyGenesisFile} for a Conway-born
+   * chain (no dijkstra genesis staged).
+   *
+   * @throws IOException when a file is missing or unreadable
+   * @throws IllegalArgumentException when a file does not hold what a Conway chain needs
+   */
+  public static GenesisPParams.Inputs readConwaySiblings(
+      Path shelleyGenesisFile, ShelleyGenesis shelley) throws IOException {
+    return parseConway(
+        shelley, read(shelleyGenesisFile, ALONZO_FILE), read(shelleyGenesisFile, ConwayGenesis.FILE_NAME));
+  }
+
   /** As {@link #readSiblings}, from the text of the files. */
   public static GenesisPParams.Inputs parse(
       ShelleyGenesis shelley, String alonzoJson, String conwayJson, String dijkstraJson) {
@@ -86,6 +99,23 @@ public final class GenesisParamInputs {
         conwayParams(conwayJson),
         conwayExtras(conwayJson),
         dijkstra(dijkstraJson));
+  }
+
+  /**
+   * WB-11: the inputs of a Conway-born chain (no dijkstra genesis staged): shelley plus the
+   * alonzo cost models plus the conway governance keys. The alonzo file is required here — the
+   * Alonzo translation seeds the PlutusV1 models from it — unlike {@link #readSiblings}, this
+   * never touches a dijkstra genesis.
+   */
+  public static GenesisPParams.Inputs parseConway(
+      ShelleyGenesis shelley, String alonzoJson, String conwayJson) {
+    return new GenesisPParams.Inputs(
+        shelleyFields(shelley),
+        alonzoParams(alonzoJson),
+        extraCostModels(alonzoJson),
+        conwayParams(conwayJson),
+        conwayExtras(conwayJson),
+        null);
   }
 
   // ---------------------------------------------------------------------------------- shelley

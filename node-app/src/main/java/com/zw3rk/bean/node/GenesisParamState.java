@@ -30,12 +30,12 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * B1: the one from-genesis parameter state. The 54 genesis entries ({@link GenesisPParams}) plus
- * what the RATIFY monitor enacted since, kept as the raw {@code protocol_param_update} maps per
- * ENTERING epoch, as {@link com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link
- * RefScriptCapSchedule} keep theirs. Nothing is mutated in place: the arrays are folds of the base
- * and the history, so a rollback ({@link #discardAfter}) is exact and a re-crossing replaces its
- * epoch's entry (idempotent).
+ * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}: 54 on a
+ * Dijkstra-born chain, 31 on a Conway-born one) plus what the RATIFY monitor enacted since, kept
+ * as the raw {@code protocol_param_update} maps per ENTERING epoch, as {@link
+ * com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link RefScriptCapSchedule} keep theirs.
+ * Nothing is mutated in place: the arrays are folds of the base and the history, so a rollback
+ * ({@link #discardAfter}) is exact and a re-crossing replaces its epoch's entry (idempotent).
  *
  * <p>Two views:
  *
@@ -147,11 +147,14 @@ public final class GenesisParamState {
   private long generation;
 
   /**
-   * @param baseEntries the 54 genesis entries
+   * @param baseEntries the genesis entries: 54 on a Dijkstra-born chain ({@link
+   *     GenesisPParams#WIDTH}), 31 on a Conway-born one ({@link GenesisPParams#CONWAY_WIDTH})
    */
   public GenesisParamState(List<byte[]> baseEntries) {
-    if (baseEntries.size() != GenesisPParams.WIDTH) {
-      throw new IllegalArgumentException("expected 54 entries, got " + baseEntries.size());
+    if (baseEntries.size() != GenesisPParams.WIDTH
+        && baseEntries.size() != GenesisPParams.CONWAY_WIDTH) {
+      throw new IllegalArgumentException(
+          "expected 54 or 31 entries, got " + baseEntries.size());
     }
     List<byte[]> copy = new ArrayList<>(baseEntries.size());
     for (byte[] e : baseEntries) {
@@ -373,6 +376,12 @@ public final class GenesisParamState {
       byte[] value = r.copyBytes(start, r.position());
       int idx = GenesisPParams.indexOfUpdateKey(key);
       if (idx < 0 || (followedOnly && !FOLLOWED_KEYS.contains((int) key))) {
+        continue;
+      }
+      if (idx >= entries.size()) {
+        // A Dijkstra-keyed update (34-56) on a Conway-width state: no slot holds it, so the
+        // fold keeps the entries it has — fail-closed by position (a Dijkstra-era overlay never
+        // lands on a Conway slot), never by exception.
         continue;
       }
       entries.set(

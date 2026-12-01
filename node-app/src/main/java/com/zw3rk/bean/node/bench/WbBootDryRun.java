@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.node.genesis.BirthEra;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.DijkstraGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -27,7 +28,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Optional;
 import java.util.stream.Stream;
 
 /**
@@ -51,7 +51,9 @@ public final class WbBootDryRun {
    * Workbench-style launch inputs. {@code keysDir} is the parent of the per-pool key directories
    * (each holding {@code kes.skey} / {@code vrf.skey} / {@code opcert.cert}, see {@code
    * PoolKeys.loadFrom}); null selects relay/follower mode (no {@code --producer}). {@code dbDir}
-   * null keeps the node's historical {@code db/&lt;network&gt;} default.
+   * null keeps the node's historical {@code db/&lt;network&gt;} default. {@code nodeConfig} is
+   * the node configuration file carrying the {@code Test*HardForkAtEpoch} schedule (null: the
+   * legacy rule judges the shelley genesis major alone).
    */
   public record Inputs(
       Path genesisDir,
@@ -61,7 +63,8 @@ public final class WbBootDryRun {
       Path socketPath,
       String network,
       boolean leios,
-      Path dbDir) {}
+      Path dbDir,
+      Path nodeConfig) {}
 
   /**
    * The dry-run outcome: the resolved argv (empty when errors block it), and the findings.
@@ -138,7 +141,7 @@ public final class WbBootDryRun {
       }
     }
     if (shelley != null) {
-      checkEraAtEpochZero(shelley, inputs.leios(), warnings, errors);
+      checkEraAtEpochZero(shelley, inputs.leios(), shelleyFile, inputs.nodeConfig(), warnings, errors);
     }
 
     List<Path> poolDirs = resolvePoolDirs(inputs.keysDir(), errors);
@@ -240,29 +243,36 @@ public final class WbBootDryRun {
 
   /**
    * Era-at-epoch-zero guard. This launcher only boots devnets <em>born</em> in the running era
-   * (Conway, or Dijkstra under {@code --leios}): a genesis whose {@code protocolVersion.major}
-   * maps to a pre-Conway era would need hard-fork transitions after epoch 0 that the dry-run
-   * does not model, so it warns and clears argvPlausible. An <em>unknown</em> major fails closed with
-   * an error — {@link Era} documents that callers must never default it to Conway. A Dijkstra
-   * genesis without {@code --leios} warns: per {@link Era}, a chain enacting major 12 halts the
-   * follow of a Conway-ceiling node.
+   * (Conway, or Dijkstra under {@code --leios}). The birth era comes from the node config's
+   * {@code Test*HardForkAtEpoch} schedule ({@code nodeConfigFile}, else the {@code
+   * cardano.bean.nodeConfig} property, else the {@code config.json} sibling) judged against the
+   * genesis major ({@link BirthEra} — the same rule the wrapper and the real boot enforce); with
+   * no schedule the legacy rule judges the genesis major alone. A combination the boot cannot
+   * model is an error; a Dijkstra birth without {@code --leios} warns (per {@link Era}, a chain
+   * enacting major 12 halts the follow of a Conway-ceiling node — the wrapper passes {@code
+   * --leios} for it).
    */
   static void checkEraAtEpochZero(
-      ShelleyGenesis shelley, boolean leios, List<String> warnings, List<String> errors) {
-    Optional<Era> era = shelley.protocolVersionEra();
-    if (era.isEmpty()) {
-      errors.add("era unknown: shelley-genesis protocolVersion.major has no Era mapping — "
-          + "refusing fail-closed rather than assuming Conway");
+      ShelleyGenesis shelley,
+      boolean leios,
+      Path shelleyGenesisFile,
+      Path nodeConfigFile,
+      List<String> warnings,
+      List<String> errors) {
+    com.zw3rk.bean.node.NodeConfigFile nodeConfig =
+        com.zw3rk.bean.node.NodeConfigFile.locate(
+            nodeConfigFile, System::getProperty, shelleyGenesisFile);
+    BirthEra.Verdict birth =
+        BirthEra.infer(
+            nodeConfig.loaded() ? nodeConfig.keys() : null, shelley.protocolMajor());
+    if (birth.birth().isEmpty()) {
+      errors.add("birth era: " + birth.refusal());
       return;
     }
-    Era e = era.get();
-    if (e != Era.CONWAY && e != Era.DIJKSTRA) {
-      warnings.add("era not at epoch 0: shelley-genesis protocolVersion.major maps to "
-          + e.displayName() + " — this launcher only boots devnets born in "
-          + (leios ? "Dijkstra" : "Conway") + " at epoch 0");
-    } else if (e == Era.DIJKSTRA && !leios) {
-      warnings.add("era not at epoch 0 for this flag set: genesis is Dijkstra but --leios is "
-          + "off — the node would run a Conway ceiling and halt at the fork");
+    Era e = birth.birth().get();
+    if (e == Era.DIJKSTRA && !leios) {
+      warnings.add("era not at epoch 0 for this flag set: the schedule is born in Dijkstra but "
+          + "--leios is off — the node would run a Conway ceiling and halt at the fork");
     }
   }
 

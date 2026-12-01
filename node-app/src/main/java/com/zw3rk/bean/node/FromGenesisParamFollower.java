@@ -108,24 +108,43 @@ public final class FromGenesisParamFollower {
   }
 
   /**
-   * Build B1's state from the genesis files beside {@code shelleyGenesisFile}. The era path is an
-   * assumption bean cannot check (it reads no {@code Test*HardForkAtEpoch}): a shelley genesis that
-   * states protocol major 12 and a dijkstra genesis with the rc-2026w41 keys mean a chain born in
-   * the Dijkstra era, every earlier era crossed at slot 0. Never throws.
+   * Build B1's state from the genesis files beside {@code shelleyGenesisFile}. The birth era is
+   * inferred from the staged node config's {@code Test*HardForkAtEpoch} schedule ({@link
+   * com.zw3rk.bean.node.genesis.BirthEra} — the same rule the wrapper enforces, read from the
+   * {@code config.json} sibling the wrapper stages); without that sibling the legacy rule judges
+   * the genesis major alone. A Dijkstra birth (major 12 with a W42 dijkstra genesis) builds the
+   * 54-entry Dijkstra state; a Conway birth builds the 31-entry Conway state from the alonzo
+   * (cost models) and conway (governance) siblings. Never throws.
    */
   static Built build(Path shelleyGenesisFile, ShelleyGenesis shelley) {
     if (shelleyGenesisFile == null || shelley == null) {
       return Built.notBuilt("no shelley genesis file");
     }
     try {
-      if (shelley.protocolMajor() != ASSUMED_MAJOR) {
-        return Built.notBuilt(
-            "shelley-genesis protocol major " + shelley.protocolMajor() + " is not 12");
+      com.zw3rk.bean.node.NodeConfigFile nodeConfig =
+          com.zw3rk.bean.node.NodeConfigFile.locate(null, System::getProperty, shelleyGenesisFile);
+      if (nodeConfig.state()
+          == com.zw3rk.bean.node.NodeConfigFile.State.FAILED) {
+        return Built.notBuilt("node config unusable: " + nodeConfig.problem());
+      }
+      com.zw3rk.bean.node.genesis.BirthEra.Verdict birth =
+          com.zw3rk.bean.node.genesis.BirthEra.infer(
+              nodeConfig.loaded() ? nodeConfig.keys() : null, shelley.protocolMajor());
+      if (birth.birth().isEmpty()) {
+        return Built.notBuilt(birth.refusal());
+      }
+      if (birth.birth().get()
+          == com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA) {
+        return new Built(
+            new GenesisParamState(
+                com.zw3rk.bean.ledger.conway.GenesisPParams.build(
+                    GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley))),
+            null);
       }
       return new Built(
           new GenesisParamState(
-              com.zw3rk.bean.ledger.conway.GenesisPParams.build(
-                  GenesisParamInputs.readSiblings(shelleyGenesisFile, shelley))),
+              com.zw3rk.bean.ledger.conway.GenesisPParams.buildConway(
+                  GenesisParamInputs.readConwaySiblings(shelleyGenesisFile, shelley))),
           null);
     } catch (IOException | RuntimeException e) {
       return Built.notBuilt(e.getMessage() == null ? e.toString() : e.getMessage());

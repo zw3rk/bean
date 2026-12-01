@@ -45,6 +45,17 @@ final class GenesisParamStateTest {
     return e;
   }
 
+  /** WB-11: a Conway-width (31-entry) base — the first 31 slots of {@link #base()}. */
+  private static List<byte[]> conwayBase() {
+    List<byte[]> e = new ArrayList<>();
+    for (int i = 0; i < GenesisPParams.CONWAY_WIDTH; i++) {
+      e.add(new CborWriter().writeUInt(2000 + i).toByteArray());
+    }
+    e.set(12, new CborWriter().writeArrayHeader(2).writeUInt(8).writeUInt(0).toByteArray());
+    e.set(15, new CostModels(Map.of(0, new long[] {1, 2}, 2, new long[] {3})).encodeCbor());
+    return e;
+  }
+
   private static byte[] update(long... keyValue) {
     CborWriter w = new CborWriter().writeMapHeader(keyValue.length / 2);
     for (int i = 0; i < keyValue.length; i += 2) {
@@ -103,6 +114,28 @@ final class GenesisParamStateTest {
         new CborWriter().writeArrayHeader(2).writeUInt(13).writeUInt(0).toByteArray(),
         entry(s.servedArrayFor(25), 12));
     assertArrayEquals(entry(s.servedArrayFor(30), 12), entry(s.enactedArrayFor(30), 12));
+  }
+
+  @Test
+  void conwayWidthStateServesItsBase() {
+    GenesisParamState s = new GenesisParamState(conwayBase());
+    byte[] want = GenesisPParams.toArray(conwayBase());
+    assertArrayEquals(want, s.servedArrayFor(0));
+    assertArrayEquals(want, s.enactedArrayFor(99));
+  }
+
+  @Test
+  void dijkstraKeyedUpdateOnConwayWidthStateKeepsTheBase() {
+    GenesisParamState s = new GenesisParamState(conwayBase());
+    // Key 34 (maxRefScriptSizePerBlock) lands on slot 31: no slot on a 31-entry state. The fold
+    // keeps the base instead of throwing (fail-closed by position), with no stale record (a
+    // followed key is served, never deferred) and no fold failure (the update decodes).
+    s.enact(5, List.of(update(34, 77)));
+    assertArrayEquals(GenesisPParams.toArray(conwayBase()), s.servedArrayFor(9));
+    assertArrayEquals(GenesisPParams.toArray(conwayBase()), s.enactedArrayFor(9));
+    assertTrue(s.staleSince(9).isEmpty());
+    assertEquals(0, s.foldFailureTotal());
+    assertEquals(0, s.staleDistinctTotal());
   }
 
   @Test

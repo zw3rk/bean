@@ -91,7 +91,8 @@ final class Regression_ndc4_fix4_live_committee_entered_epoch_is_seeded {
             new AtomicReference<>(),
             EPOCHS,
             null,
-            () -> 0L);
+            () -> 0L,
+            Optional.empty());
 
     assertNotNull(seed, "fixture: the snapshot seed is built");
     assertEquals(7L, seed.bootstrapEpoch());
