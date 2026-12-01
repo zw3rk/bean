@@ -663,8 +663,6 @@ final class LedgerStage {
     final int securityParamK = bootConfig.securityParamK();
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final Path shelleyGenesisFile = bootConfig.shelleyGenesisFile();
-    final ShelleyGenesisInjection genesisInjection =
-        bootConfig.genesisInjection().orElse(null);
     final java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         localServices.sigmaFoldReport();
     final java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
@@ -674,6 +672,13 @@ final class LedgerStage {
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
     final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
     final NetworkTarget target = bootConfig.target();
+    // The shared injection, resolved only on a snapshot-less boot: the tracker seed is the only
+    // reader from here (the UTxO seed read it earlier), and a snapshot boot seeds from the snapshot,
+    // so resolving here would parse a document nothing uses. Released below, once the settled seed
+    // (the last consumer) is done, so the million-entry maps never outlive the boot.
+    final GenesisInjectionHolder injectionHolder = bootConfig.genesisInjection();
+    final ShelleyGenesisInjection genesisInjection =
+        snapshotStateBytes == null ? injectionHolder.get().orElse(null) : null;
     // L-RAT: the governance enactor needs the live treasury pot, but the LedgerStateTracker that
     // owns it is built below. Hand the wiring a supplier over this holder and fill it once the
     // tracker exists; until then it reads 0, which stalls a treasury withdrawal instead of
@@ -955,6 +960,13 @@ final class LedgerStage {
             "↻ #157 settled checkpointer disabled (writes off this run): " + e);
       }
     }
+
+    // The tracker seed (live and settled) is the last consumer of the shared genesis injection —
+    // the UTxO seed read it earlier and nothing downstream does — so release the million-entry maps
+    // (and the raw document, if still unparsed on a snapshot boot) here. The follow loop captures
+    // bootConfig until shutdown: without this the injection would pin gigabytes for the node's whole
+    // life. Idempotent; a no-op when the boot never parsed.
+    injectionHolder.release();
 
     // Before any certificate fold. ValidationStage attaches the ledger listener later, so the seed
     // writes both indexes here. Absent genesis, or a major that is not positive, leaves major 9.

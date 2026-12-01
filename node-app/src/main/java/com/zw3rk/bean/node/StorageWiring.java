@@ -57,7 +57,7 @@ final class StorageWiring {
       Path tablesFile,
       int networkId,
       Path shelleyGenesisFile,
-      Optional<ShelleyGenesisInjection> genesisInjection,
+      GenesisInjectionHolder genesisInjection,
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
       throws Exception {
@@ -87,19 +87,22 @@ final class StorageWiring {
                       @Override
                       public RawUtxoStore fromGenesis(Path genesis, Path utxoDir)
                           throws IOException {
-                        // The injection is parsed once per boot (BootConfigStage) and shared
-                        // with the tracker seed: no second read or parse of the document here.
-                        // It reads both genesis layouts and throws on anything unrecognised, so
-                        // an injection-layout genesis can no longer seed a silent 0-entry UTxO.
-                        // Fail-closed: this arm only runs for a genesis boot, which always
-                        // carries the injection.
+                        // The injection is parsed once per boot and shared with the tracker seed:
+                        // no second read or parse of the document here. It reads both genesis
+                        // layouts and throws on anything unrecognised, so an injection-layout
+                        // genesis can no longer seed a silent 0-entry UTxO. Resolved inside this
+                        // arm (not at the call site), so a snapshot boot — which never runs this
+                        // arm — never parses. Fail-closed: this arm only runs for a genesis boot,
+                        // which always carries the injection.
                         return RawUtxoBootstrap.fromGenesis(
                             readShelleyGenesisSeed(
-                                genesisInjection.orElseThrow(
-                                    () ->
-                                        new IllegalStateException(
-                                            "from-genesis UTxO seed without a genesis"
-                                                + " injection")),
+                                genesisInjection
+                                    .get()
+                                    .orElseThrow(
+                                        () ->
+                                            new IllegalStateException(
+                                                "from-genesis UTxO seed without a genesis"
+                                                    + " injection")),
                                 genesis),
                             utxoDir);
                       }

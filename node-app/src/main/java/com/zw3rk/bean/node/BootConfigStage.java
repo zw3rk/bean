@@ -32,7 +32,6 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -115,10 +114,11 @@ final class BootConfigStage {
       boolean enforcePinnedSnapshotRoots,
       boolean enforceValidation,
       java.util.OptionalLong genesisGovActionLifetime,
-      // The whole shelley-genesis funding/staking document parsed ONCE here (funding + staking +
-      // pool parameters), handed to the UTxO seed and the ledger-state tracker seed so no stage
-      // re-reads the document. Empty when no shelley genesis was given.
-      Optional<ShelleyGenesisInjection> genesisInjection,
+      // The whole shelley-genesis funding/staking document, parsed ONCE and shared by the UTxO
+      // seed and the ledger-state tracker seed so no stage re-reads the document. The holder parses
+      // lazily on the first seed (a snapshot boot never parses) and the tracker seed releases it,
+      // so the million-entry maps never outlive the boot. Empty when no shelley genesis was given.
+      GenesisInjectionHolder genesisInjection,
       int hotTarget,
       boolean insecureSnapshot,
       Path leadershipIcal,
@@ -139,7 +139,6 @@ final class BootConfigStage {
       int securityParamK,
       Optional<ShelleyGenesis> shelleyGenesis,
       Path shelleyGenesisFile,
-      String shelleyGenesisJson,
       Path snapshotState,
       Path socket,
       NetworkTarget target,
@@ -214,17 +213,15 @@ final class BootConfigStage {
     // The funding/staking injection, parsed ONCE with the sidecar directory (the same resolution
     // the off-heap UTxO seed uses, so both seeds read one file one way). The UTxO seed, the
     // tracker seed and the rewards seed share this instance instead of re-parsing the document.
-    Optional<ShelleyGenesisInjection> genesisInjection =
-        shelleyGenesisJson == null
-            ? Optional.empty()
-            : BootTimers.global()
-                .phase(
-                    "boot.genesis-inject",
-                    () ->
-                        Optional.of(
-                            ShelleyGenesisInjection.parse(
-                                shelleyGenesisJson,
-                                shelleyGenesisFile.toAbsolutePath().getParent())));
+    // Lazy: the holder parses on the first seed, so a snapshot boot (which seeds from the snapshot,
+    // never from genesis) never parses; the tracker seed releases it, so the maps never outlive
+    // the boot.
+    GenesisInjectionHolder genesisInjection =
+        GenesisInjectionHolder.forBoot(
+            shelleyGenesisJson,
+            shelleyGenesisFile == null
+                ? null
+                : shelleyGenesisFile.toAbsolutePath().getParent());
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
@@ -519,7 +516,6 @@ final class BootConfigStage {
         securityParamK,
         shelleyGenesis,
         shelleyGenesisFile,
-        shelleyGenesisJson,
         snapshotState,
         socket,
         target,

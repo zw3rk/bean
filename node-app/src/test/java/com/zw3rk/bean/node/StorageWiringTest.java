@@ -29,7 +29,6 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -51,9 +50,8 @@ final class StorageWiringTest {
         /* tablesFile= */ null,
         0,
         genesisFile,
-        Optional.of(
-            ShelleyGenesisInjection.parse(
-                Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent())),
+        GenesisInjectionHolder.forBoot(
+            Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent()),
         /* basePoint= */ null,
         GENESIS);
   }
@@ -68,7 +66,7 @@ final class StorageWiringTest {
             /* tablesFile= */ null,
             0,
             /* shelleyGenesisFile= */ null,
-            Optional.empty(),
+            GenesisInjectionHolder.empty(),
             /* basePoint= */ null,
             GENESIS);
     assertNull(stores.rawUtxo(), "a pure relay wires no off-heap base store");
@@ -91,9 +89,8 @@ final class StorageWiringTest {
             /* tablesFile= */ null,
             0,
             genesisFile,
-            Optional.of(
-                ShelleyGenesisInjection.parse(
-                    Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent())),
+            GenesisInjectionHolder.forBoot(
+                Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent()),
             /* basePoint= */ null,
             GENESIS);
 
@@ -245,8 +242,9 @@ final class StorageWiringTest {
   void unreadableGenesisFailsLoudlyRatherThanSeedingNothing(@TempDir Path dbDir) throws Exception {
     // A genesis matching NEITHER supported layout must stop the boot. The old reader matched the
     // top-level shape with no else-branch, so anything unrecognised became a silent 0-entry base —
-    // the node then ran on an empty UTxO with no diagnostic at all. The shared injection is
-    // parsed before any store exists, so the boot stops there.
+    // the node then ran on an empty UTxO with no diagnostic at all. The shared injection parses on
+    // the first seed (inside the from-genesis arm, before any entry is written), so the boot stops
+    // there.
     Path genesisFile = dbDir.resolve("shelley-genesis.json");
     Files.writeString(genesisFile, "{\"initialFunds\": \"see the sidecar\"}");
 
@@ -270,7 +268,7 @@ final class StorageWiringTest {
                     /* tablesFile= */ null,
                     0,
                     genesisFile,
-                    Optional.empty(),
+                    GenesisInjectionHolder.empty(),
                     /* basePoint= */ null,
                     GENESIS));
     assertTrue(
