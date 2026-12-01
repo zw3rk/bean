@@ -64,12 +64,14 @@ import java.util.OptionalLong;
  * paths. A rollback carries no bytes, so the last numbers are retained (bounded below) and the
  * target's number is republished; an unknown number is {@code -1}, never a guess.
  *
- * <p><b>Erratum 2026-11-30 (S4a; owner go).</b> Because this publisher runs last, in-composite
- * block sinks must not read {@code tip()}/{@code atTip()}: while a member applies block N the
- * tip still names N-1 and the tracker already sits at N, so the read would judge N against
- * N-1 state. The mempool keeps reading the tracker until LAP becomes the live ledger (L1/L2).
- * The full text lives on {@link com.zw3rk.bean.consensus.ledger.LiveLedger}; the acceptance
- * test is {@code LiveLedgerInCompositeProbeTest} (kept {@code @Disabled} until then).
+ * <p><b>Erratum 2026-11-30 (S4a; owner go; scope tightened).</b> Because this publisher runs last,
+ * while a member applies block N the tip still names N-1 and the tracker already sits at N. No
+ * reader may mix a {@code tip()}/{@code atTip()} read with live tracker state, and no member after
+ * SIGMA (MEMPOOL, RATIFY) may rely on the tip naming the block being applied; in-composite reads
+ * that run before the tracker commits N (UTXO-phase cert verifier, SIGMA boundary warm) are fine.
+ * The mempool keeps reading the tracker until LAP becomes the live ledger (L1/L2). The full text
+ * lives on {@link com.zw3rk.bean.consensus.ledger.LiveLedger}; the acceptance test is {@code
+ * LiveLedgerInCompositeProbeTest} (kept {@code @Disabled} until then).
  */
 final class TipPublisher implements BlockSink {
 

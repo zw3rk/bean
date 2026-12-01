@@ -521,9 +521,11 @@ final class Regression_con24_1_single_peer_exact_k_rollback_and_reorg {
         } catch (AssertionError order) {
           orderFailure.set(order);
         }
-        rolledBack.set(true);
       }
       super.rollbackTo(point);
+      // After the super call: the main thread wakes on this flag and reads the plain
+      // applied/rollbacks fields, which must already reflect the rollback (load flake).
+      rolledBack.set(true);
     }
   }
 

@@ -50,14 +50,21 @@ import java.util.Set;
  * <p>This interface is also {@link PoolDistributionSource}, {@link RewardAccountView} and {@link
  * TickedLedgerView.Source}: the seams the tracker implements today.
  *
- * <p><b>Erratum 2026-11-30 (S4a; owner go).</b> In-composite block sinks must not read {@link
- * #tip()} or {@link #atTip()}. The tip publisher runs last in the follow composite, so while a
- * member applies block N the tip still names N-1 while the tracker already sits at N: the
- * MEMPOOL-phase revalidate would judge block N against N-1 certs, gov, epoch and treasury with
- * N UTxO and rewards, and a forge read between RATIFY and TIP_PUBLISH would see
- * ratifyEntered = E+1 against ledger epoch E. The mempool therefore keeps reading the tracker
- * until LAP becomes the live ledger (L1/L2). Acceptance test: {@code
- * LiveLedgerInCompositeProbeTest}, kept {@code @Disabled} until then.
+ * <p><b>Erratum 2026-11-30 (S4a; owner go; scope tightened after the S4 subset review).</b> The
+ * tip publisher runs last in the follow composite, so while a member applies block N the tip still
+ * names N-1 while the tracker already sits at N. Rule: no reader may mix a {@link #tip()}/{@link
+ * #atTip()} read with live tracker state, and no member after SIGMA (MEMPOOL, RATIFY) may rely on
+ * the tip naming the block being applied. A reader that needs block-N consistency reads the tracker
+ * (from L2, LAP). Reads inside the composite that run before the tracker commits N are allowed:
+ * the cert verifier in the UTXO phase and the boundary warm in SIGMA see an N-1 tip and an N-1
+ * tracker alike. The reader that did mix them is {@code LeiosBootWiring.tipLedgerState} (typed
+ * priors on, between SIGMA and TIP_PUBLISH: N-1 keys from the tip beside the tracker's block-N
+ * distribution); it now serves through the LiveLedger only when the view's point is the tracker's
+ * applied point. The MEMPOOL-phase revalidate would judge block N against N-1 certs, gov, epoch and
+ * treasury with N UTxO and rewards, and a forge read between RATIFY and TIP_PUBLISH would see
+ * ratifyEntered = E+1 against ledger epoch E, so the mempool keeps reading the tracker until LAP
+ * becomes the live ledger (L1/L2). Acceptance test: {@code LiveLedgerInCompositeProbeTest}, kept
+ * {@code @Disabled} until then.
  */
 public interface LiveLedger
     extends PoolDistributionSource, RewardAccountView, TickedLedgerView.Source {

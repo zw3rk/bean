@@ -107,7 +107,7 @@ final class FollowSinkStage {
       SinglePeerForkReorg singlePeerForkReorg,
       SinglePeerValidationWindow singlePeerValidationWindow,
       // S4a (fold-l0): the LiveLedger over today's trackers, or null on a boot with no
-      // stateful stack (persist-only). S4b+ move the forge, N2C and governance readers onto it.
+      // stateful stack (persist-only). S4b+ move the forge and N2C readers onto it.
       // The mempool stays on the tracker (owner decision 2026-11-30).
       com.zw3rk.bean.consensus.ledger.LiveLedger liveLedger) {}
 

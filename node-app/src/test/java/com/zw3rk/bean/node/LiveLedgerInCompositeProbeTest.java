@@ -41,7 +41,8 @@ import org.junit.jupiter.api.io.TempDir;
  *
  * <p>The mempool keeps reading the tracker until LAP becomes the live ledger (L1/L2). Enable
  * this test then (or when the tip publishes right after SIGMA instead); it names the applied
- * block then. The viewAt alternative is closed: mempool-called sources must not take the
+ * block then. It is built on {@code TrackerLiveLedgerFixtures}, so it must be ported to the LAP
+ * stack before it can be enabled. The viewAt alternative is closed: mempool-called sources must not take the
  * ordering lock (M1).
  */
 final class LiveLedgerInCompositeProbeTest {
