@@ -786,20 +786,24 @@ final class LedgerStage {
     // snapshot-less boot's relaxed mempool means requireProducerValidationStateSource below
     // cannot catch a null tracker either.
     LedgerStateTracker ledgerStateTracker =
-        buildLedgerStateTracker(
-            snapshotStateBytes,
-            snapshotUtxo,
-            network,
-            target.magic(),
-            shelleyGenesis,
-            shelleyGenesisJson,
-            // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at settledPoint (+ re-
-            // derive incremental stake from the resumed overlay) instead of snapshot-seeding; the
-            // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
-            // seed.
-            sigmaResume ? ledgerResume : Optional.empty(),
-            genesisGovActionLifetime, // sigma-8b
-            securityParamK); // K-KPARAM: the undo log covers exactly what the store admits
+        BootTimers.global()
+            .phase(
+                "boot.tracker-seed",
+                () ->
+                    buildLedgerStateTracker(
+                        snapshotStateBytes,
+                        snapshotUtxo,
+                        network,
+                        target.magic(),
+                        shelleyGenesis,
+                        shelleyGenesisJson,
+                        // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at
+                        // settledPoint (+ re-derive incremental stake from the resumed overlay)
+                        // instead of snapshot-seeding; the boot replay then folds only
+                        // (settledPoint, tip]. Empty ⇒ the unchanged snapshot seed.
+                        sigmaResume ? ledgerResume : Optional.empty(),
+                        genesisGovActionLifetime, // sigma-8b
+                        securityParamK)); // K-KPARAM: the undo log covers exactly what the store admits
     if (ledgerStateTracker != null) {
       // WS44: σ reads each phase-2-invalid transaction's forfeited collateral from the record the
       // UTxO sink wrote, before any fold below (the from-genesis rebuild, the boot replay).
@@ -1004,9 +1008,15 @@ final class LedgerStage {
       // B1: the from-genesis parameter state. The mempool runs on it (OWNER 2026-11-02: the
       // network's parameters, every enacted key), handed over before the re-fold so the re-fold
       // brings it to the tip's epoch; the shadow compares it with what each consumer uses.
-      FromGenesisParamFollower.Built b1 = genesisParamState(bootConfig);
+      FromGenesisParamFollower.Built b1 =
+          BootTimers.global().phase("boot.pparams-build", () -> genesisParamState(bootConfig));
       final FromGenesisParamFollower follower =
-          FromGenesisParamFollower.arm(b1, mempool, bootStorage.fromGenesisMempoolBase() != null);
+          BootTimers.global()
+              .phase(
+                  "boot.pparams-arm",
+                  () ->
+                      FromGenesisParamFollower.arm(
+                          b1, mempool, bootStorage.fromGenesisMempoolBase() != null));
       paramFollower = follower;
       if (follower != null) {
         follower.attachBlockValidator(blockValidator); // B5: before the re-fold, as the mempool
@@ -1084,8 +1094,16 @@ final class LedgerStage {
     }
 
     FromGenesisEpochNonce fromGenesisEpochNonce =
-        buildFromGenesisEpochNonce(
-            producerMode, snapshotStateBytes, shelleyGenesis, shelleyGenesisFile, chainDb);
+        BootTimers.global()
+            .phase(
+                "boot.eta",
+                () ->
+                    buildFromGenesisEpochNonce(
+                        producerMode,
+                        snapshotStateBytes,
+                        shelleyGenesis,
+                        shelleyGenesisFile,
+                        chainDb));
 
     startMithrilSigner(
         cfg,

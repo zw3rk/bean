@@ -59,31 +59,38 @@ final class StorageWiring {
       Path shelleyGenesisFile,
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
-      throws IOException {
+      throws Exception {
     // F2 gate: seed and maintain the exact live count only when the locli trace is installed.
     // StorageStage installs before the live store is built, so the holder is final here; the
     // sampler start independently requires it. With the trace off at boot there is no seed walk
     // and no per-block counting, and liveView.size() is the pre-F2 approximate, as on master.
     boolean countLive = LocliTraceHookup.installed() != null;
-    return SnapshotUtxoStores.build(
-        dbDir,
-        tablesFile,
-        networkId,
-        shelleyGenesisFile,
-        basePoint,
-        genesisPoint,
-        new RawBaseFactory() {
-          @Override
-          public RawUtxoStore fromTables(Path tables, int id, Path utxoDir) throws IOException {
-            return RawUtxoBootstrap.fromTables(tables, id, utxoDir);
-          }
+    return BootTimers.global()
+        .phase(
+            "boot.utxo-seed",
+            () ->
+                SnapshotUtxoStores.build(
+                    dbDir,
+                    tablesFile,
+                    networkId,
+                    shelleyGenesisFile,
+                    basePoint,
+                    genesisPoint,
+                    new RawBaseFactory() {
+                      @Override
+                      public RawUtxoStore fromTables(Path tables, int id, Path utxoDir)
+                          throws IOException {
+                        return RawUtxoBootstrap.fromTables(tables, id, utxoDir);
+                      }
 
-          @Override
-          public RawUtxoStore fromGenesis(Path genesis, Path utxoDir) throws IOException {
-            return RawUtxoBootstrap.fromGenesis(readShelleyGenesisSeed(genesis), utxoDir);
-          }
-        },
-        countLive);
+                      @Override
+                      public RawUtxoStore fromGenesis(Path genesis, Path utxoDir)
+                          throws IOException {
+                        return RawUtxoBootstrap.fromGenesis(
+                            readShelleyGenesisSeed(genesis), utxoDir);
+                      }
+                    },
+                    countLive));
   }
 
   /**

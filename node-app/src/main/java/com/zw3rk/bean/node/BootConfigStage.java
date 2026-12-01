@@ -167,7 +167,10 @@ final class BootConfigStage {
     // raw JSON is kept too: the staking block (pools/stake) is dropped by ShelleyGenesis (a clock/
     // consensus record), and GenesisStakeDistribution re-parses it from the JSON to derive σ.
     String shelleyGenesisJson =
-        shelleyGenesisFile == null ? null : Files.readString(shelleyGenesisFile);
+        shelleyGenesisFile == null
+            ? null
+            : BootTimers.global()
+                .phase("boot.genesis-read", () -> Files.readString(shelleyGenesisFile));
     // sigma-8b: govActionLifetime lives in the CONWAY genesis, which bean's CLI never took. Without
     // it the from-genesis path never tracks tabled proposal deposits (LedgerState gates tracking on
     // a seeded lifetime), so NO deposit is ever returned -- neither at expiry (sigma-4) nor at
@@ -199,7 +202,10 @@ final class BootConfigStage {
     Optional<ShelleyGenesis> shelleyGenesis =
         shelleyGenesisJson == null
             ? Optional.empty()
-            : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
+            : BootTimers.global()
+                .phase(
+                    "boot.genesis-parse",
+                    () -> Optional.of(ShelleyGenesis.parse(shelleyGenesisJson)));
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
