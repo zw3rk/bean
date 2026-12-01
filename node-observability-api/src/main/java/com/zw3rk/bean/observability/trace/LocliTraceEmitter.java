@@ -24,10 +24,15 @@ import java.net.InetAddress;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -57,19 +62,39 @@ import java.util.function.Supplier;
  * non-integral (floating-point) numbers upstream was not read, so doubles use Java's
  * {@link Double#toString(double)}; treat byte-equality of fractional fields as unverified.
  *
- * <p>One {@code putStrLn}-style line per event, flushed per line when the sink is a {@link
- * java.io.Writer}. The emitter is thread-safe: concurrent emits are serialised so lines never
- * interleave.
+ * <p>Two modes: the {@code LocliTraceEmitter(Appendable, ...)} constructors are synchronous —
+ * each {@code emit} formats and writes one {@code putStrLn}-style line under a write lock,
+ * flushing per line when the sink is a {@link java.io.Writer}. The {@link #async(Appendable)}
+ * factories return a lock-free buffered emitter: the caller thread only stamps {@code at} and
+ * the thread id and enqueues, while a single daemon {@code bean-locli-trace-writer} thread
+ * drains batches into a reused buffer and flushes once per batch.
  */
 public final class LocliTraceEmitter implements Flushable, Closeable {
 
   private static final DateTimeFormatter AT_SECONDS =
       DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss").withZone(ZoneOffset.UTC);
 
+  /** Bounded async queue depth: large enough to absorb mempool bursts, small enough to bound. */
+  static final int ASYNC_QUEUE_CAPACITY = 16_384;
+
+  /** Max events formatted into one background write. */
+  static final int ASYNC_BATCH_MAX = 256;
+
+  private static final System.Logger LOG = System.getLogger(LocliTraceEmitter.class.getName());
+
   private final Appendable out;
   private final Supplier<Instant> clock;
   private final String host;
   private final Supplier<String> thread;
+
+  /** Serialises synchronous writes so lines never interleave. Unused on the async path. */
+  private final Object writeLock = new Object();
+
+  private final boolean async;
+  private final ArrayBlockingQueue<Object> queue;
+  private final Thread writer;
+  private final AtomicLong dropped = new AtomicLong();
+  private final AtomicBoolean closed = new AtomicBoolean(false);
 
   /**
    * @param out sink receiving one JSON line plus {@code '\n'} per event
@@ -79,15 +104,76 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
    */
   public LocliTraceEmitter(
       Appendable out, Supplier<Instant> clock, String host, Supplier<String> thread) {
-    this.out = Objects.requireNonNull(out, "out");
-    this.clock = Objects.requireNonNull(clock, "clock");
-    this.host = Objects.requireNonNull(host, "host");
-    this.thread = Objects.requireNonNull(thread, "thread");
+    this(out, clock, host, thread, false);
   }
 
   /** Emitter writing to the given sink with the live clock, host and thread id. */
   public LocliTraceEmitter(Appendable out) {
     this(out, Instant::now, defaultHost(), () -> String.valueOf(Thread.currentThread().threadId()));
+  }
+
+  private LocliTraceEmitter(
+      Appendable out,
+      Supplier<Instant> clock,
+      String host,
+      Supplier<String> thread,
+      boolean async) {
+    this.out = Objects.requireNonNull(out, "out");
+    this.clock = Objects.requireNonNull(clock, "clock");
+    this.host = Objects.requireNonNull(host, "host");
+    this.thread = Objects.requireNonNull(thread, "thread");
+    this.async = async;
+    if (async) {
+      this.queue = new ArrayBlockingQueue<>(ASYNC_QUEUE_CAPACITY);
+      Thread writerThread = new Thread(this::writerLoop, "bean-locli-trace-writer");
+      writerThread.setDaemon(true);
+      writerThread.setUncaughtExceptionHandler(
+          (t, e) -> LOG.log(System.Logger.Level.WARNING, "locli trace writer died: " + e));
+      this.writer = writerThread;
+      writerThread.start();
+    } else {
+      this.queue = null;
+      this.writer = null;
+    }
+  }
+
+  /**
+   * Lock-free buffered emitter: {@code emit} never blocks on I/O and never takes the write lock.
+   * Events that arrive while the bounded queue is full are dropped and counted in {@link
+   * #droppedCount()}.
+   *
+   * @param out sink receiving one JSON line plus {@code '\n'} per event
+   */
+  public static LocliTraceEmitter async(Appendable out) {
+    return new LocliTraceEmitter(
+        out,
+        Instant::now,
+        defaultHost(),
+        () -> String.valueOf(Thread.currentThread().threadId()),
+        true);
+  }
+
+  /**
+   * Test seam for {@link #async(Appendable)} with a fixed clock, host and thread id.
+   *
+   * @param out sink receiving one JSON line plus {@code '\n'} per event
+   * @param clock source of the {@code at} timestamp
+   * @param host value of the {@code host} key
+   * @param thread source of the {@code thread} key
+   */
+  public static LocliTraceEmitter async(
+      Appendable out, Supplier<Instant> clock, String host, Supplier<String> thread) {
+    return new LocliTraceEmitter(out, clock, host, thread, true);
+  }
+
+  /** Whether this emitter background-batches writes ({@code true}) or writes inline. */
+  public boolean isAsync() {
+    return async;
+  }
+
+  /** Events dropped because the async queue was full. Always zero for synchronous emitters. */
+  public long droppedCount() {
+    return dropped.get();
   }
 
   /**
@@ -109,33 +195,61 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   }
 
   /** Emits one event: stamps {@code at}/{@code thread} and writes the envelope line. */
-  public synchronized void emit(TraceEvent event) {
-    emit(event.namespace(), event.data(), clock.get());
+  public void emit(TraceEvent event) {
+    Objects.requireNonNull(event, "event");
+    if (async) {
+      emitAsync(event.namespace(), event.data());
+    } else {
+      synchronized (writeLock) {
+        emitFormatted(event.namespace(), event.data(), clock.get(), thread.get());
+      }
+    }
   }
 
   /** Emits one raw namespace plus data payload (must contain {@code kind}). */
-  public synchronized void emit(String namespace, Map<String, Object> data) {
-    emit(namespace, data, clock.get());
+  public void emit(String namespace, Map<String, Object> data) {
+    if (async) {
+      emitAsync(namespace, data);
+    } else {
+      synchronized (writeLock) {
+        emitFormatted(namespace, data, clock.get(), thread.get());
+      }
+    }
   }
 
-  private void emit(String namespace, Map<String, Object> data, Instant at) {
+  /**
+   * Async fast path: validates and stamps on the caller thread, then enqueues without holding
+   * any I/O lock. Never blocks: a full queue drops and counts. The queued map must not be
+   * mutated after this call returns; every {@code TraceEvents} factory hands over a fresh map.
+   */
+  private void emitAsync(String namespace, Map<String, Object> data) {
     Objects.requireNonNull(namespace, "namespace");
     Objects.requireNonNull(data, "data");
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
+    if (closed.get()) {
+      throw new IllegalStateException("locli trace emitter is closed");
+    }
+    Instant at = clock.get();
+    Objects.requireNonNull(at, "at");
+    String tid = thread.get();
+    Objects.requireNonNull(tid, "thread");
+    if (!queue.offer(new QueuedEvent(namespace, data, at, tid))) {
+      dropped.incrementAndGet();
+    }
+  }
+
+  private void emitFormatted(String namespace, Map<String, Object> data, Instant at, String tid) {
+    Objects.requireNonNull(namespace, "namespace");
+    Objects.requireNonNull(data, "data");
+    Objects.requireNonNull(at, "at");
+    Objects.requireNonNull(tid, "thread");
+    if (!data.containsKey("kind")) {
+      throw new IllegalArgumentException("trace data must carry a 'kind' key");
+    }
     StringBuilder line = new StringBuilder(256);
-    line.append("{\"at\":\"");
-    appendAt(line, at);
-    line.append("\",\"ns\":\"");
-    appendStringBody(line, namespace);
-    line.append("\",\"data\":");
-    appendValue(line, new TreeMap<>(data));
-    line.append(",\"thread\":\"");
-    appendStringBody(line, thread.get());
-    line.append("\",\"host\":\"");
-    appendStringBody(line, host);
-    line.append("\"}\n");
+    formatLine(line, namespace, data, at, tid);
     try {
       out.append(line);
       if (out instanceof java.io.Writer writer) {
@@ -146,15 +260,87 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     }
   }
 
-  /** Formats {@code at} per the upstream rule: no fraction when zero, else trimmed to 9 digits. */
+  /** Formats one envelope line; the caller owns buffering, locking and flushing. */
+  private void formatLine(
+      StringBuilder line, String namespace, Map<String, Object> data, Instant at, String tid) {
+    line.append("{\"at\":\"");
+    appendAt(line, at);
+    line.append("\",\"ns\":\"");
+    appendStringBody(line, namespace);
+    line.append("\",\"data\":");
+    appendValue(line, data);
+    line.append(",\"thread\":\"");
+    appendStringBody(line, tid);
+    line.append("\",\"host\":\"");
+    appendStringBody(line, host);
+    line.append("\"}\n");
+  }
+
+  /**
+   * Formats {@code at} per the upstream rule: no fraction when zero, otherwise the 9-digit
+   * nanosecond fraction with trailing zeros removed. Integer arithmetic only: no {@code
+   * String.format}, no regex, locale-independent ASCII digits.
+   */
   static void appendAt(StringBuilder sb, Instant at) {
     sb.append(AT_SECONDS.format(at));
     int nano = at.getNano();
     if (nano != 0) {
-      String frac = String.format(java.util.Locale.ROOT, "%09d", nano).replaceFirst("0+$", "");
-      sb.append('.').append(frac);
+      int n = nano;
+      int digits = 9;
+      while (n % 10 == 0) {
+        n /= 10;
+        digits--;
+      }
+      int pow = 1;
+      for (int i = 1; i < digits; i++) {
+        pow *= 10;
+      }
+      sb.append('.');
+      for (int i = 0; i < digits; i++) {
+        int d = n / pow;
+        sb.append((char) ('0' + d));
+        n -= d * pow;
+        pow /= 10;
+      }
     }
     sb.append('Z');
+  }
+
+  /**
+   * Renders {@code map} with ascending key order (aeson order) while avoiding a {@code TreeMap}
+   * copy when the map is already sorted: empty and single-entry maps are trivially ordered, and
+   * naturally-ordered sorted maps (including {@code TreeMap}) plus any map whose iteration
+   * already ascends are used as-is. Anything else falls back to a {@code TreeMap} copy, so the
+   * bytes are identical either way.
+   */
+  @SuppressWarnings("unchecked")
+  private static Iterable<Map.Entry<String, Object>> sortedEntries(Map<?, ?> map) {
+    if (map.size() <= 1) {
+      return (Iterable<Map.Entry<String, Object>>) (Iterable<?>) map.entrySet();
+    }
+    if (map instanceof TreeMap<?, ?> tree && tree.comparator() == null) {
+      return (Iterable<Map.Entry<String, Object>>) (Iterable<?>) tree.entrySet();
+    }
+    if (map instanceof java.util.SortedMap<?, ?> sorted && sorted.comparator() == null) {
+      return (Iterable<Map.Entry<String, Object>>) (Iterable<?>) sorted.entrySet();
+    }
+    String prev = null;
+    boolean ordered = true;
+    for (Object key : map.keySet()) {
+      if (!(key instanceof String current)) {
+        ordered = false;
+        break;
+      }
+      if (prev != null && prev.compareTo(current) > 0) {
+        ordered = false;
+        break;
+      }
+      prev = current;
+    }
+    if (ordered) {
+      return (Iterable<Map.Entry<String, Object>>) (Iterable<?>) map.entrySet();
+    }
+    return new TreeMap<>((Map<String, Object>) map).entrySet();
   }
 
   @SuppressWarnings("unchecked")
@@ -179,13 +365,13 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     } else if (value instanceof Map<?, ?> map) {
       sb.append('{');
       boolean first = true;
-      for (Map.Entry<?, ?> entry : new TreeMap<>((Map<String, Object>) map).entrySet()) {
+      for (Map.Entry<String, Object> entry : sortedEntries(map)) {
         if (!first) {
           sb.append(',');
         }
         first = false;
         sb.append('"');
-        appendStringBody(sb, (String) entry.getKey());
+        appendStringBody(sb, entry.getKey());
         sb.append("\":");
         appendValue(sb, entry.getValue());
       }
@@ -228,14 +414,168 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   }
 
   @Override
-  public synchronized void flush() throws IOException {
+  public void flush() throws IOException {
+    if (!async) {
+      synchronized (writeLock) {
+        flushOut();
+      }
+      return;
+    }
+    if (closed.get()) {
+      flushOut();
+      return;
+    }
+    if (Thread.currentThread() == writer) {
+      flushOut();
+      return;
+    }
+    FlushBarrier barrier = new FlushBarrier();
+    try {
+      queue.put(barrier);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted while flushing locli trace", e);
+    }
+    barrier.await();
+  }
+
+  @Override
+  public void close() throws IOException {
+    if (!async) {
+      synchronized (writeLock) {
+        flushOut();
+      }
+      return;
+    }
+    if (!closed.compareAndSet(false, true)) {
+      flushOut();
+      return;
+    }
+    if (Thread.currentThread() == writer) {
+      flushOut();
+      return;
+    }
+    FlushBarrier barrier = new FlushBarrier();
+    try {
+      queue.put(barrier);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted while closing locli trace", e);
+    }
+    barrier.await();
+    try {
+      queue.put(POISON);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted while closing locli trace", e);
+    }
+    try {
+      writer.join();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IOException("interrupted while closing locli trace", e);
+    }
+    flushOut();
+  }
+
+  private void flushOut() throws IOException {
     if (out instanceof Flushable flushable) {
       flushable.flush();
     }
   }
 
-  @Override
-  public void close() throws IOException {
-    flush();
+  /**
+   * Background writer: drains up to {@link #ASYNC_BATCH_MAX} queued entries per batch into a
+   * reused buffer, writes once, and flushes once per batch. Flush barriers cut the batch: lines
+   * buffered so far are written and flushed before the barrier releases its waiter.
+   */
+  private void writerLoop() {
+    StringBuilder buf = new StringBuilder(65_536);
+    List<Object> batch = new ArrayList<>(ASYNC_BATCH_MAX);
+    try {
+      while (true) {
+        batch.clear();
+        Object first;
+        try {
+          first = queue.take();
+        } catch (InterruptedException e) {
+          if (closed.get()) {
+            break;
+          }
+          continue;
+        }
+        if (first == POISON) {
+          break;
+        }
+        batch.add(first);
+        queue.drainTo(batch, ASYNC_BATCH_MAX - 1);
+        boolean poisonSeen = false;
+        for (Object item : batch) {
+          if (item == POISON) {
+            poisonSeen = true;
+            break;
+          }
+          if (item instanceof FlushBarrier barrier) {
+            writeAndFlushBuffer(buf);
+            try {
+              flushOut();
+            } catch (IOException e) {
+              LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
+            }
+            barrier.latch.countDown();
+            continue;
+          }
+          QueuedEvent event = (QueuedEvent) item;
+          formatLine(buf, event.namespace, event.data, event.at, event.threadId);
+        }
+        writeAndFlushBuffer(buf);
+        try {
+          flushOut();
+        } catch (IOException e) {
+          LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
+        }
+        if (poisonSeen) {
+          break;
+        }
+      }
+    } finally {
+      try {
+        flushOut();
+      } catch (IOException e) {
+        LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
+      }
+    }
   }
+
+  private void writeAndFlushBuffer(StringBuilder buf) {
+    if (buf.length() == 0) {
+      return;
+    }
+    try {
+      out.append(buf);
+    } catch (IOException e) {
+      LOG.log(System.Logger.Level.WARNING, "locli trace write failed: " + e);
+    }
+    buf.setLength(0);
+  }
+
+  /** One queued event with its caller-stamped timestamp and emitting thread id. */
+  private record QueuedEvent(
+      String namespace, Map<String, Object> data, Instant at, String threadId) {}
+
+  /** Flush checkpoint: the writer drains everything ahead of it, then releases the waiter. */
+  private static final class FlushBarrier {
+    final CountDownLatch latch = new CountDownLatch(1);
+
+    void await() throws IOException {
+      try {
+        latch.await();
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IOException("interrupted while flushing locli trace", e);
+      }
+    }
+  }
+
+  private static final Object POISON = new Object();
 }

@@ -138,6 +138,7 @@ final class LocliTraceHookupTest {
       assertNotNull(install);
       mempool.admit(new byte[] {0x05, 0x06});
       assertEquals(1, previouslyInstalled.size(), "explicit observer preserved on install");
+      LocliTraceHookup.installed().flush();
       String content = Files.readString(trace, StandardCharsets.UTF_8);
       assertTrue(content.contains("Mempool.RejectedTx"), "admit seam writes, got: " + content);
     }
@@ -222,6 +223,7 @@ final class LocliTraceHookupTest {
       LocliTraceEmitter first = LocliTraceHookup.installed();
       assertNotNull(first, "install publishes the seam emitter");
       mempool.admit(new byte[] {0x01, 0x02, 0x03});
+      LocliTraceHookup.installed().flush();
       assertEquals(
           1,
           occurrences(
@@ -233,6 +235,7 @@ final class LocliTraceHookupTest {
       assertSame(first, LocliTraceHookup.installed(), "the first emitter stays published");
       assertFalse(Files.exists(second), "the second spec must not open a sink");
       mempool.admit(new byte[] {0x05, 0x06});
+      LocliTraceHookup.installed().flush();
       assertEquals(
           2,
           occurrences(

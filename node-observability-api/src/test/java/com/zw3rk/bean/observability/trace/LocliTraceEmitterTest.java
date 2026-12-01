@@ -17,6 +17,7 @@
 package com.zw3rk.bean.observability.trace;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,6 +27,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -322,5 +328,154 @@ final class LocliTraceEmitterTest {
     assertThrows(IllegalArgumentException.class, () -> emitter.emit("X.Y", Map.of("slot", 1L)));
     assertThrows(
         IllegalArgumentException.class, () -> new TraceEvent("X.Y", Map.of("slot", 1L)));
+  }
+
+  @Test
+  void appendAtOmitsFractionWhenNanoIsZero() {
+    StringBuilder sb = new StringBuilder();
+    LocliTraceEmitter.appendAt(sb, Instant.ofEpochSecond(0));
+    assertEquals("1970-01-01T00:00:00Z", sb.toString());
+  }
+
+  @Test
+  void appendAtKeepsLeadingZeros() {
+    StringBuilder sb = new StringBuilder();
+    LocliTraceEmitter.appendAt(
+        sb, Instant.parse("2026-10-29T12:34:56.000000005Z"));
+    assertEquals("2026-10-29T12:34:56.000000005Z", sb.toString());
+  }
+
+  @Test
+  void appendAtStripsTrailingZeros() {
+    StringBuilder sb = new StringBuilder();
+    LocliTraceEmitter.appendAt(sb, Instant.parse("2026-10-29T12:34:56.1234Z"));
+    assertEquals("2026-10-29T12:34:56.1234Z", sb.toString());
+
+    sb.setLength(0);
+    LocliTraceEmitter.appendAt(sb, Instant.ofEpochSecond(0, 123_400_000));
+    assertEquals("1970-01-01T00:00:00.1234Z", sb.toString());
+  }
+
+  @Test
+  void appendAtKeepsFullNineDigits() {
+    StringBuilder sb = new StringBuilder();
+    LocliTraceEmitter.appendAt(sb, Instant.ofEpochSecond(0, 999_999_999));
+    assertEquals("1970-01-01T00:00:00.999999999Z", sb.toString());
+  }
+
+  @Test
+  void syncConstructorsStaySynchronous() {
+    LocliTraceEmitter sync =
+        new LocliTraceEmitter(new StringBuilder(), () -> FIXED_AT, "h", () -> "1");
+    assertFalse(sync.isAsync(), "existing constructors must stay synchronous");
+    assertEquals(0L, sync.droppedCount());
+  }
+
+  @Test
+  void asyncMatchesSyncBytesAndStampsAtAndThread() throws Exception {
+    StringBuilder syncSink = new StringBuilder();
+    new LocliTraceEmitter(syncSink, () -> FIXED_AT, "testhost", () -> "42")
+        .emit(TraceEvents.forgeStartLeadershipCheck(1L, 0L, 0.0));
+
+    StringBuilder asyncSink = new StringBuilder();
+    LocliTraceEmitter emitter =
+        LocliTraceEmitter.async(asyncSink, () -> FIXED_AT, "testhost", () -> "42");
+    try {
+      assertTrue(emitter.isAsync(), "async() must background-batch writes");
+      emitter.emit(TraceEvents.forgeStartLeadershipCheck(1L, 0L, 0.0));
+      emitter.flush();
+      assertEquals(
+          syncSink.toString(), asyncSink.toString(), "async bytes must match sync bytes");
+    } finally {
+      emitter.close();
+    }
+  }
+
+  @Test
+  void asyncFlushBarrierCompletesEveryPriorEmit() throws Exception {
+    StringBuilder sink = new StringBuilder();
+    LocliTraceEmitter emitter =
+        LocliTraceEmitter.async(sink, () -> FIXED_AT, "testhost", () -> "7");
+    try {
+      int events = 1_000;
+      for (int i = 0; i < events; i++) {
+        emitter.emit(TraceEvents.mempoolAddedTx(TXID, i, 1024L));
+      }
+      emitter.flush();
+      int lines = sink.toString().split("\n").length;
+      assertEquals(events, lines, "flush must drain every prior emit, got: " + lines);
+    } finally {
+      emitter.close();
+    }
+  }
+
+  @Test
+  void asyncCloseDrainsAndRejectsFurtherEmits() throws Exception {
+    StringBuilder sink = new StringBuilder();
+    LocliTraceEmitter emitter =
+        LocliTraceEmitter.async(sink, () -> FIXED_AT, "testhost", () -> "9");
+    int events = 200;
+    for (int i = 0; i < events; i++) {
+      emitter.emit(TraceEvents.mempoolAddedTx(TXID, i, 512L));
+    }
+    emitter.close();
+    int lines = sink.toString().split("\n").length;
+    assertEquals(events, lines, "close must drain every prior emit, got: " + lines);
+    emitter.close();
+    assertThrows(
+        IllegalStateException.class,
+        () -> emitter.emit(TraceEvents.mempoolAddedTx(TXID, 0L, 1L)),
+        "emit after close must fail loudly, not vanish");
+  }
+
+  @Test
+  void asyncNeverBlocksEightConcurrentProducers() throws Exception {
+    StringBuilder sink = new StringBuilder();
+    LocliTraceEmitter emitter =
+        LocliTraceEmitter.async(
+            sink,
+            Instant::now,
+            "testhost",
+            () -> String.valueOf(Thread.currentThread().threadId()));
+    int producers = 8;
+    int perProducer = 500;
+    ExecutorService pool = Executors.newFixedThreadPool(producers);
+    CountDownLatch ready = new CountDownLatch(producers);
+    CountDownLatch done = new CountDownLatch(producers);
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    try {
+      for (int p = 0; p < producers; p++) {
+        pool.execute(
+            () -> {
+              ready.countDown();
+              try {
+                ready.await();
+                for (int i = 0; i < perProducer; i++) {
+                  emitter.emit(TraceEvents.mempoolAddedTx(TXID, i, 256L));
+                }
+              } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+              } finally {
+                done.countDown();
+              }
+            });
+      }
+      assertTrue(
+          done.await(30, TimeUnit.SECONDS), "8 producers must finish without blocking on I/O");
+      if (failure.get() != null) {
+        throw new AssertionError("producer failed", failure.get());
+      }
+      emitter.flush();
+      int lines = sink.toString().isEmpty() ? 0 : sink.toString().split("\n").length;
+      long dropped = emitter.droppedCount();
+      assertEquals(
+          (long) producers * perProducer,
+          (long) lines + dropped,
+          "every emit is either written or drop-counted, lines=" + lines + " dropped=" + dropped);
+      assertTrue(lines > 0, "concurrent emits must land in the sink");
+    } finally {
+      pool.shutdownNow();
+      emitter.close();
+    }
   }
 }
