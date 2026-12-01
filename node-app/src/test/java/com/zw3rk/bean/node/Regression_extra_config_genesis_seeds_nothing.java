@@ -34,7 +34,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -109,9 +108,8 @@ final class Regression_extra_config_genesis_seeds_nothing {
             /* tablesFile= */ null,
             0,
             genesisFile(dbDir),
-            Optional.of(
-                ShelleyGenesisInjection.parse(
-                    new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8), dbDir)),
+            GenesisInjectionHolder.forBoot(
+                new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8), dbDir),
             /* basePoint= */ null,
             GENESIS);
     try {
@@ -223,7 +221,7 @@ final class Regression_extra_config_genesis_seeds_nothing {
             /* tablesFile= */ null,
             0,
             genesisFile,
-            Optional.of(injection),
+            GenesisInjectionHolder.forBoot(json, dbDir),
             /* basePoint= */ null,
             GENESIS);
     try {

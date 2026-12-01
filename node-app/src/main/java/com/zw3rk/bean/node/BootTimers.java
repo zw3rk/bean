@@ -29,12 +29,15 @@ import java.util.function.Supplier;
 /**
  * Per-phase timers of the snapshot-less boot path, default off: {@code
  * -Dcardano.bean.boot.timers=true}. Each wrapped phase emits one {@code [boot-timers]} line with
- * its wall time, calling-thread CPU time and allocation, the GC milliseconds collected while it
- * ran, and the heap (used, committed, peak) plus whole-process RSS before and after.
+ * its wall time, calling-thread CPU time and allocation (pool and background threads are NOT
+ * counted — the total is a lower bound), the GC milliseconds collected while it ran, and the heap
+ * (used, committed, peak — the peak sums every heap pool's lifetime peak, which peak at different
+ * times, so it is an upper bound) plus whole-process RSS before and after.
  *
- * <p>The phases are the large-genesis boot blockers: the genesis read, the off-heap UTxO seed, the
- * ledger-state tracker seed (with the stake-distribution and rewards sub-spans), the genesis
- * parameter state, the epoch-nonce build, and the producer arm. On the workbench large-UTxO legs a
+ * <p>The phases are the large-genesis boot blockers: the genesis read, parse and injection, the
+ * off-heap UTxO seed, the ledger-state tracker seed (with the stake-distribution and rewards
+ * sub-spans), the parameter build and arm, the epoch-nonce build, and the producer arm. On the
+ * workbench large-UTxO legs a
  * producer never armed because the tracker seed never finished; these lines attribute that wall
  * time instead of leaving it in heartbeats.
  *

@@ -20,12 +20,10 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.RawBaseFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
-import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.Optional;
 
 /**
  * Off-heap live-UTxO storage wiring for {@link FullNodeMain}: builds (or reopens) the sorted mmap
@@ -53,7 +51,7 @@ final class StorageWiring {
       Path tablesFile,
       int networkId,
       Path shelleyGenesisFile,
-      Optional<ShelleyGenesisInjection> genesisInjection,
+      GenesisInjectionHolder genesisInjection,
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
       throws Exception {
@@ -83,15 +81,17 @@ final class StorageWiring {
                       @Override
                       public RawUtxoStore fromGenesis(Path genesis, Path utxoDir)
                           throws IOException {
-                        // The injection is parsed once per boot (BootConfigStage) and shared
-                        // with the tracker seed: no second read or parse of the document here.
-                        // It reads both genesis layouts and throws on anything unrecognised, so
-                        // an injection-layout genesis can no longer seed a silent 0-entry UTxO.
-                        // Fail-closed: this arm only runs for a genesis boot, which always
-                        // carries the injection.
+                        // The injection is parsed once per boot and shared with the tracker seed:
+                        // no second read or parse of the document here. It reads both genesis
+                        // layouts and throws on anything unrecognised, so an injection-layout
+                        // genesis can no longer seed a silent 0-entry UTxO. Resolved inside this
+                        // arm (not at the call site), so a snapshot boot — which never runs this
+                        // arm — never parses. Fail-closed: this arm only runs for a genesis boot,
+                        // which always carries the injection.
                         return RawUtxoBootstrap.fromGenesis(
                             GenesisUtxo.fromShelleyInitialFunds(
                                 genesisInjection
+                                    .get()
                                     .orElseThrow(
                                         () ->
                                             new IllegalStateException(
