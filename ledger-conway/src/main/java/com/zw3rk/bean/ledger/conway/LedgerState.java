@@ -3832,6 +3832,62 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The frozen inputs of one {@link #computeRewardUpdate} call, captured for background
+   * precomputation (P2-A). Every field is immutable or copied at capture: the {@code go} snapshot
+   * and its frozen parameters are never mutated in place (snapshot rotation replaces them), {@code
+   * blocksPrevEpoch} is copied, and {@link Pots}/{@link RewardParams} are immutable records — so a
+   * worker thread may run {@link RewardsCalculator#compute} on these while the fold thread keeps
+   * folding. {@link #matches} names exactly when a captured set is still current: same epoch, same
+   * frozen objects, same fee snapshot, same reserves (the only pot the formula reads), same reward
+   * params, same per-pool block counts.
+   */
+  public record RewardComputeInputs(
+      long epoch,
+      StakeSnapshot go,
+      Map<String, PoolParameters> poolParams,
+      Map<String, Long> blocksPrevEpoch,
+      Pots pots,
+      long feePot,
+      RewardParams rewardParams) {
+    public boolean matches(RewardComputeInputs other) {
+      return other != null
+          && epoch == other.epoch
+          && go == other.go
+          && poolParams == other.poolParams
+          && feePot == other.feePot
+          && pots.reserves() == other.pots.reserves()
+          && rewardParams.equals(other.rewardParams)
+          && blocksPrevEpoch.equals(other.blocksPrevEpoch);
+    }
+  }
+
+  /**
+   * Capture the inputs {@link #computeRewardUpdate} would use right now, for background
+   * precomputation. Empty when the reward calculation is inert (snapshots, pots or reward params
+   * unseeded) or when the {@code go} snapshot carries no frozen parameters (a legacy genesis seed
+   * or pre-v7 checkpoint where the live {@code poolParams} can mutate mid-epoch): such seeds fall
+   * back cleanly to synchronous {@code computeRewardUpdate}.
+   */
+  public Optional<RewardComputeInputs> captureRewardComputeInputs() {
+    if (snapshots == null || pots == null || rewardParams == null) {
+      return Optional.empty();
+    }
+    Map<String, PoolParameters> frozenParams = snapshots.go().poolParams();
+    if (frozenParams == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new RewardComputeInputs(
+            snapshots.currentEpoch(),
+            snapshots.go(),
+            frozenParams,
+            Map.copyOf(blocksPrevEpoch),
+            pots,
+            rewardFeeSnapshot,
+            rewardParamsInForce(snapshots.currentEpoch() - 1)));
+  }
+
+  /**
    * Compute the epoch reward update from the maintained state, delegating to the (offline-verified)
    * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution AND the pool
    * parameters, and the live {@link #blocksPrevEpoch} the per-pool blocks made last epoch ({@code
