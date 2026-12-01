@@ -130,7 +130,7 @@ final class MultiPeerConfigTest {
     MultiPeerConfig c =
         new MultiPeerConfig(
             null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false, null,
-            null, null, null, null, null);
+            null, null, null, null, null, null);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertEquals(Set.of(), c.ownRelays().get());
     assertTrue(c.tipEvents().isEmpty());
@@ -155,6 +155,8 @@ final class MultiPeerConfigTest {
     assertEquals(
         com.zw3rk.bean.consensus.MultiPeerSelection.StaleForkReanchorMode.OFF,
         c.staleForkReanchorMode());
+    // P0: the tentative-header pipelining normalises null → empty (inert pre-P0 serve path).
+    assertTrue(c.tentativePipelining().isEmpty());
   }
 
   @Test

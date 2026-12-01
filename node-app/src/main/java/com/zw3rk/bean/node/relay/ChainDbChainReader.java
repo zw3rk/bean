@@ -70,6 +70,15 @@ public final class ChainDbChainReader implements ChainReader {
    */
   private final Optional<PendingHeaderBuffer> announceBuffer;
 
+  /**
+   * P0 tentative-header diffusion pipelining: the follower-published single-block forward extension
+   * awaiting ledger commit. Consulted after {@link #announceBuffer} (our own committed forge wins)
+   * and before the ChainDB read, so a peer parked at our tip is rolled the tentative header forward
+   * the instant it is published — and its body is BlockFetch-servable pre-commit. {@code null} (the
+   * default) is the pre-P0 behaviour, byte-for-byte unchanged.
+   */
+  private final Optional<TentativeHeaderPipelining> tentative;
+
   public ChainDbChainReader(ChainDb chainDb) {
     this(chainDb, false, null);
   }
@@ -91,7 +100,20 @@ public final class ChainDbChainReader implements ChainReader {
    */
   public ChainDbChainReader(
       ChainDb chainDb, boolean relayBackfill, PendingHeaderBuffer announceBuffer) {
-    this(chainDb, relayBackfill, announceBuffer, false);
+    this(chainDb, relayBackfill, announceBuffer, null, false);
+  }
+
+  /**
+   * @param tentative the tentative-header pipelining (P0), or {@code null} to disable it (the
+   *     pre-P0 behaviour). The shared instance the follower publishes into, so a Praos-validated,
+   *     body-hash-matched forward extension is servable before ledger commit.
+   */
+  public ChainDbChainReader(
+      ChainDb chainDb,
+      boolean relayBackfill,
+      PendingHeaderBuffer announceBuffer,
+      TentativeHeaderPipelining tentative) {
+    this(chainDb, relayBackfill, announceBuffer, tentative, false);
   }
 
   /**
@@ -107,9 +129,29 @@ public final class ChainDbChainReader implements ChainReader {
       boolean relayBackfill,
       PendingHeaderBuffer announceBuffer,
       boolean genesisRooted) {
+    this(chainDb, relayBackfill, announceBuffer, null, genesisRooted);
+  }
+
+  /**
+   * Full constructor.
+   *
+   * @param tentative the tentative-header pipelining (P0), or {@code null} to disable it (the
+   *     pre-P0 behaviour). The shared instance the follower publishes into.
+   * @param genesisRooted {@code true} only for the reader served over the unauthenticated N2N
+   *     server on a from-genesis boot (so an empty store honestly intersects at the origin); every
+   *     other reader — N2C, authenticated relay-follow, relayBackfill — passes {@code false} (see
+   *     {@link #genesisRooted}).
+   */
+  public ChainDbChainReader(
+      ChainDb chainDb,
+      boolean relayBackfill,
+      PendingHeaderBuffer announceBuffer,
+      TentativeHeaderPipelining tentative,
+      boolean genesisRooted) {
     this.chainDb = chainDb;
     this.relayBackfill = relayBackfill;
     this.announceBuffer = Optional.ofNullable(announceBuffer);
+    this.tentative = Optional.ofNullable(tentative);
     this.genesisRooted = genesisRooted;
   }
 
@@ -188,6 +230,16 @@ public final class ChainDbChainReader implements ChainReader {
         return fast;
       }
     }
+    // P0 tentative-header diffusion pipelining: a hit means a Praos-validated, body-hash-matched
+    // forward extension was published past this cursor but not yet committed — serve it now (the
+    // commit serves byte-identical content, so there is no duplicate announce). After our own
+    // committed forge (above) and before the ChainDB read.
+    if (tentative.isPresent()) {
+      Optional<ServedHeader> fast = tentative.get().headerAfter(cursor);
+      if (fast.isPresent()) {
+        return fast;
+      }
+    }
     // Honest backfill for our authenticated relay (relayBackfill) when the peer's cursor is at the
     // origin but we do NOT hold genesis: serve our settled TIP — or, before anything has settled,
     // our oldest retained block — as the block-after-origin. The relay then anchors there and
@@ -231,6 +283,14 @@ public final class ChainDbChainReader implements ChainReader {
         return fast;
       }
     }
+    // P0: the tentative body is servable the instant it is published, so a downstream BlockFetch
+    // succeeds immediately — before ledger validation commits. Byte-identical to the commit.
+    if (tentative.isPresent()) {
+      Optional<byte[]> fast = tentative.get().blockAt(point);
+      if (fast.isPresent()) {
+        return fast;
+      }
+    }
     return chainDb.get(point.hash()).map(StoredBlock::body);
   }
 
@@ -245,6 +305,14 @@ public final class ChainDbChainReader implements ChainReader {
   public java.util.OptionalLong blockSize(Point point) {
     if (announceBuffer.isPresent()) {
       Optional<byte[]> fast = announceBuffer.get().blockAtBorrowed(point);
+      if (fast.isPresent()) {
+        return java.util.OptionalLong.of(fast.get().length);
+      }
+    }
+    // P0: answer the preflight from the tentative buffer so a BlockFetch range over the tentative
+    // block is sized without a body read, exactly as the forge fast path above.
+    if (tentative.isPresent()) {
+      Optional<byte[]> fast = tentative.get().blockAt(point);
       if (fast.isPresent()) {
         return java.util.OptionalLong.of(fast.get().length);
       }
@@ -264,6 +332,21 @@ public final class ChainDbChainReader implements ChainReader {
    */
   @Override
   public Optional<Point> rollbackPoint(Point cursor) {
+    if (tentative.isPresent()) {
+      TentativeHeaderPipelining t = tentative.get();
+      // P0 (CIP-118 tentative-header rollback): the cursor names the last REJECTED tentative
+      // block — roll the peer back to the canonical parent it extended. Checked before the
+      // contains gate below: a rejected tentative hash is never on our chain.
+      Optional<Point> hint = t.rollbackHint(cursor);
+      if (hint.isPresent()) {
+        return hint;
+      }
+      // Still pending (published, verdict outstanding): the peer is on our tentative tip — no
+      // rollback while the commit/reject verdict is open. The reconcile drops it either way.
+      if (t.servesPending(cursor)) {
+        return Optional.empty();
+      }
+    }
     if (cursor.isOrigin() || chainDb.contains(cursor.hash())) {
       return Optional.empty(); // origin is always on chain; a retained cursor was not reorged away
     }
@@ -277,6 +360,9 @@ public final class ChainDbChainReader implements ChainReader {
     // of
     // the ChainDB serve).
     announceBuffer.ifPresent(b -> b.retractIfAbsent(hash -> !chainDb.contains(hash)));
+    // P0: same orphan-drop for a tentative block a reorg stranded (its parent left our chain, so
+    // it can never commit). Peers served it roll back via the settled-tip fallback below.
+    tentative.ifPresent(t -> t.retractIfAbsentFromChain(chainDb));
     // STO14-1: this cursor may name a volatile block a fork switch evicted — and the switch's new
     // branch may since have settled past the fork point, so the settled tip below names a block
     // this follower never followed. The recorded anchor is the intersection the follower must roll
@@ -310,6 +396,11 @@ public final class ChainDbChainReader implements ChainReader {
     if (announceBuffer.isPresent() && announceBuffer.get().blockAtBorrowed(cursor).isPresent()) {
       return true;
     }
+    // P0: a peer parked on the pending tentative block is serveable (it waits out the verdict;
+    // the reconcile either commits it — still serveable — or hints it back to canonical).
+    if (tentative.isPresent() && tentative.get().servesPending(cursor)) {
+      return true;
+    }
     return chainDb.contains(cursor.hash());
   }
 
@@ -331,6 +422,13 @@ public final class ChainDbChainReader implements ChainReader {
       // behind the settler/backpressure herd the ChainDB append's notifyAll woke.
       if (announceBuffer.isPresent()) {
         Optional<ServedHeader> fast = announceBuffer.get().headerAfter(cursor);
+        if (fast.isPresent()) {
+          return fast;
+        }
+      }
+      // P0: a publish/reject pokes the tip waiters, so this re-check fires with no poll delay.
+      if (tentative.isPresent()) {
+        Optional<ServedHeader> fast = tentative.get().headerAfter(cursor);
         if (fast.isPresent()) {
           return fast;
         }

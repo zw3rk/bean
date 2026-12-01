@@ -993,6 +993,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   // canonical tip's Dijkstra Leios header format is fed here, so a producer in --leios-header-mode
   // auto auto-switches its forge when the network definitively moves 10→12-field. Nullable ⇒ off.
   private final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector;
+  // P0 tentative-header diffusion pipelining: the shared instance the serve-path readers consult.
+  // Published in branchBuilderFor the instant a fetched run is body-hash-verified (before ledger
+  // validation), reconciled after every reorg attempt. Wired once at construction
+  // (MultiPeerConfig); final ⇒ safely published. Nullable ⇒ off (pre-P0 post-commit serve).
+  private final com.zw3rk.bean.node.relay.TentativeHeaderPipelining tentativePipelining;
   // Pipelined-ChainSync window depth per peer (adoption-latency.md). 1 ⇒ the legacy synchronous
   // consume loop (one request per RTT), byte-identical to before this change and the DEFAULT so a
   // deploy is an explicit operator opt-in (the #136-wedge de-risk pattern). >1 ⇒ keep up to this
@@ -1812,6 +1817,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     this.liveEpochNonce = config.liveEpochNonce().orElse(null);
     this.tipEvents = config.tipEvents().orElse(null);
     this.leiosHeaderDetector = config.leiosHeaderDetector().orElse(null);
+    this.tentativePipelining = config.tentativePipelining().orElse(null);
     this.pipelineDepth = config.pipelineDepth();
     this.securityParamK = config.securityParamK();
     this.peerGovernorMode = config.peerGovernorMode();
@@ -5111,6 +5117,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 fragSnap.anchorHash(),
                 snapHeaders,
                 () -> stillPreferredAtCommit(peer, candidateTip));
+        // P0: the attempt above may have adopted (or rejected) the tentatively published block.
+        reconcileTentative();
         ChainSelection.Outcome outcome = report.outcome();
         // The shallow report stays in `report` (rollback depth and the detector's header list).
         // A trusted deep switch replaces only the report whose committed tip is traced.
@@ -5387,6 +5395,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    // P0: settle the tentative publication against this re-anchor's verdict (see site above).
+    reconcileTentative();
     if (report.rejected() != null) {
       traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
@@ -5578,6 +5588,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =
         deepExecutor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
+    // P0: settle the tentative publication against the deep re-anchor's verdict (see site above).
+    reconcileTentative();
     if (report.rejected() != null) {
       traceCommitted(report);
       onBranchBlockRejected(peer, session, report.rejected());
@@ -5985,6 +5997,20 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * WS81: the bodies are checked on the per-connection fetch task ({@link #checkOnFetchTask}), and
    * a body that fails the check ends this peer's connection.
    */
+  /**
+   * P0 tentative-header diffusion pipelining: settle the outstanding single-block tentative
+   * publication against the reorg attempt that just ran (the publish happens inside the attempt's
+   * branch builder, so this runs after every {@code executeReport} that may have adopted it).
+   * Adopted (the hash is on our chain now) ⇒ drop silently — downstream peers already at it stay
+   * parked, so there is no duplicate {@code RollForward}; otherwise record a rollback hint to the
+   * canonical parent and poke the tip waiters so a served peer rolls back promptly (CIP-118).
+   */
+  private void reconcileTentative() {
+    if (tentativePipelining != null) {
+      tentativePipelining.reconcile(chainDb);
+    }
+  }
+
   ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
     return headers -> {
       if (headers.isEmpty()) {
@@ -6083,6 +6109,15 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       if (!headers.isEmpty() && !checked.isEmpty()) {
         PendingParentOffers.offerFetched(chainDb, headers.get(0), checked.get(0).view());
       }
+      // P0 tentative-header diffusion pipelining: every header here already passed Praos
+      // validation (the fragment's validator evolved on each extend) and its body just passed
+      // the header-binding hash check above — so a single-block forward extension of our
+      // canonical tip is announced to downstream ChainSync peers NOW, before ledger validation
+      // + persistence + mempool revalidation. maybePublish re-checks the fail-closed shape
+      // (kill-switch, parent-linked); anything else falls back to post-commit serving.
+      if (headers.size() == 1 && tentativePipelining != null) {
+        tentativePipelining.maybePublish(headers.get(0), checked.get(0).bareBlock(), chainDb);
+      }
       com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(headers); // off by default
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
@@ -6104,7 +6139,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                 h.slot(),
                 h.headerHash(),
                 h.prevHash(),
-                ns8Wrap(h.rawHeader(), h.eraIndex()),
+                com.zw3rk.bean.node.relay.TentativeHeaderPipelining.ns8HeaderOf(h),
                 body);
         out.add(
             new ReorgCoordinator.ForkBlock(

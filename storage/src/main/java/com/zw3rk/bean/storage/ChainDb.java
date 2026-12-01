@@ -1046,6 +1046,18 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
+  /**
+   * P0 tentative-header diffusion pipelining: wake every responder parked in {@link
+   * #awaitTipChange} <em>without</em> changing the tip — a tentative header was published (or
+   * retracted) on top of the current tip, so a parked peer must re-check its reader at once instead
+   * of waiting out its liveness slice. {@link #awaitTipChange} already documents that it makes no
+   * guarantee which event woke it; the caller re-checks, so a poke that finds nothing new is a
+   * benign spurious wakeup. The tip version is untouched: a tentative header is not yet canonical.
+   */
+  public void pokeTipWaiters() {
+    signalTipChanged();
+  }
+
   // ---- async settler ----------------------------------------------------------------------------
 
   /**

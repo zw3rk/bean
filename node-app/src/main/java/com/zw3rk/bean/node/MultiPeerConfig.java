@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.LeiosHeaderFormatDetector;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.node.MultiPeerFollower.RttView;
+import com.zw3rk.bean.node.relay.TentativeHeaderPipelining;
 import com.zw3rk.bean.node.NodeConfig.PeerGovernorMode;
 import com.zw3rk.bean.node.NodeConfig.PeerRankMode;
 import java.util.Optional;
@@ -119,6 +120,10 @@ import java.util.function.Supplier;
  *     A relay of ours echoes our own chain, so its tip is never evidence that the network holds our
  *     blocks ({@link ForgeSyncGate#classifyDrought}). Read only when a drought is classified.
  *     Default: none.
+ * @param tentativePipelining the P0 tentative-header diffusion pipelining shared with the relay
+ *     serve path — the follower publishes each Praos-validated, body-hash-verified single-block
+ *     forward extension into it before ledger validation, and settles it after every reorg attempt.
+ *     Empty ⇒ the tentative announce stays inert (the pre-P0 post-commit serve path).
  */
 public record MultiPeerConfig(
     Optional<LiveEpochNonce> liveEpochNonce,
@@ -141,7 +146,8 @@ public record MultiPeerConfig(
     Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard,
     LongSupplier wallClockSlot,
     MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode,
-    Supplier<Set<String>> ownRelays) {
+    Supplier<Set<String>> ownRelays,
+    Optional<TentativeHeaderPipelining> tentativePipelining) {
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
@@ -194,6 +200,7 @@ public record MultiPeerConfig(
             ? MultiPeerSelection.StaleForkReanchorMode.OFF
             : staleForkReanchorMode;
     ownRelays = ownRelays == null ? Set::of : ownRelays;
+    tentativePipelining = tentativePipelining == null ? Optional.empty() : tentativePipelining;
   }
 
   /**
@@ -239,6 +246,7 @@ public record MultiPeerConfig(
     private MultiPeerSelection.StaleForkReanchorMode staleForkReanchorMode =
         MultiPeerSelection.StaleForkReanchorMode.OFF;
     private Supplier<Set<String>> ownRelays = Set::of;
+    private Optional<TentativeHeaderPipelining> tentativePipelining = Optional.empty();
 
     private Builder() {}
 
@@ -384,6 +392,16 @@ public record MultiPeerConfig(
       return this;
     }
 
+    /**
+     * P0: the tentative-header diffusion pipelining the follower publishes into (shared with the
+     * relay serve-path reader). A {@code null} pipelining means the tentative announce stays inert
+     * (the pre-P0 post-commit serve path).
+     */
+    public Builder tentativePipelining(TentativeHeaderPipelining tentativePipelining) {
+      this.tentativePipelining = Optional.ofNullable(tentativePipelining);
+      return this;
+    }
+
     /** Build the immutable, normalised {@link MultiPeerConfig}. */
     public MultiPeerConfig build() {
       return new MultiPeerConfig(
@@ -407,7 +425,8 @@ public record MultiPeerConfig(
           deepReanchorGuard,
           wallClockSlot,
           staleForkReanchorMode,
-          ownRelays);
+          ownRelays,
+          tentativePipelining);
     }
   }
 }
