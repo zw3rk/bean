@@ -41,16 +41,19 @@ import org.junit.jupiter.api.Test;
  * skipped <em>legitimate</em> forges every gap (fewer blocks = worse), the exact symptom of the
  * wedge.
  *
- * <p><b>The recalibration.</b> Bean is "behind" not when the clock has moved on but when a PEER has
- * a higher block it is not receiving. The floor now gates on {@link
+ * <p><b>The recalibration.</b> Bean is "behind" not when the clock has moved on but when a PEER
+ * has a higher block it is not receiving. The floor now gates on {@link
  * ForgeSyncGate#behindNetworkByHeight}: skip ({@link LegacySkip#TIP_TOO_STALE}) only when a
- * <em>validated</em> cross-peer candidate chain is at a strictly greater block number than bean's
- * adopted tip. When no peer is ahead — the "network 0" state, a frozen tip with the running-max
- * peer height level with ours — the frozen tip is a normal inter-block gap and bean MUST still
- * forge on it. It fails open when bean is not following a network (sole producer / devnet).
+ * <em>validated</em> cross-peer candidate chain is at least two blocks above bean's adopted tip
+ * (vetoge2: exactly one above is a fair slot battle our forge can still win — Leios slot
+ * 3819712). When no peer is ≥2 ahead — the "network 0" state, a frozen tip with the running-max
+ * peer height level with ours, or a single pending peer block — the frozen tip is a normal
+ * inter-block gap and bean MUST still forge on it. It fails open when bean is not following a
+ * network (sole producer / devnet).
  *
  * <p>This pins the corrected decision: a tip 150 slots behind wall-clock with NO peer ahead FORGES
- * (the miscalibration is gone); a validated peer strictly ahead by height SKIPs; the sole-producer
+ * (the miscalibration is gone — including exactly one above, the fair slot battle); a validated
+ * peer two or more ahead by height SKIPs; the sole-producer
  * path is never blocked; ENFORCE defers to the event-driven veto.
  */
 final class Regression_177_leios_follow_stall_stale_forge {
@@ -128,9 +131,10 @@ final class Regression_177_leios_follow_stall_stale_forge {
 
   @Test
   void aValidatedPeerStrictlyAheadByHeightSkips() {
-    // The genuine "behind the network" case: a validated peer chain is at a strictly greater block
-    // number than bean's tip — forging on the lower tip is a guaranteed born-orphan. This is the
-    // signal that replaces wall-clock lag; it fires in both live modes.
+    // The genuine "behind the network" case: a validated peer chain is at least two blocks above
+    // bean's tip (vetoge2: one above is a fair slot battle our forge can still win) — forging from
+    // two behind builds a strictly shorter chain, a guaranteed born-orphan. This is the signal
+    // that replaces wall-clock lag; it fires in both live modes.
     SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
     BestCandidateTip ahead =
         cand(BEAN_BLOCK + 3, FROZEN_TIP_SLOT + 3); // a peer holds 3 blocks more
@@ -142,19 +146,25 @@ final class Regression_177_leios_follow_stall_stale_forge {
         LegacySkip.TIP_TOO_STALE,
         skip(ForgeVetoMode.MONITOR, ourTip, ahead, /* following= */ true),
         "MONITOR matches — provably behind the network by height ⇒ skip");
-    // The production wiring runs with the pending-block wait on (the default). A gap of two or
-    // more cannot be caught up by waiting, so it still skips; only the adjacent block (gap 1, from
-    // an earlier slot) is handed to the leader-only wait.
+    // vetoge2: a gap of one never skips (fair slot battle), with or without the pending-block
+    // wait — the ≥2-ahead rule subsumes the wait's adjacent-block carve-out (the flag is retained
+    // for wiring compatibility but no longer changes the verdict). A gap of two or more cannot be
+    // caught up by waiting, so it still skips.
+    assertEquals(
+        LegacySkip.NONE,
+        skipWired(ourTip, cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 3)),
+        "wait ON: exactly one block above forges (fair slot battle, Leios slot 3819712)");
+    assertEquals(
+        LegacySkip.NONE,
+        skip(ForgeVetoMode.OFF, ourTip, cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 3),
+            /* following= */ true),
+        "wait OFF: one above forges too — the ≥2-ahead rule, not the wait, decides");
     for (long gap : new long[] {2, 3}) {
       assertEquals(
           LegacySkip.TIP_TOO_STALE,
           skipWired(ourTip, cand(BEAN_BLOCK + gap, FROZEN_TIP_SLOT + 3)),
           "wait ON: a gap of " + gap + " still skips");
     }
-    assertEquals(
-        LegacySkip.NONE,
-        skipWired(ourTip, cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 3)),
-        "wait ON: exactly one block above, from an earlier slot, is the wait's to resolve");
   }
 
   @Test
@@ -182,20 +192,25 @@ final class Regression_177_leios_follow_stall_stale_forge {
 
   @Test
   void behindNetworkByHeightFloorPredicate() {
-    // The pure floor predicate in isolation: it fires ONLY on a validated candidate strictly higher
-    // than our tip AND while following a network; a level candidate ("network 0"), a not-following
-    // sole producer, and a null candidate/own-tip all fail open.
+    // The pure floor predicate in isolation: it fires ONLY on a validated candidate at least two
+    // blocks higher than our tip AND while following a network (vetoge2: one above is a fair slot
+    // battle — Leios slot 3819712 — not evidence of a stall); a level candidate ("network 0"), a
+    // not-following sole producer, and a null candidate/own-tip all fail open.
     SelectView ourTip = view(BEAN_BLOCK, FROZEN_TIP_SLOT);
-    BestCandidateTip higher = cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 1);
+    BestCandidateTip oneAbove = cand(BEAN_BLOCK + 1, FROZEN_TIP_SLOT + 1);
+    BestCandidateTip twoAbove = cand(BEAN_BLOCK + 2, FROZEN_TIP_SLOT + 2);
     BestCandidateTip level = cand(BEAN_BLOCK, FROZEN_TIP_SLOT);
+    assertFalse(
+        ForgeSyncGate.behindNetworkByHeight(ourTip, oneAbove, /* following= */ true),
+        "exactly one above while following ⇒ fair slot battle, NOT behind the network");
     assertTrue(
-        ForgeSyncGate.behindNetworkByHeight(ourTip, higher, /* following= */ true),
-        "a validated peer strictly higher while following ⇒ behind the network by height");
+        ForgeSyncGate.behindNetworkByHeight(ourTip, twoAbove, /* following= */ true),
+        "a validated peer two blocks higher while following ⇒ behind the network by height");
     assertFalse(
         ForgeSyncGate.behindNetworkByHeight(ourTip, level, /* following= */ true),
         "a candidate LEVEL with our tip (network 0) is not ahead ⇒ forge the current head");
     assertFalse(
-        ForgeSyncGate.behindNetworkByHeight(ourTip, higher, /* following= */ false),
+        ForgeSyncGate.behindNetworkByHeight(ourTip, twoAbove, /* following= */ false),
         "not following a network (sole producer) ⇒ fail-open even with a higher candidate");
     assertFalse(
         ForgeSyncGate.behindNetworkByHeight(ourTip, null, /* following= */ true),

@@ -117,19 +117,35 @@ final class Regression_142_forge_veto_monitor_keeps_guard {
 
   @Test
   void monitorSkipsOnWorseValidatedFork_matchingOff() {
-    // Level on slot (caught-up passes) but a validated peer chain is one block higher (501 > 500):
-    // bean is on a worse fork. OFF and MONITOR must both skip (ON_WORSE_FORK) rather than forge a
-    // height-battle born-orphan.
+    // Level on slot (caught-up passes) but a validated peer chain is two blocks higher (502 >
+    // 500): bean is on a worse fork. OFF and MONITOR must both skip (ON_WORSE_FORK) rather than
+    // forge a height-battle born-orphan.
     LegacySkip off =
-        skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
+        skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 502);
     LegacySkip monitor =
-        skip(ForgeVetoMode.MONITOR, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
-    assertEquals(LegacySkip.ON_WORSE_FORK, off, "OFF skips when a validated peer chain is higher");
+        skip(ForgeVetoMode.MONITOR, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 502);
+    assertEquals(
+        LegacySkip.ON_WORSE_FORK, off, "OFF skips when a validated peer chain is two higher");
     assertEquals(
         LegacySkip.ON_WORSE_FORK,
         monitor,
         "MONITOR must skip a worse fork — matching OFF, NOT forging a born-orphan (#142)");
     assertEquals(monitor, off, "MONITOR now matches OFF's fork-choice skip behaviour");
+  }
+
+  @Test
+  void monitorForgesAFairSlotBattleOneBehind_matchingOff() {
+    // vetoge2 (peer ≥2 ahead): exactly one block higher (501 > 500) is a fair slot battle — our
+    // forged block reaches the peer's height (Leios slot 3819712) — so OFF and MONITOR both forge
+    // (NONE), never ON_WORSE_FORK.
+    LegacySkip off =
+        skip(ForgeVetoMode.OFF, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
+    LegacySkip monitor =
+        skip(ForgeVetoMode.MONITOR, BEAN_LEVEL_SLOT, /* ourBlk= */ 500, /* bestCand= */ 501);
+    assertEquals(LegacySkip.NONE, off, "OFF forges one behind (fair slot battle)");
+    assertEquals(
+        LegacySkip.NONE, monitor, "MONITOR forges one behind — matching OFF (#142 + vetoge2)");
+    assertEquals(monitor, off, "MONITOR still matches OFF one behind");
   }
 
   // ---- positive: forge when caught up + on the best chain

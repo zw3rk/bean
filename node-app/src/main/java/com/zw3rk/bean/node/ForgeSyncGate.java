@@ -60,8 +60,9 @@ import java.util.Locale;
  * (leios/magic-164: f=0.05, 70-180 s gaps) the signal legitimately goes stale between blocks and a
  * current head is legitimately far behind wall-clock even when it IS the true tip, so a stale
  * signal + wall-clock lag with <em>no peer ahead</em> is a normal gap, not a blind follow — bean
- * must still forge. The backstop fires only when a validated peer really is higher, mirroring the
- * #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor.
+ * must still forge. The backstop fires only when a validated peer really is two or more blocks
+ * higher (one above is a fair slot battle our forge can still win), mirroring the #177
+ * recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor.
  */
 public final class ForgeSyncGate {
 
@@ -169,14 +170,17 @@ public final class ForgeSyncGate {
 
   /**
    * The robust fork-choice gate (the validated-candidate refinement the class doc promised): bean
-   * may lead only when its adopted tip is <em>not behind the best validated cross-peer candidate
-   * chain</em>. Unlike {@link #caughtUp} — which trusts an announced tip <em>slot</em> and so
-   * passes when bean sits a block or two behind on a fork (the slot gap is within {@link
-   * #MAX_SLOTS_BEHIND}) — this compares block <em>height</em> against chains {@link
+   * may lead only when its adopted tip is <em>at most one block behind the best validated
+   * cross-peer candidate chain</em>. Unlike {@link #caughtUp} — which trusts an announced tip
+   * <em>slot</em> and so passes when bean sits a block or two behind on a fork (the slot gap is
+   * within {@link #MAX_SLOTS_BEHIND}) — this compares block <em>height</em> against chains {@link
    * MultiPeerFollower} has actually <em>validated</em>. A peer cannot inflate it with unvalidatable
-   * headers, and being even one block behind a validated chain means forging here is a born-orphan
-   * on the losing fork — the height-battle orphans root-caused in #101 (bean forged on a stale tip,
-   * then reorged off it).
+   * headers. Being <em>two or more</em> blocks behind a validated chain means forging here builds a
+   * strictly shorter chain that cannot win — a born-orphan on the losing fork (the height-battle
+   * orphans root-caused in #101). Being exactly one behind is a fair slot battle instead: the
+   * forged block reaches the peer's height and may still win the Praos tiebreak (Leios slot
+   * 3819712: peer 170758 pending while our tip was 170757 — we forged our own 170758 and won it),
+   * so a one-behind peer never vetoes.
    *
    * <p><b>Fail-open.</b> When no validated peer candidate is known ({@code Long.MIN_VALUE} — the
    * single-peer / sole-producer path), the gate never blocks: it degrades to today's behaviour
@@ -185,14 +189,18 @@ public final class ForgeSyncGate {
    * @param ourBlockNo bean's adopted ChainDb tip block number, or a negative value if no tip yet
    * @param bestCandidateBlockNo the highest <em>validated</em> cross-peer candidate block number,
    *     or {@code Long.MIN_VALUE} if no peer candidate is known
-   * @return true if bean is on (or ahead of) the best validated chain and may lead; false if a
-   *     validated peer chain is strictly higher (forging now would build on a worse fork)
+   * @return true if bean is at most one block behind the best validated chain and may lead; false
+   *     if a validated peer chain is two or more blocks higher (forging now would build a strictly
+   *     shorter chain)
    */
   static boolean onBestValidatedChain(long ourBlockNo, long bestCandidateBlockNo) {
     if (bestCandidateBlockNo == Long.MIN_VALUE) {
       return true; // no validated peer candidate known ⇒ fail-open (sole producer / single-peer)
     }
-    return ourBlockNo >= bestCandidateBlockNo;
+    // One behind is a fair slot battle (our forge reaches the peer's height); two or more behind
+    // builds a strictly shorter chain. Written against the candidate side so a huge ourBlockNo
+    // cannot overflow.
+    return ourBlockNo >= bestCandidateBlockNo - 1;
   }
 
   /**
@@ -228,7 +236,9 @@ public final class ForgeSyncGate {
    *
    * <ul>
    *   <li><b>Different height</b> — longest chain decides (byte-identical to the height-only gate):
-   *       forge iff we are not strictly behind ({@code ourTip.blockNo() >= cand.blockNo()}).
+   *       forge iff we are at most one block behind ({@code ourTip.blockNo() >= cand.blockNo() -
+   *       1}) — a forged block from one behind reaches the peer's height (a fair slot battle),
+   *       while two or more behind builds a strictly shorter chain that cannot win.
    *   <li><b>Equal height, policy OFF</b> — stays height-only (forge). A relayed producer whose
    *       forges reach the network keeps the strict tie it legitimately won (preview/preprod).
    *   <li><b>Equal height, policy ON</b> — the VRF-aware abandon: SKIP only when the best candidate
@@ -248,8 +258,9 @@ public final class ForgeSyncGate {
    * @param abandonOwnForkAtEqualHeight the {@code NodeConfig.abandonOwnForkAtEqualHeight()} policy
    *     — only under it does the equal-height VRF tiebreak arm (the no-relay multi-peer producer)
    * @param order the Praos chain order (reuse the shipped comparator — never re-implement)
-   * @return true if bean may lead (on/ahead of, or the VRF-winner at, the best validated chain);
-   *     false if a validated peer chain strictly wins (forging now would build a born-orphan)
+   * @return true if bean may lead (at most one behind, or the VRF-winner at, the best validated
+   *     chain); false if a validated peer chain is two or more blocks higher, or strictly wins the
+   *     equal-height tiebreak (forging now would build a born-orphan)
    */
   public static boolean onBestValidatedChain(
       SelectView ourTip,
@@ -262,8 +273,9 @@ public final class ForgeSyncGate {
     SelectView cand = best.view();
     if (cand.blockNo() != ourTip.blockNo()) {
       // Longest chain decides — byte-identical to the height-only gate for the non-tie cases: forge
-      // iff we are not STRICTLY behind a validated candidate.
-      return ourTip.blockNo() >= cand.blockNo();
+      // iff we are at most one block behind a validated candidate (one behind reaches the peer's
+      // height after our forge; two or more behind cannot win).
+      return ourTip.blockNo() >= cand.blockNo() - 1;
     }
     // Equal height. Off the abandon policy the gate stays height-only (forge) — a relayed producer
     // whose forge reaches the network keeps the equal-height tie it legitimately holds. This is
@@ -323,10 +335,12 @@ public final class ForgeSyncGate {
   }
 
   /**
-   * #177 (leios follow-stall → stale-forge), <b>recalibrated to peer-ahead-by-height</b>: {@link
-   * #legacyForgeSkip} PLUS a staleness floor that skips ({@link LegacySkip#TIP_TOO_STALE}) only
-   * when bean is <em>provably behind the network by height</em> — a validated peer chain is
-   * strictly higher ({@link #behindNetworkByHeight}) — never on raw wall-clock slot lag.
+   * #177 (leios follow-stall → stale-forge), <b>recalibrated to peer-ahead-by-height</b> (vetoge2:
+   * peer ≥2 ahead): {@link #legacyForgeSkip} PLUS a staleness floor that skips ({@link
+   * LegacySkip#TIP_TOO_STALE}) only when bean is <em>provably behind the network by height</em> — a
+   * validated peer chain is at least two blocks higher ({@link #behindNetworkByHeight}) — never on
+   * raw wall-clock slot lag. Exactly one block above is a fair slot battle (our forge reaches the
+   * peer's height), never a skip.
    *
    * <p><b>Why the floor is height-based, not wall-clock.</b> The original #177 floor used {@link
    * #tipTooStaleToForge}: a tip more than {@code --forge-max-slots-behind} slots behind wall-clock
@@ -379,7 +393,9 @@ public final class ForgeSyncGate {
    * As the overload above, with {@code forgeOnPendingCandidate}: when true a validated peer chain
    * that is exactly one block above bean's tip, from an earlier slot, no longer skips the slot
    * ({@link LegacySkip#TIP_TOO_STALE}, nor the {@link LegacySkip#ON_WORSE_FORK} that would follow
-   * it); a gap of two or more still skips.
+   * it); a gap of two or more still skips. Since vetoge2 the ≥2-ahead rule subsumes this: one
+   * above never skips even with the flag off, so the flag is retained for wiring compatibility but
+   * no longer changes the verdict.
    * Upstream forges on its current selection and a sibling at an adjacent slot is a VRF race, not
    * a born orphan; the leader-only {@code ForgePendingWait} gate waits briefly for the known block
    * and then forges on whatever the tip is. The caught-up gate ({@link LegacySkip#BEHIND_NETWORK})
@@ -444,11 +460,13 @@ public final class ForgeSyncGate {
   }
 
   /**
-   * #177 (recalibrated): is bean <b>provably behind the network by height</b> — i.e. a validated
-   * cross-peer candidate chain is at a <em>strictly greater</em> block number than bean's adopted
-   * tip? This is the peer-ahead-by-height signal that replaces the miscalibrated wall-clock floor:
-   * on a low-density net a current head is legitimately far behind wall-clock, so only a peer with
-   * a higher block proves bean is actually behind (rather than at a normal inter-block gap).
+   * #177 (recalibrated) + vetoge2 (peer ≥2 ahead): is bean <b>provably behind the network by
+   * height</b> — i.e. a validated cross-peer candidate chain is <em>at least two blocks</em> above
+   * bean's adopted tip? This is the peer-ahead-by-height signal that replaces the miscalibrated
+   * wall-clock floor: on a low-density net a current head is legitimately far behind wall-clock, so
+   * only a peer with a higher block proves bean is actually behind (rather than at a normal
+   * inter-block gap). Exactly one block above is a fair slot battle — our forged block reaches the
+   * peer's height (Leios slot 3819712) — so only a gap of two or more counts as behind.
    *
    * <p>Uses the <em>validated</em> candidate (not a raw advertised tip): a liar cannot inflate it
    * with unvalidatable headers, and it drops when the peer disconnects — so it can neither suppress
@@ -456,8 +474,8 @@ public final class ForgeSyncGate {
    *
    * <p><b>Fail-open.</b> {@code !followingNetwork} (sole producer / devnet — its own tip IS the
    * tip) or a {@code null} candidate / own-tip view (single-peer bootstrap, or a decode hiccup)
-   * never blocks: the floor only adds a skip when there is positive evidence a validated peer is
-   * higher.
+   * never blocks: the floor only adds a skip when there is positive evidence a validated peer is at
+   * least two blocks higher.
    */
   public static boolean behindNetworkByHeight(
       SelectView ourTipView, BestCandidateTip best, boolean followingNetwork) {
@@ -467,7 +485,9 @@ public final class ForgeSyncGate {
     if (best == null || ourTipView == null) {
       return false; // no validated candidate / no own tip ⇒ fail-open
     }
-    return best.view().blockNo() > ourTipView.blockNo();
+    // Two or more ahead. Written against the candidate side so a huge own block number cannot
+    // overflow (best is never Long.MIN_VALUE here — a null best fails open above).
+    return best.view().blockNo() - 1 > ourTipView.blockNo();
   }
 
   /**
@@ -1189,9 +1209,9 @@ public final class ForgeSyncGate {
    * exact #177 recalibration of the {@link LegacySkip#TIP_TOO_STALE} floor, applied here to the
    * backstop too.
    *
-   * @param behindNetworkByHeight whether a validated cross-peer candidate chain is strictly higher
-   *     than bean's tip (gates the wall-clock backstop; false ⇒ backstop suppressed, so a normal
-   *     low-density gap forges)
+   * @param behindNetworkByHeight whether a validated cross-peer candidate chain is at least two
+   *     blocks higher than bean's tip (gates the wall-clock backstop; false ⇒ backstop suppressed,
+   *     so a normal low-density gap forges — one block above is a fair slot battle, not a stall)
    */
   static boolean caughtUp(
       long beanTipSlot,

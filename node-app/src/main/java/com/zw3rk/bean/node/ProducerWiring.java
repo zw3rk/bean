@@ -4222,7 +4222,10 @@ public final class ProducerWiring {
           // "[forge-veto monitor]" prefix; the lag-axis inputs ride along as fields. lag=-1 and
           // p_no_block=n/a when there is no tip. peer_tip_ahead is the validated-candidate
           // evidence — the real stale-fork signal on a low-density net, where a large lag alone
-          // is ordinary Poisson spacing.
+          // is ordinary Poisson spacing. peer_ahead_blocks is the signed distance
+          // (best − ours; n/a when either height is unknown) so recounts can read exactly how
+          // far ahead the peer was — vetoge2 vetoes only at +2 or more (one above is a fair
+          // slot battle our forge can still win).
           String lagProse =
               tipSlot == Long.MIN_VALUE ? "no-tip" : (wallClockSlot - tipSlot) + " slots";
           long lag = tipSlot == Long.MIN_VALUE ? -1 : wallClockSlot - tipSlot;
@@ -4236,14 +4239,28 @@ public final class ProducerWiring {
           boolean peerTipAhead =
               bestCandidateBlockNo != Long.MIN_VALUE
                   && (tipBlk == Long.MIN_VALUE || tipBlk < bestCandidateBlockNo);
+          long peerAheadBlocks =
+              (tipBlk == Long.MIN_VALUE || bestCandidateBlockNo == Long.MIN_VALUE)
+                  ? Long.MIN_VALUE
+                  : bestCandidateBlockNo - tipBlk;
+          String peerAheadStr =
+              peerAheadBlocks == Long.MIN_VALUE ? "n/a" : Long.toString(peerAheadBlocks);
           LOG.log(
               System.Logger.Level.WARNING,
               String.format(
                   java.util.Locale.ROOT,
                   "⚒️  [forge-veto monitor] leader slot %d: tip %s behind wall-clock"
-                      + " (lag=%d threshold=%d p_no_block=%s peer_tip_ahead=%b) — would %s"
+                      + " (lag=%d threshold=%d p_no_block=%s peer_tip_ahead=%b"
+                      + " peer_ahead_blocks=%s) — would %s"
                       + " (forging anyway)",
-                  leaderSlot, lagProse, lag, staleTipThreshold, pNoBlock, peerTipAhead, action));
+                  leaderSlot,
+                  lagProse,
+                  lag,
+                  staleTipThreshold,
+                  pNoBlock,
+                  peerTipAhead,
+                  peerAheadStr,
+                  action));
         });
     return ForgeLoop.Verdict.forgeOn(tip);
   }

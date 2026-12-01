@@ -42,10 +42,11 @@ import org.junit.jupiter.api.Test;
  * are ordinary Poisson spacing on a low-density net (a block every ~22 s), not a stale fork.
  *
  * <p>The rule under test: veto-eligible only when P(no block in L slots) = (1−f)^L falls below the
- * configured bound (default 1e-4; f=0.05 ⇒ L=180), OR when a validated peer chain is strictly
- * ahead by height. The OR keeps the peer-ahead axis that provably caught a real orphan (slot
- * 3434319, lag 20 — below every K, so only the fork-choice axis could have vetoed it) while the
- * probability bound retires the lag axis that caused all 76 wrong vetoes.
+ * configured bound (default 1e-4; f=0.05 ⇒ L=180), OR when a validated peer chain is at least
+ * two blocks ahead by height (vetoge2: one above is a fair slot battle our forge can still win —
+ * Leios slot 3819712 — so the peer-ahead veto fires only at +2 or more). The OR keeps the
+ * peer-ahead axis while the probability bound retires the lag axis that caused all 76 wrong
+ * vetoes.
  */
 final class ForgeVetoStaleRuleTest {
 
@@ -151,13 +152,51 @@ final class ForgeVetoStaleRuleTest {
   }
 
   @Test
-  void peerAheadWouldVetoEvenBelowTheLagThreshold_positive() {
-    // Slot battle lost at lag 20 (vetocompare §6 correct rows): below every lag threshold, so
-    // this is the peer-tip-ahead axis firing — the OR the redesign keeps.
+  void peerOneAheadForges_leios3819712Shape_positive() {
+    // Recount #2 (2026-12-01): Leios slot 3819712, our tip 170757 (lag 51 < 180) with peer block
+    // 170758 pending from slot 3819710 — exactly one above. The old rule logged would-SKIP; the
+    // vetoge2 rule FORGEs a fair slot battle (we forged our own 170758 and won the Praos tiebreak;
+    // darwin-5 switched to our block).
+    assertEquals(
+        ForgeAction.FORGE,
+        monitorVerdict(51, 170_757, 170_758),
+        "Leios 3819712: peer exactly one ahead with lag below threshold ⇒ FORGE");
+    assertEquals(
+        0.07310, ForgeSyncGate.noBlockProbability(51, F_LEIOS), 1e-5,
+        "the 3819712 gap implausibility (p_no_block=0.07310 on the log line)");
+  }
+
+  @Test
+  void peerTwoAheadSkipsEvenBelowTheLagThreshold_positive() {
+    // The vetoge2 veto: a forged block from two behind is strictly shorter than the peer's chain
+    // and cannot win — so this SKIPs regardless of wall-clock lag.
     assertEquals(
         ForgeAction.SKIP,
-        monitorVerdict(20, 152_824, 152_825),
-        "a validated peer strictly ahead vetoes regardless of wall-clock lag");
+        monitorVerdict(51, 170_757, 170_759),
+        "a validated peer two ahead vetoes regardless of wall-clock lag");
+    assertEquals(
+        ForgeAction.SKIP,
+        monitorVerdict(20, 152_824, 152_826),
+        "two ahead vetoes even far below the lag threshold");
+  }
+
+  @Test
+  void recount1RightCaseShape_peerTwoAheadSkipsAtLag80() {
+    // The recount-#1 right case (Leios slot 3692513, lag 80 < 180, peer_tip_ahead=true, our block
+    // rolled back at once by peer block 164938) SKIPs under vetoge2 only if the peer was ≥2
+    // ahead. The original distance is unrecoverable — the retained monitor line logged only the
+    // peer_tip_ahead boolean (no distance, no our-tip height) and every veto line before
+    // 2026-12-01 00:48Z was lost to the single-rotation log scheme — so this pins the ≥2-ahead
+    // shape at that lag, and the new peer_ahead_blocks log field exists so future recounts can
+    // read the distance directly. (If that peer was only +1, vetoge2 would FORGE it.)
+    assertEquals(
+        ForgeAction.SKIP,
+        monitorVerdict(80, 164_936, 164_938),
+        "lag 80 with a peer two ahead vetoes (the recount-#1 right-case shape if ≥2 ahead)");
+    assertEquals(
+        ForgeAction.FORGE,
+        monitorVerdict(80, 164_937, 164_938),
+        "lag 80 with a peer exactly one ahead forges (fair slot battle)");
   }
 
   @Test
@@ -390,14 +429,32 @@ final class ForgeVetoStaleRuleTest {
     assertTrue(line.contains("threshold=180"), "effective threshold");
     assertTrue(line.contains("p_no_block=0.00592"), "gap implausibility under f=0.05");
     assertTrue(line.contains("peer_tip_ahead=false"), "no validated peer ahead");
+    assertTrue(line.contains("peer_ahead_blocks=n/a"), "no candidate ⇒ distance unknown");
     assertTrue(line.contains("would FORGE"), "100 < 180 with no peer ahead ⇒ FORGE");
   }
 
   @Test
-  void monitorLogMarksPeerTipAhead() {
-    String line = loggedLine(S, tip(500, S - 20), S, 180, F_LEIOS, 501);
-    assertTrue(line.contains("peer_tip_ahead=true"), "a strictly higher candidate shows");
-    assertTrue(line.contains("would SKIP"), "peer-ahead vetoes below the lag threshold");
+  void monitorLogMarksPeerOneAheadAndForges_leios3819712() {
+    // vetoge2: exactly one above is a fair slot battle, logged with its distance, and forged.
+    // The exact 3819712 shape: tip 170757, lag 51, threshold 180, peer 170758.
+    long leaderSlot = 3_819_712L;
+    String line =
+        loggedLine(leaderSlot, tip(170_757, leaderSlot - 51), leaderSlot, 180, F_LEIOS, 170_758);
+    assertTrue(line.contains("[forge-veto monitor]"), "the parsed prefix is intact");
+    assertTrue(line.contains("lag=51"), "observed lag");
+    assertTrue(line.contains("p_no_block=0.07310"), "the 3819712 gap implausibility");
+    assertTrue(line.contains("peer_tip_ahead=true"), "a higher candidate still shows");
+    assertTrue(line.contains("peer_ahead_blocks=1"), "the recount-readable peer distance");
+    assertTrue(line.contains("would FORGE"), "one ahead ⇒ fair slot battle, forge");
+  }
+
+  @Test
+  void monitorLogMarksPeerTwoAheadAndSkips() {
+    // Two or more above still vetoes below the lag threshold, with its distance logged.
+    String line = loggedLine(S, tip(500, S - 20), S, 180, F_LEIOS, 502);
+    assertTrue(line.contains("peer_tip_ahead=true"), "a higher candidate shows");
+    assertTrue(line.contains("peer_ahead_blocks=2"), "the recount-readable peer distance");
+    assertTrue(line.contains("would SKIP"), "two ahead vetoes below the lag threshold");
   }
 
   // ---- Nit 2: MONITOR logs the ENFORCE-equivalent verdict (equal-height VRF tiebreak) ----

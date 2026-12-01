@@ -169,10 +169,14 @@ final class Regression_143_vrf_aware_forge_gate {
   @Test
   void higherCandidateSkips_lowerCandidateForges() {
     SelectView ours = view(100, 50, ISSUER_A, 0, 0x80);
-    SelectView higher = view(101, 51, ISSUER_B, 0, 0x01); // longer chain: worse VRF is irrelevant
+    SelectView oneAbove = view(101, 51, ISSUER_B, 0, 0x01); // fair slot battle, not a skip
+    SelectView twoAbove = view(102, 52, ISSUER_B, 0, 0x01); // longer chain: worse VRF is irrelevant
     SelectView lower = view(99, 49, ISSUER_B, 0, 0x01);
     for (boolean abandon : new boolean[] {true, false}) {
-      assertFalse(forge(ours, higher, abandon), "strictly behind a validated chain ⇒ SKIP");
+      // vetoge2 (peer ≥2 ahead): exactly one behind forges (Leios slot 3819712); two or more
+      // behind skips.
+      assertTrue(forge(ours, oneAbove, abandon), "one behind a validated chain ⇒ forge");
+      assertFalse(forge(ours, twoAbove, abandon), "two behind a validated chain ⇒ SKIP");
       assertTrue(forge(ours, lower, abandon), "strictly ahead of every candidate ⇒ forge");
     }
   }
