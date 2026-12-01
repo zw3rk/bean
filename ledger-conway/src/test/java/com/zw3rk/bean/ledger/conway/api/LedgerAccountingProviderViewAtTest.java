@@ -26,15 +26,19 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerState;
-import com.zw3rk.bean.ledger.conway.VoteDelegationState;
-import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.reflect.Field;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -64,8 +68,9 @@ final class LedgerAccountingProviderViewAtTest {
     List<LedgerAccountingProvider.Frontier> frontiers = main.frontiers;
     // B1 guard: every eager component the span moves takes at least two different values over
     // the retained window, so a view that read the live tip instead of the frame's priors
-    // cannot agree everywhere. The committee stays unwired (Optional.empty) throughout: no
-    // seed facet carries one, and seating one needs an election this span cannot hold.
+    // cannot agree everywhere. The committee stays empty throughout this span (no seed facet
+    // carries one); it is covered instead by viewAtSurvivesEnactmentAndReadsPreEnactParams,
+    // where the tabling block seats it.
     assertDistinct("gov", govHashes(main, frontiers, 4));
     assertDistinct("vote delegation", voteDelegationHashes(main, frontiers, 4));
     assertDistinct("treasury", treasuryValues(main, frontiers, 4));
@@ -165,39 +170,88 @@ final class LedgerAccountingProviderViewAtTest {
   /**
    * Protocol parameters only move on enactment (or the pre-Conway transition), which the
    * snapshot-seeded span above cannot reach: no vote in it ratifies. This test folds an enacted
-   * change through {@code EnactedUpdateFold} instead, and shows a pre-enactment view reads the
-   * old array while the tip reads the new one.
+   * change through {@code EnactedUpdateFold} instead: a pre-enactment view reads the old array
+   * while the tip reads the new one, and the committee the tabling block seats is empty before
+   * and present after.
    */
   @Test
   void viewAtSurvivesEnactmentAndReadsPreEnactParams() {
     byte[] update =
-        java.util.HexFormat.of()
+        HexFormat.of()
             .parseHex("a50819012c09d81e8201020ad81e820118c80bd81e820104181d1828");
     EnactedUpdateFold fold = EnactedUpdateFold.throughBabbage();
     LedgerAccountingProvider.Frontier pre = fold.provider.state().frontier();
+    // The independent oracle for the pre-enact array: the live protocol identity before
+    // enactment (the Babbage array), not another viewAt.
+    byte[] expectedPre =
+        fold.provider.protocol().orElseThrow(AssertionError::new).identity().sha256();
+    Optional<LedgerAccountingProvider.CommitteeView> expectedCommittee =
+        fold.provider.viewAt(pre).orElseThrow(AssertionError::new).committee();
+    assertTrue(expectedCommittee.isEmpty(), "no committee seated before enactment");
+
     long entered = fold.enact(update);
+
+    // The tabling block is the first Conway block: blockNo 5 at epoch 5, ordinal 0, by the
+    // point scheme of EnactedUpdateFold.block (hash filled 0x40, bytes 30/31 = ordinal/epoch,
+    // slot = epoch * 86400 + 1 + ordinal). It carries the authorize-hot-key certificate, so
+    // the committee is seated from its point on, before anything is enacted.
+    byte[] tablingHash = bytes(32, 0x40);
+    tablingHash[30] = 0;
+    tablingHash[31] = 5;
+    LedgerAccountingProvider.Frontier tabling =
+        LedgerAccountingProvider.Frontier.at(
+            new LedgerAccountingProvider.Point(5 * 86_400L + 1L, tablingHash), 5L);
     LedgerAccountingProvider.PointView preView =
         fold.provider.viewAt(pre).orElseThrow(AssertionError::new);
-    byte[] preParams = preView.protocolParams().orElseThrow(AssertionError::new);
+    assertArrayEquals(
+        expectedPre,
+        sha256(preView.protocolParams().orElseThrow(AssertionError::new)),
+        "pre-enactment view reads the live pre-enact array");
+    assertEquals(
+        expectedCommittee, preView.committee(), "pre-enactment committee stays empty");
+    LedgerAccountingProvider.PointView tablingView =
+        fold.provider.viewAt(tabling).orElseThrow(AssertionError::new);
+    byte[] tablingParams = tablingView.protocolParams().orElseThrow(AssertionError::new);
+    assertTrue(
+        !Arrays.equals(expectedPre, sha256(tablingParams)),
+        "the Conway translation changes the array at the tabling block");
+    assertTrue(tablingView.committee().orElseThrow().present(), "tabling seats the committee");
 
     EnactedUpdateFold fresh = EnactedUpdateFold.throughBabbage();
     assertEquals(
         entered, fresh.enact(update), "the same update enacts at the same boundary again");
-    LedgerAccountingProvider.PointView freshPre =
-        fresh.provider.viewAt(pre).orElseThrow(AssertionError::new);
     assertArrayEquals(
-        freshPre.protocolParams().orElseThrow(AssertionError::new),
-        preParams,
+        fresh.provider
+            .viewAt(pre)
+            .orElseThrow(AssertionError::new)
+            .protocolParams()
+            .orElseThrow(AssertionError::new),
+        preView.protocolParams().orElseThrow(AssertionError::new),
         "pre-enactment pparams equal a fresh fold");
+    assertArrayEquals(
+        fresh.provider
+            .viewAt(tabling)
+            .orElseThrow(AssertionError::new)
+            .protocolParams()
+            .orElseThrow(AssertionError::new),
+        tablingParams,
+        "tabling-block pparams equal a fresh fold");
+    assertEquals(
+        expectedCommittee,
+        fresh.provider.viewAt(pre).orElseThrow(AssertionError::new).committee(),
+        "pre-enactment committee equals a fresh fold");
 
     LedgerAccountingProvider.PointView tipView =
         fold.provider.viewAt(fold.provider.state().frontier()).orElseThrow(AssertionError::new);
     byte[] tipParams = tipView.protocolParams().orElseThrow(AssertionError::new);
-    assertTrue(!Arrays.equals(preParams, tipParams), "enactment changes the parameter array");
+    assertTrue(
+        !Arrays.equals(sha256(tablingParams), sha256(tipParams)),
+        "enactment changes the array again after the translation");
     assertArrayEquals(
-        fold.provider.protocol().orElseThrow().identity().sha256(),
+        fold.provider.protocol().orElseThrow(AssertionError::new).identity().sha256(),
         sha256(tipParams),
         "tip pparams match protocol()");
+    assertTrue(tipView.committee().orElseThrow().present(), "the enacted tip keeps the committee");
   }
 
   // ---------------------------------------------------------------------------
@@ -439,18 +493,18 @@ final class LedgerAccountingProviderViewAtTest {
     throw new AssertionError("point is not a block of the span: " + point);
   }
 
-  private static void assertDistinct(String what, java.util.Set<String> values) {
+  private static void assertDistinct(String what, Set<String> values) {
     assertTrue(values.size() > 1, what + " takes one value at every retained point: " + values);
   }
 
-  private static java.util.Set<String> govHashes(
+  private static Set<String> govHashes(
       Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
-    java.util.Set<String> hashes = new java.util.LinkedHashSet<>();
+    Set<String> hashes = new LinkedHashSet<>();
     for (int index = from; index < frontiers.size(); index++) {
       LedgerAccountingProvider.PointView view =
           span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
       hashes.add(
-          java.util.HexFormat.of()
+          HexFormat.of()
               .formatHex(
                   sha256(
                       GovStateCheckpointCodec.encode(
@@ -459,14 +513,14 @@ final class LedgerAccountingProviderViewAtTest {
     return hashes;
   }
 
-  private static java.util.Set<String> voteDelegationHashes(
+  private static Set<String> voteDelegationHashes(
       Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
-    java.util.Set<String> hashes = new java.util.LinkedHashSet<>();
+    Set<String> hashes = new LinkedHashSet<>();
     for (int index = from; index < frontiers.size(); index++) {
       LedgerAccountingProvider.PointView view =
           span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
       hashes.add(
-          java.util.HexFormat.of()
+          HexFormat.of()
               .formatHex(
                   sha256(
                       GovStateCheckpointCodec.encode(
@@ -475,9 +529,9 @@ final class LedgerAccountingProviderViewAtTest {
     return hashes;
   }
 
-  private static java.util.Set<String> treasuryValues(
+  private static Set<String> treasuryValues(
       Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
-    java.util.Set<String> values = new java.util.LinkedHashSet<>();
+    Set<String> values = new LinkedHashSet<>();
     for (int index = from; index < frontiers.size(); index++) {
       LedgerAccountingProvider.PointView view =
           span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
@@ -488,8 +542,8 @@ final class LedgerAccountingProviderViewAtTest {
 
   private static byte[] sha256(byte[] bytes) {
     try {
-      return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
-    } catch (java.security.NoSuchAlgorithmException e) {
+      return MessageDigest.getInstance("SHA-256").digest(bytes);
+    } catch (NoSuchAlgorithmException e) {
       throw new AssertionError(e);
     }
   }
@@ -526,9 +580,8 @@ final class LedgerAccountingProviderViewAtTest {
       // 5) and a vote delegation (block 6) for voteDelegation, a tabled parameter-change
       // proposal (block 8) for govState. Protocol parameters only move on enactment or the
       // pre-Conway transition, neither of which this seed can reach, so pparams are covered by
-      // viewAtSurvivesEnactmentAndReadsPreEnactParams instead; the committee stays unwired
-      // (Optional.empty) throughout, and committee() is a verbatim passthrough of the same
-      // frame object whose gov/vote-delegation/pparams/treasury halves that test guards.
+      // viewAtSurvivesEnactmentAndReadsPreEnactParams instead, as is the committee (which this
+      // span never seats).
       if (index == 5) {
         txs.add(regDRepBody(0xD0));
       }
@@ -641,7 +694,7 @@ final class LedgerAccountingProviderViewAtTest {
    */
   private static byte[] proposalTx() {
     byte[] update =
-        java.util.HexFormat.of()
+        HexFormat.of()
             .parseHex("a50819012c09d81e8201020ad81e820118c80bd81e820104181d1828");
     byte[] govAction =
         new CborWriter()
@@ -743,6 +796,6 @@ final class LedgerAccountingProviderViewAtTest {
   }
 
   private static String bytesHex(byte[] value) {
-    return java.util.HexFormat.of().formatHex(value);
+    return HexFormat.of().formatHex(value);
   }
 }

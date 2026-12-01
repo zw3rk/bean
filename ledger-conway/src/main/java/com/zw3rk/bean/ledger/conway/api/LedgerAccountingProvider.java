@@ -1259,8 +1259,7 @@ public final class LedgerAccountingProvider {
    * <p>Empty means the point is not retained: the journal holds no frame applied at it (that
    * includes the tip once the journal is empty, e.g. right after a rollback to the floor), it is
    * after the tip, or it is off the folded chain. A view held while further blocks apply keeps
-   * answering for its
-   * own point; once the point's priors have left the window, the lazy reads fail closed with
+   * answering for its own point; once the point's priors have left the window, the lazy reads fail closed with
    * {@link StateUnavailable} (today's {@code historyPinStale} → {@code STATE_UNAVAILABLE} rule).
    * The eager values never throw.
    *
@@ -1315,9 +1314,13 @@ public final class LedgerAccountingProvider {
    * has left the window.
    *
    * <p>Expected difference from S3 for S8's D comparison: S3's {@code TrackerLiveLedger.viewAt}
-   * accepts a journal anchor that is not the tip (a snapshot seed with no frames folded yet), and
-   * answers it from the tracker's live state; this view returns empty there, since a provider
-   * with no frames has no priors to answer from and its lazy reads would fail closed anyway.
+   * accepts any journal anchor through {@code retainsExactly}, not only a snapshot seed with no
+   * frames folded yet but also the floor the anchor moves to on eviction while frames still exist
+   * ({@code LedgerState} anchor advance on evict). It answers such a point from the tracker's
+   * live state, while this view returns empty there, since a provider with no frame applied at
+   * the point has no priors to answer from and its lazy reads would fail closed anyway. Note for
+   * S8: at that eviction-moved floor, S3's lazy reads would fail too, because {@code lookupAt}
+   * rejects an anchor that eviction moved.
    */
   private boolean retains(Frontier target) {
     boolean framed = false;
