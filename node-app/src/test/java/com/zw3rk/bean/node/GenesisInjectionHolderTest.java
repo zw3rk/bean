@@ -80,6 +80,20 @@ final class GenesisInjectionHolderTest {
   }
 
   @Test
+  void failedParseRetriesInsteadOfNullPointing(@TempDir Path dir) {
+    // A failed parse keeps the loader: a second get re-parses (and rethrows the same
+    // IllegalArgumentException) instead of throwing a NullPointerException.
+    GenesisInjectionHolder holder =
+        GenesisInjectionHolder.forBoot("{\"initialFunds\": \"see the sidecar\"}", dir);
+    assertThrows(IllegalArgumentException.class, holder::get);
+    IllegalArgumentException retry = assertThrows(IllegalArgumentException.class, holder::get);
+    assertTrue(
+        retry.getMessage().contains("initialFunds"),
+        "the retry rethrows the parse failure: " + retry.getMessage());
+    assertFalse(holder.isReleased(), "a failed parse is not a release");
+  }
+
+  @Test
   void missingSidecarFileFormFailsClosedOnFirstGet(@TempDir Path dir) {
     // The file form without its sidecar beside the genesis: lazy (resolve would not throw), but the
     // first seed throws instead of seeding nothing.

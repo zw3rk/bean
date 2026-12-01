@@ -274,5 +274,30 @@ final class StorageWiringTest {
     assertTrue(
         seedFailure.getMessage().contains("injection"),
         "the fail-closed arm names the missing injection: " + seedFailure.getMessage());
+
+    // And a malformed document fed through the wiring still stops the seed: the holder parses on
+    // the first seed (inside the from-genesis arm, before any entry is written), so the
+    // IllegalArgumentException surfaces from buildLiveUtxo itself.
+    Path badDir = dbDir.resolve("bad");
+    Files.createDirectory(badDir);
+    Path badGenesis = badDir.resolve("shelley-genesis.json");
+    Files.writeString(badGenesis, "{\"initialFunds\": \"see the sidecar\"}");
+    IllegalArgumentException wiringFailure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                StorageWiring.buildLiveUtxo(
+                    badDir,
+                    /* tablesFile= */ null,
+                    0,
+                    badGenesis,
+                    GenesisInjectionHolder.forBoot(
+                        Files.readString(badGenesis),
+                        badGenesis.toAbsolutePath().getParent()),
+                    /* basePoint= */ null,
+                    GENESIS));
+    assertTrue(
+        wiringFailure.getMessage().contains("initialFunds"),
+        "the wiring failure names the block it could not read: " + wiringFailure.getMessage());
   }
 }

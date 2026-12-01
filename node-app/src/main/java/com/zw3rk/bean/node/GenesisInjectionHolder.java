@@ -34,6 +34,10 @@ import java.util.function.Supplier;
  * not silently run on nothing.
  *
  * <p>Thread-safe: the boot seeds share one holder.
+ *
+ * <p>Lifetime trade: the injection stays alive from the UTxO seed (which parses it) until the
+ * tracker seed releases it, alongside the stores — on master each parse was dropped right after
+ * its own seed. The measured boot peak still fell by a third, and nothing outlives the boot.
  */
 public final class GenesisInjectionHolder {
   private Supplier<Optional<ShelleyGenesisInjection>> loader;
@@ -82,10 +86,12 @@ public final class GenesisInjectionHolder {
     }
     if (loaded == null) {
       // The loader closes over the raw document (hundreds of MB at 4M outputs): drop it with the
-      // parse, so the holder retains only the parsed maps until release() drops those too.
-      Supplier<Optional<ShelleyGenesisInjection>> first = loader;
+      // parse, so the holder retains only the parsed maps until release() drops those too. Dropped
+      // only after a successful parse: a failed parse keeps the loader, so a retry re-parses (and
+      // rethrows the same failure) instead of throwing a NullPointerException.
+      Optional<ShelleyGenesisInjection> parsed = timed(loader);
       loader = null;
-      loaded = timed(first);
+      loaded = parsed;
     }
     return loaded;
   }
