@@ -128,7 +128,44 @@ public final class Phase2Validator {
       int protocolMajor,
       ScriptPurposePlan.Plan plan) {
     return evaluateScripts(
-        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan, configuredTextMeasure());
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        slotTime,
+        protocolMajor,
+        protocolMajor,
+        plan,
+        configuredTextMeasure());
+  }
+
+  /**
+   * As above, with the judging era's major beside the enacted protocol major. The enacted major
+   * selects the Plutus cost-model variant and the version-gated context rules (bootstrap phase,
+   * Conway tag 15); the era major selects the era-indexed context rules (the V1/V2 validity
+   * closure, the V1/V2 reference-input translation). Live paths pass the birth-era floor above the
+   * enacted major; every other overload passes {@code protocolMajor} for both, preserving the
+   * legacy single-major behavior.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      int eraMajor,
+      ScriptPurposePlan.Plan plan) {
+    return evaluateScripts(
+        tx,
+        witnessSet,
+        pparams,
+        utxo,
+        slotTime,
+        protocolMajor,
+        eraMajor,
+        plan,
+        configuredTextMeasure());
   }
 
   /**
@@ -161,6 +198,25 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor,
+      ScriptPurposePlan.Plan plan,
+      CostModel.TextMeasureMode textMeasure) {
+    return evaluateScripts(
+        tx, witnessSet, pparams, utxo, slotTime, protocolMajor, protocolMajor, plan, textMeasure);
+  }
+
+  /**
+   * As above, with the judging era's major beside the enacted protocol major (see the {@code int
+   * eraMajor} overload above for which rules read which). Live paths pass the birth-era floor above
+   * the enacted major.
+   */
+  public static Result evaluateScripts(
+      Transaction tx,
+      WitnessSet witnessSet,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      SlotTime slotTime,
+      int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan,
       CostModel.TextMeasureMode textMeasure) {
 
@@ -198,6 +254,7 @@ public final class Phase2Validator {
                 utxo,
                 slotTime,
                 protocolMajor,
+                eraMajor,
                 plan,
                 textMeasure,
                 allScripts,
@@ -218,6 +275,7 @@ public final class Phase2Validator {
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
       int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan,
       CostModel.TextMeasureMode textMeasure,
       List<WitnessSet.PlutusScript> allScripts,
@@ -226,7 +284,8 @@ public final class Phase2Validator {
     // One redeemer-independent TxInfo (+ sorted inputs) build per language per transaction: the
     // context prefix is identical for every redeemer, so share it through a per-transaction cache.
     ScriptContextBuilder.TxContextCache txContexts =
-        new ScriptContextBuilder.TxContextCache(tx, witnessSet, utxo, slotTime, protocolMajor);
+        new ScriptContextBuilder.TxContextCache(
+            tx, witnessSet, utxo, slotTime, protocolMajor, eraMajor);
     // Witness and reference scripts indexed by hash once per transaction (instead of rescanning
     // both for every redeemer).
     Map<BytesKey, WitnessSet.PlutusScript> scriptIndex =
@@ -499,7 +558,7 @@ public final class Phase2Validator {
                 + redeemer.tag()
                 + "): "
                 + e.getMessage());
-        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, eraMajor, e);
         failed.set(i);
         return Result.planInvalid(errors, failed);
       } catch (Throwable e) {
@@ -521,7 +580,7 @@ public final class Phase2Validator {
                 + "): "
                 + e.getMessage()
                 + traceExplanation(traceTerm, traceParams, traceCost));
-        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, protocolMajor, e);
+        maybeCapture(script, redeemer, tx, witnessSet, utxo, slotTime, eraMajor, e);
         failed.set(i);
         allValid = false;
       }
@@ -1861,7 +1920,7 @@ public final class Phase2Validator {
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       SlotTime slotTime,
-      int protocolMajor,
+      int eraMajor,
       Throwable err) {
     String dir = System.getProperty("cardano.bean.phase2.capture");
     WitnessSet.Redeemer.Tag tag = redeemer.tag();
@@ -1871,9 +1930,13 @@ public final class Phase2Validator {
     }
     try {
       java.util.HexFormat hex = java.util.HexFormat.of();
+      // WB-11: the captured context is built at the same era major the evaluation used, so on
+      // a floored chain it carries the translated (Conway) shape, not the Babbage refusal. (V3
+      // scripts never evaluate below the enacted 9 — the language stays version-gated — so the
+      // bootstrap-deposit gate cannot disagree here.)
       byte[] ctx =
           ScriptContextBuilder.buildContext(
-              script.language(), redeemer, tx, ws, utxo, slotTime, protocolMajor);
+              script.language(), redeemer, tx, ws, utxo, slotTime, eraMajor);
       // The validator hash the redeemer SHOULD resolve to (mint policy id, or the spent output's
       // payment credential). If this differs from script.scriptHash() bean ran the wrong script.
       String expected = expectedValidatorHash(tag, redeemer, tx, utxo);

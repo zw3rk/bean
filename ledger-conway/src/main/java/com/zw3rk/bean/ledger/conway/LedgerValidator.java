@@ -256,7 +256,9 @@ public final class LedgerValidator implements AdmissionRules {
           Set.of(),
           guards,
           orderedGuards,
-          plutusV4WitnessScripts);
+          plutusV4WitnessScripts,
+          null,
+          effectiveMajor());
     }
     if (!ScriptPurposePlan.countConfigured()) {
       return null;
@@ -271,7 +273,9 @@ public final class LedgerValidator implements AdmissionRules {
           Set.of(),
           guards,
           orderedGuards,
-          plutusV4WitnessScripts);
+          plutusV4WitnessScripts,
+          null,
+          effectiveMajor());
     } catch (ValidationException violation) {
       scriptPlanDivergences++;
       scriptPlanDetails.add(violation.getMessage());
@@ -565,6 +569,40 @@ public final class LedgerValidator implements AdmissionRules {
   /** Supply the enacted protocol major (see {@link #protocolMajor}). */
   public void setProtocolMajor(int enactedMajor) {
     this.protocolMajor = enactedMajor;
+  }
+
+  /**
+   * The birth era's protocol-major low (9 Conway, 12 Dijkstra), 0 when the boot has no birth era:
+   * the floor for the era-indexed rules. Upstream indexes several validation rules by era, not by
+   * the enacted ledger major — the transaction decoder ({@code eraDecoder}), the per-block
+   * ref-script cap (Conway's Bbody runs it unconditionally), the empty-redeemer default of {@code
+   * script_data_hash} (the era's lowest version), the Plutus script-context validity closure
+   * (Conway always uses the exclusive upper bound), the pointer-address parse (rigorous from
+   * Conway), the withdrawals-delegated check (binding at every Conway major but the bootstrap 9),
+   * and the duplicate-certificate pointer index (own index from Conway). A Conway-born chain at
+   * major 8 therefore judges all of them as Conway. Rules upstream gates on the ledger version
+   * itself — the bootstrap phase ({@code pvMajor == 9}), DRep thresholds, cost-model variants,
+   * PlutusV3 context features — keep reading {@link #protocolMajor}.
+   */
+  private int eraFloorMajor = 0;
+
+  /**
+   * The judging era's representative major: the birth-era floor above the enacted major. On a chain
+   * without a birth era this is the enacted major, so every rule below behaves exactly as before;
+   * on a Conway-born chain at major 8 it is 9 (Conway).
+   */
+  private int effectiveMajor() {
+    return Math.max(eraFloorMajor, protocolMajor);
+  }
+
+  /**
+   * Wire the era floor (see {@link #eraFloorMajor}). Boot-time only: the genesis follower's attach
+   * (monitor validator) and the leg opening (follow validators) call it once, and the mempool
+   * re-arms every validator it builds from its own floor (its validator constructor, the forge
+   * scratch re-judge, the retention recheck).
+   */
+  public void setEraFloorMajor(int floor) {
+    this.eraFloorMajor = Math.max(0, floor);
   }
 
   /** The protocol major this validator judges under (see {@link #protocolMajor}). */
@@ -2575,7 +2613,7 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireScriptIntegrity(
       ConwayBlockBody.BlockTransaction blockTx, ScriptPurposePlan.Plan plan) {
     ScriptIntegrityJudgement judgement =
-        judgeScriptIntegrity(blockTx, utxo, pparams, protocolMajor, plan);
+        judgeScriptIntegrity(blockTx, utxo, pparams, effectiveMajor(), plan);
     if (!judgement.judged()) {
       return;
     }
@@ -2619,7 +2657,7 @@ public final class LedgerValidator implements AdmissionRules {
       ConwayBlockBody.BlockTransaction blockTx,
       Map<Transaction.Input, UtxoEntry> utxo,
       ProtocolParams pparams,
-      int protocolMajor,
+      int eraMajor,
       ScriptPurposePlan.Plan plan) {
     WitnessSet ws = blockTx.witnessSet();
     Set<WitnessSet.PlutusScript.Language> languages =
@@ -2639,8 +2677,7 @@ public final class LedgerValidator implements AdmissionRules {
       return ScriptIntegrityJudgement.NOT_JUDGED;
     }
     return new ScriptIntegrityJudgement(
-        true,
-        scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, protocolMajor));
+        true, scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, eraMajor));
   }
 
   /**
@@ -2662,13 +2699,17 @@ public final class LedgerValidator implements AdmissionRules {
    * has none", and judging the second from the first would refuse every Plutus transaction.
    *
    * @param languages {@link Phase2Validator#plutusLanguagesUsed}
+   * @param eraMajor the judging era's major: it selects the empty-redeemer default (upstream builds
+   *     {@code emptyRedeemers} with {@code mkMemoizedEra @era}, so Conway is the map form {@code
+   *     0xA0} at every protocol version, pre-Conway the list form {@code 0x80}). Pass the
+   *     decoder/era major ({@link #effectiveMajor()} on a validator), not the enacted major.
    */
   public static Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> scriptIntegrityMismatch(
       byte[] bodyBytes,
       byte[] rawWitnessSet,
       Set<WitnessSet.PlutusScript.Language> languages,
       CostModels costModels,
-      int protocolMajor) {
+      int eraMajor) {
     if (bodyBytes == null
         || rawWitnessSet == null
         || !isKeyedMap(bodyBytes)
@@ -2682,10 +2723,7 @@ public final class LedgerValidator implements AdmissionRules {
     byte[] declared = ConwayTx.scriptDataHash(bodyBytes);
     Optional<byte[]> computed =
         ScriptIntegrity.scriptDataHash(
-            rawWitnessSet,
-            languages,
-            costModels == null ? CostModels.EMPTY : costModels,
-            protocolMajor);
+            rawWitnessSet, languages, costModels == null ? CostModels.EMPTY : costModels, eraMajor);
     boolean match =
         declared == null
             ? computed.isEmpty()
@@ -2842,6 +2880,11 @@ public final class LedgerValidator implements AdmissionRules {
         utxo,
         phase2SlotTime,
         protocolMajor,
+        // WB-11 (Astra R2): the enforcing block path missed the floor — the 9-argument overload
+        // below passes protocolMajor as BOTH majors, so V1/V2 contexts built as Babbage on a
+        // Conway-born major-8 chain (refused V1 ref-inputs, inclusive upper bound), disagreeing
+        // with the mempool and the monitor. Pass the judging era explicitly, as they do.
+        effectiveMajor(),
         plan,
         blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
             ? CostModel.TextMeasureMode.ENFORCE
@@ -3092,10 +3135,7 @@ public final class LedgerValidator implements AdmissionRules {
     // requires nothing but a non-negative balance.
     BigInteger requiredProduct =
         percentage > 0
-            ? ExactCoinArithmetic.multiply(
-                u64(tx.fee()),
-                percentage,
-                "collateral percentage")
+            ? ExactCoinArithmetic.multiply(u64(tx.fee()), percentage, "collateral percentage")
             : BigInteger.ZERO;
     if (collected.signum() < 0
         || (percentage > 0
@@ -3467,8 +3507,12 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Not judged when no {@link DRepDelegationView} is wired.
    */
   private void requireWithdrawalsDelegated(Transaction tx) {
+    // Upstream runs this at every Conway major but the bootstrap 9
+    // (hardforkConwayBootstrapPhase is pvMajor == 9): on a Conway-born chain at major 8 the
+    // rule binds, so the pre-Conway skip must read the judging era, not the enacted major.
     if (drepDelegations == null
-        || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
+        || effectiveMajor() < CONWAY_BOOTSTRAP_MAJOR
+        || protocolMajor == CONWAY_BOOTSTRAP_MAJOR
         || protocolMajor >= DIJKSTRA_FIRST_MAJOR
         || tx.withdrawalEntries().isEmpty()) {
       return;
@@ -3743,7 +3787,10 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void checkBlockRefScriptSize(
       List<ConwayBlockBody.BlockTransaction> txs, TxLevelProjection levels) {
-    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR) {
+    // WB-11: the gate is era-aware — upstream runs the check on every Conway block, whatever the
+    // enacted major is. The Dijkstra flag and the tally counting below stay on the enacted major
+    // (a Dijkstra birth needs the Dijkstra ledger, so floor 12 never meets a Conway state).
+    if (effectiveMajor() < CONWAY_BOOTSTRAP_MAJOR) {
       return;
     }
     boolean dijkstra = protocolMajor >= DIJKSTRA_FIRST_MAJOR;
@@ -4405,8 +4452,8 @@ public final class LedgerValidator implements AdmissionRules {
    * does ({@code ConwayOutputCodec#requireDecodableAddress}). A Babbage block decoded by its era
    * arm reads its outputs at version 7 too, so its trailing bytes fail at decode ({@code
    * cardano.bean.ledger.babbageOutputsAtV7}, on by default). On a decoded block the monitored
-   * remainder is a Babbage output read without its era (an era-neutral reader); a transaction
-   * built in memory is still judged here in full.
+   * remainder is a Babbage output read without its era (an era-neutral reader); a transaction built
+   * in memory is still judged here in full.
    *
    * <p>Q8: every caller of this rule owes UTXO's bound on the attributes of a Byron address as
    * well, so it is judged from here ({@link #requireBootstrapAttributeSizes}), on either path and
@@ -4474,7 +4521,9 @@ public final class LedgerValidator implements AdmissionRules {
 
   private void requireOutputAddress(
       Transaction tx, byte[] address, String what, boolean blockPath) {
-    String violation = Addresses.outputAddressViolation(address, protocolMajor);
+    // Pointer addresses parse rigorously from Conway (bounded 32-bit slot): on a Conway-born
+    // chain at major 8 the judging era decides, not the enacted major.
+    String violation = Addresses.outputAddressViolation(address, effectiveMajor());
     if (violation == null) {
       return;
     }
@@ -5618,7 +5667,9 @@ public final class LedgerValidator implements AdmissionRules {
         Set.of(),
         guards,
         orderedGuards,
-        plutusV4WitnessScripts);
+        plutusV4WitnessScripts,
+        null,
+        effectiveMajor());
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
@@ -5725,7 +5776,8 @@ public final class LedgerValidator implements AdmissionRules {
         guards,
         orderedGuards,
         plutusV4WitnessScripts,
-        hierarchyScripts);
+        hierarchyScripts,
+        effectiveMajor());
     witnesses.requireVkeyWitnesses(tx, witnessSet);
     // NDC-2: SubUtxow runs validateScriptsWellFormedTxOuts at every level (Dijkstra
     // Rules/SubUtxow.hs:262-263), the top level the Babbage test (Utxow.hs:301, pin d93c6546).
@@ -5768,7 +5820,9 @@ public final class LedgerValidator implements AdmissionRules {
         Set.of(),
         guards,
         orderedGuards,
-        plutusV4WitnessScripts);
+        plutusV4WitnessScripts,
+        null,
+        effectiveMajor());
     witnesses.requireVkeyWitnesses(tx, witnessSet);
   }
 

@@ -269,6 +269,40 @@ public final class ScriptPurposePlan {
       List<Credential> orderedGuards,
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
       Map<String, NativeScript> hierarchyNativeScripts) {
+    return enforce(
+        tx,
+        witnesses,
+        utxo,
+        enforce,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        hierarchyNativeScripts,
+        protocolMajor);
+  }
+
+  /**
+   * The terminal {@code enforce}, with the judging era's major beside the enacted protocol major.
+   * Era-indexed plan rules (the duplicate-certificate pointer index: first-equal pre-Conway, own
+   * index from Conway) read {@code eraMajor}; rules upstream gates on the ledger version (the
+   * disjoint reference inputs window) read {@code protocolMajor}. Live paths pass the birth-era
+   * floor above the enacted major; every other overload passes {@code protocolMajor} for both,
+   * preserving the legacy single-major behavior.
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts,
+      int eraMajor) {
     return enforce
         ? build(
             tx,
@@ -279,7 +313,8 @@ public final class ScriptPurposePlan {
             guards,
             orderedGuards,
             plutusV4WitnessScripts,
-            hierarchyNativeScripts)
+            hierarchyNativeScripts,
+            eraMajor)
         : null;
   }
 
@@ -409,6 +444,36 @@ public final class ScriptPurposePlan {
       List<Credential> orderedGuards,
       Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
       Map<String, NativeScript> hierarchyNativeScripts) {
+    return build(
+        tx,
+        witnesses,
+        utxo,
+        protocolMajor,
+        extraSupplementalDatumHashes,
+        guards,
+        orderedGuards,
+        plutusV4WitnessScripts,
+        hierarchyNativeScripts,
+        protocolMajor);
+  }
+
+  /**
+   * The terminal {@code build}, with the judging era's major beside the enacted protocol major (see
+   * the terminal {@code enforce}): the duplicate-certificate pointer index reads {@code eraMajor}
+   * (first-equal pre-Conway per {@code Alonzo/UTxO.hs}, own index from Conway per {@code
+   * Conway/UTxO.hs}), the disjoint reference inputs window reads {@code protocolMajor}.
+   */
+  public static Plan build(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor,
+      Set<String> extraSupplementalDatumHashes,
+      Set<Credential> guards,
+      List<Credential> orderedGuards,
+      Collection<WitnessSet.PlutusScript> plutusV4WitnessScripts,
+      Map<String, NativeScript> hierarchyNativeScripts,
+      int eraMajor) {
     requireDisjointInputs(tx, protocolMajor);
 
     // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
@@ -418,7 +483,7 @@ public final class ScriptPurposePlan {
     LinkedHashMap<String, Provider> supplied =
         suppliedScripts(witnesses, resolved, readInputs, plutusV4WitnessScripts);
     Set<String> referenceHashes = referenceScriptHashes(resolved, readInputs);
-    List<Need> needs = scriptNeeds(tx, resolved, orderedGuards, protocolMajor);
+    List<Need> needs = scriptNeeds(tx, resolved, orderedGuards, eraMajor);
     Set<String> neededHashes = new LinkedHashSet<>();
     for (Need need : needs) {
       neededHashes.add(HEX.formatHex(need.hash()));
@@ -679,13 +744,16 @@ public final class ScriptPurposePlan {
   }
 
   /**
-   * The script needs of {@code tx} at protocol-major version {@code protocolMajor}. A negative
-   * (unknown) version keeps the Conway indexing (no pre-Conway duplicate folding).
+   * The script needs of {@code tx} at judging-era major {@code eraMajor}: the duplicate certificate
+   * pointer is first-equal pre-Conway, the certificate's own index from Conway ({@code
+   * Conway/UTxO.hs} zips positions). Callers pass the birth-era floor above the enacted major
+   * ({@link LedgerValidator} does); a negative (unknown) version keeps the Conway indexing (no
+   * pre-Conway duplicate folding).
    */
   public static List<ScriptNeed> scriptsNeeded(
-      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo, int protocolMajor) {
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo, int eraMajor) {
     List<ScriptNeed> out = new ArrayList<>();
-    for (Need need : scriptNeeds(tx, utxo, null, protocolMajor)) {
+    for (Need need : scriptNeeds(tx, utxo, null, eraMajor)) {
       out.add(new ScriptNeed(need.pointer().tag(), need.pointer().index(), need.hash()));
     }
     return List.copyOf(out);
@@ -827,7 +895,7 @@ public final class ScriptPurposePlan {
       Transaction tx,
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Credential> orderedGuards,
-      int protocolMajor) {
+      int eraMajor) {
     List<Need> needs = new ArrayList<>();
     List<Transaction.Input> inputs = ScriptContextBuilder.sortedInputs(tx.inputs());
     for (int i = 0; i < inputs.size(); i++) {
@@ -858,11 +926,13 @@ public final class ScriptPurposePlan {
     for (int i = 0; i < certs.size(); i++) {
       Credential credential = certScriptCredential(certs.get(i));
       if (credential != null && credential.isScript()) {
-        // PLT37-2: on pre-Conway ledgers (protocol major 1..8) upstream's shelleyRedeemerPointer
-        // indexes a duplicate certificate by its FIRST equal entry (Map.fromList over zip [0..],
-        // Alonzo/UTxO.hs:324-361), so the need carries the first structurally equal index.
+        // PLT37-2: on pre-Conway ledgers upstream's shelleyRedeemerPointer indexes a duplicate
+        // certificate by its FIRST equal entry (Map.fromList over zip [0..],
+        // Alonzo/UTxO.hs:324-361); from Conway the pointer is the certificate's own index
+        // (Conway/UTxO.hs getConwayScriptsNeeded zips positions). The judging era decides: on a
+        // Conway-born chain at major 8 duplicates carry their own index.
         int index = i;
-        if (protocolMajor > 0 && protocolMajor < 9) {
+        if (eraMajor > 0 && eraMajor < 9) {
           for (int j = 0; j < i; j++) {
             if (certEquals(certs.get(j), certs.get(i))) {
               index = j;

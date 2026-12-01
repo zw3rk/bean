@@ -401,8 +401,8 @@ public final class ForgeLoop {
   private volatile BlockPushSink blockPushSink = BlockPushSink.NONE;
 
   /**
-   * Locli forge clock. Default {@link ForgeTrace#NONE}. The node installs one listener; a
-   * trace-off installer does not build a payload. Never a correctness input to the forged bytes.
+   * Locli forge clock. Default {@link ForgeTrace#NONE}. The node installs one listener; a trace-off
+   * installer does not build a payload. Never a correctness input to the forged bytes.
    */
   private volatile ForgeTrace forgeTrace = ForgeTrace.NONE;
 
@@ -412,8 +412,7 @@ public final class ForgeLoop {
    * lines for the attempt.
    */
   private volatile java.util.function.Supplier<Optional<ForgeTrace.MempoolSyncPoint>>
-      mempoolSyncPoint =
-          Optional::empty;
+      mempoolSyncPoint = Optional::empty;
 
   /**
    * #133: the leader-only forgeable gate. {@link #forgeSlot} reads the chain tip <b>once</b> — in
@@ -506,8 +505,8 @@ public final class ForgeLoop {
      * ZD15: whether the cache's cert was decided as a leader under exactly this {@code sigma}. A
      * HIT skips {@code isLeader} on the strength of the schedule's verdict, which holds only for
      * the σ the schedule swept with; when this returns {@code false} the forge re-runs {@code
-     * isLeader} on the (byte-identical) cached cert under its own σ. The default is {@code true}
-     * (a cache that cannot say keeps the historic skip).
+     * isLeader} on the (byte-identical) cached cert under its own σ. The default is {@code true} (a
+     * cache that cannot say keeps the historic skip).
      */
     default boolean sigmaAgrees(long slot, Ratio sigma) {
       return true;
@@ -929,11 +928,11 @@ public final class ForgeLoop {
   }
 
   /**
-   * Install the live mempool sync-point source the {@code ForgingMempoolSnapshot} trace reads:
-   * the tip the held set was reconciled with and the slot it was judged for. {@code null}
-   * restores the default (empty — unwired loops and tests emit no snapshot trace). Set once at
-   * wiring; never per slot. Read once per forge attempt, before the ticked trace, so the trace
-   * names the state the attempt packed from (the snapshot itself is acquired just below).
+   * Install the live mempool sync-point source the {@code ForgingMempoolSnapshot} trace reads: the
+   * tip the held set was reconciled with and the slot it was judged for. {@code null} restores the
+   * default (empty — unwired loops and tests emit no snapshot trace). Set once at wiring; never per
+   * slot. Read once per forge attempt, before the ticked trace, so the trace names the state the
+   * attempt packed from (the snapshot itself is acquired just below).
    */
   public void setMempoolSyncPointSupplier(
       java.util.function.Supplier<Optional<ForgeTrace.MempoolSyncPoint>> sync) {
@@ -1068,10 +1067,10 @@ public final class ForgeLoop {
 
   /**
    * Install the schedule's birth era ({@code Optional.empty()} when no fork schedule is
-   * configured). On a fork-scheduled boot the forged block's era comes from the birth era, NOT
-   * the stamped ledger major: a Conway-born chain stamps major 8 (the ledger version upstream
-   * keeps across its epoch-0 transitions) while forging Conway blocks. Without a birth era the
-   * legacy rule judges the stamped major alone. {@code null} restores the absent default.
+   * configured). On a fork-scheduled boot the forged block's era comes from the birth era, NOT the
+   * stamped ledger major: a Conway-born chain stamps major 8 (the ledger version upstream keeps
+   * across its epoch-0 transitions) while forging Conway blocks. Without a birth era the legacy
+   * rule judges the stamped major alone. {@code null} restores the absent default.
    */
   public void setBirthEra(java.util.function.Supplier<java.util.Optional<Era>> source) {
     this.birthEra = source == null ? java.util.Optional::empty : source;
@@ -1477,43 +1476,67 @@ public final class ForgeLoop {
     VrfCacheStatus vrfCacheStatus = plan.vrfCacheStatus();
     long keyPeriod = plan.keyPeriod();
     long tVrf = plan.tVrf();
-    // 2b. Which era do we forge? On a fork-scheduled boot the schedule's birth era decides
-    //     (WB-11: a Conway-born chain stamps its ledger major 8 while forging Conway blocks);
-    //     otherwise resolve the protocol major we are about to stamp through the Era registry,
-    //     ONCE, before anything irreversible (the KES evolve below). bean forges only the
-    //     forge-implemented eras (Conway 9-11, Dijkstra 12). A major no era covers (e.g. 13, the
-    //     era after Dijkstra) or a pre-Conway major (0-8, owner decision 2026-09-26) refuses: the
-    //     old `.orElse(false)` read either as "not Dijkstra" and forged a Conway block every peer
-    //     rejects (A-ERA-FORGE). The producer-spine gate refuses a too-new ENACTED major only when
-    //     served pparams exist; this check covers every path, because it judges the major actually
+    // 2b. Which era do we forge? On a fork-scheduled boot the schedule's birth era decides —
+    //     always (bean models no transition past the birth era); otherwise resolve the protocol
+    //     major we are about to stamp through the Era registry, ONCE, before anything
+    //     irreversible (the KES evolve below). bean forges only the forge-implemented eras
+    //     (Conway 9-11, Dijkstra 12). A major no era covers (e.g. 13, the era after Dijkstra)
+    //     or a pre-Conway major (0-8, owner decision 2026-09-26) refuses: the old `.orElse(false)`
+    //     read either as "not Dijkstra" and forged a Conway block every peer rejects (A-ERA-FORGE).
+    //     On a scheduled boot the birth era always wins and a stamp naming no era at all
+    //     refuses (see below); a stamp naming a NEWER era only moves the stamped header
+    //     version, never the forged arm. The producer-spine gate refuses a too-new ENACTED
+    //     major only when served
+    //     pparams exist; this check covers every path, because it judges the major actually
     //     signed.
     //     LF1: Dijkstra (12) is forgeable only in a process that runs the Dijkstra era
     //     (--leios); without it the forge ceiling is Conway's 11 (Era#forgeable).
     int protocolMajor = protocolMajorForForge.getAsInt();
     // WB-11: a fork-scheduled boot forges the birth era's blocks (the schedule, not the stamp,
-    // decides the shape); otherwise the stamped major alone decides, as before.
+    // decides the shape); otherwise the stamped major alone decides, as before. The stamp itself
+    // stays the enacted ledger major (8 on a Conway-born workbench chain): cardano-node stamps
+    // the node's configured version instead (12 from LastKnownBlockVersion-Major, verified on
+    // the workbench plutus reference headers at consensus Shelley/Ledger/Forge.hs: protocolVersion
+    // = shelleyProtocolVersion $ configBlock), but both stamps validate on testnets — upstream
+    // skips HeaderProtVerTooHigh unless mainnet or the ledger is already at 12, and bean carries
+    // no Conway TooHigh check — so bean follows cardano-node's 12-stamped headers on a major-8
+    // chain while stamping its own blocks 8.
     Optional<Era> scheduledBirth = birthEra.get();
-    Optional<Era> forgeEra =
-        scheduledBirth.isPresent()
-            ? scheduledBirth.filter(Era::forgeable)
-            : Era.forProtocolMajor(protocolMajor).filter(Era::forgeable);
+    Optional<Era> stampEra = Era.forProtocolMajor(protocolMajor);
+    // The schedule decides the SHAPE: bean models no transition past the birth era, so on a
+    // scheduled boot the forged era is always the birth era and an override never moves it
+    // (an explicit newer stamp does not forge a newer arm: a block's era is the HFC era at
+    // its slot, never the header version). The stamp stays the resolved major: a Conway-born
+    // chain stamping 12 forges Conway arm-7 blocks stamped 12 — exactly what cardano-node
+    // emits on these chains (reference headers: wire era tag 7, header version [12, 0]) —
+    // and both sides accept that shape (peers validate the body by era; bean's follow path
+    // only observes higher header versions, CONS-10). A stamp naming NO era at all (e.g. 13)
+    // still refuses fail-closed, keeping the A-ERA-FORGE hole the old `.orElse(false)` closed.
+    // The forgeable filter then refuses what this process cannot run (Dijkstra without
+    // --leios).
+    if (scheduledBirth.isPresent() && stampEra.isEmpty()) {
+      String reason =
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d names no known"
+                  + " era (scheduled birth era %s) — refusing rather than stamping a version"
+                  + " no era covers",
+              poolLabel, slot, protocolMajor, scheduledBirth.get().displayName());
+      LOG.log(System.Logger.Level.WARNING, reason);
+      forgeTrace.cannotForge(slot, reason);
+      lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
+      return Optional.empty();
+    }
+    Optional<Era> chosenEra = scheduledBirth.or(() -> stampEra);
+    Optional<Era> forgeEra = chosenEra.filter(Era::forgeable);
     if (forgeEra.isEmpty()) {
       String eraDetail =
-          scheduledBirth
+          chosenEra
               .map(
                   e ->
-                      "birth era "
+                      (scheduledBirth.isPresent() ? "birth era " : "")
                           + e.displayName()
                           + (e.forgeImplemented() ? ", which needs --leios" : ""))
-              .orElseGet(
-                  () ->
-                      Era.forProtocolMajor(protocolMajor)
-                          .map(
-                              e ->
-                                  e.forgeImplemented()
-                                      ? e.displayName() + ", which needs --leios"
-                                      : e.displayName())
-                          .orElse("no known era"));
+              .orElse("no known era");
       String reason =
           String.format(
               "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d is not a forgeable"

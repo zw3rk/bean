@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.CollateralFeeStore;
 import java.math.BigInteger;
@@ -38,6 +39,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -131,8 +133,9 @@ final class Regression_fromgenesis_mempool_follows_pparams {
     System.setProperty(FromGenesisParamFollower.PROPERTY, FromGenesisParamFollower.GENESIS_SCALARS);
     Mempool mempool = B4Rig.armed(new HashMap<>(), 1 << 20);
     ProtocolParams armed = mempool.publishedProtocolParams();
+    // The B4 rig state is the 54-entry Dijkstra state: the birth travels with it.
     FromGenesisParamFollower.Built built =
-        new FromGenesisParamFollower.Built(B4Rig.b1State(), null);
+        new FromGenesisParamFollower.Built(B4Rig.b1State(), null, Optional.of(Era.DIJKSTRA));
     assertNull(FromGenesisParamFollower.arm(built, mempool, true), "the override arms nothing");
     assertSame(
         armed, mempool.publishedProtocolParams(), "the mempool keeps what it was armed with");

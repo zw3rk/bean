@@ -28,11 +28,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * B1: the one from-genesis parameter state. The genesis entries ({@link GenesisPParams}: 54 on a
- * Dijkstra-born chain, 31 on a Conway-born one) plus what the RATIFY monitor enacted since, kept
- * as the raw {@code protocol_param_update} maps per ENTERING epoch, as {@link
+ * Dijkstra-born chain, 31 on a Conway-born one) plus what the RATIFY monitor enacted since, kept as
+ * the raw {@code protocol_param_update} maps per ENTERING epoch, as {@link
  * com.zw3rk.bean.node.leios.LeiosParamsSchedule} and {@link RefScriptCapSchedule} keep theirs.
  * Nothing is mutated in place: the arrays are folds of the base and the history, so a rollback
  * ({@link #discardAfter}) is exact and a re-crossing replaces its epoch's entry (idempotent).
@@ -129,6 +130,14 @@ public final class GenesisParamState {
   /** Backstop on remembered (epoch, key) pairs; the oldest is forgotten first. */
   private static final int SEEN_CAP = 4096;
 
+  /** Dijkstra-keyed updates skipped on a Conway-width state (no slot holds them). */
+  private static final AtomicLong conwaySkippedDijkstraKeys = new AtomicLong();
+
+  /** The {@link #conwaySkippedDijkstraKeys} count, for tests and diagnostics. */
+  static long conwaySkippedDijkstraKeys() {
+    return conwaySkippedDijkstraKeys.get();
+  }
+
   private final List<byte[]> base;
 
   /** Entering epoch to the enacted update maps, in enactment order. */
@@ -153,8 +162,7 @@ public final class GenesisParamState {
   public GenesisParamState(List<byte[]> baseEntries) {
     if (baseEntries.size() != GenesisPParams.WIDTH
         && baseEntries.size() != GenesisPParams.CONWAY_WIDTH) {
-      throw new IllegalArgumentException(
-          "expected 54 or 31 entries, got " + baseEntries.size());
+      throw new IllegalArgumentException("expected 54 or 31 entries, got " + baseEntries.size());
     }
     List<byte[]> copy = new ArrayList<>(baseEntries.size());
     for (byte[] e : baseEntries) {
@@ -380,8 +388,12 @@ public final class GenesisParamState {
       }
       if (idx >= entries.size()) {
         // A Dijkstra-keyed update (34-56) on a Conway-width state: no slot holds it, so the
-        // fold keeps the entries it has — fail-closed by position (a Dijkstra-era overlay never
-        // lands on a Conway slot), never by exception.
+        // fold keeps the entries it has. The fail-closed verdict lives in the grammar —
+        // PParamUpdateGrammar refuses keys outside the era's set below decoder 12, so this
+        // skip is unreachable on a well-formed Conway overlay. Counted belt-and-braces for a
+        // malformed overlay that bypassed the grammar (never by exception: fold() keeps the
+        // entries it has on an unreadable update).
+        conwaySkippedDijkstraKeys.incrementAndGet();
         continue;
       }
       entries.set(
@@ -393,10 +405,10 @@ public final class GenesisParamState {
   }
 
   /**
-   * B1-F 7: a key-18 (cost models) value must decode as {@link CostModels} (language keys that
-   * fit a {@code Word8}, int vectors). The fold keeps the vector's raw bytes, so without this a
-   * vector with non-int elements would be served raw and uncounted. Throws what the decoder
-   * throws; the caller counts it as a fold failure.
+   * B1-F 7: a key-18 (cost models) value must decode as {@link CostModels} (language keys that fit
+   * a {@code Word8}, int vectors). The fold keeps the vector's raw bytes, so without this a vector
+   * with non-int elements would be served raw and uncounted. Throws what the decoder throws; the
+   * caller counts it as a fold failure.
    */
   private static void validateCostModels(byte[] update) {
     CborReader r = new CborReader(MemorySegment.ofArray(update));

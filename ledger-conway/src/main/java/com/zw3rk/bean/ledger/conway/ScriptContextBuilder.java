@@ -422,6 +422,15 @@ public final class ScriptContextBuilder {
     private final Map<Transaction.Input, UtxoEntry> utxo;
     private final SlotTime slotTime;
     private final int protocolMajor;
+
+    /**
+     * The judging era's major for the era-indexed V1/V2 translation rules (the validity-interval
+     * closure, the reference-input handling): the birth-era floor above the enacted major on a
+     * from-genesis boot, the enacted major everywhere else. The V3 translation rules stay on {@link
+     * #protocolMajor}: they are version-gated upstream (bootstrap phase, tag 15).
+     */
+    private final int eraMajor;
+
     private List<Transaction.Input> sortedInputs;
     private List<Transaction.Input> sortedRefInputs;
     private Map<BytesKey, DatumEntry> datumByHash;
@@ -440,11 +449,22 @@ public final class ScriptContextBuilder {
         Map<Transaction.Input, UtxoEntry> utxo,
         SlotTime slotTime,
         int protocolMajor) {
+      this(tx, ws, utxo, slotTime, protocolMajor, protocolMajor);
+    }
+
+    TxContextCache(
+        Transaction tx,
+        WitnessSet ws,
+        Map<Transaction.Input, UtxoEntry> utxo,
+        SlotTime slotTime,
+        int protocolMajor,
+        int eraMajor) {
       this.tx = tx;
       this.ws = ws;
       this.utxo = utxo;
       this.slotTime = slotTime;
       this.protocolMajor = protocolMajor;
+      this.eraMajor = eraMajor;
     }
 
     List<Transaction.Input> sortedInputs() {
@@ -567,11 +587,11 @@ public final class ScriptContextBuilder {
           switch (lang) {
             case V1 -> {
               guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V1 TxInfo
-              yield txInfoV1(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
+              yield txInfoV1(tx, ws, utxo, si, sri, slotTime, eraMajor, this);
             }
             case V2 -> {
               guardConwayFeaturesForPlutusV1V2(tx); // the first step of the V2 TxInfo
-              yield txInfoV2(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
+              yield txInfoV2(tx, ws, utxo, si, sri, slotTime, eraMajor, this);
             }
             case V3 -> txInfoV3(tx, ws, utxo, si, sri, slotTime, protocolMajor, this);
             case V4 ->
@@ -649,9 +669,9 @@ public final class ScriptContextBuilder {
    * The Level 2a sibling of {@link #apply}: the same argument terms {@code apply} folds onto the
    * validator, returned unfolded — left-to-right, one {@link UplcAst.Term.Constant} per script
    * argument — so the prefix tier can resume from its pre-evaluated function value ({@link
-   * com.zw3rk.bean.plutus.uplc.CekMachine#evaluateApplied}) and the compiled tier can ingest
-   * them as constants. Reuses the same datum/redeemer/context builds as {@code apply} (an absent
-   * datum or redeemer is unit); the per-transaction {@link TxContextCache} overload shares the
+   * com.zw3rk.bean.plutus.uplc.CekMachine#evaluateApplied}) and the compiled tier can ingest them
+   * as constants. Reuses the same datum/redeemer/context builds as {@code apply} (an absent datum
+   * or redeemer is unit); the per-transaction {@link TxContextCache} overload shares the
    * redeemer-independent prefix exactly as {@code apply} does.
    */
   public static UplcAst.Term[] arguments(
@@ -758,6 +778,12 @@ public final class ScriptContextBuilder {
    * It controls only the V3 {@code txInfoTxCerts} deposit translation ({@code Nothing} during the
    * Conway bootstrap phase, {@code protocolMajor == 9}); the rest of the context is
    * version-agnostic here. Public for tests and the forensic phase-2 capture.
+   *
+   * <p>WB-11: {@code protocolMajor} is the JUDGING era's major — the birth-era floor above the
+   * enacted major on a born-ahead chain — exactly as the cached path's {@code TxContextCache}
+   * carries it. The uncached path has no validator to read a floor from, so callers judging a
+   * born-ahead chain must pass the floor themselves; passing the enacted major judges as the
+   * earlier era (Babbage validity and ref-input rules on a major-8 Conway-born chain).
    */
   public static byte[] buildContext(
       WitnessSet.PlutusScript.Language lang,

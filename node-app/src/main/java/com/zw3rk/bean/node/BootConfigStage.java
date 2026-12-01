@@ -228,7 +228,14 @@ final class BootConfigStage {
     // right after the genesis loads, before target resolution and storage — covers explicit
     // --target, seed, snapshot and peerless boots in one place; the seam calls stay as defence
     // in depth.
-    shelleyGenesis.ifPresent(genesis -> FullNodeMain.refuseUnknownLabelOnPublicMagic(network, genesis));
+    shelleyGenesis.ifPresent(
+        genesis -> FullNodeMain.refuseUnknownLabelOnPublicMagic(network, genesis));
+    // WB-11: a fork-scheduled boot whose schedule is malformed never starts: the wrapper
+    // refuses the same combinations before the JVM starts (exit 2), and the dry run re-checks
+    // them, so reaching here means the operator bypassed both. Fail closed instead of degrading
+    // to a forge that would stamp the wrong era. A coherent earlier-born schedule (no birth
+    // era, not malformed) proceeds degraded, mirroring the wrapper.
+    refuseMalformedSchedule(nodeConfig.keys(), nodeConfig.loaded(), shelleyGenesis);
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
     // 24 top-level keys is W42, and any other count is refused.
@@ -307,8 +314,7 @@ final class BootConfigStage {
       if (DIJKSTRA_INTAKE_METRICS.compareAndSet(false, true)) {
         com.zw3rk.bean.node.perf.MetricsSections.shared()
             .register(
-                "dijkstra-intake",
-                com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
+                "dijkstra-intake", com.zw3rk.bean.network.protocols.era.DijkstraIntake::prometheus);
       }
     }
     // An enacted parameter change dropped for want of a wide enough served array is otherwise
@@ -316,13 +322,11 @@ final class BootConfigStage {
     // M5: the KES wire-only count is the evidence for flipping -Dcardano.bean.kesCanonicalOnly.
     if (KES_WIRE_ONLY_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register(
-              "kes-wire-only", com.zw3rk.bean.consensus.HeaderValidator::prometheus);
+          .register("kes-wire-only", com.zw3rk.bean.consensus.HeaderValidator::prometheus);
     }
     if (ENACT_SKIPPED_METRICS.compareAndSet(false, true)) {
       com.zw3rk.bean.node.perf.MetricsSections.shared()
-          .register(
-              "enact-skipped-update-keys", com.zw3rk.bean.ledger.conway.Enact::prometheus);
+          .register("enact-skipped-update-keys", com.zw3rk.bean.ledger.conway.Enact::prometheus);
     }
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
@@ -404,7 +408,8 @@ final class BootConfigStage {
 
     // Peerless boot: a custom --network label (a devnet workbench label) with no --target resolves
     // to a magic-only target whose magic is the shelley genesis networkMagic — no upstream to dial
-    // (FollowStage parks instead of self-dialling). Named networks resolve to their relay exactly as
+    // (FollowStage parks instead of self-dialling). Named networks resolve to their relay exactly
+    // as
     // before; an unknown label with no genesis to take the magic from still refuses fail-closed.
     NetworkTarget target =
         targetSpec != null
@@ -432,7 +437,8 @@ final class BootConfigStage {
     // w44 (rc-2026w44 publishes TxSubmissionLogicV2): which tx-submission inbound logic every
     // responder runs, from the network's node config (read once above), overridable by
     // --txsub-logic / -Dcardano.bean.txsub.logic; upstream's default V1 when the key is absent.
-    // Installed before any responder starts; the boot line names the version and its source. The configured roots — --peers, --target, and the --relay
+    // Installed before any responder starts; the boot line names the version and its source. The
+    // configured roots — --peers, --target, and the --relay
     // backhaul links to our own relays — are V2's local roots (fast tier). A peerless target has
     // no host, so it is not a root.
     java.util.List<String> txSubmissionRoots = new java.util.ArrayList<>(configuredRoots);
@@ -523,5 +529,25 @@ final class BootConfigStage {
         vrfKeyBinding,
         com.zw3rk.bean.node.sync.SyncTimers.fromSystemProperty(),
         nodeConfig);
+  }
+
+  /**
+   * WB-11 (Fable-B1-N3): the JVM-level twin of the wrapper's schedule refusal. A fork-scheduled
+   * boot whose schedule is malformed throws instead of starting; an unscheduled boot, an unloaded
+   * config, and a coherent earlier-born schedule all pass through. Package-visible for unit testing
+   * the boot refusal without starting the node.
+   */
+  static void refuseMalformedSchedule(
+      java.util.Map<?, ?> configKeys,
+      boolean configLoaded,
+      java.util.Optional<ShelleyGenesis> shelleyGenesis) {
+    if (shelleyGenesis.isPresent() && configLoaded) {
+      com.zw3rk.bean.node.genesis.BirthEra.Verdict birth =
+          com.zw3rk.bean.node.genesis.BirthEra.infer(
+              configKeys, shelleyGenesis.get().protocolMajor());
+      if (com.zw3rk.bean.node.genesis.BirthEra.isScheduled(configKeys) && birth.malformed()) {
+        throw new IllegalArgumentException("refusing to boot: " + birth.refusal());
+      }
+    }
   }
 }

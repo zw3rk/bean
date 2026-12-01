@@ -72,10 +72,10 @@ final class ProductionStage {
 
   /**
    * rc-2026w47 (ouroboros-consensus #2534): relay a peer's vote only while its announcing RB is
-   * among the newest 8 blocks of our chain ({@code LeiosVotable.LEIOS_VOTE_WINDOW}), and only
-   * once. Without it a vote the bounded dedup gate had forgotten was relayed again, which fed the
-   * vote storm. A relayed vote's signature must also decode as a G1 point in the subgroup, as the
-   * peers' decoders require. The tally still sees every vote (rc-2026w46 counts any point).
+   * among the newest 8 blocks of our chain ({@code LeiosVotable.LEIOS_VOTE_WINDOW}), and only once.
+   * Without it a vote the bounded dedup gate had forgotten was relayed again, which fed the vote
+   * storm. A relayed vote's signature must also decode as a G1 point in the subgroup, as the peers'
+   * decoders require. The tally still sees every vote (rc-2026w46 counts any point).
    */
   static void relayVotesInWindow(LeiosRelayStore store, ChainDb chainDb) {
     store.setVotable(
@@ -126,15 +126,13 @@ final class ProductionStage {
       RelayServer relay)
       throws Exception {
     final PendingHeaderBuffer announceBuffer = bootStorage.announceBuffer();
-    final com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
-        bootStorage.blockPushFeed();
+    final com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed = bootStorage.blockPushFeed();
     final NodeConfig cfg = bootConfig.cfg();
     final ChainDb chainDb = bootStorage.chainDb();
     final LeiosClosureDivergence closureDivergence = foldSinks.closureDivergence();
     final com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal =
         foldSinks.closureFetchJournal();
-    final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
-        foldSinks.closureRepair();
+    final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair = foldSinks.closureRepair();
     final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
         foldSinks.closureSources();
     final LeiosEbValidatingGate concreteEbGate = foldSinks.concreteEbGate();
@@ -220,7 +218,8 @@ final class ProductionStage {
         poolKeysDirs,
         listenPort,
         peers,
-        shelleyGenesis);
+        shelleyGenesis,
+        ProducerWiring.birthEraFor(bootConfig.nodeConfig(), shelleyGenesis));
 
     // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
     // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT

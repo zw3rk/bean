@@ -368,8 +368,8 @@ public final class BlockValidator {
 
   /**
    * ISVALID-GAPS item 1: the ledger treasury for the treasury-value rule, which this path only
-   * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves
-   * the rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
+   * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves the
+   * rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
    * epoch boundary the live state has not, and then holds a different treasury.
    */
   private LedgerValidator.TreasuryView treasury;
@@ -393,10 +393,9 @@ public final class BlockValidator {
 
   /**
    * ISVALID-GAPS item 2: the live DRep delegations for the withdrawals-delegated rule, which this
-   * path only monitors ({@link
-   * com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}). Null leaves the rule
-   * inert. A {@link #forkFor} validator does not carry it: the live delegations are not a competing
-   * branch's.
+   * path only monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}).
+   * Null leaves the rule inert. A {@link #forkFor} validator does not carry it: the live
+   * delegations are not a competing branch's.
    */
   private LedgerValidator.DRepDelegationView drepDelegations;
 
@@ -486,17 +485,20 @@ public final class BlockValidator {
 
   /**
    * Q6 (default off, count first): judge a first-leg withdrawal from an account the boundary's
-   * governance outcome can credit (the return account of a pending proposal, the target of a
-   * tabled treasury withdrawal) when the view was run with that outcome (A14). Off keeps the
-   * abstention, so the default behaviour is unchanged; flip only after the {@link
-   * #governanceCreditedJudged()} count shows no disagreement on real data.
+   * governance outcome can credit (the return account of a pending proposal, the target of a tabled
+   * treasury withdrawal) when the view was run with that outcome (A14). Off keeps the abstention,
+   * so the default behaviour is unchanged; flip only after the {@link #governanceCreditedJudged()}
+   * count shows no disagreement on real data.
    */
   private volatile boolean judgeGovernanceCreditedAccounts =
       Boolean.getBoolean(JUDGE_GOVERNANCE_CREDITED_PROPERTY);
 
   private final AtomicLong governanceCreditedJudged = new AtomicLong();
 
-  /** Q6: arm or disarm {@link #judgeGovernanceCreditedAccounts} (tests; production uses the property). */
+  /**
+   * Q6: arm or disarm {@link #judgeGovernanceCreditedAccounts} (tests; production uses the
+   * property).
+   */
   void setJudgeGovernanceCreditedAccounts(boolean on) {
     this.judgeGovernanceCreditedAccounts = on;
   }
@@ -963,6 +965,23 @@ public final class BlockValidator {
    */
   private java.util.function.Supplier<Integer> enactedProtocolMajor;
 
+  /**
+   * The birth era's protocol-major low (9 Conway, 12 Dijkstra), 0 when the boot has no birth era:
+   * the floor for the era-indexed rules (upstream decodes and enforces those by era, not by the
+   * enacted ledger major). Boot-time only, set once by the genesis follower's attach.
+   */
+  private volatile int eraFloorMajor = 0;
+
+  /** Wire the era floor (see {@link #eraFloorMajor}). */
+  public void setEraFloorMajor(int floor) {
+    this.eraFloorMajor = Math.max(0, floor);
+  }
+
+  /** The era floor this validator judges with (see {@link #eraFloorMajor}). */
+  int eraFloorMajor() {
+    return eraFloorMajor;
+  }
+
   /** Wire the enacted protocol major (see {@link #enactedProtocolMajor}). */
   public void setEnactedProtocolMajor(java.util.function.Supplier<Integer> source) {
     this.enactedProtocolMajor = source;
@@ -1114,8 +1133,8 @@ public final class BlockValidator {
    * written for another identity (a re-bootstrap into the same directory, a copied db) is moved
    * aside to {@code <store>.stale} and ignored. A line that does not parse is skipped and reported
    * ("partly loaded"). A mark is dropped by a rollback below its epoch, or because this boot's fold
-   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage).
-   * Deleting the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
+   * re-derives its boundary ({@link #forgetProtocolParamsUncertaintyAfter}, StorageStage). Deleting
+   * the file does not un-hold a block: the same parameters then refuse it (USAGE.md).
    */
   public synchronized void persistProtocolParamsUncertainty(
       java.nio.file.Path store, String identity) {
@@ -1775,10 +1794,9 @@ public final class BlockValidator {
   }
 
   /**
-   * Wire the live governance state (the {@link
-   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}) so the GOV {@code DisallowedVoters}
-   * check can resolve each voted action's type. Set once during node wiring; before it is set, vote
-   * checks defer (never reject).
+   * Wire the live governance state (the {@link com.zw3rk.bean.consensus.runtime.GovernanceTracker})
+   * so the GOV {@code DisallowedVoters} check can resolve each voted action's type. Set once during
+   * node wiring; before it is set, vote checks defer (never reject).
    */
   public void setGovStateSource(Supplier<GovState> govStateSource) {
     this.govStateSource = govStateSource;
@@ -2149,6 +2167,14 @@ public final class BlockValidator {
     // candidate protocol parameters.
     int forkMajor = enactedProtocolMajorOrDefault();
     fork.enactedProtocolMajor = () -> forkMajor;
+    // WB-11 (Astra B2): carry the era floor into the fork the same way, as a value. Without it
+    // the isolated validator judged a major-8 Conway-born block as Babbage (list-form SDH
+    // default, skipped withdrawals-delegated rule and ref-script cap, first-equal cert index,
+    // refused V1/V2 ref-inputs, inclusive upper bound) while the root judged it as Conway — a
+    // valid competing block refused, or an invalid one accepted. Unlike the enacted major the
+    // floor is boot-time-once (set by the genesis follower's attach), so a plain copy cannot
+    // go stale; either side re-arms explicitly with setEraFloorMajor without touching the other.
+    fork.eraFloorMajor = eraFloorMajor;
     // Q10: the hard-fork base is carried the same way, as a value. Where the fork is then judged
     // under another epoch's major (forkForEpoch), the base no longer names that major and the
     // successor test is silent.
@@ -2505,9 +2531,11 @@ public final class BlockValidator {
     }
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes
-    // nothing
-    // on paths that have no served pparams to read.
+    // nothing on paths that have no served pparams to read.
     validator.setProtocolMajor(rules.major());
+    // WB-11: the era floor travels with the major: a Conway-born chain at ledger major 8 still
+    // enforces the era-indexed rules (per-block ref-script cap). 0 on paths with no birth era.
+    validator.setEraFloorMajor(eraFloorMajor);
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     // N20: a fork has no epochOfSlot and uses the map of the validator it was forked from.
     validator.setEpochOfSlot(epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
@@ -2895,7 +2923,8 @@ public final class BlockValidator {
         } else {
           amountUnknown.addAll(ticked.governancePendingAccounts());
           if (gov == null) {
-            // The targets of the tabled treasury withdrawals cannot be read: any account may be one.
+            // The targets of the tabled treasury withdrawals cannot be read: any account may be
+            // one.
             amountUnknown.addAll(withdrawing);
             treasurySettled = false;
           } else {
@@ -3463,11 +3492,10 @@ public final class BlockValidator {
    * does). When the view cannot resolve a fact only the adopting fold supplies (the forfeited
    * collateral fee of a phase-2-invalid closure entry), or the validator is pinned (the D12 handle
    * is not used with a closure to show), the leg gets no view and abstains. The views of a closure
-   * judged inside the leg, and of the blocks after the first, are
-   * our tip's, or derived from them across the boundary ({@link #boundaryViews}), and hold none of
-   * a later closure's registrations, drains, certificates or governance effects. So a synchronous
-   * judge does not judge past that first block. The executor and the
-   * settled catch-up stage cut the chunk after it ({@link
+   * judged inside the leg, and of the blocks after the first, are our tip's, or derived from them
+   * across the boundary ({@link #boundaryViews}), and hold none of a later closure's registrations,
+   * drains, certificates or governance effects. So a synchronous judge does not judge past that
+   * first block. The executor and the settled catch-up stage cut the chunk after it ({@link
    * MultiPeerBranchLedgerGate#judgeablePrefix(List)}), a direct ENFORCE call of a longer chunk is
    * refused as unavailable ({@link #firstClosureAlone}), and the blocks after it are judged next
    * round on the state its adoption leaves. The certifying block's own body is still judged on
@@ -4028,6 +4056,10 @@ public final class BlockValidator {
         // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
         // fails — each branch below runs at most once, so this formats at most once per tx.
         try {
+          // The judging era for era-indexed rules: the birth-era floor above the enacted
+          // major (Conway-born at major 8 judges as Conway). Without a birth era this is the
+          // enacted major, preserving the legacy behavior.
+          int eraMajor = Math.max(eraFloorMajor, rules.major());
           ScriptPurposePlan.Plan plan =
               ScriptPurposePlan.enforce(
                   bt.tx(),
@@ -4036,7 +4068,11 @@ public final class BlockValidator {
                   this.enforce && this.scriptPlanEnforce,
                   rules.major(),
                   Set.of(),
-                  guardsRead(bt));
+                  guardsRead(bt),
+                  null,
+                  List.of(),
+                  null,
+                  eraMajor);
           // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
           // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
           // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
@@ -4049,6 +4085,7 @@ public final class BlockValidator {
                   resolved.scriptInputs(),
                   slotTime,
                   rules.major(),
+                  eraMajor,
                   plan);
           if (!r.planValid()) {
             recordConwayPhase2Refusal("script collection incomplete");

@@ -118,10 +118,16 @@ mkdir -p "$T/wb/genesis/pools-keys/pool1" "$T/wb/node0" "$T/sock"
 python3 - "$T" <<'EOF'
 import json
 t = __import__("sys").argv[1]
-# Shelley genesis carries networkMagic: the magic source (no --testnet-magic
-# is ever passed; content otherwise opaque to the wrapper: copied, never parsed).
+# Shelley genesis carries networkMagic (the magic source; no --testnet-magic
+# is ever passed) and protocolVersion.major 9 (Conway): the wrapper keys
+# era-ness on the ledger major and refuses a genesis without one, exactly as
+# the JVM parse does — so the shared fixture carries one. Major 9 keeps both
+# the unscheduled boots (major alone decides) and the all-zero Conway-born
+# schedule (config-wb.json) proceeding; the major-8 Babbage window is covered
+# by the dedicated birth fixtures below and the JVM wb11-major8 fixtures.
 json.dump({"systemStart": "2026-01-01T00:00:00Z", "networkMagic": 42,
-           "slotLength": 1, "epochLength": 432000},
+           "slotLength": 1, "epochLength": 432000,
+           "protocolParams": {"protocolVersion": {"major": 9, "minor": 0}}},
           open(t + "/wb/genesis/genesis.shelley.json", "w"))
 json.dump({"govActionLifetime": 3}, open(t + "/wb/genesis/genesis.conway.json", "w"))
 json.dump({"heavyDelegation": {}}, open(t + "/wb/genesis/genesis.byron.json", "w"))
@@ -1074,6 +1080,9 @@ expect_reject "birth-noconway-refused" "needs the conway genesis" \
 python3 - "$T" <<'EOF'
 import json, sys
 t = sys.argv[1]
+# sched lives in the first heredoc's process; rebuild it from the config it wrote.
+sched = {k: v for k, v in json.load(open(t + "/birth/config.json")).items()
+         if k.startswith("Test")}
 g = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
 g["protocolParams"]["protocolVersion"] = {"major": 12, "minor": 0}
 import os
@@ -1096,6 +1105,43 @@ for f in ("genesis.alonzo.json", "genesis.conway.json"):
         open(t + "/birth/genesis/" + f).read())
 cu = dict(c)
 json.dump(cu, open(t + "/birth13/config.json", "w"))
+# WB-11: a later nonzero trigger (Dijkstra at 5 on a Conway-born schedule) refuses: the
+# boot models no post-epoch-0 hard-fork transitions.
+late = dict(sched); late["TestDijkstraHardForkAtEpoch"] = 5
+os.makedirs(t + "/birthLate/genesis", exist_ok=True)
+for f in ("genesis.shelley.json", "genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthLate/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **late},
+          open(t + "/birthLate/config.json", "w"))
+# WB-11 regression pin: a Conway-born schedule with a MATCHING Conway-ledger major (10)
+# stays accepted, as before — scheduled 9-11 legs were green, only major 8 refused.
+gC10 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+gC10["protocolParams"]["protocolVersion"] = {"major": 10, "minor": 0}
+os.makedirs(t + "/birthC10/genesis", exist_ok=True)
+json.dump(gC10, open(t + "/birthC10/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthC10/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birthC10/config.json", "w"))
+# WB-11: a lagging major below the Babbage window (6, Alonzo) on a Conway-born schedule
+# refuses fail-closed (mirrors BirthEra).
+g6 = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+g6["protocolParams"]["protocolVersion"] = {"major": 6, "minor": 0}
+os.makedirs(t + "/birth6/genesis", exist_ok=True)
+json.dump(g6, open(t + "/birth6/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birth6/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **sched},
+          open(t + "/birth6/config.json", "w"))
 EOF
 expect_reject "birth-dijkstra-major-on-conway-refused" "would misroute" \
   --config "$T/birth12/config.json" --database-path "$T/birth12/db" --port 3001
@@ -1103,6 +1149,71 @@ expect_reject "birth-unknown-major-refused" "no known era" \
   --config "$T/birth13/config.json" --database-path "$T/birth13/db" --port 3001
 expect_reject "birth-conway-ledger-on-dijkstra-refused" "only on a Dijkstra ledger" \
   --config "$T/birth10/config.json" --database-path "$T/birth10/db" --port 3001
+expect_reject "birth-late-trigger-refused" "born at epoch 0 only" \
+  --config "$T/birthLate/config.json" --database-path "$T/birthLate/db" --port 3001
+expect_reject "birth-sub-babbage-lag-refused" "Babbage window" \
+  --config "$T/birth6/config.json" --database-path "$T/birth6/db" --port 3001
+# WB-11 (Astra-1): coherent earlier-born history proceeds instead of refusing. The preview shape
+# is born Alonzo (TestShelley..TestAlonzo at 0, later keys ABSENT — not nonzero), carries a
+# vestigial Byron genesis file, and boots degraded exactly as before this matrix (frozen scalars,
+# no birth state): the JVM never aborts a notBuilt state, so the shim must not either. A zero
+# trigger AFTER the birth era stays malformed (the gapped case above still refuses).
+python3 - "$T" <<'EOF'
+import json, os, sys
+t = sys.argv[1]
+os.makedirs(t + "/birthAlonzo/genesis", exist_ok=True)
+g = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+json.dump(g, open(t + "/birthAlonzo/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthAlonzo/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+# A vestigial Byron genesis file rides along; genesis FILES are all present on preview,
+# only the later Test*HardForkAtEpoch triggers are absent (not nonzero).
+open(t + "/birthAlonzo/genesis/genesis.byron.json", "w").write("{}\n")
+previewSched = {"TestShelleyHardForkAtEpoch": 0, "TestAllegraHardForkAtEpoch": 0,
+                "TestMaryHardForkAtEpoch": 0, "TestAlonzoHardForkAtEpoch": 0}
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "ByronGenesisFile": "genesis/genesis.byron.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **previewSched},
+          open(t + "/birthAlonzo/config.json", "w"))
+# Missing protocolVersion.major fails fast (the JVM ShelleyGenesis.parse throws too).
+gNoMajor = json.load(open(t + "/birth/genesis/genesis.shelley.json"))
+del gNoMajor["protocolParams"]["protocolVersion"]
+os.makedirs(t + "/birthNoMajor/genesis", exist_ok=True)
+json.dump(gNoMajor, open(t + "/birthNoMajor/genesis/genesis.shelley.json", "w"))
+for f in ("genesis.alonzo.json", "genesis.conway.json"):
+    open(t + "/birthNoMajor/genesis/" + f, "w").write(
+        open(t + "/birth/genesis/" + f).read())
+full = dict(previewSched)
+full.update({"TestBabbageHardForkAtEpoch": 0, "TestConwayHardForkAtEpoch": 0})
+json.dump({"ShelleyGenesisFile": "genesis/genesis.shelley.json",
+           "AlonzoGenesisFile": "genesis/genesis.alonzo.json",
+           "ConwayGenesisFile": "genesis/genesis.conway.json", **full},
+          open(t + "/birthNoMajor/config.json", "w"))
+EOF
+birthAlonzo_out=""; birthAlonzo_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birthAlonzo "$WRAP" --config "$T/birthAlonzo/config.json" \
+  --database-path "$T/birthAlonzo/db" --port 3001 >"$T/birthAlonzo.out" 2>"$T/birthAlonzo.err" || birthAlonzo_rc=$?
+birthAlonzo_out="$(cat "$T/birthAlonzo.out")"
+if (( birthAlonzo_rc == 0 )) && [[ "$birthAlonzo_out" == exec*"run-node"* ]]; then
+  ok "birth-earlier-born-coherent-history-proceeds (preview shape: Alonzo-born, later keys absent)"
+else
+  bad "birth-earlier-born-coherent-history-proceeds" "exit=$birthAlonzo_rc out=$birthAlonzo_out err=$(cat "$T/birthAlonzo.err")"
+fi
+expect_reject "birth-missing-major-refused" "no protocolVersion.major" \
+  --config "$T/birthNoMajor/config.json" --database-path "$T/birthNoMajor/db" --port 3001
+birthC10_out=""; birthC10_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=birthC10 "$WRAP" --config "$T/birthC10/config.json" \
+  --database-path "$T/birthC10/db" --port 3001 >"$T/birthC10.out" 2>"$T/birthC10.err" || birthC10_rc=$?
+birthC10_out="$(cat "$T/birthC10.out")"
+if (( birthC10_rc == 0 )) && [[ "$birthC10_out" == exec*"run-node"* ]] \
+  && grep -q '"birthEra": "Conway"' "$T/birthC10/db/bean/manifest.json" \
+  && grep -q '"genesisProtocolMajor": "10"' "$T/birthC10/db/bean/manifest.json"; then
+  ok "birth-conway-major10-accepted (previously green, still boots)"
+else
+  bad "birth-conway-major10-accepted" "exit=$birthC10_rc out=$birthC10_out err=$(cat "$T/birthC10.err")"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 # The summary repeats the failed case names, so a capture that keeps only the tail still

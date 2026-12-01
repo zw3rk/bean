@@ -144,6 +144,15 @@ final class B4Rig {
     return new CborWriter().writeUInt(v).toByteArray();
   }
 
+  /** Reference inputs (body key 18): named UTxOs, read and not spent. */
+  static byte[] refInputs(Transaction.Input... ins) {
+    CborWriter w = new CborWriter().writeArrayHeader(ins.length);
+    for (Transaction.Input in : ins) {
+      w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
+    }
+    return w.toByteArray();
+  }
+
   /** A signed standalone Conway-wire transaction {@code [body, wits, true, null]}. */
   static byte[] signed(Map<Integer, byte[]> bodyFields, Map<Integer, byte[]> extraWitnesses) {
     CborWriter body = new CborWriter().writeMapHeader(bodyFields.size());
@@ -187,12 +196,36 @@ final class B4Rig {
 
   static final byte[] REDEEMER = {0x07};
 
+  /**
+   * The datum V1 spends carry: uint 0 as its own CBOR (valid Plutus Data the always-succeeds script
+   * ignores). The full item encoding is hashed, so this must be the complete datum item, not a
+   * payload to be string-wrapped.
+   */
+  static final byte[] V1_DATUM = new CborWriter().writeUInt(0).toByteArray();
+
   static WitnessSet.PlutusScript alwaysSucceedsV3() {
     byte[] flat =
         UplcFlatEncoder.encode(
             UplcParser.toDeBruijn(UplcParser.parse("(program 1.1.0 (lam ctx (con unit ())))")));
     return new WitnessSet.PlutusScript(
         WitnessSet.PlutusScript.Language.V3, new CborWriter().writeBytes(flat).toByteArray());
+  }
+
+  /**
+   * An always-succeeding PlutusV1 spend validator: V1 is the only script language the allocated
+   * major-8 genesis carries cost models for (its alonzo sibling serves PlutusV1 alone), so it is
+   * the faithful script language for the workbench major-8 chains.
+   */
+  static WitnessSet.PlutusScript alwaysSucceedsV1() {
+    // V1 spends apply (datum, redeemer, context): three lambdas, mirroring the ledger's calling
+    // convention (a one-lambda body dies on the second application with "Cannot apply Con").
+    byte[] flat =
+        UplcFlatEncoder.encode(
+            UplcParser.toDeBruijn(
+                UplcParser.parse(
+                    "(program 1.0.0 (lam datum (lam redeemer (lam ctx (con unit ())))))")));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V1, new CborWriter().writeBytes(flat).toByteArray());
   }
 
   /**
@@ -276,6 +309,81 @@ final class B4Rig {
         new UtxoEntry(
             coin, Credential.scriptHash(alwaysSucceedsV3().scriptHash()), MultiAsset.EMPTY));
     return in;
+  }
+
+  /**
+   * A script-locked funding input for {@link #plutusSpendV1}, carrying the datum hash V1 spends
+   * must resolve (upstream flags a datum-less input for {@code lang < PlutusV3}).
+   */
+  static Transaction.Input fundScriptV1(Map<Transaction.Input, UtxoEntry> utxo, int n, long coin) {
+    Transaction.Input in = new Transaction.Input(filled(32, 0x50 + n), 0);
+    utxo.put(
+        in,
+        new UtxoEntry(
+            coin,
+            Credential.scriptHash(alwaysSucceedsV1().scriptHash()),
+            null,
+            MultiAsset.EMPTY,
+            null,
+            new Transaction.Output.OutputDatum(Blake2b.hash256(V1_DATUM), null)));
+    return in;
+  }
+
+  /**
+   * As {@link #plutusSpend}, but spending an {@link #alwaysSucceedsV1} input: tag-258 script sets
+   * and map-form redeemers — the Conway shapes the birth-era decode floor admits at enacted major
+   * 8. The output pays {@link #ADDR}.
+   */
+  static byte[] plutusSpendV1(
+      Transaction.Input spent,
+      long spentCoin,
+      Transaction.Input collateral,
+      long fee,
+      long mem,
+      long steps,
+      com.zw3rk.bean.ledger.conway.CostModels sdhModels,
+      int major) {
+    WitnessSet.PlutusScript script = alwaysSucceedsV1();
+    byte[] redeemers =
+        new CborWriter()
+            .writeMapHeader(1)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeUInt(0)
+            .writeArrayHeader(2)
+            .writeEncoded(REDEEMER)
+            .writeArrayHeader(2)
+            .writeUInt(mem)
+            .writeUInt(steps)
+            .toByteArray();
+    byte[] scripts =
+        new CborWriter().writeTag(258).writeArrayHeader(1).writeBytes(script.cbor()).toByteArray();
+    byte[] datums = new CborWriter().writeArrayHeader(1).writeEncoded(V1_DATUM).toByteArray();
+    byte[] witnessForHash =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(4)
+            .writeEncoded(datums)
+            .writeUInt(5)
+            .writeEncoded(redeemers)
+            .writeUInt(7)
+            .writeEncoded(scripts)
+            .toByteArray();
+    byte[] sdh =
+        ScriptIntegrity.scriptDataHash(
+                witnessForHash, Set.of(WitnessSet.PlutusScript.Language.V1), sdhModels, major)
+            .orElseThrow();
+    Map<Integer, byte[]> body = new HashMap<>();
+    body.put(0, inputs(spent));
+    body.put(1, outputs(spentCoin - fee));
+    body.put(2, uint(fee));
+    body.put(11, new CborWriter().writeBytes(sdh).toByteArray());
+    body.put(13, inputs(collateral));
+    // Witness key 3 is plutus_v1_script (key 7 is V3): a V1 script under key 7 decodes as V3,
+    // whose language-tagged hash never matches the V1-locked input
+    // (ExtraneousScriptWitnessesUTXOW).
+    // Key 4 carries the datum the hash-locked V1 input resolves.
+    return signed(body, Map.of(3, scripts, 4, datums, 5, redeemers));
   }
 
   /** A testnet stake reward account (header 0xE0) for {@link #KEY_HASH}. */

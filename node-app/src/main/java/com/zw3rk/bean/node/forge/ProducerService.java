@@ -343,8 +343,7 @@ public final class ProducerService {
     Path metrics =
         com.zw3rk.bean.node.MetricsCsvPath.fromProperty(
             FORGE_CSV_PROPERTY, network, FORGE_CSV_BASE);
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        metrics, network, FORGE_SCHEDULE_BUILD_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(metrics, network, FORGE_SCHEDULE_BUILD_BASE);
   }
 
   /**
@@ -353,8 +352,7 @@ public final class ProducerService {
    * -Dbean.forge.csv} override's directory is preserved).
    */
   static Path stageDetailPath(Path forgeCsv, String network) {
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        forgeCsv, network, FORGE_STAGE_DETAIL_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(forgeCsv, network, FORGE_STAGE_DETAIL_BASE);
   }
 
   /**
@@ -888,9 +886,10 @@ public final class ProducerService {
     }
     loop.setProtocolMajorSupplier(protocolMajorForForge);
     // WB-11: the schedule's birth era shapes the forged blocks (empty ⇒ the legacy rule judges
-    // the stamped major alone).
-    java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra = spec.birthEra();
-    loop.setBirthEra(() -> birthEra);
+    // the stamped major alone). Read per forge through the spec, as the ForgeLoop documents —
+    // the scheduled birth is fixed at boot, but the indirection keeps tests (and any future
+    // dynamic spec) honest.
+    loop.setBirthEra(spec::birthEra);
     loop.setMaxBlockBodySizeSupplier(maxBlockBodySize);
     // #168 (LX2): the --leios-header-mode gate. AUTO (default) reads the shared detector's live
     // verdict (10-field until the network definitively moves to 12-field, then auto-switch); v1/v2
@@ -1016,8 +1015,7 @@ public final class ProducerService {
   }
 
   static Path loopHealthPath(Path forgeCsv, String network) {
-    return com.zw3rk.bean.node.MetricsCsvPath.sibling(
-        forgeCsv, network, FORGE_LOOP_HEALTH_BASE);
+    return com.zw3rk.bean.node.MetricsCsvPath.sibling(forgeCsv, network, FORGE_LOOP_HEALTH_BASE);
   }
 
   static String loopHealthRow(
@@ -1230,7 +1228,8 @@ public final class ProducerService {
                                   + " #104)",
                               lastSlot, slot, leaped, lastSlot + 1, slot - 1));
                     }
-                    // ZD75: the boundary wake can land a sub-millisecond INSIDE the slot just produced
+                    // ZD75: the boundary wake can land a sub-millisecond INSIDE the slot just
+                    // produced
                     // (the non-spin sleep floors its millisecond count). Re-running the pass then
                     // would re-count the slot's led/adoption bookkeeping; the slot was handled, so
                     // only wait out the boundary.
@@ -1408,8 +1407,9 @@ public final class ProducerService {
   public static final String PRODUCER_THREAD_NAME = "block-producer";
 
   /**
-   * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past the
-   * last slot it handled. A non-advancing clock read inside a handled slot must not re-run the pass.
+   * Whether the consolidated loop already produced {@code slot} (ZD75): {@code slot} is not past
+   * the last slot it handled. A non-advancing clock read inside a handled slot must not re-run the
+   * pass.
    */
   static boolean slotAlreadyProduced(long lastSlot, long slot) {
     return lastSlot >= 0 && slot <= lastSlot;

@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -39,6 +40,8 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
+import com.zw3rk.bean.plutus.uplc.UplcParser;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -65,7 +68,8 @@ final class BlockValidatorTest {
    * A script-locked output (header 0x10) — spendable without a vkey witness, to focus on inputs.
    */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
+    return new Transaction.Output(
+        com.zw3rk.bean.testkit.TestAddresses.enterprise(0x10), Transaction.Value.ada(coin));
   }
 
   private static final byte[] SEED = filled(32, 0x01);
@@ -339,6 +343,154 @@ final class BlockValidatorTest {
     List<String> div = v.phase2Divergences(body);
     assertTrue(
         div.isEmpty(), "intra-block Plutus spend must resolve against the evolving view: " + div);
+  }
+
+  /**
+   * WB-11 (Astra R2): the enforcing block path missed the floor — its phase-2 call passed the
+   * enacted major as both majors, so V1 contexts built as Babbage on a Conway-born major-8 chain. A
+   * V1 spend carrying a reference input is the differential: the floored validator (floor 9)
+   * translates the ref input and the block judges clean, while the unfloored one refuses it,
+   * disagreeing with the mempool that admitted it.
+   */
+  @Test
+  void blockPathBuildsV1ContextsAtTheBirthEraFloor() {
+    WitnessSet.PlutusScript validator = trivialV1Validator();
+    byte[] scriptAddr = new byte[29];
+    scriptAddr[0] = 0x50; // enterprise, script-payment, testnet → payment credential = script hash
+    System.arraycopy(validator.scriptHash(), 0, scriptAddr, 1, 28);
+
+    Transaction.Input scriptLocked = new Transaction.Input(filled(32, 0x0A), 0);
+    Transaction.Input refOnly = new Transaction.Input(filled(32, 0x0B), 0);
+    Transaction.Input collateralIn = new Transaction.Input(filled(32, 0x0C), 0);
+    // The reference input's output needs a well-formed address: the V1 context resolves the
+    // full TxOut, and an empty enterprise payload misclassifies (ByronTxOutInContext).
+    byte[] refAddr = new byte[29];
+    refAddr[0] = 0x61; // enterprise, key-hash payment, testnet
+    System.arraycopy(Blake2b.hash224(filled(32, 0x04)), 0, refAddr, 1, 28);
+    Map<Transaction.Input, UtxoEntry> live = new HashMap<>();
+    live.put(
+        scriptLocked,
+        LedgerValidator.entryOf(
+            new Transaction.Output(scriptAddr, Transaction.Value.ada(2_000_000))));
+    live.put(
+        refOnly,
+        LedgerValidator.entryOf(new Transaction.Output(refAddr, Transaction.Value.ada(1_000_000))));
+    live.put(collateralIn, UtxoEntry.ofCoin(5_000_000));
+
+    byte[] txId = Blake2b.hash256(new byte[] {7});
+    Transaction tx =
+        new Transaction(
+            txId,
+            List.of(scriptLocked),
+            List.of(out(2_000_000)),
+            0L, // fee
+            0L, // withdrawals total
+            0L, // donation
+            Certificates.NONE,
+            new Transaction.Collateral(List.of(collateralIn), null, 0),
+            List.of(), // requiredSigners
+            Transaction.ValidityInterval.ALWAYS,
+            MultiAsset.EMPTY,
+            List.of(refOnly), // referenceInputs
+            -1, // networkId
+            -1L, // currentTreasuryValue
+            List.of(), // requiredKeyWitnesses
+            List.of(), // withdrawalEntries
+            List.of(), // requiredScriptWitnesses
+            false, // hasGovernanceActions
+            Governance.TxGovernance.EMPTY,
+            false, // currentTreasuryValuePresent
+            List.of()); // directDeposits
+    WitnessSet ws =
+        new WitnessSet(
+            List.of(),
+            List.of(),
+            false,
+            List.of(),
+            List.of(validator),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(
+                new WitnessSet.Redeemer(
+                    WitnessSet.Redeemer.Tag.SPEND,
+                    0,
+                    new byte[] {0x00},
+                    new byte[] {0x00},
+                    100_000_000,
+                    100_000_000)));
+    ConwayBlockBody body = new ConwayBlockBody(List.of(blockTxWith(tx, ws)));
+
+    BlockValidator floored = new BlockValidator(live, null, -1);
+    floored.setEnactedProtocolMajor(() -> 8);
+    floored.setEraFloorMajor(9);
+    assertEquals(
+        List.of(), floored.divergences(10, body), "floored: the ref input translates: " + body);
+
+    // Direct gate probe: a V1 context at major 8 with reference inputs must refuse.
+    com.zw3rk.bean.ledger.conway.SlotTime slotTime =
+        new com.zw3rk.bean.ledger.conway.SlotTime(0L, 0L, 1000L, 100_000L);
+    assertThrows(
+        com.zw3rk.bean.ledger.conway.ScriptContextBuilder.ContextError.class,
+        () ->
+            com.zw3rk.bean.ledger.conway.ScriptContextBuilder.buildContext(
+                WitnessSet.PlutusScript.Language.V1,
+                ws.redeemers().get(0),
+                tx,
+                ws,
+                live,
+                slotTime,
+                8),
+        "V1 with reference inputs refuses below Conway");
+
+    List<String> flooredPhase2 = floored.phase2Divergences(body);
+    assertEquals(List.of(), flooredPhase2, "direct phase-2 floored is clean");
+    BlockValidator unflooredDirect = new BlockValidator(live, null, -1);
+    unflooredDirect.setEnactedProtocolMajor(() -> 8);
+    List<String> unflooredPhase2 = unflooredDirect.phase2Divergences(body);
+    assertFalse(unflooredPhase2.isEmpty(), "direct phase-2 unfloored must diverge");
+    assertTrue(
+        unflooredPhase2.stream().anyMatch(d -> d.contains("reference input")),
+        "direct phase-2 names the V1 ref-input refusal: " + unflooredPhase2);
+
+    // The enforcing block path: check() runs phase2DivergencesOver before phase-1 and rejects
+    // on disagreement when phase2Enforce is set. Without the birth-era floor the V1 context
+    // build refuses, so the unfloored enforcing check must throw naming the refusal; with the
+    // floor armed the same check accepts. divergences() alone stays clean either way: it is the
+    // phase-1 monitor, and phase-2 has its own probe above.
+    BlockValidator unflooredEnforce = new BlockValidator(live, null, -1);
+    unflooredEnforce.setEnactedProtocolMajor(() -> 8);
+    unflooredEnforce.setPhase2Enforce(true);
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> unflooredEnforce.check(10, body),
+            "unfloored enforcing check must reject the untranslatable V1 ref input");
+    assertTrue(
+        refused.getMessage().contains("reference input"),
+        "the rejection names the V1 ref-input refusal: " + refused.getMessage());
+
+    BlockValidator flooredEnforce = new BlockValidator(live, null, -1);
+    flooredEnforce.setEnactedProtocolMajor(() -> 8);
+    flooredEnforce.setEraFloorMajor(9);
+    flooredEnforce.setPhase2Enforce(true);
+    ConwayBlockBody invalidBody = new ConwayBlockBody(List.of(blockTxInvalid(tx, ws)));
+    assertThrows(
+        ValidationException.class,
+        () -> flooredEnforce.check(10, invalidBody),
+        "phase-2 must run on this path: an is_valid=false block of a succeeding script is"
+            + " rejected");
+    assertTrue(flooredEnforce.check(10, body), "floored enforcing check accepts");
+  }
+
+  /** A trivial V1 SPEND validator: {@code (lam d (lam r (lam c (con integer 0))))}. */
+  private static WitnessSet.PlutusScript trivialV1Validator() {
+    byte[] flat =
+        UplcFlatEncoder.encode(
+            UplcParser.parse("(program 1.0.0 (lam d (lam r (lam c (con integer 0)))))"));
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V1,
+        new com.zw3rk.bean.cbor.CborWriter().writeBytes(flat).toByteArray());
   }
 
   @Test
@@ -758,8 +910,7 @@ final class BlockValidatorTest {
     view.put(a, UtxoEntry.ofCoin(1_000));
 
     // (+) defaulted (presence-unset) zero caps: the CEK runs, the script is unfindable.
-    BlockValidator defaulted =
-        new BlockValidator(new HashMap<>(view), new ProtocolParams(0, 0), 0);
+    BlockValidator defaulted = new BlockValidator(new HashMap<>(view), new ProtocolParams(0, 0), 0);
     assertEquals(
         1,
         defaulted.phase2Divergences(body).size(),

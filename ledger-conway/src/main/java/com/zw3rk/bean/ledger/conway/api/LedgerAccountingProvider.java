@@ -46,9 +46,9 @@ import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
@@ -142,6 +142,7 @@ public final class LedgerAccountingProvider {
   private VoteDelegationState voteDelegation;
   private GovRelation relation;
   private LedgerAccountingGovernanceState governanceState;
+
   /**
    * DEBUG-EPOCHSTATE live assembly: the per-pool likelihood histories and current reward pot,
    * seeded from the snapshot's {@code esNonMyopic} and advanced at every reward boundary with a
@@ -150,6 +151,7 @@ public final class LedgerAccountingProvider {
    * item (the seed carries the snapshot point's histories, replayed boundaries advance them).
    */
   private NonMyopicFold nonMyopicFold = new NonMyopicFold();
+
   private long pendingTreasuryDonation;
   private LedgerAccountingPreConwayState preConwayState;
   private byte[] genesisSeedCheckpoint;
@@ -187,7 +189,8 @@ public final class LedgerAccountingProvider {
     // The Leios generation decides the Dijkstra EPOCH order and the withdrawal arithmetic. It is
     // read from the process-wide seam ONCE, here, and handed to the ledger explicitly, so the
     // fold of this provider is a function of its construction and not of whatever the process
-    // arms later. A provider built while nothing is armed (pinned below W42) refuses every Dijkstra block.
+    // arms later. A provider built while nothing is armed (pinned below W42) refuses every Dijkstra
+    // block.
     ledger.setLeiosPrototype(LeiosPrototype.active());
     // The indexer is an accounting library, not a live node: a treasury that an enacted
     // withdrawal would drive below zero is a divergence from the chain (upstream never floors), so
@@ -478,9 +481,9 @@ public final class LedgerAccountingProvider {
 
   /**
    * As {@link #restore(ChainIdentity, byte[])}, from a checkpoint file ({@link #checkpointTo}, or
-   * {@link #checkpoint()}'s bytes written to a file). The file is mapped, not read into one
-   * array, so a checkpoint larger than a Java array (2 GiB; a mainnet fold from genesis passes it in
-   * the Alonzo era) restores; the same checks apply.
+   * {@link #checkpoint()}'s bytes written to a file). The file is mapped, not read into one array,
+   * so a checkpoint larger than a Java array (2 GiB; a mainnet fold from genesis passes it in the
+   * Alonzo era) restores; the same checks apply.
    */
   public static LedgerAccountingProvider restore(ChainIdentity expectedIdentity, Path checkpoint)
       throws IOException {
@@ -692,9 +695,9 @@ public final class LedgerAccountingProvider {
   /**
    * {@link #apply(Block, List)} for a block that states the closure of the Endorser Block it
    * certifies. A Dijkstra block (protocol major 12) MUST state it ({@code List.of()} when it
-   * certifies none): the fold cannot tell "certifies nothing" from "the caller forgot the
-   * closure", and would silently drop the closure's stake flow, fees and withdrawals. {@code
-   * null} is "not stated", which only an earlier era's block may be.
+   * certifies none): the fold cannot tell "certifies nothing" from "the caller forgot the closure",
+   * and would silently drop the closure's stake flow, fees and withdrawals. {@code null} is "not
+   * stated", which only an earlier era's block may be.
    *
    * <p>The closure's transactions are folded onto the parent state BEFORE the epoch tick and before
    * the block's own transactions, as the node folds them ({@code LedgerStateTracker.apply}, WS92:
@@ -713,8 +716,7 @@ public final class LedgerAccountingProvider {
   public ApplyResult apply(
       Block block, List<byte[]> transactionWitnessSets, List<BlockTransaction> certifiedClosure) {
     Objects.requireNonNull(block, "block");
-    List<BlockTransaction> stated =
-        certifiedClosure == null ? null : List.copyOf(certifiedClosure);
+    List<BlockTransaction> stated = certifiedClosure == null ? null : List.copyOf(certifiedClosure);
     if (stated != null) {
       validateTransactionArms(block.protocolMajor(), stated);
     }
@@ -779,6 +781,9 @@ public final class LedgerAccountingProvider {
         stated == null ? List.of() : decodeTransactions(block, stated, List.of());
     List<DecodedEffects> transactions =
         decodeTransactions(block, block.transactions(), witnessSets);
+    // WB-11 (Astra N4): this judges the STAMP, not the era. Bean's own Conway blocks stamp
+    // major 8 (the workbench shape), so when S8 wires this provider in, this test must read
+    // the block's era (arm), not its stamped major — or bean's own blocks misroute here.
     if (block.protocolMajor() >= 2 && block.protocolMajor() <= 8 && preConwayState == null) {
       throw new IllegalStateException(
           "known pre-Conway replay requires exact genesis/update state");
@@ -1529,8 +1534,8 @@ public final class LedgerAccountingProvider {
    * TEST-ONLY (S6): per-frame size of the retained {@code LocalUndo} journal, oldest first. Entry
    * counts are exact; {@code codecBytes} is the exact checkpoint-encoding size of the five
    * per-block frame components (lifetime block priors, lifetime reward priors, protocol bytes,
-   * fingerprint, touched output coins), which dominates the frame. The small inserted sets are
-   * not encoded.
+   * fingerprint, touched output coins), which dominates the frame. The small inserted sets are not
+   * encoded.
    */
   record FrameStats(
       int lifetimeBlockEntries,
@@ -1753,8 +1758,7 @@ public final class LedgerAccountingProvider {
       throw new IllegalArgumentException("poolId must be 28 bytes");
     }
     String poolHex = HEX.formatHex(poolId);
-    com.zw3rk.bean.ledger.conway.PoolParameters params =
-        ledger.currentPoolParams().get(poolHex);
+    com.zw3rk.bean.ledger.conway.PoolParameters params = ledger.currentPoolParams().get(poolHex);
     if (params == null) {
       params = ledger.snapshot().poolParams().get(poolHex);
     }
@@ -1797,10 +1801,10 @@ public final class LedgerAccountingProvider {
 
   /**
    * DEBUG-EPOCHSTATE live assembly: advance {@code fold} across one reward boundary from the
-   * computed update's fresh likelihoods and spendable pot (upstream {@code updateNonMyopic},
-   * {@code PulsingReward.hs:311-330}). No-ops while the fold is unseeded (a from-genesis or
-   * restored provider without the snapshot seed): tag 8 refuses there instead of serving a
-   * partial fold. Package-visible for the boundary test.
+   * computed update's fresh likelihoods and spendable pot (upstream {@code updateNonMyopic}, {@code
+   * PulsingReward.hs:311-330}). No-ops while the fold is unseeded (a from-genesis or restored
+   * provider without the snapshot seed): tag 8 refuses there instead of serving a partial fold.
+   * Package-visible for the boundary test.
    */
   static void advanceNonMyopicFold(NonMyopicFold fold, RewardsCalculator.Result rewards) {
     if (!fold.seeded()) {
@@ -1810,9 +1814,9 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * DEBUG-EPOCHSTATE live assembly: the verbatim resignation-anchor item bytes per cold
-   * credential (gate 2: canonical {@code 82 url hash} form). A defensive copy; empty when the
-   * committee carries no anchors.
+   * DEBUG-EPOCHSTATE live assembly: the verbatim resignation-anchor item bytes per cold credential
+   * (gate 2: canonical {@code 82 url hash} form). A defensive copy; empty when the committee
+   * carries no anchors.
    */
   public Map<LedgerStateEventProjection.Credential, byte[]> committeeResignationAnchors() {
     Map<LedgerStateEventProjection.Credential, byte[]> out = new LinkedHashMap<>();
@@ -1856,8 +1860,8 @@ public final class LedgerAccountingProvider {
   }
 
   /**
-   * DEBUG-EPOCHSTATE live assembly: the fold's current per-pool histories (pool id → 100
-   * weights), defensively copied. Throws while {@link #nonMyopicSeeded} is false.
+   * DEBUG-EPOCHSTATE live assembly: the fold's current per-pool histories (pool id → 100 weights),
+   * defensively copied. Throws while {@link #nonMyopicSeeded} is false.
    */
   public Map<byte[], java.util.List<Float>> nonMyopicHistories() {
     if (!nonMyopicFold.seeded()) {
@@ -2090,9 +2094,9 @@ public final class LedgerAccountingProvider {
    * The state right after the most recent epoch boundary this provider crossed, before the block
    * that crossed it folded its transactions: the pots, deposits, reward balances, UTxO and stake
    * snapshots the chain's epoch-boundary state holds. Empty before the first boundary and after a
-   * restore, and always empty while {@link #setBoundaryReadout} has the read-out off. A
-   * diagnostic read-out for comparing the fold with chain truth at every boundary; not journalled
-   * (a rollback across a boundary leaves the read-out of the rolled-back boundary).
+   * restore, and always empty while {@link #setBoundaryReadout} has the read-out off. A diagnostic
+   * read-out for comparing the fold with chain truth at every boundary; not journalled (a rollback
+   * across a boundary leaves the read-out of the rolled-back boundary).
    */
   public Optional<BoundaryState> lastBoundaryState() {
     return Optional.ofNullable(lastBoundaryState);
@@ -2512,11 +2516,11 @@ public final class LedgerAccountingProvider {
 
   /**
    * S6: capture the pre-merge prior of one lifetime-map key into the pending frame. First touch
-   * wins: a frame whose block crosses several boundaries merges the same pool twice, and only
-   * the pre-block value restores correctly. In diff mode the frame starts empty and this records
+   * wins: a frame whose block crosses several boundaries merges the same pool twice, and only the
+   * pre-block value restores correctly. In diff mode the frame starts empty and this records
    * exactly the merged keys; in legacy copy mode the frame already holds the whole pre-image and
-   * the guarded put is a no-op. Keys absent before the merge go to the inserted set so the
-   * restore can remove them.
+   * the guarded put is a no-op. Keys absent before the merge go to the inserted set so the restore
+   * can remove them.
    */
   private static void recordLifetimePrior(
       Map<String, Long> framePriors,
@@ -3101,9 +3105,9 @@ public final class LedgerAccountingProvider {
    * <p>Fails closed (A-ERA): a major whose era this provider does not implement — any major above
    * Dijkstra's (12) — is refused. It must never fall through to Conway, which would fold a later
    * era's block with the Conway rules, silently. Dijkstra's own limits are enforced in {@link
-   * #apply(Block, List)}: a body with levels is folded through the pinned {@link
-   * TxLevelProjection} (and refused when that projection is the Conway identity, whose decoder
-   * does not read it), and the block must state its certified closure.
+   * #apply(Block, List)}: a body with levels is folded through the pinned {@link TxLevelProjection}
+   * (and refused when that projection is the Conway identity, whose decoder does not read it), and
+   * the block must state its certified closure.
    *
    * @throws IllegalArgumentException for a major above Dijkstra's window
    */
@@ -3159,6 +3163,10 @@ public final class LedgerAccountingProvider {
     }
   }
 
+  // WB-11 (Astra N4): the major here is the header STAMP. Bean's own Conway blocks stamp
+  // major 8, so when S8 wires this provider in, callers judging bean-forged blocks must pass
+  // the block's era (arm), not its stamped major — or Conway-format bodies misroute to the
+  // PRE_CONWAY branch below.
   private static void validateTransactionArms(
       int protocolMajor, List<BlockTransaction> transactions) {
     for (BlockTransaction transaction : transactions) {

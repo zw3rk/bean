@@ -1028,7 +1028,12 @@ public final class Mempool {
       // the proposal set and the committee view come from the same post-RATIFY state. Null on
       // paths that predate it (and in tests that build the state by hand): the captured {@code
       // govState} is then used as before.
-      java.util.function.Supplier<GovState> governanceSource) {
+      java.util.function.Supplier<GovState> governanceSource,
+      // WB-11: the birth-era floor the forge-subset recheck judges era-indexed rules by (the
+      // decoder/era major above the enacted ledger major on a born-ahead chain). Carried by
+      // value like the enacted major: the retention recheck builds its own validator from this
+      // state, and without the floor it would judge a major-8 Conway-born block as Babbage.
+      int eraFloorMajor) {
 
     /**
      * An epoch component whose source is wired but reports no epoch (NDC-B22). Distinct from {@code
@@ -1076,7 +1081,8 @@ public final class Mempool {
           ledgerEpoch,
           -1L,
           null,
-          null);
+          null,
+          0);
     }
 
     /** Callers that predate the ledger epoch (NDC-B18 fix4): it is then not known. */
@@ -1218,7 +1224,8 @@ public final class Mempool {
           boundaryClock,
           // NDC-L1: the live source rides along, so the ticked state's forge still refreshes
           // the proposal set after its certificate snapshot.
-          governanceSource);
+          governanceSource,
+          eraFloorMajor);
     }
 
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
@@ -1243,7 +1250,8 @@ public final class Mempool {
           ledgerEpoch,
           ratifyEnteredEpoch,
           boundaryClock,
-          governanceSource);
+          governanceSource,
+          eraFloorMajor);
     }
 
     ForgeValidationState inForgeEpoch(long epoch) {
@@ -1266,7 +1274,8 @@ public final class Mempool {
           ledgerEpoch,
           ratifyEnteredEpoch,
           boundaryClock,
-          governanceSource);
+          governanceSource,
+          eraFloorMajor);
     }
   }
 
@@ -1277,9 +1286,9 @@ public final class Mempool {
   private volatile long maxBytes;
 
   /**
-   * w45a: the latest enacted parameters offered to {@link #setProtocolParams} /
-   * {@link #setProtocolParamsAndMajor}, kept even while the pool is still relaxed (where {@code
-   * pparams} is not updated), so a dynamic capacity can follow a relay's governance changes.
+   * w45a: the latest enacted parameters offered to {@link #setProtocolParams} / {@link
+   * #setProtocolParamsAndMajor}, kept even while the pool is still relaxed (where {@code pparams}
+   * is not updated), so a dynamic capacity can follow a relay's governance changes.
    */
   private volatile ProtocolParams latestEnactedParams;
 
@@ -1314,8 +1323,8 @@ public final class Mempool {
    * only gates admission): while the pool is over the lowered budget, new admissions are refused
    * with the ordinary mempool-full rejection instead of evicting, and a rebuild ({@code readd})
    * keeps the survivors. Once the pool drains to the budget, ordinary behaviour resumes. The rule
-   * is evaluated and the result written under a small dedicated lock, so two concurrent
-   * recomputes cannot leave the older value in force.
+   * is evaluated and the result written under a small dedicated lock, so two concurrent recomputes
+   * cannot leave the older value in force.
    */
   public void recomputeCapacity() {
     DynamicCapacity rule = dynamicCapacity;
@@ -2043,10 +2052,10 @@ public final class Mempool {
   private TxObserver observer = TxObserver.NONE;
 
   /**
-   * Count changes the admit observer does not publish on its own: removals — including capacity
-   * and expiry evictions, which an admit observation may follow — and re-admits. {@link
-   * MempoolCountTrace#NOOP} until installed, so a trace-off mempool allocates no id list on
-   * remove, evict, or re-admit.
+   * Count changes the admit observer does not publish on its own: removals — including capacity and
+   * expiry evictions, which an admit observation may follow — and re-admits. {@link
+   * MempoolCountTrace#NOOP} until installed, so a trace-off mempool allocates no id list on remove,
+   * evict, or re-admit.
    */
   private MempoolCountTrace countTrace = MempoolCountTrace.NOOP;
 
@@ -2842,6 +2851,12 @@ public final class Mempool {
     hardForkBaseSource = sources.hardForkBase(); // G1: of another major => HFI held, not packed
     enactedGovViewSource = sources.enactedGovView();
     protocolMajor = major;
+    // WB-11 / Astra-B1: the scratch re-judges under the live birth-era floor, not 0. Without this
+    // copy a Conway-born chain at major 8 re-decodes held Conway-shaped txs as Babbage (dropping
+    // tag-258 sets and Conway certificates) and judges the era-indexed rules as Babbage — the
+    // same floor miss as R2, on the forge-subset judge. A volatile read, lock-free like every
+    // other live field read here (T22); the floor is armed once at boot.
+    decodeFloorMajor = live.decodeFloorMajor;
     // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
     dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
     currentSlot = slot;
@@ -2933,7 +2948,10 @@ public final class Mempool {
         // NDC-L1: the live source itself, so the forge refreshes the proposal set after its
         // certificate snapshot (the committee view and the proposal set then come from the same
         // post-RATIFY state).
-        sources.govState());
+        sources.govState(),
+        // WB-11: the birth-era decode floor armed at boot (a volatile read, lock-free like every
+        // other field read here, T22). The retention recheck judges era-indexed rules by it.
+        decodeFloorMajor);
   }
 
   /**
@@ -3058,8 +3076,8 @@ public final class Mempool {
    * #reorgInFlight()} for the forge's empty-body decision only: the chain is moving forward and
    * only the mempool lags, which is the case the empty body exists for. It does not mean readiness
    * will come back sooner, so the E27 wait still keys on {@link #reorgInFlight()}. Published by the
-   * prune sink, cleared on any rollback of derived state, at the end of the batch and when the scope
-   * closes.
+   * prune sink, cleared on any rollback of derived state, at the end of the batch and when the
+   * scope closes.
    *
    * <p>"Forward" is judged against this mempool's reconciled point, not the chain store: when the
    * store displaces a block bean forged but had not yet self-adopted (the sinks still sit at its
@@ -3108,7 +3126,10 @@ public final class Mempool {
       revalidatedLock.newCondition();
   private long revalidatedVersion; // guarded by revalidatedLock
 
-  /** Counter bumped by every {@link #publishRevalidatedAt}; pair with {@link #awaitRevalidatedChange}. */
+  /**
+   * Counter bumped by every {@link #publishRevalidatedAt}; pair with {@link
+   * #awaitRevalidatedChange}.
+   */
   public long revalidatedVersion() {
     revalidatedLock.lock();
     try {
@@ -3227,6 +3248,10 @@ public final class Mempool {
     // ISVALID-GAPS item 2 is gated on the protocol major. A Dijkstra tip is 12 even when the
     // seeded field is still the Conway major (BEAN-AR2-26).
     v.setProtocolMajor(effectiveProtocolMajor());
+    // WB-11: the validator judges the era-indexed rules (withdrawals-delegated, script-integrity
+    // default, output addresses) at the birth-era floor, exactly like the decoder. Without this
+    // a Conway-born chain at major 8 validates those rules as Babbage.
+    v.setEraFloorMajor(decodeFloorMajor);
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
@@ -3714,17 +3739,17 @@ public final class Mempool {
 
   /**
    * Register the listener notified after a held-set count change that the admit observer does not
-   * already publish. Pass {@code null} to clear (back to {@link MempoolCountTrace#NOOP}). While
-   * the listener is {@link MempoolCountTrace#NOOP}, removal and re-admit allocate no id list.
+   * already publish. Pass {@code null} to clear (back to {@link MempoolCountTrace#NOOP}). While the
+   * listener is {@link MempoolCountTrace#NOOP}, removal and re-admit allocate no id list.
    *
    * <p>Every eviction is reported as one {@link MempoolCountTrace#removed} batch — the legacy
-   * byte-cap commit, the relaxed count-shed and byte-cap evictions, both at-cap incremental
-   * sheds, and the prompt expiry sweep (F5: evictions are locli-visible as {@code
-   * Mempool.RemoveTxs}). An eviction followed by an admit still reports: the batch carries the
-   * post-eviction size and the admit observer's {@link TxObserver.Verdict#ACCEPTED} then carries
-   * the post-admit size. A rejection is not a removal. Re-admits are {@link
-   * MempoolCountTrace#readmitted}, not removals. The listener runs on the caller's thread, under
-   * the monitor the mutation already holds; this method adds no lock.
+   * byte-cap commit, the relaxed count-shed and byte-cap evictions, both at-cap incremental sheds,
+   * and the prompt expiry sweep (F5: evictions are locli-visible as {@code Mempool.RemoveTxs}). An
+   * eviction followed by an admit still reports: the batch carries the post-eviction size and the
+   * admit observer's {@link TxObserver.Verdict#ACCEPTED} then carries the post-admit size. A
+   * rejection is not a removal. Re-admits are {@link MempoolCountTrace#readmitted}, not removals.
+   * The listener runs on the caller's thread, under the monitor the mutation already holds; this
+   * method adds no lock.
    */
   public synchronized void setCountTrace(MempoolCountTrace trace) {
     this.countTrace = trace == null ? MempoolCountTrace.NOOP : trace;
@@ -3885,7 +3910,10 @@ public final class Mempool {
     boolean dijkstra = tipEra == HardForkApplyTxErrCodec.DIJKSTRA_ERA_INDEX;
     try {
       StrictWireValidation.enforceStandalone(tx, strictWireEnforce && !dijkstra);
-      Tx.decode(tx, dijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor, activeTxAdmissionSeam());
+      Tx.decode(
+          tx,
+          dijkstra ? DIJKSTRA_PROTOCOL_MAJOR : Math.max(decodeFloorMajor, protocolMajor),
+          activeTxAdmissionSeam());
     } catch (RuntimeException | StackOverflowError undecodable) {
       return Rejected.wrongEra(
           mismatch,
@@ -3908,12 +3936,11 @@ public final class Mempool {
    */
   /**
    * F4: when {@link #capacityBackpressureArmed} and the pool is full, a valid candidate parks
-   * off-monitor (see {@link #parkForSpace}) instead of evicting or refusing, and is re-judged
-   * from scratch on every wake (a removal signal, a spurious wake, or an already-moved {@link
+   * off-monitor (see {@link #parkForSpace}) instead of evicting or refusing, and is re-judged from
+   * scratch on every wake (a removal signal, a spurious wake, or an already-moved {@link
    * #spaceGeneration}) — ending by success, ledger reject, the {@link #setBackpressureWaitMillis}
-   * timeout, or {@link #shutdown}. Each attempt runs fully under the monitor and returns either
-   * a final verdict or the internal {@link #NEEDS_SPACE} marker, which never escapes this
-   * method.
+   * timeout, or {@link #shutdown}. Each attempt runs fully under the monitor and returns either a
+   * final verdict or the internal {@link #NEEDS_SPACE} marker, which never escapes this method.
    */
   public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
     long deadlineNanos = backpressureDeadlineNanos();
@@ -3956,7 +3983,8 @@ public final class Mempool {
                     interrupted
                         ? "mempool admission wait interrupted while waiting for space"
                             + " (capacity back-pressure)"
-                        : "mempool is shutting down: admission wait ended (capacity back-pressure)"),
+                        : "mempool is shutting down: admission wait ended (capacity"
+                            + " back-pressure)"),
                 TxObserver.Verdict.RESOURCE);
           }
         }
@@ -4021,7 +4049,8 @@ public final class Mempool {
         preDecodeAttempts.incrementAndGet();
         sampledDijkstra = dijkstraTip.getAsBoolean();
         sampledStrictWire = strictWireEnforce;
-        sampledMajor = sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
+        sampledMajor =
+            sampledDijkstra ? DIJKSTRA_PROTOCOL_MAJOR : Math.max(decodeFloorMajor, protocolMajor);
         sampledSeam = activeTxAdmissionSeam();
         try {
           StrictWireValidation.enforceStandalone(
@@ -4165,7 +4194,7 @@ public final class Mempool {
           TxObserver.Verdict.RESOURCE);
     }
     boolean dijkstra = dijkstraTip.getAsBoolean();
-    int major = effectiveProtocolMajor();
+    int major = decodeMajor();
     TxAdmissionSeam seam = activeTxAdmissionSeam();
     boolean preDecodeMatches =
         (preDecoded != null || preDecodeError != null)
@@ -4190,8 +4219,9 @@ public final class Mempool {
         // Dijkstra tip is excluded: its native codec remains a staged capability, not a Conway rule
         // enforcement target (M-06/M-07 deferral).
         StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
-        // The redeemer-container rule is part of this decode, at the enacted major. From PV9 a
-        // present container must be non-empty; at PV12 the list form is refused. Not a second walk.
+        // The redeemer-container rule is part of this decode, at the decoder major (the
+        // birth-era floor above the enacted major: upstream decodes by era). From decoder 9 a
+        // present container must be non-empty; at 12 the list form is refused. Not a second walk.
         tx = Tx.decode(standaloneTxCbor, major, seam);
       } catch (RuntimeException e) {
         return observed(
@@ -4589,11 +4619,11 @@ public final class Mempool {
    * overlay and is rejected, leaving the held set intact. Runs under the caller's monitor (invoked
    * only from {@link #admit}).
    *
-   * <p>F4 probe ({@code probe=true}, only when capacity back-pressure is armed): the same
-   * decision with no eviction and no commit. Survivors are everything held — the verdict must
-   * not depend on an eviction this path will never commit — and step 4 restores the live state
-   * and reports {@link #NEEDS_SPACE} instead of committing. Any reject (can-never-fit, or the
-   * candidate's own invalidity) is final, exactly as the committing path judges it.
+   * <p>F4 probe ({@code probe=true}, only when capacity back-pressure is armed): the same decision
+   * with no eviction and no commit. Survivors are everything held — the verdict must not depend on
+   * an eviction this path will never commit — and step 4 restores the live state and reports {@link
+   * #NEEDS_SPACE} instead of committing. Any reject (can-never-fit, or the candidate's own
+   * invalidity) is final, exactly as the committing path judges it.
    */
   private Result admitWithEviction(
       Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx, boolean probe) {
@@ -5399,11 +5429,11 @@ public final class Mempool {
    * ("align to tip+1") is the test seam only: on every boot this is inert, because validity is
    * judged at the successor of the tip like upstream and no clock is read. The effective slot then
    * moves only with an adopted block, and the prune and revalidate that follow it remove the same
-   * txs; evicting first, in the window between the slot advance and
-   * the prune, could take a tx the folded block carried but has not yet been drained (all outputs
-   * spent, or none, so {@link #anyOnChain} cannot see it) and leave it out of the re-admit buffer.
-   * With a wall clock that loss is moot: a re-admit is judged at a slot at or past the wall clock,
-   * where the tx is expired anyway.
+   * txs; evicting first, in the window between the slot advance and the prune, could take a tx the
+   * folded block carried but has not yet been drained (all outputs spent, or none, so {@link
+   * #anyOnChain} cannot see it) and leave it out of the re-admit buffer. With a wall clock that
+   * loss is moot: a re-admit is judged at a slot at or past the wall clock, where the tx is expired
+   * anyway.
    *
    * <p>Relaxed mode (no validator) judges no validity interval on revalidate either, so this is a
    * no-op there. The forge's scratch re-judge never calls it, so forge semantics are unchanged.
@@ -5879,29 +5909,28 @@ public final class Mempool {
   // ----- F4 (capacity back-pressure) --------------------------------------------------------
 
   /**
-   * F4 opt-in admission back-pressure ({@code -Dcardano.bean.mempool.capacityBackpressure},
-   * default OFF): when armed a full mempool never evicts and never refuses for space — a valid
-   * candidate that does not fit waits off-monitor until a removal frees room and is then
-   * re-judged from scratch, so a transaction that turned invalid while parked is promptly
-   * ledger-rejected instead of admitted. Default OFF is today's evict/refuse behaviour byte for
-   * byte.
+   * F4 opt-in admission back-pressure ({@code -Dcardano.bean.mempool.capacityBackpressure}, default
+   * OFF): when armed a full mempool never evicts and never refuses for space — a valid candidate
+   * that does not fit waits off-monitor until a removal frees room and is then re-judged from
+   * scratch, so a transaction that turned invalid while parked is promptly ledger-rejected instead
+   * of admitted. Default OFF is today's evict/refuse behaviour byte for byte.
    *
    * <p>Never blocks a forge, chain-sync or block-fetch thread: none of those paths calls {@link
    * #admit} (the forge reads the lock-free snapshot; chain-sync and block-fetch read the chain
    * store), so only N2N {@code TxSubmission2} ingest and N2C {@code LocalTxSubmission} submit
    * threads can park here. The N2N ingest gate ({@code
-   * MempoolTxConsumer.configuredCapacityBackpressure}) stands down for the same flag, so a
-   * parked ingest stalls its peer's V2 inbound loop at {@code submitReady}: unacked txids stop
-   * advancing, so no more acks or requests go out while the pool is full — with the
-   * accept/reject scoring and {@code hasTx} dedupe unchanged. N2C has no server-side reply
-   * timeout ({@code LocalTxSubmissionServer} blocks in the handler), so a parked submit
-   * correctly delays {@code MsgAcceptTx}/{@code MsgRejectTx}.
+   * MempoolTxConsumer.configuredCapacityBackpressure}) stands down for the same flag, so a parked
+   * ingest stalls its peer's V2 inbound loop at {@code submitReady}: unacked txids stop advancing,
+   * so no more acks or requests go out while the pool is full — with the accept/reject scoring and
+   * {@code hasTx} dedupe unchanged. N2C has no server-side reply timeout ({@code
+   * LocalTxSubmissionServer} blocks in the handler), so a parked submit correctly delays {@code
+   * MsgAcceptTx}/{@code MsgRejectTx}.
    *
    * <p>Virtual-thread-safe by the same argument as {@link MempoolChangeSignal} (#197): the wait
-   * parks on this dedicated {@link ReentrantLock}/{@link Condition} via {@code LockSupport},
-   * never on the mempool monitor (which stays free while parked) and never via {@code
-   * Object.wait}. Lock order is mempool monitor {@code ->} {@code spaceLock}; {@link
-   * #parkForSpace} takes {@code spaceLock} only, so there is no inversion.
+   * parks on this dedicated {@link ReentrantLock}/{@link Condition} via {@code LockSupport}, never
+   * on the mempool monitor (which stays free while parked) and never via {@code Object.wait}. Lock
+   * order is mempool monitor {@code ->} {@code spaceLock}; {@link #parkForSpace} takes {@code
+   * spaceLock} only, so there is no inversion.
    */
   private final ReentrantLock spaceLock = new ReentrantLock();
 
@@ -5919,8 +5948,7 @@ public final class Mempool {
   private volatile long spaceGeneration;
 
   /**
-   * Test-only seam: runs after a {@code NEEDS_SPACE} verdict, before the park. Null in
-   * production.
+   * Test-only seam: runs after a {@code NEEDS_SPACE} verdict, before the park. Null in production.
    */
   volatile Runnable beforeParkHook;
 
@@ -5929,8 +5957,8 @@ public final class Mempool {
 
   /**
    * F4: how long one {@link #admit} waits for space in total, across wakes; {@code <= 0} (the
-   * default) means no time limit: the park ends only on a wake (re-judge) or {@link #shutdown}.
-   * See {@link #setBackpressureWaitMillis}.
+   * default) means no time limit: the park ends only on a wake (re-judge) or {@link #shutdown}. See
+   * {@link #setBackpressureWaitMillis}.
    */
   private volatile long backpressureWaitMillis;
 
@@ -5957,12 +5985,11 @@ public final class Mempool {
   }
 
   /**
-   * Arm (or disarm) F4 capacity back-pressure: when armed, an admission that would exceed
-   * capacity waits for a block drain instead of evicting held transactions or refusing for
-   * space; a candidate that can never fit is still rejected. Takes effect on the next {@link
-   * #admit} (mirrors {@link #setMaxTxCount}); disarmed (the default) is today's behaviour byte
-   * for byte. Wakes parked waiters so a policy change applies without waiting for the next
-   * removal.
+   * Arm (or disarm) F4 capacity back-pressure: when armed, an admission that would exceed capacity
+   * waits for a block drain instead of evicting held transactions or refusing for space; a
+   * candidate that can never fit is still rejected. Takes effect on the next {@link #admit}
+   * (mirrors {@link #setMaxTxCount}); disarmed (the default) is today's behaviour byte for byte.
+   * Wakes parked waiters so a policy change applies without waiting for the next removal.
    */
   public synchronized void setCapacityBackpressure(boolean armed) {
     this.capacityBackpressure = armed;
@@ -5978,11 +6005,11 @@ public final class Mempool {
   }
 
   /**
-   * Bound one {@link #admit}'s total wait for space, across wakes; {@code <= 0} (the default)
-   * waits until space frees, the candidate fails re-validation, or {@link #shutdown}. The wait
-   * ends with a {@code RESOURCE} reject naming the timeout, never an eviction. Production wires
-   * the budget from {@code -Dcardano.bean.mempool.backpressureWaitMillis} (unset means no time
-   * limit, matching upstream's blocking {@code addTxs}); see {@code MempoolBoot}.
+   * Bound one {@link #admit}'s total wait for space, across wakes; {@code <= 0} (the default) waits
+   * until space frees, the candidate fails re-validation, or {@link #shutdown}. The wait ends with
+   * a {@code RESOURCE} reject naming the timeout, never an eviction. Production wires the budget
+   * from {@code -Dcardano.bean.mempool.backpressureWaitMillis} (unset means no time limit, matching
+   * upstream's blocking {@code addTxs}); see {@code MempoolBoot}.
    */
   public synchronized void setBackpressureWaitMillis(long millis) {
     this.backpressureWaitMillis = Math.max(0, millis);
@@ -5995,9 +6022,9 @@ public final class Mempool {
 
   /**
    * F4: end every parked admission wait with a shutdown reject. Idempotent; also wakes waiters
-   * parked while the flag was armed and since disarmed. Production calls this from the
-   * ServeStage shutdown steps, so parked N2N/N2C submitters wake at once when the node goes
-   * away instead of waiting for a drain that never comes.
+   * parked while the flag was armed and since disarmed. Production calls this from the ServeStage
+   * shutdown steps, so parked N2N/N2C submitters wake at once when the node goes away instead of
+   * waiting for a drain that never comes.
    */
   public void shutdown() {
     shut = true;
@@ -6006,12 +6033,11 @@ public final class Mempool {
 
   /**
    * F4: wake every parked admit to re-judge. Called after every removal (from the
-   * putAccepted/removeAccepted/clearAccepted funnels, so block-drain confirms, eviction
-   * commits, expiry sweeps and revalidate drops are all covered), on a back-pressure policy
-   * change, and on {@link #shutdown}. The funnels skip it while disarmed — no waiter can exist
-   * then — keeping the default path exactly today's. Runs on the caller's thread; the firing
-   * removal batches (F5's {@link MempoolCountTrace#removed}, locli-visible as {@code
-   * Mempool.RemoveTxs}) are unchanged.
+   * putAccepted/removeAccepted/clearAccepted funnels, so block-drain confirms, eviction commits,
+   * expiry sweeps and revalidate drops are all covered), on a back-pressure policy change, and on
+   * {@link #shutdown}. The funnels skip it while disarmed — no waiter can exist then — keeping the
+   * default path exactly today's. Runs on the caller's thread; the firing removal batches (F5's
+   * {@link MempoolCountTrace#removed}, locli-visible as {@code Mempool.RemoveTxs}) are unchanged.
    */
   private void signalSpace() {
     spaceLock.lock();
@@ -6031,12 +6057,12 @@ public final class Mempool {
 
   /**
    * F4: park the calling admit thread off-monitor until a removal frees room (or the policy
-   * changed, or {@link #shutdown}). Never called holding the monitor — the whole point is the
-   * adopt path's prune/revalidate keeps the monitor while this thread contributes no convoy.
-   * Every return of {@link WaitEnd#REJUDGE} (signal, spurious wake, or a generation that already
-   * moved) re-judges from scratch in {@link #admit}, so a transaction that turned invalid while
-   * parked is promptly ledger-rejected. With {@code deadlineNanos == 0} there is no time limit,
-   * but one wake still ends the park.
+   * changed, or {@link #shutdown}). Never called holding the monitor — the whole point is the adopt
+   * path's prune/revalidate keeps the monitor while this thread contributes no convoy. Every return
+   * of {@link WaitEnd#REJUDGE} (signal, spurious wake, or a generation that already moved)
+   * re-judges from scratch in {@link #admit}, so a transaction that turned invalid while parked is
+   * promptly ledger-rejected. With {@code deadlineNanos == 0} there is no time limit, but one wake
+   * still ends the park.
    *
    * @param deadlineNanos from {@link #backpressureDeadlineNanos}; {@code 0} has no time limit
    * @param observedGeneration {@link #spaceGeneration} read before the verdict being parked on
@@ -6197,8 +6223,8 @@ public final class Mempool {
 
   /**
    * The slot the mempool judges at ({@link #effectiveSlot}): the successor of the tip, the forging
-   * slot on a forge-time scratch mempool. Upstream's {@code snapshotSlotNo} (LocalTxMonitor) is
-   * the same {@code isSlotNo}.
+   * slot on a forge-time scratch mempool. Upstream's {@code snapshotSlotNo} (LocalTxMonitor) is the
+   * same {@code isSlotNo}.
    */
   public synchronized long currentSlot() {
     return effectiveSlot();
@@ -6472,11 +6498,12 @@ public final class Mempool {
   }
 
   /**
-   * WS54/M1 (ZD3): re-decode a held transaction's raw bytes at the CURRENT {@link
-   * #effectiveProtocolMajor()}, keeping its derived validity and withdrawal rule; the form {@link
-   * #readd} and {@link #reAdmitDrainedAboveLocked} both re-store. A transaction without raw bytes
-   * (validation-only) is returned unchanged. Null, after a trace line, when the bytes no longer
-   * decode at this major, so the caller drops it.
+   * WS54/M1 (ZD3): re-decode a held transaction's raw bytes at the CURRENT {@link #decodeMajor()} —
+   * the Dijkstra tip forces 12, else the birth-era floor above the enacted major — keeping its
+   * derived validity and withdrawal rule; the form {@link #readd} and {@link
+   * #reAdmitDrainedAboveLocked} both re-store. A transaction without raw bytes (validation-only) is
+   * returned unchanged. Null, after a trace line, when the bytes no longer decode at this major, so
+   * the caller drops it.
    */
   private Tx redecodeAtCurrentMajor(Tx tx, String idHex, boolean localOrigin) {
     // R5-S1-008: the field, not the defensive clone — decode only reads it.
@@ -6485,7 +6512,7 @@ public final class Mempool {
       return tx;
     }
     try {
-      Tx redecoded = Tx.decode(raw, effectiveProtocolMajor(), activeTxAdmissionSeam());
+      Tx redecoded = Tx.decode(raw, decodeMajor(), activeTxAdmissionSeam());
       return redecoded
           .withDerivedValidity(tx.valid()) // the DERIVED verdict, never peer-controlled
           .withWithdrawalRule(tx.withdrawalRule());
@@ -7546,8 +7573,8 @@ public final class Mempool {
 
   /**
    * The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. One
-   * field: shadow passes must not overlap. If pass A and pass B overlapped while this field names B,
-   * A's own funnel calls would count as foreign, A would skip, and a real divergence would be
+   * field: shadow passes must not overlap. If pass A and pass B overlapped while this field names
+   * B, A's own funnel calls would count as foreign, A would skip, and a real divergence would be
    * hidden. Overlap cannot happen today: the only production caller is {@code
    * MempoolPruneBlockSink} (:509/:832), which is serialized, and {@code Mempool} starts no threads.
    */
@@ -8068,9 +8095,9 @@ public final class Mempool {
    * one whose input the winning fork spent (it genuinely landed there) fails and is dropped from
    * the buffer, while a truly-abandoned tx returns to the mempool — re-diffusable and re-forgeable.
    *
-   * <p>Called by the mempool-prune {@link com.zw3rk.bean.ledger.conway package}'s block sink
-   * on a rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees
-   * the restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
+   * <p>Called by the mempool-prune {@link com.zw3rk.bean.ledger.conway package}'s block sink on a
+   * rollback, <em>after</em> the UTxO sink has restored the live base (so the re-check sees the
+   * restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
    * #remove(Collection, long)}.
    *
    * <p><b>Nothing above the slot (the forward-adoption case).</b> When no buffered entry's
@@ -8477,7 +8504,9 @@ public final class Mempool {
     long refCap =
         pparams == null
             ? 0
-            : LedgerValidator.refScriptSizeCapPerBlock(effectiveProtocolMajor(), pparams);
+            : LedgerValidator.refScriptSizeCapPerBlock(
+                // WB-11: the era-indexed cap binds on a Conway-born chain at any enacted major.
+                Math.max(decodeFloorMajor, effectiveProtocolMajor()), pparams);
     return List.of(
         new MeasureAggregate("transaction_bytes", usedBytes, capacityBytes()),
         new MeasureAggregate("ex_units_memory", exMem, maxMem),
@@ -8640,10 +8669,10 @@ public final class Mempool {
   }
 
   /**
-   * The number of entries in the tip UTxO map admission and the forge validate against
-   * (upstream's {@code ledgerTableSize} for the {@code LedgerMetrics} trace), or -1 when the
-   * mempool is not full-validation backed and names no tip UTxO. Read under the monitor so the
-   * count belongs to exactly one published tip.
+   * The number of entries in the tip UTxO map admission and the forge validate against (upstream's
+   * {@code ledgerTableSize} for the {@code LedgerMetrics} trace), or -1 when the mempool is not
+   * full-validation backed and names no tip UTxO. Read under the monitor so the count belongs to
+   * exactly one published tip.
    */
   public synchronized int validationBaseSize() {
     if (!fullValidation || validationBase == null) {
@@ -8741,6 +8770,48 @@ public final class Mempool {
    * <p>Defaulting to the constant keeps every unwired path byte-identical to before.
    */
   private volatile int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+
+  /**
+   * The transaction-decoder floor: the era low of the chain's birth era (9 Conway, 12 Dijkstra),
+   * set once by the from-genesis arm. Upstream decodes transactions by era, not by the enacted
+   * ledger major (consensus {@code FromCBOR (GenTx (ShelleyBlock ... era))} uses {@code
+   * eraDecoder @era}), so on a Conway-born chain at ledger major 8 the Conway decoder reads. 0
+   * (every other path) preserves the legacy decode-at-enacted-major behaviour exactly.
+   */
+  private volatile int decodeFloorMajor = 0;
+
+  /**
+   * Set the transaction-decoder floor (see {@link #decodeFloorMajor}). Boot-time only: the
+   * from-genesis arm calls it once, before any admission, so no rebuild is owed. The floor also
+   * reaches the validator, whose era-indexed rules judge at it; a validator built later picks it up
+   * in {@code newValidator}. Synchronized with the validator write: every other validator mutation
+   * runs under this monitor, and the forge re-judge reads the floor lock-free.
+   */
+  public synchronized void setDecodeFloorMajor(int floor) {
+    this.decodeFloorMajor = Math.max(0, floor);
+    if (validator != null) {
+      validator.setEraFloorMajor(decodeFloorMajor);
+    }
+  }
+
+  /** The birth-era decode floor (see {@link #decodeFloorMajor}), 0 when none was armed. */
+  public int decodeFloorMajor() {
+    return decodeFloorMajor;
+  }
+
+  /**
+   * The protocol major transactions decode at: the Dijkstra tip forces 12, else the birth-era floor
+   * above the enacted major. This is also the judging era's major for the era-indexed validation
+   * rules (the validator reads the same floor through {@link LedgerValidator#setEraFloorMajor}): on
+   * a Conway-born chain at major 8 those rules judge as Conway. Rules upstream gates on the ledger
+   * version itself (bootstrap phase, DRep thresholds, cost-model variants) keep reading {@link
+   * #effectiveProtocolMajor} (the enacted major).
+   */
+  private int decodeMajor() {
+    return dijkstraTip.getAsBoolean()
+        ? DIJKSTRA_PROTOCOL_MAJOR
+        : Math.max(decodeFloorMajor, protocolMajor);
+  }
 
   /**
    * Supply the enacted protocol major (see {@link #protocolMajor}).
@@ -8874,16 +8945,19 @@ public final class Mempool {
             ? null
             : precomputedPhase2.remove(HEX.formatHex(tx.transaction().txId())); // one use
     if (pre != null) {
-      if (pre.capture().describes(pparams, effectiveSt, major, scriptPlanEnforce, working)) {
+      if (pre.capture()
+          .describes(pparams, effectiveSt, major, decodeMajor(), scriptPlanEnforce, working)) {
         return pre.reject();
       }
       phase2Reevaluations++;
     } else if (phase2DeferArmed) {
       deferredPhase2 =
-          Phase2Job.capture(tx, pparams, effectiveSt, major, scriptPlanEnforce, seam, working);
+          Phase2Job.capture(
+              tx, pparams, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam, working);
       return Optional.of(PHASE2_DEFERRED);
     }
-    return evaluatePhase2(tx, pparams, working, effectiveSt, major, scriptPlanEnforce, seam);
+    return evaluatePhase2(
+        tx, pparams, working, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam);
   }
 
   private SlotTime effectivePhase2SlotTime(SlotTime st) {
@@ -8953,7 +9027,9 @@ public final class Mempool {
     List<Phase2Job> jobs = new ArrayList<>();
     for (Tx tx : sequence) {
       if (hasPlutus(tx, view)) {
-        jobs.add(Phase2Job.capture(tx, pp, effectiveSt, major, scriptPlanEnforce, seam, view));
+        jobs.add(
+            Phase2Job.capture(
+                tx, pp, effectiveSt, major, decodeMajor(), scriptPlanEnforce, seam, view));
       }
       applyDeltaTo(view, tx);
     }
@@ -8987,6 +9063,7 @@ public final class Mempool {
       ProtocolParams pparams,
       SlotTime slotTime,
       int protocolMajor,
+      int eraMajor,
       boolean scriptPlanEnforce,
       Map<Transaction.Input, UtxoEntry> resolved) {
 
@@ -8994,11 +9071,13 @@ public final class Mempool {
         ProtocolParams pparams,
         SlotTime slotTime,
         int protocolMajor,
+        int eraMajor,
         boolean scriptPlanEnforce,
         Map<Transaction.Input, UtxoEntry> working) {
       if (pparams != this.pparams
           || !Objects.equals(slotTime, this.slotTime)
           || protocolMajor != this.protocolMajor
+          || eraMajor != this.eraMajor
           || scriptPlanEnforce != this.scriptPlanEnforce) {
         return false;
       }
@@ -9020,6 +9099,7 @@ public final class Mempool {
         ProtocolParams pparams,
         SlotTime slotTime,
         int protocolMajor,
+        int eraMajor,
         boolean scriptPlanEnforce,
         TxAdmissionSeam seam,
         Map<Transaction.Input, UtxoEntry> working) {
@@ -9044,7 +9124,8 @@ public final class Mempool {
       }
       return new Phase2Job(
           tx,
-          new Phase2Capture(pparams, slotTime, protocolMajor, scriptPlanEnforce, resolved),
+          new Phase2Capture(
+              pparams, slotTime, protocolMajor, eraMajor, scriptPlanEnforce, resolved),
           seam);
     }
 
@@ -9061,6 +9142,7 @@ public final class Mempool {
               view,
               capture.slotTime(),
               capture.protocolMajor(),
+              capture.eraMajor(),
               capture.scriptPlanEnforce(),
               seam);
       return view.stray ? null : new Phase2Verdict(tx.transaction().txId(), capture, reject);
@@ -9120,6 +9202,7 @@ public final class Mempool {
       Map<Transaction.Input, UtxoEntry> working,
       SlotTime slotTime,
       int protocolMajor,
+      int eraMajor,
       boolean scriptPlanEnforce,
       TxAdmissionSeam seam) {
     if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
@@ -9146,7 +9229,19 @@ public final class Mempool {
     try {
       plan =
           scriptPlanEnforce
-              ? ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working, protocolMajor)
+              ? ScriptPurposePlan.build(
+                  tx.transaction(),
+                  tx.witnessSet(),
+                  working,
+                  protocolMajor,
+                  Set.of(),
+                  Set.of(),
+                  null,
+                  List.of(),
+                  null,
+                  // Era-indexed plan rules (duplicate-certificate pointer index) judge at the
+                  // decoder major, not the enacted major.
+                  eraMajor)
               : null;
     } catch (ValidationException e) {
       return planRefusal(e);
@@ -9162,6 +9257,7 @@ public final class Mempool {
               working,
               slotTime,
               protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
+              eraMajor, // the judging era: V1/V2 validity and ref-input translation read this
               plan,
               // NDC-1: admission always costs a Text argument by the semantics variant's measure
               // (characters under A-C); only the block path counts before it enforces.
@@ -9402,8 +9498,7 @@ public final class Mempool {
         // with several defects. Withdrawals first, then proposals: applyTransaction's order.
         try {
           validator.requireWithdrawals(
-              tx.transaction(),
-              validator.withdrawalRuleFor(tx.transaction(), tx.witnessSet()));
+              tx.transaction(), validator.withdrawalRuleFor(tx.transaction(), tx.witnessSet()));
         } catch (ValidationException withdrawals) {
           return Optional.of(Reject.of(withdrawals));
         }
@@ -9708,7 +9803,9 @@ public final class Mempool {
             tx.rawWitnessSet,
             languages,
             pparams == null ? null : pparams.costModels(),
-            effectiveProtocolMajor())
+            // The empty-redeemer default is era-indexed (Conway is the map form at every
+            // protocol version): judge at the decoder major, not the enacted major.
+            decodeMajor())
         .map(
             mismatch ->
                 new Reject(
@@ -10087,9 +10184,9 @@ public final class Mempool {
 
   /**
    * Clear the whole store; bump the version when it held anything. Fires no {@link
-   * MempoolCountTrace} itself: the calling site reports the net change (a rebuild reports the
-   * net drop after survivors are restored; the legacy eviction commit fires its evicted batch
-   * after the commit).
+   * MempoolCountTrace} itself: the calling site reports the net change (a rebuild reports the net
+   * drop after survivors are restored; the legacy eviction commit fires its evicted batch after the
+   * commit).
    */
   private void clearAccepted() {
     if (!accepted.isEmpty()) {
@@ -10219,10 +10316,10 @@ public final class Mempool {
    *
    * <p>{@link #removed} is one batch of txs that left the held set: an explicit remove, a
    * revalidate/prune drop, or a capacity or expiry eviction (F5: evictions are locli-visible as
-   * {@code Mempool.RemoveTxs}). An eviction followed by an admit still reports — the batch
-   * carries the post-eviction size, and the admit observer then reports the post-admit size.
-   * {@link #readmitted} is the txs a rollback re-admit actually stored — an addition, not a
-   * removal. A rejection is not a removal.
+   * {@code Mempool.RemoveTxs}). An eviction followed by an admit still reports — the batch carries
+   * the post-eviction size, and the admit observer then reports the post-admit size. {@link
+   * #readmitted} is the txs a rollback re-admit actually stored — an addition, not a removal. A
+   * rejection is not a removal.
    */
   public interface MempoolCountTrace {
     MempoolCountTrace NOOP = new MempoolCountTrace() {};

@@ -497,8 +497,7 @@ final class ProducerWiringTest {
           });
       assertTrue(telemetryBlocked.await(2, TimeUnit.SECONDS), "the telemetry drain is blocked");
       AtomicReference<ForgeTelemetrySink> telemetryRef = new AtomicReference<>(telemetry);
-      AtomicReference<List<com.zw3rk.bean.ledger.conway.RawTx>> result =
-          new AtomicReference<>();
+      AtomicReference<List<com.zw3rk.bean.ledger.conway.RawTx>> result = new AtomicReference<>();
       LongFunction<List<com.zw3rk.bean.ledger.conway.RawTx>> supplier =
           ProducerWiring.productionForgeBodySupplier(
               mempool,
@@ -800,12 +799,60 @@ final class ProducerWiringTest {
         "Dijkstra with the prototype not armed writes the segwit body");
     com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
         com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
-    assertEquals(
-        BlockPacker.BodyFormat.NON_SEGREGATED_W42, ProducerWiring.bodyFormatForForge(12));
+    assertEquals(BlockPacker.BodyFormat.NON_SEGREGATED_W42, ProducerWiring.bodyFormatForForge(12));
     assertEquals(
         BlockPacker.BodyFormat.SEGWIT,
         ProducerWiring.bodyFormatForForge(10),
         "a Conway major stays segwit even when W42 is armed");
+  }
+
+  /**
+   * WB-11 round-3 nit (both reviewers): the packer budgets the forged era, not the forge stamp.
+   * Birth wins shape — a Conway birth stamped 12 still forges the Conway arm — so a stamped-12
+   * Conway birth packs segwit with no Leios-cert bytes instead of sizing a W42 non-segregated body.
+   */
+  @Test
+  void forgeEraMajorPrefersTheBirthFloor() {
+    Mempool.ForgeValidationState floored =
+        new Mempool.ForgeValidationState(
+            java.util.Map.of(),
+            new ProtocolParams(0, 0),
+            null,
+            false,
+            null,
+            false,
+            -1,
+            null,
+            null,
+            8,
+            null,
+            null,
+            null,
+            0L,
+            null,
+            0L,
+            -1L,
+            null,
+            null,
+            9);
+    assertEquals(
+        9,
+        ProducerWiring.forgeEraMajor(12, floored),
+        "a Conway birth stamped 12 forges at the birth floor");
+    assertEquals(
+        12, ProducerWiring.forgeEraMajor(12, null), "no state: the stamp rules, as before");
+    assertEquals(8, ProducerWiring.forgeEraMajor(8, null), "no state: the stamp rules, as before");
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W42);
+    assertEquals(
+        BlockPacker.BodyFormat.SEGWIT,
+        ProducerWiring.bodyFormatForForge(ProducerWiring.forgeEraMajor(12, floored)),
+        "a stamped-12 Conway birth packs segwit even with W42 armed");
+    assertEquals(
+        0L,
+        ProducerWiring.extraBodyBytesForForge(
+            ProducerWiring.forgeEraMajor(12, floored), slot -> java.util.Optional.empty(), 500L),
+        "a stamped-12 Conway birth reserves no Leios-cert bytes");
   }
 
   @Test

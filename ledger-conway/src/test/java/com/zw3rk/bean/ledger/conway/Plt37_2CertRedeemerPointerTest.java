@@ -96,6 +96,22 @@ final class Plt37_2CertRedeemerPointerTest {
     assertEquals(List.of(0, 1), certIndexes(txWith(first, second), 10));
   }
 
+  /**
+   * WB-11: the duplicate index is era-indexed, not ledger-version-indexed. A Conway-born chain at
+   * major 8 carries the birth-era floor 9, so duplicates keep their own index exactly like enacted
+   * major 9; enacted major 8 without a floor keeps the pre-Conway first-equal fold.
+   */
+  @Test
+  void duplicateScriptCertsKeepFreshIndexesOnConwayBornMajor8() {
+    Cert first = new Cert.DelegStaking(scriptCred(), new Cert.Delegatee.Stake(filled(28, 0x11)));
+    Cert second = new Cert.DelegStaking(scriptCred(), new Cert.Delegatee.Stake(filled(28, 0x11)));
+    assertEquals(List.of(0, 1), certIndexes(txWith(first, second), 9));
+    assertEquals(
+        List.of(0, 0),
+        certIndexes(txWith(first, second), 8),
+        "enacted major 8 with no birth era still folds");
+  }
+
   @Test
   void distinctScriptCertsKeepFreshIndexesBeforeConway() {
     Cert first = new Cert.DelegStaking(scriptCred(), new Cert.Delegatee.Stake(filled(28, 0x11)));

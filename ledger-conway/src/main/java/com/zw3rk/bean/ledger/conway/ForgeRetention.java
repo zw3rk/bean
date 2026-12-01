@@ -174,6 +174,11 @@ public final class ForgeRetention {
       parentStateValidator.setTreasury(treasuryOfForgeEpoch(parentState));
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
+      // WB-11 (Fable R2): the retention recheck judges era-indexed rules by the birth-era floor
+      // carried in the parent state. Without it a Conway-born chain at ledger major 8 rechecks
+      // as Babbage here (notably requireWithdrawalsDelegated skips), while admission judged as
+      // Conway — a transaction the parent state invalidated gets forged.
+      parentStateValidator.setEraFloorMajor(parentState.eraFloorMajor());
       parentStateValidator.setWithdrawalPrototype(activeGeneration);
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
       if (parentState.forgeEpoch() >= 0) {
@@ -750,13 +755,13 @@ public final class ForgeRetention {
    * E26: the first spend, reference or top-level collateral input of {@code tx} that {@code utxo}
    * cannot resolve, or null. Index only ({@code containsKey}), one probe per distinct input.
    *
-   * <p>Cardano-ledger {@code a8202cd7f3}: {@code (spendInputs ∪ collInputs ∪ refInputs) ⊆ dom
-   * utxo} ({@code Babbage/Rules/Utxo.hs:388-390}, inherited by Conway). For a Dijkstra hierarchy
-   * both the parent ({@code Dijkstra/Rules/Utxo.hs:388-389}, {@code allInputs ⊆ dom utxo0}) and
-   * each sub-transaction ({@code SubUtxo.hs:247}, inputs ∪ refInputs ⊆ {@code dom originalUtxo})
-   * resolve against the UTxO <b>before the whole hierarchy</b>, so a level's input is never
-   * satisfied by an earlier level's output: no skip for intra-hierarchy producers. Overlap between
-   * spend and reference inputs is allowed from protocol 11 ({@code disjointRefInputs}, {@code
+   * <p>Cardano-ledger {@code a8202cd7f3}: {@code (spendInputs ∪ collInputs ∪ refInputs) ⊆ dom utxo}
+   * ({@code Babbage/Rules/Utxo.hs:388-390}, inherited by Conway). For a Dijkstra hierarchy both the
+   * parent ({@code Dijkstra/Rules/Utxo.hs:388-389}, {@code allInputs ⊆ dom utxo0}) and each
+   * sub-transaction ({@code SubUtxo.hs:247}, inputs ∪ refInputs ⊆ {@code dom originalUtxo}) resolve
+   * against the UTxO <b>before the whole hierarchy</b>, so a level's input is never satisfied by an
+   * earlier level's output: no skip for intra-hierarchy producers. Overlap between spend and
+   * reference inputs is allowed from protocol 11 ({@code disjointRefInputs}, {@code
    * Babbage/Rules/Utxo.hs:222-226}, covers 9 and 10 only), so one input in both lists is one probe.
    * The shape mirrors {@code Mempool.adoptionInputs}.
    */

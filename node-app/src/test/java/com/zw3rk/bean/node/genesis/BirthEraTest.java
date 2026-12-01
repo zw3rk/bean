@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test;
 /**
  * WB-11: the birth-era rule — a major-8 genesis with an all-zero Shelley..Conway schedule is
  * Conway-born (the workbench plutus / ci-test-hydra / ci-bench-plutus* shape); anything else that
- * bean cannot model refuses. Mirrors the {@code cardano-node.sh} selftest section 25 matrix, so
- * the wrapper and the JVM fail closed on the same inputs.
+ * bean cannot model refuses. Mirrors the {@code cardano-node.sh} selftest section 25 matrix, so the
+ * wrapper and the JVM fail closed on the same inputs.
  */
 class BirthEraTest {
 
@@ -75,11 +75,56 @@ class BirthEraTest {
   }
 
   @Test
+  void coherentEarlierBornScheduleProceedsDegraded() {
+    // Preview shape: an epoch-0 prefix ending at Alonzo with the later triggers absent, on
+    // the Alonzo-ledger major. The wrapper proceeds degraded on this shape, so the JVM must
+    // too (Fable B1).
+    BirthEra.Verdict v = BirthEra.infer(schedule(0, 0, 0, 0), 6);
+    assertTrue(v.birth().isEmpty(), "no birth state is built for an earlier-born chain");
+    assertTrue(!v.malformed(), "a coherent earlier-born schedule proceeds degraded");
+  }
+
+  @Test
+  void zeroDijkstraTriggerMakesADijkstraBirthThatNeedsADijkstraLedger() {
+    // All-zero through Dijkstra is Dijkstra-born (not gapped): on the Babbage ledger the
+    // Dijkstra-birth rule refuses, mirroring the wrapper (FORK_BORN Dijkstra, GEN_ERA Babbage).
+    Map<String, Object> keys = conwayBorn();
+    keys.put("TestDijkstraHardForkAtEpoch", 0);
+    BirthEra.Verdict v = BirthEra.infer(keys, 8);
+    assertTrue(v.malformed(), "a Dijkstra birth needs the Dijkstra ledger");
+    assertTrue(v.refusal().contains("Dijkstra"), v.refusal());
+  }
+
+  @Test
   void nonzeroTriggerRefuses() {
     Map<String, Object> keys = conwayBorn();
     keys.put("TestConwayHardForkAtEpoch", 5);
     BirthEra.Verdict v = BirthEra.infer(keys, 10);
     assertTrue(v.birth().isEmpty(), "a post-epoch-0 fork must refuse");
+  }
+
+  @Test
+  void laterNonzeroTriggerRefuses() {
+    Map<String, Object> keys = conwayBorn();
+    keys.put("TestDijkstraHardForkAtEpoch", 5);
+    BirthEra.Verdict v = BirthEra.infer(keys, 8);
+    assertTrue(v.birth().isEmpty(), "a post-birth Dijkstra fork must refuse");
+    assertTrue(v.refusal().contains("Dijkstra"), v.refusal());
+  }
+
+  @Test
+  void lagBelowTheBabbageWindowRefuses() {
+    // Major 6 (Alonzo) on a Conway-born chain: upstream would carry it, but the translation
+    // path is untested in bean — fail closed.
+    BirthEra.Verdict v = BirthEra.infer(conwayBorn(), 6);
+    assertTrue(v.birth().isEmpty(), "a lagging major below 7 must refuse");
+    assertTrue(v.refusal().contains("Babbage window"), v.refusal());
+  }
+
+  @Test
+  void lagAtTheBabbageFloorIsConwayBorn() {
+    BirthEra.Verdict v = BirthEra.infer(conwayBorn(), 7);
+    assertEquals(Era.CONWAY, v.birth().orElseThrow(() -> new AssertionError(v.refusal())));
   }
 
   @Test

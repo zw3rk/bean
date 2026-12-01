@@ -348,6 +348,19 @@ for era in order:
         born = era
     else:
         break
+# Zero triggers after the birth era are incoherent (the schedule claims two
+# births, e.g. a gapped walk): malformed even on an earlier-born chain. Later
+# eras absent after the birth era are coherent real history (the preview shape:
+# Alonzo-born, Babbage/Conway keys absent): the boot degrades as before.
+postZero = 0
+if born:
+    seenBorn = False
+    for era in order:
+        if seenBorn and triggers[era] == 0:
+            postZero += 1
+        if era == born:
+            seenBorn = True
+print("FORK_POST_ZERO=%d" % postZero)
 print("FORK_COUNT=%d" % present)
 print("FORK_NONZERO=%d" % nonzero)
 print("FORK_BORN=%s" % shlex.quote(born))
@@ -420,7 +433,7 @@ if (( FORK_COUNT == 0 )); then
       *) fail "bean boots Conway/Dijkstra-born chains only: shelley genesis protocolVersion.major $GEN_MAJOR maps to ${GEN_ERA} (needs post-epoch-0 hard forks the boot does not model)" ;;
     esac
   else
-    warn "shelley genesis has no protocolVersion.major: skipping the era cross-check"
+    fail "shelley genesis has no protocolVersion.major: refusing fail-closed (bean keys era-ness on the ledger major)"
   fi
 else
   case "${FORK_BORN-}" in
@@ -428,18 +441,32 @@ else
     "")
       fail "bean boots chains born at epoch 0 only: the config's Test*HardForkAtEpoch schedule has no contiguous epoch-0 prefix from Shelley (a trigger is nonzero or absent before Conway), so the chain replays an earlier era at genesis; hand bean a born-past-Byron config (every Test*HardForkAtEpoch 0 through the birth era)" ;;
     *)
-      fail "bean boots Conway/Dijkstra-born chains only: the config's Test*HardForkAtEpoch schedule is born in $FORK_BORN (needs post-epoch-0 hard forks the boot does not model)" ;;
+      # Earlier-born schedules never build B1 (no Conway/Dijkstra birth state
+      # exists), so the boot degrades exactly as before this matrix: frozen
+      # scalars, no floor, no N2C bind. That is the preview shape (Alonzo-born,
+      # later keys absent): refusing it would break previously working boots.
+      # Only an incoherent schedule refuses here: a zero trigger after the
+      # birth era claims two births (e.g. a gapped walk). A nonzero trigger
+      # after the birth era is refused by the FORK_NONZERO check above.
+      if (( FORK_POST_ZERO > 0 )); then
+        fail "bean boots chains born at epoch 0 only: the config's Test*HardForkAtEpoch schedule is born in $FORK_BORN but schedules a hard fork at epoch 0 after the birth era (a gapped or double-birth schedule the boot does not model)"
+      fi ;;
   esac
   if [[ -z "${GEN_MAJOR-}" ]]; then
-    warn "shelley genesis has no protocolVersion.major: skipping the fork-schedule cross-check"
+    fail "shelley genesis has no protocolVersion.major: refusing fail-closed (bean keys era-ness on the ledger major)"
   elif [[ -z "${GEN_ERA-}" ]]; then
     fail "shelley genesis protocolVersion.major $GEN_MAJOR maps to no known era (refusing fail-closed rather than assuming Conway)"
-  else
+  elif [[ "$FORK_BORN" == "Conway" || "$FORK_BORN" == "Dijkstra" ]]; then
+    # The major/birth relationship below only constrains births that build B1
+    # (Conway/Dijkstra): an earlier-born chain never builds a birth state, so
+    # the boot degrades exactly as before this matrix and there is nothing to
+    # cross-check (the preview shape reaches here and proceeds).
     # Era order (HFC telescope): Byron Shelley Allegra Mary Alonzo Babbage
-    # Conway Dijkstra. The ledger major may lag the birth era (major 8 borrows
-    # a Conway-born chain its Babbage version; upstream keeps it: Conway
-    # translation carries bppProtocolVersion over), but it may not lead it: a
-    # Dijkstra major on a Conway-born chain would take bean's Dijkstra paths
+    # Conway Dijkstra. The ledger major may lag the birth era inside the Babbage
+    # window only (majors 7-8 borrow a Conway-born chain their Babbage version;
+    # upstream keeps it: Conway translation carries bppProtocolVersion over; lower
+    # majors refuse until their translation path is tested), but it may not lead
+    # it: a Dijkstra major on a Conway-born chain would take bean's Dijkstra paths
     # (bean keys Dijkstra-ness on the ledger major), and a Dijkstra birth
     # needs the Dijkstra ledger (major 12, --leios with its genesis).
     _era_idx() {
@@ -454,12 +481,20 @@ else
     if [[ "$FORK_BORN" == "Dijkstra" && "$GEN_ERA" != "Dijkstra" ]]; then
       fail "config fork schedule is born in Dijkstra but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12, with --leios and its dijkstra genesis)"
     fi
-    if (( _gen_idx < 0 )) || (( _gen_idx > _born_idx )); then
-      if [[ "$FORK_BORN" == "Dijkstra" ]]; then
-        fail "config fork schedule is born in Dijkstra but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean runs a Dijkstra-born chain only on a Dijkstra ledger (major 12, with --leios and its dijkstra genesis)"
-      else
-        fail "config fork schedule is born in $FORK_BORN but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean keys Dijkstra-ness on the ledger major, so a Dijkstra major on a Conway-born chain would misroute (upstream accepts the combination; bean cannot follow it)"
-      fi
+    # The lag is evidence-backed only inside the Babbage window (7-8): a lower
+    # major on a scheduled Conway birth refuses fail-closed (mirrors BirthEra: only a
+    # strictly lagging non-Babbage major takes this message; a leading major falls
+    # through to the would-misroute refusal below).
+    if [[ "$FORK_BORN" == "Conway" && "$GEN_ERA" != "Conway" && "$GEN_ERA" != "Babbage" ]] \
+      && (( _gen_idx < _born_idx )); then
+      fail "config fork schedule is born in Conway but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: a lagging major is supported only in the Babbage window (7-8)"
+    fi
+    # GEN_ERA unknown is refused above, so _gen_idx >= 0 here: only a leading
+    # major refuses (a Dijkstra major on a Conway-born chain would misroute —
+    # bean keys Dijkstra-ness on the ledger major; upstream accepts the
+    # combination, bean cannot follow it).
+    if (( _gen_idx > _born_idx )); then
+      fail "config fork schedule is born in $FORK_BORN but shelley genesis protocolVersion.major $GEN_MAJOR maps to $GEN_ERA: bean keys Dijkstra-ness on the ledger major, so a Dijkstra major on a Conway-born chain would misroute (upstream accepts the combination; bean cannot follow it)"
     fi
     unset _era_idx _born_idx _gen_idx
   fi
@@ -581,8 +616,12 @@ fi
 # The node config itself, staged beside the shelley genesis: the JVM reads the
 # Test*HardForkAtEpoch schedule from this sibling (NodeConfigFile convention)
 # to infer the same birth era this wrapper just enforced. Staged only for
-# fork-scheduled boots (previously all refused, so no working boot changes
-# what node settings it reads); legacy boots keep prior behaviour.
+# fork-scheduled boots. That includes previously-green scheduled boots (a Conway
+# or Dijkstra birth with a matching ledger major, e.g. 9-11): they now additionally
+# read this sibling (newly honoured keys refuse when malformed), the staged alonzo
+# sibling, and the B1/N2C wiring it enables — the intended WB-11 behaviour change,
+# pinned by the birth-conway-major10-accepted selftest case. Legacy boots keep
+# prior behaviour.
 if (( FORK_COUNT > 0 )); then
   cp "$CONFIG" "$DB_DIR/config.json"
 fi

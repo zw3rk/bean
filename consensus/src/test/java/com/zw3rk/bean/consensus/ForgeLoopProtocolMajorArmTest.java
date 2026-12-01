@@ -49,7 +49,10 @@ import org.junit.jupiter.api.io.TempDir;
  * <p>Two forges through the real {@link ForgeLoop#forgeSlot} path (the same harness the existing
  * Dijkstra forge tests use — {@link BeanAdoptsForgedDijkstraRbTest}, {@link
  * DijkstraRbAdoptionProxyTest}, {@code ForgeLoopTest}, {@code
- * Regression_125_dijkstra_leios_cert_definite_list}):
+ * Regression_125_dijkstra_leios_cert_definite_list}). The mapping below is the unscheduled rule
+ * (the stamp alone decides). On a fork-scheduled boot the birth era always wins the shape instead —
+ * WB-11 tests below pin stamp-12 and stamp-8 on a Conway birth forging Conway arm-7, and an unknown
+ * stamp refusing:
  *
  * <ul>
  *   <li><b>{@code --protocol-major 11}</b> forges the <b>Conway</b> era arm ({@code [7,
@@ -60,9 +63,9 @@ import org.junit.jupiter.api.io.TempDir;
  *       the comparison the #172 forge-RCA holds constant.
  *   <li><b>{@code --protocol-major 12}</b> forges the <b>Dijkstra</b> era arm ({@code [8, [header,
  *       6 segments]]}), the header stamps protocol-version major <b>12</b>, {@code leios_cert} is
- *       the canonical no-cert {@code nil} ({@code 0xf6}, #158) and {@code peras_cert} is {@code nil}
- *       ({@code 0xf6}), and the forged header's {@code block_body_hash} binds to the serialized
- *       body ({@link DijkstraBlock#bodyHashValid()}).
+ *       the canonical no-cert {@code nil} ({@code 0xf6}, #158) and {@code peras_cert} is {@code
+ *       nil} ({@code 0xf6}), and the forged header's {@code block_body_hash} binds to the
+ *       serialized body ({@link DijkstraBlock#bodyHashValid()}).
  * </ul>
  *
  * <p>Purely offline (real KES/VRF), no network/snapshot. Test-only: exercises production code, does
@@ -187,16 +190,18 @@ final class ForgeLoopProtocolMajorArmTest {
 
   /**
    * WB-11: a Conway-born chain stamps its ledger major 8 (the version upstream keeps across its
-   * epoch-0 transitions) while forging Conway arm-7 blocks — the schedule, not the stamp,
-   * decides the shape.
+   * epoch-0 transitions) while forging Conway arm-7 blocks — the schedule, not the stamp, decides
+   * the shape.
    */
   @Test
   void stampedMajor8WithConwayBirthForgesConwayArmStamping8(@TempDir Path dir) throws IOException {
     ForgeLoop loop = freshLoop(dir, 8);
     loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
     Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
-    ForgeLoop.Forged forged = loop.forgeSlot(SLOT, bytes(4, 32), one, one).orElseThrow(
-        () -> new AssertionError("a Conway-born chain must forge with stamped major 8"));
+    ForgeLoop.Forged forged =
+        loop.forgeSlot(SLOT, bytes(4, 32), one, one)
+            .orElseThrow(
+                () -> new AssertionError("a Conway-born chain must forge with stamped major 8"));
 
     byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
     assertEquals(7, blockUnionArm(cardanoBlock), "Conway birth forges the Conway arm-7 block");
@@ -213,6 +218,75 @@ final class ForgeLoopProtocolMajorArmTest {
     assertTrue(
         loop.forgeSlot(SLOT, bytes(4, 32), one, one).isEmpty(),
         "major 8 with no birth era refuses (Babbage replays are not modelled)");
+  }
+
+  /**
+   * WB-11: on a scheduled boot the forged era is always the birth era and an override never moves
+   * it — but the stamp follows the resolved major. Birth Conway with an explicit major-12 stamp
+   * forges Conway arm-7 blocks stamped 12: exactly what cardano-node emits on these chains
+   * (reference headers: wire era tag 7, header version [12, 0]), accepted by peers (bodies validate
+   * by era) and by bean's follow path (CONS-10 observes higher header versions). Forging a Dijkstra
+   * arm instead would hand peers undecodable blocks.
+   */
+  @Test
+  void stampedMajor12WithConwayBirthForgesConwayArm(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 12);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    ForgeLoop.Forged forged =
+        loop.forgeSlot(SLOT, bytes(4, 32), one, one)
+            .orElseThrow(() -> new AssertionError("the birth era must forge under a newer stamp"));
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(
+        7, blockUnionArm(cardanoBlock), "birth Conway with stamp 12 forges the Conway arm-7");
+    assertEquals(12, headerProtocolMajor(forged.header()), "the header stamps protocol-major 12");
+  }
+
+  @Test
+  void stampedUnknownMajorWithConwayBirthRefuses(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 13);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    assertTrue(
+        loop.forgeSlot(SLOT, bytes(4, 32), one, one).isEmpty(),
+        "birth Conway with a stamp no era covers refuses (A-ERA-FORGE stays closed)");
+  }
+
+  @Test
+  void stampedMajor12WithConwayBirthForgesWithoutLeios(@TempDir Path dir) throws IOException {
+    // No Dijkstra era is forged, so --leios is irrelevant: the birth shape forges either way.
+    boolean was = Era.dijkstraEnabled();
+    Era.enableDijkstra(false);
+    try {
+      ForgeLoop loop = freshLoop(dir, 12);
+      loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+      Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+      loop.forgeSlot(SLOT, bytes(4, 32), one, one)
+          .orElseThrow(() -> new AssertionError("the birth era forges without --leios"));
+      byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+      assertEquals(
+          7,
+          blockUnionArm(cardanoBlock),
+          "birth Conway with stamp 12 forges the Conway arm-7 without --leios");
+    } finally {
+      Era.enableDijkstra(was);
+    }
+  }
+
+  /**
+   * WB-11: a stamp at or below the scheduled birth keeps the birth shape — the workbench case
+   * (birth Conway, enacted/stamped major 8) forges Conway arm-7 blocks stamping 8.
+   */
+  @Test
+  void stampedMajor8WithConwayBirthForgesConwayArm(@TempDir Path dir) throws IOException {
+    ForgeLoop loop = freshLoop(dir, 8);
+    loop.setBirthEra(() -> java.util.Optional.of(Era.CONWAY));
+    Ratio one = Ratio.of(1, 1); // σ = f = 1 ⇒ leads every slot
+    loop.forgeSlot(SLOT, bytes(4, 32), one, one)
+        .orElseThrow(() -> new AssertionError("the birth era must forge under an older stamp"));
+    byte[] cardanoBlock = loop.chainDb().tip().orElseThrow().body();
+    assertEquals(
+        7, blockUnionArm(cardanoBlock), "birth Conway with stamp 8 forges the Conway arm-7");
   }
 
   @Test
