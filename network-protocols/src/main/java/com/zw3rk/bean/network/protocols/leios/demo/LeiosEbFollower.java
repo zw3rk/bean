@@ -2119,15 +2119,33 @@ public final class LeiosEbFollower {
       byte[] item = window.receive(notify, wire);
       if (activity != null) {
         activity.lastNanos.set(System.nanoTime()); // the inactivity watchdog's heartbeat
-        if (activity.seen.compareAndSet(false, true)) {
-          LOG.log(
-              System.Logger.Level.INFO,
-              "🌿 LeiosNotify: standing EB connection to "
-                  + activity.peerLabel
-                  + " delivered its first notification");
-        }
+      }
+      // The seen flag is claimed before decoding, as before the diagnostics existed: a first
+      // item that fails to decode must still count as seen for rotation. Only the KIND line
+      // waits for the decode; the disarmed legacy line keeps its old position.
+      boolean first = activity != null && activity.seen.compareAndSet(false, true);
+      boolean armed = LeiosNotifyDiag.enabled();
+      if (first && !armed && activity != null) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.legacyFirstNotificationLine("standing", activity.peerLabel));
       }
       DemoLeiosNotify message = LeiosNotifyConsumer.reply(item, wire, offers);
+      if (first && armed && activity != null) {
+        // Decoded first so the armed diagnostic names the KIND (and, for an announcement,
+        // whether a fetch started or why it was skipped).
+        LOG.log(
+            System.Logger.Level.INFO,
+            LeiosNotifyDiag.firstNotificationLine(
+                "standing",
+                activity.peerLabel,
+                message,
+                LeiosNotifyDiag.standingFetchNote(
+                    message,
+                    wire.atLeast(WireGeneration.W41),
+                    maxEbTxsSizeAt != null,
+                    offerWorker != null)));
+      }
       window.observe(message);
       switch (message) {
         case DemoLeiosNotify.BlockOffer offer -> {

@@ -163,6 +163,7 @@ column records this audit's call, not an unappealable ruling.
 | `bean.dns.round.timeout.ms` | `LedgerPeerDiscovery.java:67` (`DEFAULT_OVERALL_BUDGET_MILLIS`) | FROZEN | (i) | same wart family (not itself set by `--dns-*`, but frozen the same way) |
 | `bean.dns.nonblocking` | `FullNodeMain.java:1505` (LIVE, boot-time) | LIVE (boot) | (i) | set by `--dns-nonblocking`; read once at composition time so no freeze hazard here |
 | `cardano.bean.leios.notify.rotate` | `LeiosEbFollower.java` (`NOTIFY_ROTATE_PROPERTY`) | LIVE | (ii) | Leios-only |
+| `cardano.bean.leios.notify.diag` | `LeiosNotifyDiag.java` (`DIAG_PROPERTY`) | LIVE | (ii) | Leios-only |
 
 ## node-app
 

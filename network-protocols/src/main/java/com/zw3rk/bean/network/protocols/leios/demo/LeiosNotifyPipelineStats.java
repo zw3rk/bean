@@ -34,6 +34,10 @@ import java.util.function.BooleanSupplier;
  * reconnect loops and read by one reporter, the same shape as {@code ClosurePullTimers.active()}.
  * It holds only counters, and only at depth above 1 — the unarmed node registers nothing.
  *
+ * <p>With {@link LeiosNotifyDiag#DIAG_PROPERTY} armed the totals also carry {@code majSilent},
+ * the majority-silent episodes so far (see {@link #trackMajoritySilent}); disarmed the line is
+ * exactly the shape above.
+ *
  * <p>The line reads, per link ({@code role:host:port}): {@code out} the requests outstanding now,
  * {@code rep} replies in the last interval, {@code votes} votes received, {@code offers}/{@code
  * ann} offers and announcements, {@code busy%} the share of the interval the receive thread spent
@@ -197,6 +201,10 @@ public final class LeiosNotifyPipelineStats {
   /**
    * One status line: every link's deltas since the previous call (the first call reports from
    * zero), or {@code null} when no link exists. Called by one thread at a time.
+   *
+   * <p>With {@link LeiosNotifyDiag#DIAG_PROPERTY} armed this also runs the majority-silent alarm
+   * (see {@link #trackMajoritySilent}) and appends its episode counter; disarmed the line is
+   * exactly what it always was.
    */
   synchronized String report() {
     if (links.isEmpty()) {
@@ -207,6 +215,8 @@ public final class LeiosNotifyPipelineStats {
     long totalReplies = 0;
     long totalVotes = 0;
     int totalOut = 0;
+    int silentLinks = 0;
+    int depth = LeiosNotifyWindow.configuredDepth();
     StringBuilder perLink = new StringBuilder();
     for (Link link : sorted.values()) {
       long[] now = new long[Field.values().length];
@@ -227,6 +237,9 @@ public final class LeiosNotifyPipelineStats {
       totalReplies += dReplies;
       totalVotes += dVotes;
       totalOut += out;
+      if (out == depth && dReplies == 0) {
+        silentLinks++;
+      }
       long busyPct = dBusy + dWait <= 0 ? 0 : Math.round(100.0 * dBusy / (dBusy + dWait));
       perLink
           .append(" | ")
@@ -257,10 +270,11 @@ public final class LeiosNotifyPipelineStats {
             .append(dLeft);
       }
     }
+    String alarmToken = trackMajoritySilent(silentLinks, sorted.size());
     line.append("🌿 notify-pipe (per ")
         .append(REPORT_PERIOD_MILLIS / 1000)
         .append(" s): depth=")
-        .append(LeiosNotifyWindow.configuredDepth())
+        .append(depth)
         .append(" links=")
         .append(sorted.size())
         .append(" out=")
@@ -269,7 +283,97 @@ public final class LeiosNotifyPipelineStats {
         .append(totalReplies)
         .append(" votes=")
         .append(totalVotes)
+        .append(alarmToken)
         .append(perLink);
     return line.toString();
+  }
+
+  /** Consecutive majority-silent samples (a healthy sample resets). Guarded by {@code this}. */
+  private int silentSamples;
+
+  /** Whether a majority-silent episode is open (exactly one WARN per open and per close). */
+  private boolean silentEpisode;
+
+  /** Majority-silent episodes so far; the counter on the periodic status line. */
+  private long silentEpisodes;
+
+  /** Silent samples since the last in-episode thread dump (the rate limit). */
+  private int samplesSinceDump;
+
+  /** Majority-silent episodes so far (tests/ops). */
+  synchronized long silentEpisodes() {
+    return silentEpisodes;
+  }
+
+  /** Whether a majority-silent episode is currently open (tests/ops). */
+  synchronized boolean inSilentEpisode() {
+    return silentEpisode;
+  }
+
+  /**
+   * The majority-silent alarm (see {@link LeiosNotifyDiag#DIAG_PROPERTY}): when a strict majority
+   * of the registered notify links is fully outstanding ({@code out == depth}) with zero replies
+   * in the interval, for {@link LeiosNotifyDiag#SILENT_SAMPLES_TO_ALARM} consecutive samples, the
+   * intake as a whole has stalled — one node-wide WARN opens the episode and the JVM dumps its
+   * notify (virtual) threads in-process; the first healthy sample closes it with one more WARN. A
+   * single wedged upstream can never open an episode while the other links answer. Returns the
+   * status-line counter token (empty when the diagnostics are off, so the line is unchanged).
+   *
+   * <p>Called under the same monitor as {@link #report}.
+   */
+  private String trackMajoritySilent(int silentLinks, int totalLinks) {
+    if (!LeiosNotifyDiag.enabled()) {
+      silentSamples = 0;
+      samplesSinceDump = 0;
+      silentEpisode = false;
+      return "";
+    }
+    if (LeiosNotifyDiag.majoritySilent(silentLinks, totalLinks)) {
+      silentSamples++;
+      if (!silentEpisode) {
+        if (silentSamples >= LeiosNotifyDiag.SILENT_SAMPLES_TO_ALARM) {
+          silentEpisode = true;
+          silentEpisodes++;
+          samplesSinceDump = 0;
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 notify-pipe: MAJORITY-SILENT start: "
+                  + silentLinks
+                  + "/"
+                  + totalLinks
+                  + " notify links fully outstanding with zero replies for "
+                  + silentSamples
+                  + " consecutive samples — dumping leios-/notify threads");
+          LOG.log(System.Logger.Level.INFO, LeiosNotifyDiag.dumpNotifyThreads());
+        }
+      } else if (++samplesSinceDump >= LeiosNotifyDiag.DUMP_EVERY_SILENT_SAMPLES) {
+        samplesSinceDump = 0;
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 notify-pipe: still MAJORITY-SILENT ("
+                + silentLinks
+                + "/"
+                + totalLinks
+                + " links, "
+                + silentSamples
+                + " consecutive samples):\n"
+                + LeiosNotifyDiag.dumpNotifyThreads());
+      }
+    } else if (silentEpisode) {
+      silentEpisode = false;
+      silentSamples = 0;
+      samplesSinceDump = 0;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 notify-pipe: MAJORITY-SILENT end: "
+              + silentLinks
+              + "/"
+              + totalLinks
+              + " notify links silent — the intake is answering again");
+    } else {
+      silentSamples = 0;
+      samplesSinceDump = 0;
+    }
+    return " majSilent=" + silentEpisodes;
   }
 }
