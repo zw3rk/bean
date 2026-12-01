@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.logUtxoOverlayHealth;
-import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.armFromGenesisMempool;
 import static com.zw3rk.bean.node.FullNodeMain.bootEpochSchedule;
 import static com.zw3rk.bean.node.FullNodeMain.openChainDb;
@@ -449,7 +448,13 @@ final class StorageStage {
     // reconciliation (which mutates the ChainDb + snapshotPoint) stays here.
     SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
-            dbDir, tablesFile, networkId, shelleyGenesisFile, basePoint, GENESIS_POINT);
+            dbDir,
+            tablesFile,
+            networkId,
+            shelleyGenesisFile,
+            bootConfig.genesisInjection(),
+            basePoint,
+            LedgerPoint.GENESIS);
     final RawUtxoStore rawUtxo = stores.rawUtxo();
     final LiveUtxo snapshotUtxo = stores.snapshotUtxo();
     // Whether the durable LSM overlay runs were reopened from a prior run's checkpoint (vs created

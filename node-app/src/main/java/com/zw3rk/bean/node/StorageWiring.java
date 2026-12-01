@@ -24,9 +24,8 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
+import java.util.Optional;
 
 /**
  * Off-heap live-UTxO storage wiring for {@link FullNodeMain}: builds (or reopens) the sorted mmap
@@ -54,6 +53,7 @@ final class StorageWiring {
       Path tablesFile,
       int networkId,
       Path shelleyGenesisFile,
+      Optional<ShelleyGenesisInjection> genesisInjection,
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
       throws Exception {
@@ -83,31 +83,24 @@ final class StorageWiring {
                       @Override
                       public RawUtxoStore fromGenesis(Path genesis, Path utxoDir)
                           throws IOException {
+                        // The injection is parsed once per boot (BootConfigStage) and shared
+                        // with the tracker seed: no second read or parse of the document here.
+                        // It reads both genesis layouts and throws on anything unrecognised, so
+                        // an injection-layout genesis can no longer seed a silent 0-entry UTxO.
+                        // Fail-closed: this arm only runs for a genesis boot, which always
+                        // carries the injection.
                         return RawUtxoBootstrap.fromGenesis(
-                            readShelleyGenesisSeed(genesis), utxoDir);
+                            GenesisUtxo.fromShelleyInitialFunds(
+                                genesisInjection
+                                    .orElseThrow(
+                                        () ->
+                                            new IllegalStateException(
+                                                "from-genesis UTxO seed without a genesis"
+                                                    + " injection"))
+                                    .initialFunds()),
+                            utxoDir);
                       }
                     },
                     countLive));
-  }
-
-  /**
-   * Read a {@code shelley-genesis.json}'s initial funds (hex address → coin) and derive the genesis
-   * UTxO seed via {@link GenesisUtxo#fromShelleyInitialFunds} — the snapshot-less
-   * (create-testnet-data) bootstrap fed to {@link RawUtxoBootstrap#fromGenesis}.
-   *
-   * <p>{@link ShelleyGenesisInjection} reads both genesis layouts (top-level {@code initialFunds}
-   * and {@code extraConfig.initialFunds.data}) and <b>throws</b> on anything it does not recognise.
-   * This method used to match the top-level shape with no else-branch, so a genesis in the newer
-   * injection layout — which is what upstream re-pinned magic 164 to — seeded a 0-entry UTxO with
-   * no warning at all.
-   */
-  private static List<GenesisUtxo.ShelleyEntry> readShelleyGenesisSeed(Path shelleyGenesisFile)
-      throws IOException {
-    return GenesisUtxo.fromShelleyInitialFunds(
-        ShelleyGenesisInjection.parse(
-                Files.readString(shelleyGenesisFile),
-                // an `extraConfig.initialFunds.file` sidecar sits beside the genesis file
-                shelleyGenesisFile.toAbsolutePath().getParent())
-            .initialFunds());
   }
 }

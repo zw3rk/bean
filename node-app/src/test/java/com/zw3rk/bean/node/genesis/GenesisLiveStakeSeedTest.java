@@ -143,7 +143,7 @@ final class GenesisLiveStakeSeedTest {
   @Test
   void liveDelegatedStakeAndCountSeededFromGenesis() {
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, genesisJson());
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(genesisJson()));
 
     assertTrue(ls.isPoolRegistered(POOL_A), "pool A VRF is seeded");
     assertTrue(ls.isPoolRegistered(POOL_B), "pool B VRF is seeded");
@@ -166,7 +166,7 @@ final class GenesisLiveStakeSeedTest {
   @Test
   void sigmaSurvivesEpochBoundaries() {
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, genesisJson());
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(genesisJson()));
 
     // Epoch 0 + 1 come straight from the seeded set/mark — those already worked.
     assertEquals(DELEGATED_PER_POOL, stakeOfPool(ls, 0L, POOL_A), "epoch 0 σ from seeded set");

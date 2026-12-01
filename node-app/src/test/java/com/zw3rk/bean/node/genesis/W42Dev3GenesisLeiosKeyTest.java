@@ -178,7 +178,7 @@ final class W42Dev3GenesisLeiosKeyTest {
   @Test
   void seededGenesisKeepsTheProtoDevnetSeatsKeylessUnderW42() {
     LedgerState ledger = new LedgerState();
-    GenesisStakeDistribution.seedInto(ledger, genesis());
+    GenesisStakeDistribution.seedInto(ledger, ShelleyGenesisInjection.parse(genesis()));
 
     assertEquals(STAKE_A, ledger.liveDelegatedStake(POOL_A));
     assertEquals(STAKE_B, ledger.liveDelegatedStake(POOL_B));
@@ -229,7 +229,7 @@ final class W42Dev3GenesisLeiosKeyTest {
             + id
             + "\"}}}";
     LedgerState ledger = new LedgerState();
-    GenesisStakeDistribution.seedInto(ledger, json);
+    GenesisStakeDistribution.seedInto(ledger, ShelleyGenesisInjection.parse(json));
     PoolParameters.BlsKey stored =
         ledger.currentPoolParametersOf(id).orElseThrow().blsKey().orElseThrow();
     assertArrayEquals(pub, stored.publicKey());

@@ -75,9 +75,14 @@ final class Regression_ws92_genesis_pools_earn_their_first_rewards {
     String json = genesis();
     ShelleyGenesis genesis = ShelleyGenesis.parse(json);
     LedgerState state = new LedgerState();
-    GenesisStakeDistribution.seedInto(state, json); // as FullNodeMain's genesis bootstrap does
+    GenesisStakeDistribution.seedInto(
+        state, ShelleyGenesisInjection.parse(json)); // as FullNodeMain's genesis bootstrap does
     GenesisStakeDistribution.seedRewards(
-        state, json, genesis.maxLovelaceSupply(), genesis.rewardParams());
+        state,
+        ShelleyGenesisInjection.parse(json),
+        genesis.maxLovelaceSupply(),
+        genesis.rewardParams(),
+        genesis.poolDeposit());
     state.setDecentralisation(Ratio.ZERO); // the live tracker's sigma-7a retirement
     assertEquals(ORACLE_RESERVES_E1, state.pots().orElseThrow().reserves(), "precondition");
 

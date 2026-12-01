@@ -40,6 +40,7 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
@@ -555,7 +556,8 @@ final class LedgerStage {
     final int securityParamK = bootConfig.securityParamK();
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final Path shelleyGenesisFile = bootConfig.shelleyGenesisFile();
-    final String shelleyGenesisJson = bootConfig.shelleyGenesisJson();
+    final ShelleyGenesisInjection genesisInjection =
+        bootConfig.genesisInjection().orElse(null);
     final java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         localServices.sigmaFoldReport();
     final java.util.concurrent.atomic.AtomicReference<java.util.function.Supplier<String>>
@@ -685,7 +687,7 @@ final class LedgerStage {
                         network,
                         target.magic(),
                         shelleyGenesis,
-                        shelleyGenesisJson,
+                        genesisInjection,
                         // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at
                         // settledPoint (+ re-derive incremental stake from the resumed overlay)
                         // instead of snapshot-seeding; the boot replay then folds only
@@ -771,7 +773,7 @@ final class LedgerStage {
                 network,
                 target.magic(),
                 shelleyGenesis,
-                shelleyGenesisJson,
+                genesisInjection,
                 sigmaResume ? ledgerResume : Optional.empty(),
                 genesisGovActionLifetime, // sigma-8b
                 securityParamK); // K-KPARAM
