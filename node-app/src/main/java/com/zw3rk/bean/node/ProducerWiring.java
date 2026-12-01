@@ -29,8 +29,13 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BytesKey;
+import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.CertStateSource;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.TickedLedgerView;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -1674,6 +1679,38 @@ final class ProducerWiring {
       ForgePoisonBench poisonBench,
       java.util.function.LongUnaryOperator ebRefScriptCap,
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
+    return productionForgeBodySupplier(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        null);
+  }
+
+  /**
+   * P2-B: as above, with an optional {@link TickedLedgerView.Source} for speculative {@code TICK}
+   * at an epoch boundary. Null keeps the NDC-B22 empty-body rule exactly as before.
+   */
+  static java.util.function.LongFunction<List<RawTx>> productionForgeBodySupplier(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      TickedLedgerView.Source tickedSource) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -1684,7 +1721,8 @@ final class ProducerWiring {
             reservedTx,
             poisonBench,
             ebRefScriptCap,
-            rulesForSlot);
+            rulesForSlot,
+            tickedSource);
     return slot -> builder.build(slot, liveBodyCtx(capturedEbOverflow, telemetry, null));
   }
 
@@ -2407,6 +2445,54 @@ final class ProducerWiring {
       java.util.concurrent.Executor prebuildRunner,
       com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild,
       SpeculativeShadow sharedShadow) {
+    return productionForgeBody(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        tipId,
+        reservationToken,
+        prebuildMs,
+        stats,
+        ebPrebuilder,
+        prebuildRunner,
+        sharedPrebuild,
+        sharedShadow,
+        null);
+  }
+
+  /**
+   * P2-B: as above, with an optional {@link TickedLedgerView.Source} for speculative {@code TICK}
+   * at an epoch boundary.
+   */
+  static ForgeBody productionForgeBody(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      java.util.function.Supplier<String> tipId,
+      java.util.function.Supplier<Object> reservationToken,
+      long prebuildMs,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.Stats stats,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild.EbPrebuilder ebPrebuilder,
+      java.util.concurrent.Executor prebuildRunner,
+      com.zw3rk.bean.node.forge.ForgeBodyPrebuild sharedPrebuild,
+      SpeculativeShadow sharedShadow,
+      TickedLedgerView.Source tickedSource) {
     BodyBuilder builder =
         forgeBodyBuilder(
             mempool,
@@ -2417,7 +2503,8 @@ final class ProducerWiring {
             reservedTx,
             poisonBench,
             ebRefScriptCap,
-            rulesForSlot);
+            rulesForSlot,
+            tickedSource);
     final boolean shared = sharedPrebuild != null;
     boolean on = prebuildMs > 0 && mempool != null;
     com.zw3rk.bean.node.forge.ForgeBodyPrebuild prebuild =
@@ -2705,6 +2792,187 @@ final class ProducerWiring {
         poisonBench == null ? 0L : poisonBench.generation());
   }
 
+  /**
+   * P2-B: the outcome of a successful speculative {@code TICK}: the parent state ticked across the
+   * boundary, the candidates with governance transactions (and their descendants) withheld, and
+   * the reward-account view the re-check packs against.
+   */
+  record SpeculativeTickOutcome(
+      Mempool.ForgeValidationState parentState,
+      List<Mempool.Tx> forgeSnapshot,
+      RewardAccountView rewardAccounts) {}
+
+  /**
+   * P2-B: attempt a speculative {@code TICK} for {@code slot}. Returns null when any check fails
+   * (the caller falls through to the exact NDC-B22 empty-body path): the source is empty, the
+   * view is for another epoch, or the boundary carries governance inputs without an outcome.
+   * Never weakens a ledger check: governance proposals, votes and governance/DRep/committee
+   * certificates are withheld (the view carries no ticked {@code GovState}), with their UTxO
+   * descendants.
+   */
+  static SpeculativeTickOutcome trySpeculativeTick(
+      long slot,
+      List<Mempool.Tx> forgeSnapshot,
+      Mempool.ForgeValidationState parentState,
+      TickedLedgerView.Source tickedSource,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      int major) {
+    try {
+      java.util.List<Transaction> txs = new java.util.ArrayList<>(forgeSnapshot.size());
+      java.util.Set<String> seenIds = new java.util.HashSet<>();
+      for (Mempool.Tx mt : forgeSnapshot) {
+        for (com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel level : mt.levels()) {
+          Transaction levelTx = level.conway();
+          String id = HexFormat.of().formatHex(levelTx.txId());
+          if (seenIds.add(id)) {
+            txs.add(levelTx);
+          }
+        }
+        Transaction top = mt.transaction();
+        String topId = HexFormat.of().formatHex(top.txId());
+        if (seenIds.add(topId)) {
+          txs.add(top);
+        }
+      }
+      java.util.Set<Credential> withdrawing = new java.util.LinkedHashSet<>();
+      java.util.List<TickedLedgerView.VrfQuery> vrfQueries = new java.util.ArrayList<>();
+      for (Transaction tx : txs) {
+        for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+          Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
+          if (c != null) {
+            withdrawing.add(c);
+          }
+        }
+        for (Transaction.DirectDeposit deposit : tx.directDeposits()) {
+          Credential c = Addresses.rewardAccountCredential(deposit.rewardAccount());
+          if (c != null) {
+            withdrawing.add(c);
+          }
+        }
+        withdrawing.addAll(tx.accountReads());
+        for (Cert cert : tx.certificates().certs()) {
+          if (cert instanceof Cert.PoolRegister registration) {
+            vrfQueries.add(
+                new TickedLedgerView.VrfQuery(
+                    HexFormat.of().formatHex(registration.vrfKeyHash()),
+                    HexFormat.of().formatHex(registration.poolId())));
+          }
+        }
+      }
+      java.util.Set<Credential> certCredentials = CertStateSource.credentialsFor(txs);
+      java.util.Set<String> poolIds = CertStateSource.poolIdsFor(txs);
+      BlockValidator.Rules tickedRules = rulesForSlot == null ? null : rulesForSlot.apply(slot);
+      int effectiveMajor = tickedRules != null ? tickedRules.major() : major;
+      boolean dijkstraBlock = effectiveMajor >= 12;
+      java.util.Optional<TickedLedgerView> opt =
+          tickedSource.tickedView(
+              new TickedLedgerView.Request(
+                  slot, dijkstraBlock, withdrawing, certCredentials, poolIds, vrfQueries));
+      if (opt.isEmpty()) {
+        return null;
+      }
+      TickedLedgerView view = opt.get();
+      if (view.epoch() != parentState.forgeEpoch()
+          || (view.governanceInputs() && !view.governanceOutcome())) {
+        return null;
+      }
+      Mempool.ForgeValidationState tickedState = parentState.atTickedBoundary(view);
+      java.util.List<Mempool.Tx> withheld = new java.util.ArrayList<>();
+      java.util.List<Mempool.Tx> safe = new java.util.ArrayList<>(forgeSnapshot.size());
+      for (Mempool.Tx mt : forgeSnapshot) {
+        if (carriesGovernanceForSpeculativeTick(mt)) {
+          withheld.add(mt);
+        } else {
+          safe.add(mt);
+        }
+      }
+      java.util.List<Mempool.Tx> filtered =
+          withheld.isEmpty()
+              ? safe
+              : withholdDescendantsOfWithheld(
+                  withheld, safe, slot, ForgeTelemetrySink.DIRECT);
+      return new SpeculativeTickOutcome(
+          tickedState, List.copyOf(filtered), fixedRewardAccounts(view.accounts()));
+    } catch (RuntimeException failed) {
+      return null;
+    }
+  }
+
+  /**
+   * P2-B: whether {@code mt} carries anything the ticked view cannot judge: a governance vote or
+   * proposal, or a governance/DRep/committee certificate. The view carries no ticked {@code
+   * GovState}, so these are conservatively withheld (never weakened). Transfers, withdrawals,
+   * stake registration/de-registration/delegation and pool registration/retirement all pack.
+   */
+  static boolean carriesGovernanceForSpeculativeTick(Mempool.Tx mt) {
+    for (com.zw3rk.bean.ledger.conway.TxLevelProjection.TxLevel level : mt.levels()) {
+      Transaction tx = level.conway();
+      if (!tx.governance().votes().isEmpty() || !tx.governance().proposals().isEmpty()) {
+        return true;
+      }
+      for (Cert cert : tx.certificates().certs()) {
+        if (cert instanceof Cert.RegDRep
+            || cert instanceof Cert.UnRegDRep
+            || cert instanceof Cert.UpdateDRep
+            || cert instanceof Cert.AuthHotCommittee
+            || cert instanceof Cert.ResignColdCommittee
+            || cert instanceof Cert.GenesisDelegCert
+            || cert instanceof Cert.MirCert) {
+          return true;
+        }
+      }
+    }
+    Transaction top = mt.transaction();
+    if (!top.governance().votes().isEmpty() || !top.governance().proposals().isEmpty()) {
+      return true;
+    }
+    for (Cert cert : top.certificates().certs()) {
+      if (cert instanceof Cert.RegDRep
+          || cert instanceof Cert.UnRegDRep
+          || cert instanceof Cert.UpdateDRep
+          || cert instanceof Cert.AuthHotCommittee
+          || cert instanceof Cert.ResignColdCommittee
+          || cert instanceof Cert.GenesisDelegCert
+          || cert instanceof Cert.MirCert) {
+        return true;
+      }
+    }
+    return !mt.transaction().governanceProposals().isEmpty();
+  }
+
+  /**
+   * P2-B: a {@link RewardAccountView} answering from one ticked batch, mirroring {@code
+   * BlockValidator.fixedAccounts}: a credential outside the batch is not covered, which the
+   * withdrawal rule reports loudly rather than reading as unregistered.
+   */
+  static RewardAccountView fixedRewardAccounts(RewardAccountView.Accounts resolved) {
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(java.util.Collection<Credential> credentials) {
+        java.util.Set<Credential> queried = new java.util.LinkedHashSet<>();
+        java.util.Map<Credential, Long> registered = new java.util.HashMap<>();
+        java.util.Set<Credential> unknown = new java.util.LinkedHashSet<>();
+        for (Credential c : credentials) {
+          if (c != null && resolved.covers(c)) {
+            queried.add(c);
+            if (resolved.isRegistered(c)) {
+              registered.put(c, resolved.balanceOf(c));
+            }
+            if (!resolved.balanceKnown(c)) {
+              unknown.add(c);
+            }
+          }
+        }
+        return new Accounts(queried, registered, resolved.version(), unknown);
+      }
+
+      @Override
+      public long accountsVersion() {
+        return resolved.version();
+      }
+    };
+  }
+
   /** The body computation itself; see {@link #productionForgeBodySupplier}. */
   static BodyBuilder forgeBodyBuilder(
       Mempool mempool,
@@ -2716,6 +2984,35 @@ final class ProducerWiring {
       ForgePoisonBench poisonBench,
       java.util.function.LongUnaryOperator ebRefScriptCap,
       java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
+    return forgeBodyBuilder(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        poisonBench,
+        ebRefScriptCap,
+        rulesForSlot,
+        null);
+  }
+
+  /**
+   * P2-B: as above, with an optional {@link TickedLedgerView.Source} for speculative {@code TICK}
+   * at an epoch boundary. Null keeps the NDC-B22 empty-body rule exactly as before, so every
+   * existing test compiles and passes untouched.
+   */
+  static BodyBuilder forgeBodyBuilder(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot,
+      TickedLedgerView.Source tickedSource) {
     // NDC-B22: the ledger epoch of the last body this supplier signed empty at an epoch boundary
     // (-1 = none, or a body since packed), so a second consecutive empty body for the same ledger
     // epoch is a WARNING. One per pool, like capturedEbOverflow; a
@@ -2944,6 +3241,11 @@ final class ProducerWiring {
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
       }
+      // P2-B: speculative TICK at a single epoch boundary. When a ticked source is wired,
+      // the forge judges against the state after the transition (upstream ouroboros-consensus
+      // NodeKernel.hs:672-701: applyChainTick, then getSnapshotFor) instead of failing closed
+      // to an NDC-B22 empty body. Any failure falls through to the exact empty-body path below.
+      RewardAccountView tickedRewardView = null;
       if (Mempool.ledgerBoundaryAhead(parentState)) {
         if (!ctx.live()) {
           ctx.abort();
@@ -2952,7 +3254,26 @@ final class ProducerWiring {
         if (ctx.ebOnly()) {
           return noCertifyingEb(ctx, slot, held, mempool); // the RB body is not this build's
         }
-        ctx.ebOut().set(List.of());
+        boolean speculated = false;
+        if (tickedSource != null
+            && parentState != null
+            && parentState.forgeEpoch() == parentState.ledgerEpoch() + 1
+            && !ctx.ebOnly()) {
+          SpeculativeTickOutcome outcome =
+              trySpeculativeTick(slot, forgeSnapshot, parentState, tickedSource, rulesForSlot, major);
+          if (outcome != null) {
+            parentState = outcome.parentState();
+            forgeSnapshot = outcome.forgeSnapshot();
+            tickedRewardView = outcome.rewardAccounts();
+            speculated = true;
+            if (ctx.live()) {
+              ctx.deferEmptyBodyState(s -> lastBoundaryEmpty.set(-1L));
+              ctx.deferEmptyBodyState(s -> consecutiveEpochUnknown.set(0L));
+            }
+          }
+        }
+        if (!speculated) {
+          ctx.ebOut().set(List.of());
         long emptied = mempool.registrationRefusals().noteBoundaryEmptyBody();
         ctx.defer(s -> consecutiveEpochUnknown.set(0L)); // a different empty body: ends an epoch-unknown run
         final long forgeEpochNow = parentState.forgeEpoch();
@@ -2982,6 +3303,7 @@ final class ProducerWiring {
                             : "")));
         submitForgeBodyTelemetry(ctx, slot, true, held, 0, 0, 0, false, mempool);
         return List.of();
+        }
       }
       if (parentState != null
           && (parentState.forgeEpoch() < 0 || parentState.ledgerEpoch() < 0)) {
@@ -3077,7 +3399,7 @@ final class ProducerWiring {
               liveLimits.get(),
               extraBodyBytesForForge(major, leiosCertSource, slot),
               bodyFormatForForge(major),
-              mempool.rewardAccountsView(),
+              tickedRewardView != null ? tickedRewardView : mempool.rewardAccountsView(),
               parentState,
               retainLog);
       BlockPacker.Packed<Mempool.Tx> packed = rechecked.packed();
@@ -5276,7 +5598,8 @@ final class ProducerWiring {
                 ebPrebuilder,
                 null,
                 sharedPrebuild.get(),
-                sharedShadow.get());
+                sharedShadow.get(),
+                spec.tracker());
         sharedPrebuild.compareAndSet(null, forgeBody.prebuild());
         sharedShadow.compareAndSet(null, forgeBody.speculative());
         // One boot line for the whole producer, computed from the predicates the wiring above just

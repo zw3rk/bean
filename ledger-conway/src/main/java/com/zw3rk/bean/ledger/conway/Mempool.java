@@ -1218,6 +1218,55 @@ public final class Mempool {
           governanceSource);
     }
 
+    /**
+     * P2-B: this parent state ticked across an epoch boundary via a {@link TickedLedgerView}.
+     * Upstream ticks the ledger to the forging slot before packing (ouroboros-consensus {@code
+     * NodeKernel.hs:672-701}: {@code applyChainTick}, then {@code getSnapshotFor}); the view is
+     * that transition, run on the live state and undone, so the forge judges against it instead
+     * of failing closed to an NDC-B22 empty body. The certificate state is the view's, the
+     * treasury answers the view's epoch, VRF ownership is the view's, the ledger epoch is the
+     * view's (so {@link ForgeRetention#ledgerBoundaryAhead} is false), and the enacted
+     * governance view is dropped (a boundary may have enacted a new root or constitution, as in
+     * {@link #under}). Every other field is preserved.
+     */
+    public ForgeValidationState atTickedBoundary(TickedLedgerView view) {
+      java.util.Objects.requireNonNull(view, "view");
+      CertStateSource tickedCerts = CertStateSource.fixed(view.certState());
+      LedgerValidator.TreasuryView tickedTreasury =
+          view.treasury().isPresent()
+              ? asked -> asked == view.epoch() ? view.treasury() : java.util.OptionalLong.empty()
+              : treasury;
+      java.util.Map<TickedLedgerView.VrfQuery, java.util.Optional<String>> owners =
+          view.vrfOwners();
+      LedgerValidator.PoolVrfKeyHashSource tickedVrf =
+          poolVrfKeyHashSource == null
+              ? null
+              : (vrfHex, poolIdHex) ->
+                  owners.getOrDefault(
+                      new TickedLedgerView.VrfQuery(vrfHex, poolIdHex),
+                      java.util.Optional.empty());
+      return new ForgeValidationState(
+          base,
+          pparams,
+          tickedCerts,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          tickedTreasury,
+          drepDelegations,
+          protocolMajor,
+          tickedVrf,
+          registrationRefusals,
+          hardForkBase,
+          forgeEpoch,
+          null,
+          view.epoch(),
+          ratifyEnteredEpoch,
+          boundaryClock,
+          governanceSource);
+    }
+
     /** X45: this parent state for a forge in {@code epoch}, everything else unchanged. */
     /** This state counting its refusals into {@code refusals} instead (a pre-build's scratch). */
     public ForgeValidationState withRefusals(RegistrationRefusals refusals) {
