@@ -49,6 +49,7 @@ import com.zw3rk.bean.node.GovernanceBoot.RatifySeed;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
@@ -1975,14 +1976,14 @@ public final class FullNodeMain {
       String network,
       long magic,
       Optional<ShelleyGenesis> shelleyGenesis,
-      String shelleyGenesisJson) {
+      ShelleyGenesisInjection genesisInjection) {
     return buildLedgerStateTracker(
         snapshotStateBytes,
         snapshotUtxo,
         network,
         magic,
         shelleyGenesis,
-        shelleyGenesisJson,
+        genesisInjection,
         Optional.empty());
   }
 
@@ -2001,7 +2002,7 @@ public final class FullNodeMain {
       String network,
       long magic,
       Optional<ShelleyGenesis> shelleyGenesis,
-      String shelleyGenesisJson,
+      ShelleyGenesisInjection genesisInjection,
       Optional<LedgerCheckpointResume.Validated> resume) {
     return buildLedgerStateTracker(
         snapshotStateBytes,
@@ -2009,7 +2010,7 @@ public final class FullNodeMain {
         network,
         magic,
         shelleyGenesis,
-        shelleyGenesisJson,
+        genesisInjection,
         resume,
         java.util.OptionalLong.empty(),
         // K-KPARAM: the composition root passes its already-resolved k; a caller that has not
@@ -2036,7 +2037,7 @@ public final class FullNodeMain {
       String network,
       long magic,
       Optional<ShelleyGenesis> shelleyGenesis,
-      String shelleyGenesisJson,
+      ShelleyGenesisInjection genesisInjection,
       Optional<LedgerCheckpointResume.Validated> resume,
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK) {
@@ -2046,7 +2047,7 @@ public final class FullNodeMain {
         network,
         magic,
         shelleyGenesis,
-        shelleyGenesisJson,
+        genesisInjection,
         resume,
         genesisGovActionLifetime,
         undoDepthK,
@@ -2063,7 +2064,7 @@ public final class FullNodeMain {
       String network,
       long magic,
       Optional<ShelleyGenesis> shelleyGenesis,
-      String shelleyGenesisJson,
+      ShelleyGenesisInjection genesisInjection,
       Optional<LedgerCheckpointResume.Validated> resume,
       java.util.OptionalLong genesisGovActionLifetime,
       int undoDepthK,
@@ -2077,7 +2078,7 @@ public final class FullNodeMain {
     final int genesisK = undoDepthK;
     undoDepthK = Math.max(undoDepthK, ConsensusConstants.MAINNET_SECURITY_PARAM_K);
     Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
-        snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
+        snapshotStateBytes == null && shelleyGenesis.isPresent() && genesisInjection != null
             ? Optional.of(
                 new SnapshotLedgerStateFactory.GenesisBootstrap(
                     shelleyGenesis.orElseThrow().epochLength(),
@@ -2090,16 +2091,17 @@ public final class FullNodeMain {
                               "boot.stake-dist",
                               () ->
                                   GenesisStakeDistribution.seedInto(
-                                      ledgerState, shelleyGenesisJson));
+                                      ledgerState, genesisInjection));
                       BootTimers.global()
                           .runPhase(
                               "boot.rewards-seed",
                               () ->
                                   GenesisStakeDistribution.seedRewards(
                                       ledgerState,
-                                      shelleyGenesisJson,
+                                      genesisInjection,
                                       genesis.maxLovelaceSupply(),
-                                      genesis.rewardParams()));
+                                      genesis.rewardParams(),
+                                      genesis.poolDeposit()));
                       // sigma-8b: arm proposal-deposit tracking from genesis (see the
                       // conway-genesis sibling read in run()).
                       genesisGovActionLifetime.ifPresent(ledgerState::seedGovActionLifetime);

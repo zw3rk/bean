@@ -437,7 +437,13 @@ final class StorageStage {
     // reconciliation (which mutates the ChainDb + snapshotPoint) stays here.
     SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
-            dbDir, tablesFile, networkId, shelleyGenesisFile, basePoint, LedgerPoint.GENESIS);
+            dbDir,
+            tablesFile,
+            networkId,
+            shelleyGenesisFile,
+            bootConfig.genesisInjection(),
+            basePoint,
+            LedgerPoint.GENESIS);
     final RawUtxoStore rawUtxo = stores.rawUtxo();
     final LiveUtxo snapshotUtxo = stores.snapshotUtxo();
     // Whether the durable LSM overlay runs were reopened from a prior run's checkpoint (vs created

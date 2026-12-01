@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -108,15 +109,16 @@ public final class GenesisStakeDistribution {
    * stake credential and so contribute to no pool, matching the frozen snapshot built from the base
    * addresses' stake halves).
    */
-  public static void seedInto(LedgerState ledgerState, String shelleyGenesisJson) {
-    GenesisStaking staking = parse(shelleyGenesisJson);
+  public static void seedInto(LedgerState ledgerState, ShelleyGenesisInjection injection) {
+    GenesisStaking staking = expand(injection);
     // WS92: the genesis pools' parameters freeze with the genesis snapshot (upstream's genesis
     // ssPoolParams) and are the live registration state, so the first reward updates — whose go
     // snapshot IS this genesis snapshot — pay them. Left out, RewardsCalculator skipped the pool:
     // magic-164's genesis pool fd32267b forged every block of epochs 0-1 and upstream paid its
-    // member 816,923 + 806,977 lovelace that bean kept in its reserves.
-    Map<String, PoolParameters> poolParams =
-        ShelleyGenesisInjection.stakePoolParameters(shelleyGenesisJson);
+    // member 816,923 + 806,977 lovelace that bean kept in its reserves. The parameters ride the
+    // shared injection (parsed once per boot in BootConfigStage) instead of re-reading the
+    // document.
+    Map<String, PoolParameters> poolParams = new LinkedHashMap<>(injection.poolParameters());
     StakeSnapshot snapshot =
         new StakeSnapshot(staking.stakeByCredential, staking.delegations, null, poolParams);
     // Genesis operates in epoch 0; set == the genesis snapshot governs this epoch's leadership.
@@ -151,37 +153,22 @@ public final class GenesisStakeDistribution {
    */
   public static void seedRewards(
       LedgerState ledgerState,
-      String shelleyGenesisJson,
+      ShelleyGenesisInjection injection,
       long maxLovelaceSupply,
-      RewardParams rewardParams) {
-    long circulating = ShelleyGenesisInjection.parse(shelleyGenesisJson).totalInitialFunds();
+      RewardParams rewardParams,
+      long poolDeposit) {
+    long circulating = injection.totalInitialFunds();
     ledgerState.seedRewardParams(rewardParams);
     ledgerState.seedPots(new Pots(0L, maxLovelaceSupply - circulating, 0L));
     // sigma-7f: the from-genesis path never seeded the poolDeposit pparam (the snapshot path does,
     // SnapshotLedgerStateFactory), so a pool retirement on a genesis-seeded node refunded NOTHING
     // at POOLREAP -- the retiring pool's operator credential stayed under-counted by the deposit
-    // (the sigma-5 class, resurfacing on from-genesis networks). Extracted leniently: fixtures and
-    // pared-down geneses without protocolParams.poolDeposit simply leave the refund unseeded, the
-    // pre-sigma-7f behaviour.
-    long poolDeposit = poolDepositOf(shelleyGenesisJson);
+    // (the sigma-5 class, resurfacing on from-genesis networks). The deposit arrives parsed (0
+    // when the genesis has no protocolParams.poolDeposit): fixtures and pared-down geneses without
+    // it simply leave the refund unseeded, the pre-sigma-7f behaviour.
     if (poolDeposit > 0) {
       ledgerState.seedPoolDeposit(poolDeposit);
     }
-  }
-
-  /** {@code protocolParams.poolDeposit} from the genesis JSON, or 0 when absent (lenient). */
-  private static long poolDepositOf(String shelleyGenesisJson) {
-    try {
-      Object root = com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(shelleyGenesisJson);
-      if (root instanceof java.util.Map<?, ?> m
-          && m.get("protocolParams") instanceof java.util.Map<?, ?> pp
-          && pp.get("poolDeposit") instanceof Number n) {
-        return n.longValue();
-      }
-    } catch (RuntimeException e) {
-      // lenient by design: an unparsable fixture genesis just leaves the refund unseeded
-    }
-    return 0;
   }
 
   /** The genesis staking inputs assembled from the JSON, ready to build the snapshot. */
@@ -192,10 +179,11 @@ public final class GenesisStakeDistribution {
       Map<String, Long> initialFunds) {}
 
   /**
-   * Assemble the genesis staking inputs from the parsed JSON: the per-credential stake (from the
-   * initial funds' base addresses), the delegation map, and the pool VRF key hashes. Only
+   * Assemble the genesis staking inputs from the shared injection: the per-credential stake (from
+   * the initial funds' base addresses), the delegation map, and the pool VRF key hashes. Only
    * credentials present in the delegation map carry a delegation; only their stake counts toward a
-   * pool's σ.
+   * pool's σ. The injection is parsed once per boot; this expansion does the per-output credential
+   * work but reads no file.
    *
    * <p>Which JSON blocks those three come from — the legacy top-level {@code initialFunds}/{@code
    * staking} or the newer {@code extraConfig.*.data} injection layout — is {@link
@@ -203,9 +191,7 @@ public final class GenesisStakeDistribution {
    * cannot be read two ways. A document matching neither layout raises there rather than yielding
    * an empty σ.
    */
-  private static GenesisStaking parse(String shelleyGenesisJson) {
-    ShelleyGenesisInjection genesis = ShelleyGenesisInjection.parse(shelleyGenesisJson);
-
+  private static GenesisStaking expand(ShelleyGenesisInjection genesis) {
     // poolIdHex -> VRF key hash bytes.
     Map<String, byte[]> poolVrf = new HashMap<>();
     genesis

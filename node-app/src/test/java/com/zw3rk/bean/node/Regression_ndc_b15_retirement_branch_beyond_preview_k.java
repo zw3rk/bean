@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.sync.SyntheticConwayChain;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.MultiForkUtxo;
@@ -194,7 +195,7 @@ final class Regression_ndc_b15_retirement_branch_beyond_preview_k {
               "preview",
               2L,
               Optional.of(genesis),
-              genesisJson,
+              ShelleyGenesisInjection.parse(genesisJson),
               Optional.empty(),
               java.util.OptionalLong.empty(),
               PREVIEW_K);

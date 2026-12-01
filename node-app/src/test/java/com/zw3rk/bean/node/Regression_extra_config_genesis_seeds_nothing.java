@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.TPraosVrf;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -27,10 +28,13 @@ import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -101,7 +105,15 @@ final class Regression_extra_config_genesis_seeds_nothing {
   void extraConfigInitialFundsSeedTheOffHeapBase(@TempDir Path dbDir) throws Exception {
     com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
-            dbDir, /* tablesFile= */ null, 0, genesisFile(dbDir), null, GENESIS);
+            dbDir,
+            /* tablesFile= */ null,
+            0,
+            genesisFile(dbDir),
+            Optional.of(
+                ShelleyGenesisInjection.parse(
+                    new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8), dbDir)),
+            /* basePoint= */ null,
+            GENESIS);
     try {
       assertEquals(
           2,
@@ -117,8 +129,14 @@ final class Regression_extra_config_genesis_seeds_nothing {
   void extraConfigInitialFundsDriveTheGenesisReserves() throws Exception {
     LedgerState ls = new LedgerState();
     GenesisStakeDistribution.seedRewards(
-        ls, new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8),
-        MAX_SUPPLY, REWARD_PARAMS);
+        ls,
+        ShelleyGenesisInjection.parse(
+            new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8)),
+        MAX_SUPPLY,
+        REWARD_PARAMS,
+        ShelleyGenesis.parse(
+                new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8))
+            .poolDeposit());
     assertEquals(
         MAX_SUPPLY - (BASE_OUTPUT + FAUCET_OUTPUT),
         ls.pots().orElseThrow().reserves(),
@@ -131,7 +149,9 @@ final class Regression_extra_config_genesis_seeds_nothing {
   void extraConfigStakingSeedsTheSigmaDistribution() throws Exception {
     LedgerState ls = new LedgerState();
     GenesisStakeDistribution.seedInto(
-        ls, new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        ls,
+        ShelleyGenesisInjection.parse(
+            new String(genesisBytes(), java.nio.charset.StandardCharsets.UTF_8)));
 
     PoolDistribution pd = ls.poolDistributionForEpoch(0L).orElseThrow();
     PoolDistribution.PoolStake pool =
@@ -172,5 +192,52 @@ final class Regression_extra_config_genesis_seeds_nothing {
     assertEquals(MAX_SUPPLY, g.maxLovelaceSupply());
     assertEquals(21_600L, g.epochLength());
     assertEquals(3, g.genDelegsCount(), "the three federated genesis delegates are unchanged");
+  }
+
+  // (+) the shared injection resolves a FILE sidecar once for both seeds. Before the sharing the
+  // UTxO seed accepted the file form (it resolved beside the genesis file) while the tracker
+  // seed rejected it (it parsed without a directory) — one file read two ways, an empty σ over a
+  // funded UTxO. Now both spans share the one injection, so they agree.
+  @Test
+  void extraConfigFileInitialFundsSeedBothSpans(@TempDir Path dbDir) throws Exception {
+    byte[] addr = new byte[57];
+    Arrays.fill(addr, 1, 29, (byte) 0x11);
+    Arrays.fill(addr, 29, 57, (byte) 0x22);
+    byte[] funds = ("{\"" + HEX.formatHex(addr) + "\": " + BASE_OUTPUT + "}").getBytes(
+        java.nio.charset.StandardCharsets.UTF_8);
+    Path fundsFile = dbDir.resolve("funds.json");
+    Files.write(fundsFile, funds);
+    String hash = HEX.formatHex(Blake2b.hash256(funds));
+    String json =
+        "{\"initialFunds\": {}, \"staking\": {\"stake\": {}, \"pools\": {}}, \"extraConfig\":"
+            + " {\"initialFunds\": {\"file\": [\"funds.json\"], \"hash\": \"" + hash + "\"}}}";
+    Path genesisFile = dbDir.resolve("shelley-genesis.json");
+    Files.write(genesisFile, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+    ShelleyGenesisInjection injection = ShelleyGenesisInjection.parse(json, dbDir);
+    assertEquals(1, injection.initialFunds().size(), "the sidecar funds resolve");
+
+    com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
+        StorageWiring.buildLiveUtxo(
+            dbDir,
+            /* tablesFile= */ null,
+            0,
+            genesisFile,
+            Optional.of(injection),
+            /* basePoint= */ null,
+            GENESIS);
+    try {
+      assertEquals(1, stores.rawUtxo().size(), "the UTxO span sees the sidecar funds");
+    } finally {
+      stores.rawUtxo().close();
+    }
+
+    LedgerState ls = new LedgerState();
+    GenesisStakeDistribution.seedInto(ls, injection);
+    GenesisStakeDistribution.seedRewards(ls, injection, MAX_SUPPLY, REWARD_PARAMS, 0L);
+    assertEquals(
+        MAX_SUPPLY - BASE_OUTPUT,
+        ls.pots().orElseThrow().reserves(),
+        "the tracker span sees the same sidecar funds");
   }
 }

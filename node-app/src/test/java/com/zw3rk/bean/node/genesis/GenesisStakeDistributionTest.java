@@ -55,7 +55,8 @@ final class GenesisStakeDistributionTest {
             + baseAddrHex(0xB2)
             + "\":2000}}";
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedRewards(ls, json, 10_000L, REWARD_PARAMS);
+    GenesisStakeDistribution.seedRewards(
+        ls, ShelleyGenesisInjection.parse(json), 10_000L, REWARD_PARAMS, 0L);
     Pots pots = ls.pots().orElseThrow();
     assertEquals(7_000L, pots.reserves(), "reserves = maxSupply − Σ initialFunds");
     assertEquals(0L, pots.treasury(), "treasury starts empty at genesis");
@@ -66,7 +67,8 @@ final class GenesisStakeDistributionTest {
   void seedsFullSupplyAsReservesWhenNoInitialFunds() {
     // Edge: a genesis with no initialFunds block ⇒ nothing circulating ⇒ reserves = maxSupply.
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedRewards(ls, "{}", 42_000_000L, REWARD_PARAMS);
+    GenesisStakeDistribution.seedRewards(
+        ls, ShelleyGenesisInjection.parse("{}"), 42_000_000L, REWARD_PARAMS, 0L);
     assertEquals(42_000_000L, ls.pots().orElseThrow().reserves(), "reserves = full max supply");
   }
 }

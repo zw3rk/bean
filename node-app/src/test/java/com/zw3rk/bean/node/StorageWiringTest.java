@@ -25,9 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -41,13 +43,34 @@ final class StorageWiringTest {
 
   private static final LedgerPoint GENESIS = new LedgerPoint(0, new byte[32]);
 
+  /** A genesis boot as {@code BootConfigStage} drives it: the injection parsed once and shared. */
+  private static com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores buildGenesisBoot(
+      Path dbDir, Path genesisFile) throws Exception {
+    return StorageWiring.buildLiveUtxo(
+        dbDir,
+        /* tablesFile= */ null,
+        0,
+        genesisFile,
+        Optional.of(
+            ShelleyGenesisInjection.parse(
+                Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent())),
+        /* basePoint= */ null,
+        GENESIS);
+  }
+
   @Test
   void pureRelayWiresNoStores(@TempDir Path dbDir) throws Exception {
     // No snapshot tables and no shelley-genesis ⇒ a pure relay: both store references are null and
     // there is no overlay to resume — exactly what the shutdown hook + resume branches key off.
     com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
         StorageWiring.buildLiveUtxo(
-            dbDir, /* tablesFile= */ null, 0, /* shelleyGenesisFile= */ null, null, GENESIS);
+            dbDir,
+            /* tablesFile= */ null,
+            0,
+            /* shelleyGenesisFile= */ null,
+            Optional.empty(),
+            /* basePoint= */ null,
+            GENESIS);
     assertNull(stores.rawUtxo(), "a pure relay wires no off-heap base store");
     assertNull(stores.snapshotUtxo(), "a pure relay wires no live UTxO overlay");
     assertFalse(stores.overlayResumed(), "no overlay ⇒ nothing resumed");
@@ -63,7 +86,16 @@ final class StorageWiringTest {
     Files.writeString(genesisFile, "{\"initialFunds\":{}}");
 
     com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS);
+        StorageWiring.buildLiveUtxo(
+            dbDir,
+            /* tablesFile= */ null,
+            0,
+            genesisFile,
+            Optional.of(
+                ShelleyGenesisInjection.parse(
+                    Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent())),
+            /* basePoint= */ null,
+            GENESIS);
 
     assertNotNull(stores.rawUtxo(), "the off-heap base is seeded from shelley-genesis");
     assertEquals(0, stores.rawUtxo().size(), "empty initialFunds ⇒ a 0-entry base");
@@ -103,7 +135,7 @@ final class StorageWiringTest {
             + " \"avvmDistr\": {}}");
 
     try (com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS)) {
+        buildGenesisBoot(dbDir, genesisFile)) {
       assertEquals(
           3,
           stores.rawUtxo().size(),
@@ -115,7 +147,7 @@ final class StorageWiringTest {
     // The restart: the same bytes re-derive the same v3 key, so the published generation is
     // reused (not re-seeded) and serves the same 3 outputs.
     try (com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores reopened =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS)) {
+        buildGenesisBoot(dbDir, genesisFile)) {
       assertEquals(3, reopened.rawUtxo().size(), "the restart serves the same starting set");
     }
   }
@@ -133,7 +165,7 @@ final class StorageWiringTest {
         "{\"initialFunds\": {\"60353dfa8f7a333c0f4428730951eb48a0e194a4725616752a079127dd\":"
             + " 30000000000000000}}");
     try (com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores first =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS)) {
+        buildGenesisBoot(dbDir, genesisFile)) {
       assertEquals(1, first.rawUtxo().size(), "Shelley funds alone while no sibling exists");
     }
 
@@ -146,7 +178,7 @@ final class StorageWiringTest {
             + " \"3000000000\"},"
             + " \"avvmDistr\": {}}");
     try (com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores second =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS)) {
+        buildGenesisBoot(dbDir, genesisFile)) {
       assertEquals(
           2, second.rawUtxo().size(), "the sibling joins the key: re-seeded, not reused");
     }
@@ -172,7 +204,7 @@ final class StorageWiringTest {
     Path link = dbDir.resolve("genesis.byron.json");
     Files.createSymbolicLink(link, realByron);
     try (com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.Stores stores =
-        StorageWiring.buildLiveUtxo(dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS)) {
+        buildGenesisBoot(dbDir, genesisFile)) {
       assertEquals(1, stores.rawUtxo().size(), "the linked sibling's carry-over seeds");
     }
 
@@ -181,8 +213,7 @@ final class StorageWiringTest {
         assertThrows(
             IOException.class,
             () ->
-                StorageWiring.buildLiveUtxo(
-                    dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS));
+                buildGenesisBoot(dbDir, genesisFile));
     assertTrue(
         dangling.getMessage().contains("dangling"),
         "the failure names the dangling sibling: " + dangling.getMessage());
@@ -204,8 +235,7 @@ final class StorageWiringTest {
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                StorageWiring.buildLiveUtxo(
-                    dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS));
+                buildGenesisBoot(dbDir, genesisFile));
     assertTrue(
         failure.getMessage().contains("byron-genesis"),
         "the failure names the genesis it could not read: " + failure.getMessage());
@@ -215,7 +245,8 @@ final class StorageWiringTest {
   void unreadableGenesisFailsLoudlyRatherThanSeedingNothing(@TempDir Path dbDir) throws Exception {
     // A genesis matching NEITHER supported layout must stop the boot. The old reader matched the
     // top-level shape with no else-branch, so anything unrecognised became a silent 0-entry base —
-    // the node then ran on an empty UTxO with no diagnostic at all.
+    // the node then ran on an empty UTxO with no diagnostic at all. The shared injection is
+    // parsed before any store exists, so the boot stops there.
     Path genesisFile = dbDir.resolve("shelley-genesis.json");
     Files.writeString(genesisFile, "{\"initialFunds\": \"see the sidecar\"}");
 
@@ -223,10 +254,27 @@ final class StorageWiringTest {
         assertThrows(
             IllegalArgumentException.class,
             () ->
-                StorageWiring.buildLiveUtxo(
-                    dbDir, /* tablesFile= */ null, 0, genesisFile, null, GENESIS));
+                ShelleyGenesisInjection.parse(
+                    Files.readString(genesisFile), genesisFile.toAbsolutePath().getParent()));
     assertTrue(
         failure.getMessage().contains("initialFunds"),
         "the failure names the block it could not read: " + failure.getMessage());
+
+    // And the seed arm stays fail-closed: a genesis boot without the injection cannot run.
+    IllegalStateException seedFailure =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                StorageWiring.buildLiveUtxo(
+                    dbDir,
+                    /* tablesFile= */ null,
+                    0,
+                    genesisFile,
+                    Optional.empty(),
+                    /* basePoint= */ null,
+                    GENESIS));
+    assertTrue(
+        seedFailure.getMessage().contains("injection"),
+        "the fail-closed arm names the missing injection: " + seedFailure.getMessage());
   }
 }

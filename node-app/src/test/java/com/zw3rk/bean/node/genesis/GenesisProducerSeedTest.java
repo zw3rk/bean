@@ -159,7 +159,7 @@ final class GenesisProducerSeedTest {
   void derivesNonZeroSigmaForRegisteredPool() {
     String json = genesisJson();
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, json);
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(json));
 
     // Genesis operates in epoch 0; the set snapshot (== the genesis snapshot) governs leadership.
     assertEquals(0L, ls.currentEpoch());
@@ -188,7 +188,7 @@ final class GenesisProducerSeedTest {
   void leaderElectionEvaluableFromGenesisSeed() {
     String json = genesisJson();
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, json);
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(json));
     PoolDistribution.PoolStake p =
         ls.poolDistributionForEpoch(0L).orElseThrow().pools().stream()
             .filter(pp -> HEX.formatHex(pp.poolId()).equals(POOL_ID))
@@ -228,7 +228,7 @@ final class GenesisProducerSeedTest {
             + " \"poolDeposit\": 500000000, \"minPoolCost\": 0}, \"genDelegs\": {},"
             + " \"initialFunds\": {}, \"staking\": {\"pools\": {}, \"stake\": {}}}";
     LedgerState ls = new LedgerState();
-    assertDoesNotThrow(() -> GenesisStakeDistribution.seedInto(ls, json));
+    assertDoesNotThrow(() -> GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(json)));
     Optional<PoolDistribution> pd = ls.poolDistributionForEpoch(0L);
     assertTrue(pd.isPresent(), "an empty-staking genesis still seeds a (empty) distribution");
     assertTrue(pd.get().pools().isEmpty(), "no pools when staking is empty");

@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.sync.SyntheticConwayChain;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -56,7 +57,7 @@ final class Regression_settled_frontier_uses_genesis_k {
             network,
             magic,
             Optional.of(genesis),
-            json,
+            ShelleyGenesisInjection.parse(json),
             Optional.empty(),
             java.util.OptionalLong.empty(),
             (int) genesis.securityParam());

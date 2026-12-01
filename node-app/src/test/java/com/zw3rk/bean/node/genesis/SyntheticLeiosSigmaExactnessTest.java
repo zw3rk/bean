@@ -131,7 +131,7 @@ final class SyntheticLeiosSigmaExactnessTest {
   @Test
   void perPoolSigmaFromGenesisIsExactlyTheDistinctDelegatedStake() {
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, genesisJson());
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(genesisJson()));
     assertEquals(0L, ls.currentEpoch());
 
     PoolDistribution pd = ls.poolDistributionForEpoch(0L).orElseThrow();
@@ -158,7 +158,7 @@ final class SyntheticLeiosSigmaExactnessTest {
   @Test
   void undelegatedAndEnterpriseFundsAreExcludedFromSigma() {
     LedgerState ls = new LedgerState();
-    GenesisStakeDistribution.seedInto(ls, genesisJson());
+    GenesisStakeDistribution.seedInto(ls, ShelleyGenesisInjection.parse(genesisJson()));
     PoolDistribution pd = ls.poolDistributionForEpoch(0L).orElseThrow();
 
     // Total active stake counts ONLY the two delegated pools (700k + 300k). The enterprise fund

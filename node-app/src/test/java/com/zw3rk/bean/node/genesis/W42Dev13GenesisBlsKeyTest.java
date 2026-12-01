@@ -89,7 +89,7 @@ final class W42Dev13GenesisBlsKeyTest {
     assertArrayEquals(pop, parsed.possessionProof());
 
     LedgerState ledger = new LedgerState();
-    GenesisStakeDistribution.seedInto(ledger, json);
+    GenesisStakeDistribution.seedInto(ledger, ShelleyGenesisInjection.parse(json));
     PoolParameters.BlsKey stored =
         ledger.currentPoolParametersOf(POOL).orElseThrow().blsKey().orElseThrow();
     assertArrayEquals(pub, stored.publicKey());
@@ -171,7 +171,7 @@ final class W42Dev13GenesisBlsKeyTest {
     assertEquals(VRF, ShelleyGenesisInjection.parse(json).stakePoolVrfKeyHashes().get(POOL));
 
     LedgerState ledger = new LedgerState();
-    GenesisStakeDistribution.seedInto(ledger, json);
+    GenesisStakeDistribution.seedInto(ledger, ShelleyGenesisInjection.parse(json));
     assertEquals(STAKE, ledger.liveDelegatedStake(POOL));
     assertTrue(ledger.currentPoolParametersOf(POOL).orElseThrow().rawLeiosKey().isEmpty());
 
@@ -185,7 +185,7 @@ final class W42Dev13GenesisBlsKeyTest {
 
   private static LeiosSeatCommittee.Seat seededSeat(String json) {
     LedgerState ledger = new LedgerState();
-    GenesisStakeDistribution.seedInto(ledger, json);
+    GenesisStakeDistribution.seedInto(ledger, ShelleyGenesisInjection.parse(json));
     LeiosSeatCommittee committee =
         LeiosSeatCommittee.select(entries(ledger), params(1), LeiosPrototype.W42);
     return seat(committee, POOL);

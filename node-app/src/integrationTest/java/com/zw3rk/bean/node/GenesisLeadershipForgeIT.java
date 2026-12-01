@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -99,7 +100,7 @@ final class GenesisLeadershipForgeIT {
             /* network */ "leios",
             /* magic */ 42L,
             Optional.of(genesis),
-            genesisJson);
+            ShelleyGenesisInjection.parse(genesisJson));
     Assumptions.assumeTrue(tracker != null, "genesis tracker disabled (see stderr)");
 
     // The genesis epoch nonce the producer feeds the VRF: the NEUTRAL nonce's value (empty array on

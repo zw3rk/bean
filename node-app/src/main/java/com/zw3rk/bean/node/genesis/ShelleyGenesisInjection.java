@@ -119,16 +119,23 @@ import java.util.Optional;
  *     hex, the key {@code GenesisUtxo.fromShelleyInitialFunds} hashes into the pseudo TxIn)
  * @param stakeCredentials {@code stakeKeyHashHex → poolIdHex}, the pre-delegation map
  * @param stakePoolVrfKeyHashes {@code poolIdHex → vrfKeyHashHex} for every registered genesis pool
+ * @param poolParameters {@code poolIdHex → PoolParameters} for every registered genesis pool with
+ *     readable pledge/cost/margin and reward account (the same entries {@link
+ *     #stakePoolParameters(String)} returns, resolved from the same pools block, so a single
+ *     {@link #parse} serves both the VRF-key seed and the pool-parameter seed without re-reading
+ *     the document)
  */
 public record ShelleyGenesisInjection(
     Map<String, Long> initialFunds,
     Map<String, String> stakeCredentials,
-    Map<String, String> stakePoolVrfKeyHashes) {
+    Map<String, String> stakePoolVrfKeyHashes,
+    Map<String, PoolParameters> poolParameters) {
 
   public ShelleyGenesisInjection {
     initialFunds = ordered(initialFunds);
     stakeCredentials = ordered(stakeCredentials);
     stakePoolVrfKeyHashes = ordered(stakePoolVrfKeyHashes);
+    poolParameters = ordered(poolParameters);
   }
 
   /**
@@ -157,6 +164,8 @@ public record ShelleyGenesisInjection(
     }
     Map<?, ?> staking = objectOrEmpty(genesis, "staking", "staking");
     Map<?, ?> extraConfig = optionalObject(genesis, "extraConfig", "extraConfig");
+    Map<?, ?> pools =
+        resolve(extraConfig, "stakePools", objectOrEmpty(staking, "pools", "staking.pools"));
     return new ShelleyGenesisInjection(
         coins(
             resolve(
@@ -167,8 +176,8 @@ public record ShelleyGenesisInjection(
         poolIds(
             resolve(
                 extraConfig, "stakeCredentials", objectOrEmpty(staking, "stake", "staking.stake"))),
-        vrfKeyHashes(
-            resolve(extraConfig, "stakePools", objectOrEmpty(staking, "pools", "staking.pools"))));
+        vrfKeyHashes(pools),
+        poolParametersOf(pools));
   }
 
   /**
@@ -204,6 +213,15 @@ public record ShelleyGenesisInjection(
             optionalObject(genesis, "extraConfig", "extraConfig"),
             "stakePools",
             objectOrEmpty(staking, "pools", "staking.pools"));
+    return poolParametersOf(pools);
+  }
+
+  /**
+   * The readable pool parameters of a resolved pools block, in block order. Shared by {@link
+   * #parse(String, Path)} (which retains them on the injection so the seed sites need no second
+   * read) and {@link #stakePoolParameters(String)} (which keeps its exact standalone contract).
+   */
+  private static Map<String, PoolParameters> poolParametersOf(Map<?, ?> pools) {
     Map<String, PoolParameters> out = new LinkedHashMap<>(pools.size());
     for (Map.Entry<?, ?> e : pools.entrySet()) {
       if (e.getValue() instanceof Map<?, ?> params) {
