@@ -1813,12 +1813,21 @@ public final class FullNodeMain {
                     shelleyGenesis.orElseThrow().maxLovelaceSupply(),
                     ledgerState -> {
                       ShelleyGenesis genesis = shelleyGenesis.orElseThrow();
-                      GenesisStakeDistribution.seedInto(ledgerState, shelleyGenesisJson);
-                      GenesisStakeDistribution.seedRewards(
-                          ledgerState,
-                          shelleyGenesisJson,
-                          genesis.maxLovelaceSupply(),
-                          genesis.rewardParams());
+                      BootTimers.global()
+                          .runPhase(
+                              "boot.stake-dist",
+                              () ->
+                                  GenesisStakeDistribution.seedInto(
+                                      ledgerState, shelleyGenesisJson));
+                      BootTimers.global()
+                          .runPhase(
+                              "boot.rewards-seed",
+                              () ->
+                                  GenesisStakeDistribution.seedRewards(
+                                      ledgerState,
+                                      shelleyGenesisJson,
+                                      genesis.maxLovelaceSupply(),
+                                      genesis.rewardParams()));
                       // sigma-8b: arm proposal-deposit tracking from genesis (see the
                       // conway-genesis sibling read in run()).
                       genesisGovActionLifetime.ifPresent(ledgerState::seedGovActionLifetime);

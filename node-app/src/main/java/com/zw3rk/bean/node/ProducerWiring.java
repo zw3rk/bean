@@ -4691,6 +4691,19 @@ final class ProducerWiring {
     return new com.zw3rk.bean.node.forge.PoolStakeLookup(distributions, beanPoolIdHex)::liveSigma;
   }
 
+  /**
+   * Build one pool's producer with the {@code boot.producer-arm} phase attributed: the synchronous
+   * arm (pool key load, KES/opcert checks, pool build). The producer thread's own "block producer
+   * started" line timestamps completion. Default-off; without the flag this is one volatile read.
+   */
+  private static ProducerService.PoolProducer buildPoolProducerTimed(
+      ProducerService.PoolProducerSpec spec) {
+    final ProducerService.PoolProducer[] pool = new ProducerService.PoolProducer[1];
+    BootTimers.global()
+        .runPhase("boot.producer-arm", () -> pool[0] = ProducerService.buildPoolProducer(spec));
+    return pool[0];
+  }
+
   static void startBlockProducer(ProducerSpec spec) {
     var poolKeysDirs = spec.poolKeysDirs();
     var protocolMajorArg = spec.protocolMajorArg();
@@ -5710,7 +5723,7 @@ final class ProducerWiring {
         // The M9 T2.6 leiosCertSource is installed on the pool's ForgeLoop so a forged Dijkstra RB
         // embeds a ready quorum cert (null ⇒ CBOR-null leios_cert; pre-Leios behaviour, flag off).
         ProducerService.PoolProducer poolProducer =
-            ProducerService.buildPoolProducer(
+            buildPoolProducerTimed(
                 new ProducerService.PoolProducerSpec(
                     chainDb,
                     keys,
