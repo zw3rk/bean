@@ -257,7 +257,7 @@ final class NetworkProviderMigrationLedgerTest {
   void providerCensusIsSelfConsistentAndResolvesToTheTrackedSourceTree() throws IOException {
     Path root = repositoryRoot();
     Map<String, CensusRow> census = censusRows(root.resolve(CENSUS_PATH));
-    assertEquals(623, census.size());
+    assertEquals(625, census.size());
 
     Map<String, List<CensusRow>> groups = new LinkedHashMap<>();
     for (CensusRow row : census.values()) {
@@ -326,8 +326,8 @@ final class NetworkProviderMigrationLedgerTest {
         assertEquals(first.status(), row.status(), entry.getKey());
       }
     }
-    // 571 distinct (kind, project, symbol) facts, 48 of which were measured more than one way.
-    assertEquals(571, groups.size());
+    // 573 distinct (kind, project, symbol) facts, 48 of which were measured more than one way.
+    assertEquals(573, groups.size());
     assertEquals(48, multi);
   }
 

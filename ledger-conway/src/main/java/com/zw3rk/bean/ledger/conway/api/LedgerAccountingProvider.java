@@ -23,8 +23,10 @@ import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
+import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.GenesisDelegations;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -52,6 +54,7 @@ import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -1237,6 +1240,271 @@ public final class LedgerAccountingProvider {
             "provider journal ended before the validated rollback target");
       }
       restoreLocal(localJournal.removeLast());
+    }
+  }
+
+  /**
+   * S7 (X7, design §2.5): a capture of this provider's state at the retained point {@code target}.
+   *
+   * <p>Accounts and certificates answer lazily through the ledger core's {@link
+   * LedgerState#lookupAt}/{@link LedgerState#certStateAt} first-touch priors, which are recorded in
+   * every posture, so no typed priors are needed and {@link LedgerState#pinAt} is never called.
+   * The LAP-local state (governance, vote delegation, committee, protocol parameters, treasury) is
+   * captured eagerly as values: the whole-object priors of the first frame newer than the point,
+   * or the live values when the point is the tip. The UTxO coin of an output is reconstructed
+   * lazily from the live coin map overridden by the oldest prior in the frames newer than the
+   * point (the C.8.5 rule); the sink-level {@code UtxoPin} that S8's {@code LapLiveLedger} holds is
+   * not part of this provider view.
+   *
+   * <p>Empty means the point is not retained: before the oldest retained applied point, after the
+   * tip, or off the folded chain. A view held while further blocks apply keeps answering for its
+   * own point; once the point's priors have left the window, the lazy reads fail closed with
+   * {@link StateUnavailable} (today's {@code historyPinStale} → {@code STATE_UNAVAILABLE} rule).
+   * The eager values never throw.
+   *
+   * <p>No behaviour change: this is not wired to any consumer (S8/S9 do that). The header
+   * component is NOT part of this view (S5 owns X2+X3, which waits for U0's tick hook); {@link
+   * PointView#frontier()} is the point-keyed seam it will look up.
+   *
+   * <p>The provider is single-writer and unsynchronized: call between applies (S8 takes the
+   * adoption ordering lock, R2), never while another thread applies or rolls back.
+   */
+  public Optional<PointView> viewAt(Frontier target) {
+    Objects.requireNonNull(target, "target");
+    if (!retains(target)) {
+      return Optional.empty();
+    }
+    if (target.equals(frontier)) {
+      return Optional.of(
+          new CapturedView(
+              target,
+              govState,
+              voteDelegation,
+              governanceState,
+              copy(rawProtocol),
+              ledger.pots()));
+    }
+    for (LocalUndo frame : localJournal) {
+      if (compareFrontierPosition(frame.appliedFrontier(), target) > 0) {
+        return Optional.of(
+            new CapturedView(
+                target,
+                frame.govState(),
+                frame.voteDelegation(),
+                frame.governanceState(),
+                frame.rawProtocol(),
+                frame.pots()));
+      }
+    }
+    // The gate above accepted the point but no frame is newer than it and it is not the tip:
+    // the journal is not the contiguous chain this method assumes. Fail closed, change nothing.
+    return Optional.empty();
+  }
+
+  /**
+   * Whether {@code target} names state this provider still retains: an applied point of a
+   * retained frame (the tip's frame is in the journal whenever anything is folded), and the
+   * ledger core agrees. This mirrors S3's {@link LedgerState#retainsExactly} gate (the journal's
+   * anchor when known, else an exact retained frame's point): a pre-image parent below the oldest
+   * retained applied point reads empty even though the oldest frame's whole-object priors
+   * describe it, because the accounts and certificates at that point need the point's own ledger
+   * entry, which has left the window. A bare applied-point check without the ledger half would
+   * accept a below-floor point the journal just emptied; a frame check without the applied-point
+   * half would accept a parent the ledger can no longer read.
+   */
+  private boolean retains(Frontier target) {
+    boolean framed = target.equals(frontier);
+    if (!framed) {
+      for (LocalUndo frame : localJournal) {
+        if (target.equals(frame.appliedFrontier())) {
+          framed = true;
+          break;
+        }
+      }
+    }
+    return framed && ledger.retainsExactly(ledgerPointOf(target));
+  }
+
+  /** Maps a retained provider frontier to the ledger-core point its history is keyed by. */
+  private static LedgerPoint ledgerPointOf(Frontier target) {
+    return target
+        .point()
+        .map(point -> new LedgerPoint(point.slot(), point.hash()))
+        .orElseGet(() -> new LedgerPoint(-1L, new byte[0]));
+  }
+
+  /**
+   * S7 (X7): the provider-level point-in-time read surface. Accounts, certificates and UTxO coins
+   * read lazily at {@link #frontier()}; governance, vote delegation, committee, protocol parameters
+   * and treasury are the values captured by {@link #viewAt}. Not wired to any consumer in S7.
+   */
+  public interface PointView {
+    /** The retained point this view answers for; the point key S5's header lookup will take. */
+    Frontier frontier();
+
+    /**
+     * The requested reward accounts at this point, via first-touch priors. Throws {@link
+     * StateUnavailable} once the point has left the window.
+     */
+    RewardAccountView.Accounts accounts(Collection<Credential> credentials);
+
+    /**
+     * The validation-relevant certificate state at this point, via first-touch priors. Throws
+     * {@link StateUnavailable} once the point has left the window.
+     */
+    CertState certState(Collection<Credential> credentials, Collection<String> poolIds);
+
+    /** The governance proposals, votes and committee state captured at this point. */
+    GovState govState();
+
+    /** The DRep delegation captured at this point. */
+    VoteDelegationState voteDelegation();
+
+    /** The constitutional committee captured at this point, absent when unwired. */
+    Optional<CommitteeView> committee();
+
+    /**
+     * The raw protocol-parameter bytes in force at this point (the {@link #protocol()} view's
+     * source), copied at capture; empty when the provider holds none.
+     */
+    Optional<byte[]> protocolParams();
+
+    /** The treasury captured at this point; empty when the ledger holds no pots. */
+    OptionalLong treasury();
+
+    /**
+     * The lovelace of a UTxO output at this point: the live coin overridden by the oldest prior in
+     * the frames newer than the point (C.8.5). Empty means the output did not exist at this point.
+     * Throws {@link StateUnavailable} once the point has left the window.
+     */
+    OptionalLong utxoCoinAt(Transaction.Input input);
+  }
+
+  /**
+   * A view's point has left the retained window. Maps to {@code
+   * AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE} when S9 wires the branch gate to this view.
+   */
+  public static final class StateUnavailable extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    public StateUnavailable(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * The {@link PointView} capture: LAP-local state as eager values, accounts, certificates and
+   * UTxO coins as lazy first-touch reads that re-check retention on every call, so a view held
+   * across applies keeps answering for its own point and fails closed after eviction.
+   */
+  private final class CapturedView implements PointView {
+    private final Frontier point;
+    private final GovState govState;
+    private final VoteDelegationState voteDelegation;
+    private final LedgerAccountingGovernanceState governanceState;
+    private final byte[] rawProtocol;
+    private final Optional<Pots> pots;
+
+    private CapturedView(
+        Frontier point,
+        GovState govState,
+        VoteDelegationState voteDelegation,
+        LedgerAccountingGovernanceState governanceState,
+        byte[] rawProtocol,
+        Optional<Pots> pots) {
+      this.point = point;
+      this.govState = govState;
+      this.voteDelegation = voteDelegation;
+      this.governanceState = governanceState;
+      this.rawProtocol = rawProtocol;
+      this.pots = pots;
+    }
+
+    @Override
+    public Frontier frontier() {
+      return point;
+    }
+
+    @Override
+    public RewardAccountView.Accounts accounts(Collection<Credential> credentials) {
+      Objects.requireNonNull(credentials, "credentials");
+      requireRetained();
+      return ledger
+          .lookupAt(ledgerPointOf(point), credentials)
+          .orElseThrow(() -> new StateUnavailable("no retained account state for " + point));
+    }
+
+    @Override
+    public CertState certState(Collection<Credential> credentials, Collection<String> poolIds) {
+      Objects.requireNonNull(credentials, "credentials");
+      Objects.requireNonNull(poolIds, "poolIds");
+      requireRetained();
+      return ledger
+          .certStateAt(ledgerPointOf(point), credentials, poolIds)
+          .orElseThrow(() -> new StateUnavailable("no retained certificate state for " + point));
+    }
+
+    @Override
+    public GovState govState() {
+      return govState;
+    }
+
+    @Override
+    public VoteDelegationState voteDelegation() {
+      return voteDelegation;
+    }
+
+    @Override
+    public Optional<CommitteeView> committee() {
+      return governanceState.committee();
+    }
+
+    @Override
+    public Optional<byte[]> protocolParams() {
+      return rawProtocol == null ? Optional.empty() : Optional.of(copy(rawProtocol));
+    }
+
+    @Override
+    public OptionalLong treasury() {
+      return pots.isPresent() ? OptionalLong.of(pots.get().treasury()) : OptionalLong.empty();
+    }
+
+    @Override
+    public OptionalLong utxoCoinAt(Transaction.Input input) {
+      Objects.requireNonNull(input, "input");
+      requireRetained();
+      boolean touched = false;
+      boolean present = false;
+      long coin = 0L;
+      var frames = localJournal.descendingIterator();
+      while (frames.hasNext()) {
+        LocalUndo frame = frames.next();
+        if (compareFrontierPosition(frame.appliedFrontier(), point) <= 0) {
+          break;
+        }
+        if (frame.absentOutputCoins().contains(input)) {
+          touched = true;
+          present = false;
+        } else {
+          Long prior = frame.priorOutputCoins().get(input);
+          if (prior != null) {
+            touched = true;
+            present = true;
+            coin = prior;
+          }
+        }
+      }
+      if (touched) {
+        return present ? OptionalLong.of(coin) : OptionalLong.empty();
+      }
+      Long live = liveOutputCoins.get(input);
+      return live == null ? OptionalLong.empty() : OptionalLong.of(live);
+    }
+
+    private void requireRetained() {
+      if (!retains(point)) {
+        throw new StateUnavailable("point " + point + " left the retained window");
+      }
     }
   }
 
