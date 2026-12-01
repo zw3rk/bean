@@ -109,14 +109,15 @@ Measured on the same calm Apple M1 host (`aarch64-darwin-4.lan`, 89 scripts):
 - **Cold Profiled Twins (`ba99de90e`, `292a469d4`)**:
   - Split `runCoreProfiled`, `decodeProgramProfiled`, `decodeTermProfiled`, and `decodeConstantProfiled` out of the hot unprofiled methods so C2 never pays bytecode budget for diagnostic counters when `PROFILE == false`.
 
-#### Wave 10: HotSpot C2 Bytecode Budget & Inlining Tree Optimization (`86ddf6d8f`)
+#### Wave 10: HotSpot C2 Bytecode Budget & Inlining Tree Optimization (`bc9158a15`)
 - **Root cause**:
-  - Under `-XX:+PrintInlining`, `CekMachine.runCore` had grown to `4,784` bytes of bytecode with 16+ inline leaf calls, causing HotSpot C2 to bail out on inlining critical helpers (`evalSaturated1`, `resolveLeaf -> Con.of`, `SaturatedArgs.setChecked2`, `CostModel.chargeBuiltin`) due to `FreqInlineSize (325 B)`, `MaxInlineSize (35 B)` at cold call sites, and `NodeCountInliningCutoff`!
-- **4-Commit Fix (`86ddf6d8f`)**:
-  1. Shrunk `CekMachine.runCore` from `4,784 B` to **`3,759 B` (`-21.4%`)** by outlining cold error/rare-term helpers (`slowTermStep`, `errorTermStep`, `pushConstrArg`, `pushCaseFields`, `constrArgStep`, `resolveCaseTarget`, `forceBuiltinApp`, `evalForceImmediate`, `applyUnsaturatedBuiltin`).
-  2. Shrunk `evalSaturated` (`344 B → 139 B`) and `evalSaturated1` (`264 B → 120 B`) well below C2's `FreqInlineSize (325 B)` by extracting cold trace/slow-cost helpers.
-  3. Shrunk `SaturatedArgs.setChecked1` (`43 B → 22 B`) and `setChecked2` (`114 B → 59 B`) and outlined `CostModel.chargeBuiltin`'s slow paths so both inline cleanly into `evalSaturated*`.
-  4. Split `CekValue.Con.of` (`199 B → 14 B`) and `Con.ofBuiltinResult` (`171 B → 14 B`) into tiny 14-byte fast identity-cache probes (`CON_CACHE[identityHashCode & 4095]`) with out-of-line miss helpers (`cacheConstMissUnprofiled`), allowing C2 to inline `resolveLeaf -> Con.of` at every leaf site in `runCore`.
+  - Under `-XX:+PrintInlining`, `CekMachine.runCore` had grown to `6,068` bytes of bytecode, so HotSpot C2's aggregate `DesiredMethodLimit (8,000 B)` budget let it inline only `38` call sites under default OpenJDK Temurin 25 flags.
+- **Fix (`bc9158a15`)**:
+  1. Shrunk `CekMachine.runCore` from `6,068 B` to **`4,539 B` (`-25.2%`)**, raising HotSpot C2's inlined call sites from `38` to **`191`** under default OpenJDK Temurin 25 flags (`DesiredMethodLimit = 8,000 B`).
+  2. Separated `runCoreProfiled` at the `runCore` entry so the unprofiled hot loop and its leaf helpers (`lookupVar`, `resolveLeaf`, `CekValue.Con.ofUnprofiled`, `applyDelayed`, `applyDelayedBody`, `evalSaturated`, `growK`/`growO`) contain zero `UplcProfile` call graphs.
+  3. Unified `lookupVar` + `lookupVarDeep` into a single 97 B method and compacted `CekEnvironment.<init>` (`104 B → 86 B`) and `resolveNonVarLeaf` (`142 B → 49 B`).
+  4. Consolidated the five saturated-builtin invocation sites into a shared `pendingBuiltin` block at the top of the returning loop and outlined cold unsaturated builtin application into `applyUnsaturatedBuiltin`.
+  5. Outlined rare immediate `Force` shapes (`Delay`, `Builtin`, `Force(Builtin)`) into `evalForceImmediate` while keeping `Force(Variable)` inline, and deduplicated `Term.Case` leaf-scrutinee resolution into `FK_CASE` (using `constrArgStep` in `FK_CONSTR_ARG`).
 
 ---
 

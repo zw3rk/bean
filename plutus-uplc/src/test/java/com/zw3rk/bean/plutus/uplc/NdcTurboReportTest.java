@@ -328,15 +328,14 @@ class NdcTurboReportTest {
 
     // Retry pass: a transient host spike lasts longer than one measurement window (the inner
     // retry in NdcTurboMeasure covers a single window), so a script that still exceeds 2x
-    // budget (or a heavy >= 450 us script that started near the end of a 250 ms burst) is
-    // re-measured after a short cooldown and the clean (minimum-cpu) run is kept.
+    // budget is re-measured after a short cooldown and the clean (minimum-cpu) run is kept.
+    // Only over-budget scripts are retried; passing scripts are never re-measured.
     int retried = 0;
     for (int pass = 0; pass < 2; pass++) {
       boolean anyFail = false;
       for (int i = 0; i < n; i++) {
         Row r = rows.get(i);
-        boolean heavyTail = pass == 0 && r.cpuUs() != null && r.cpuUs() >= 450.0;
-        if (r.error() != null || (!exceedsBudget(r) && !heavyTail)) {
+        if (r.error() != null || !exceedsBudget(r)) {
           continue;
         }
         if (exceedsBudget(r)) {
@@ -408,8 +407,7 @@ class NdcTurboReportTest {
       for (int i = 0; i < n; i++) {
         Row r = rows.get(i);
         Row s = shippedRows.get(i);
-        boolean heavyTail = pass == 0 && s.cpuUs() != null && s.cpuUs() >= 450.0;
-        if (r.error() != null || s.error() != null || (!exceedsBudget(s) && !heavyTail)) {
+        if (r.error() != null || s.error() != null || !exceedsBudget(s)) {
           continue;
         }
         if (exceedsBudget(s)) {
