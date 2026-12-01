@@ -154,7 +154,8 @@ final class FinishStage {
         chainDb,
         replaySink,
         peers.isEmpty() ? headerMonitor : null,
-        bootConfig.syncTimers());
+        bootConfig.syncTimers(),
+        followSinks.localAdoptionSink());
 
     // WS44: the re-applied window records its forfeited collateral too, so a block the previous
     // run added to the chain store but never applied gets its record for the next boot's σ fold.
@@ -167,7 +168,8 @@ final class FinishStage {
             ? foldedUtxoSink
             : NodeBootstrap.recordingUtxoSlot(
                 foldedUtxoSink, snapshotUtxo, bootStorage.collateralFees()),
-        chainDb);
+        chainDb,
+        followSinks.localAdoptionSink());
 
     // ZD54: the replays above drive the Leios UTxO fold sink with no closure stall; the live follow
     // that starts next gets it.

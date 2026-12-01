@@ -250,6 +250,9 @@ public final class DeepReanchorRederive implements ChainDbReorgExecutor.DeepRean
       long folded;
       Runnable endReapply = reapplyScope.get();
       try {
+        // The rebuild runs under this method's ordering lock (re-entrant) and through the boot
+        // repair: no repair fires here because utxoReset put the sink at the base, and the
+        // shortfall check below still guards a walk that stops early.
         folded = SettledSinkReplay.rebuild(chainDb, coreSink, base);
       } finally {
         endReapply.run();

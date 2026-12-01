@@ -81,7 +81,8 @@ final class SnapshotBoot {
       ChainDb chainDb,
       BlockSink replaySink,
       HeaderMonitor replayNonceMonitor,
-      SyncTimers syncTimers) {
+      SyncTimers syncTimers,
+      BlockSink orderingSink) {
     // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
     // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
     // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
@@ -124,13 +125,35 @@ final class SnapshotBoot {
       // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
       // single-threaded.
       // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
-      if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-        ParallelSettledReplay.rebuild(
-            chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
-      } else {
-        SettledSinkReplay.rebuild(chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
+      // B1 (live 2026-12-01): hold the adoption ordering lock across the whole rebuild — repair,
+      // walk, and shortfall check. ProductionStage already started the forge, so without the lock
+      // a self-adoption could land between the rollback and the window fold and re-wedge the node.
+      // The per-call guard on the replay sink serializes single applies but not the sequence.
+      try (BlockSink.AdoptionScope ignored = ordering(orderingSink)) {
+        if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
+          ParallelSettledReplay.rebuild(
+              chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
+        } else {
+          SettledSinkReplay.rebuild(
+              chainDb, nonceAwareSink, snapshotUtxo.currentPoint(), syncTimers);
+        }
       }
     }
+  }
+
+  /**
+   * The ordering lock for a boot replay: the coordinator's adoption lock (the one {@code
+   * adoptLocal} and every reorg's sink phase take) or a no-op. Same downcast as {@link
+   * DeepReanchorRederive}: the replay sinks the boot passes are per-call guards, not the
+   * coordinator itself, so the coordinator arrives separately (null in tests, which need no
+   * lock). Reentrant, so nesting a replay inside an already-held lock stays safe. Lock order
+   * (E21): lock first, then the chainDb monitor briefly per store read — the replay never holds
+   * the monitor across a sink call, so there is no cycle.
+   */
+  private static BlockSink.AdoptionScope ordering(BlockSink orderingSink) {
+    return orderingSink instanceof AdoptionSinkCoordinator c
+        ? c.orderingLock()
+        : BlockSink.AdoptionScope.NONE;
   }
 
   /**
@@ -236,7 +259,11 @@ final class SnapshotBoot {
    * from {@link FullNodeMain#run}; see the comment inside for why it is confined to the LSM path.
    */
   static void replayFromGenesisUtxoWindow(
-      byte[] snapshotStateBytes, LiveUtxo snapshotUtxo, BlockSink foldedUtxoSink, ChainDb chainDb) {
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      BlockSink foldedUtxoSink,
+      ChainDb chainDb,
+      BlockSink orderingSink) {
     // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
     // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
     // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
@@ -256,7 +283,11 @@ final class SnapshotBoot {
         && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
         && foldedUtxoSink != null
         && lsmResume.currentPoint() != null) {
-      ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+      // B1 (live 2026-12-01): same ordering lock as the settled replay above — the from-genesis
+      // window re-folds through the same repair, and the forge is live here too.
+      try (BlockSink.AdoptionScope ignored = ordering(orderingSink)) {
+        ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+      }
     }
   }
 

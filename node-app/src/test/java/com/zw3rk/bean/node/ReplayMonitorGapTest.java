@@ -309,7 +309,7 @@ final class ReplayMonitorGapTest {
                       db,
                       replay,
                       virgin,
-                      SyncTimers.OFF),
+                      SyncTimers.OFF, null),
               "a virgin monitor replaying from past the snapshot must refuse");
       assertTrue(
           refused.getMessage().contains("header monitor"),
@@ -334,7 +334,14 @@ final class ReplayMonitorGapTest {
       assertDoesNotThrow(
           () ->
               SnapshotBoot.replaySettledChainIntoCoreSink(
-                  snapshotStateBytes, core, overlayAt(snap), db, replay, virgin, SyncTimers.OFF),
+                  snapshotStateBytes,
+                      core,
+                      overlayAt(snap),
+                      db,
+                      replay,
+                      virgin,
+                      SyncTimers.OFF,
+                      null),
           "the aligned replay must run");
 
       assertEquals(
@@ -374,7 +381,7 @@ final class ReplayMonitorGapTest {
                   db,
                   replay,
                   preFolded,
-                  SyncTimers.OFF),
+                  SyncTimers.OFF, null),
           "a non-virgin monitor owns its range: no refusal");
       assertEquals(
           List.of(new LedgerPoint(25, h[2])),
@@ -411,7 +418,14 @@ final class ReplayMonitorGapTest {
       assertDoesNotThrow(
           () ->
               SnapshotBoot.replaySettledChainIntoCoreSink(
-                  snapshotStateBytes, core, overlayAt(resumed), db, replay, virgin, SyncTimers.OFF),
+                  snapshotStateBytes,
+                      core,
+                      overlayAt(resumed),
+                      db,
+                      replay,
+                      virgin,
+                      SyncTimers.OFF,
+                      null),
           "a TRUST resume with the monitor seeded at C boots");
       assertEquals(
           List.of(new LedgerPoint(25, h[2])),
@@ -456,7 +470,14 @@ final class ReplayMonitorGapTest {
       assertDoesNotThrow(
           () ->
               SnapshotBoot.replaySettledChainIntoCoreSink(
-                  snapshotStateBytes, core, overlayAt(resumed), db, replay, virgin, SyncTimers.OFF),
+                  snapshotStateBytes,
+                      core,
+                      overlayAt(resumed),
+                      db,
+                      replay,
+                      virgin,
+                      SyncTimers.OFF,
+                      null),
           "the second boot after the first settled checkpoint boots on the pruned store");
       assertEquals(
           List.of(new LedgerPoint(35, h[3]), new LedgerPoint(45, h[4])),
@@ -488,7 +509,14 @@ final class ReplayMonitorGapTest {
       assertDoesNotThrow(
           () ->
               SnapshotBoot.replaySettledChainIntoCoreSink(
-                  snapshotStateBytes, core, overlayAt(resumed), db, replay, null, SyncTimers.OFF),
+                  snapshotStateBytes,
+                      core,
+                      overlayAt(resumed),
+                      db,
+                      replay,
+                      null,
+                      SyncTimers.OFF,
+                      null),
           "the --peers replay with a null monitor boots past the resume point");
       assertEquals(
           List.of(new LedgerPoint(25, h[2])),
@@ -541,7 +569,7 @@ final class ReplayMonitorGapTest {
                       db,
                       replay,
                       virginAtP,
-                      SyncTimers.OFF),
+                      SyncTimers.OFF, null),
               "a genuine gap still refuses");
       assertTrue(
           refused.getMessage().contains("header monitor"),

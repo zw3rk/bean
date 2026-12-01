@@ -184,6 +184,11 @@ public final class SettledSinkReplay {
     if (refusesGenesisSuffix(chainDb, resumeFrom, cursor)) {
       return 0L;
     }
+    // Restart-wedge repair (live 2026-12-01): roll a jumped-ahead sink back before the walk.
+    // The caller holds the adoption ordering lock across this whole replay, so no forge can
+    // interleave a second jump between the rollback and the window fold.
+    Optional<LedgerPoint> preRepair = sink.appliedPoint();
+    boolean repaired = repairJumpedSink(sink, resumeFrom);
     boolean metResume = false; // the walk has passed resumeFrom itself
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
@@ -230,6 +235,9 @@ public final class SettledSinkReplay {
       final long next = b.blockNo() + 1;
       cursor = readOrStop(() -> chainDb.atNumber(next), next);
     }
+    // A repaired walk that stopped below its pre-repair point made things worse: fail closed
+    // instead of serving a silently wrong ledger (the follow would resume forward from there).
+    failShortfallIfBelow(sink, preRepair, repaired);
     if (folded > 0) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -240,6 +248,106 @@ public final class SettledSinkReplay {
               sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
+  }
+
+  /**
+   * Restart-wedge repair (live 2026-12-01): a fold that lands above {@code resumeFrom} BEFORE the
+   * boot replay runs — the producer forging on the settled tip while the CertState/η rebuild is
+   * still going — jumps the sink's applied point past the window this walk re-applies. Every
+   * window block then sits at or below the sink's point, so the per-point idempotency guard skips
+   * all of them and records no ancestor checkpoints; the multi-peer ledger gate then holds every
+   * peer fork at the settled tip for ever ({@code HELD_UNJUDGED}, "REFUSING adoption") while the
+   * forge gate refuses to extend a behind chain — a permanent wedge. Roll the sink back to {@code
+   * resumeFrom} and let the walk fold the window forward instead: the blocks are all on local disk,
+   * so the walk ends at the same POINT — and now with the window's diffs and checkpoints, which
+   * the skip path was missing (its end state was the checkpoint plus the forge diff only).
+   * Best effort:
+   * a sink that cannot honour the rollback keeps the old skip behaviour rather than wedging the
+   * boot. Callers hold the adoption ordering lock across the repair and the walk (see {@link
+   * SnapshotBoot}), so a live forge cannot interleave a second jump between the rollback and the
+   * window fold; without the lock the repair would only narrow the race.
+   *
+   * <p>Package-visible: {@link ParallelSettledReplay} applies the same guard.
+   *
+   * @return whether a rollback was needed and attempted — even when the rollback itself threw
+   *     (a sink like {@code NonceFoldSink} rolls the ledger back before its monitor refuses, so the
+   *     walk still re-folds from the resume point and converges). The walk must then verify it got
+   *     back past the pre-repair point; see {@link #failShortfallIfBelow}.
+   */
+  static boolean repairJumpedSink(BlockSink sink, LedgerPoint resumeFrom) {
+    Optional<LedgerPoint> applied = sink.appliedPoint();
+    if (applied.isEmpty() || applied.get().slot() < resumeFrom.slot()) {
+      return false; // the sink is below the resume point: the walk folds forward as usual
+    }
+    if (applied.get().slot() == resumeFrom.slot()
+        && Arrays.equals(applied.get().hash(), resumeFrom.hash())) {
+      return false; // the sink is exactly at the resume point: nothing to repair
+    }
+    // At a higher slot — or the same slot with a different hash (a sibling the forge settled on
+    // while the CertState rebuild was still going): roll back so the window re-folds below.
+    try {
+      sink.rollbackTo(resumeFrom);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "↻ fast-restart: the live sink jumped ahead to slot %d before the replay (a pre-replay"
+                  + " fold) — rolled it back to the resume point at slot %d and re-folding the"
+                  + " window forward so the ancestor checkpoints exist",
+              applied.get().slot(), resumeFrom.slot()));
+      return true;
+    } catch (RuntimeException repairFailed) {
+      // The rollback threw, but the sink may already be rolled back (NonceFoldSink rolls its
+      // delegate first and only then refuses): the walk below re-folds from the resume point
+      // either way and converges, and the shortfall check still guards a walk that stops early.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ fast-restart: rolling the jumped-ahead sink (slot %d) back to the resume point"
+                  + " at slot %d threw — the walk still re-folds from the resume point: %s",
+              applied.get().slot(), resumeFrom.slot(), repairFailed));
+      return true;
+    }
+  }
+
+  /**
+   * Fail closed when a repair made things worse: the walk stopped (an apply threw mid-window) with
+   * the sink below the point it held before the rollback. The follow would otherwise resume
+   * forward from there, silently missing the window's diffs — the same silent corruption the
+   * repair exists to prevent. Mirrors {@link DeepReanchorRederive}'s shortfall handling: loud log
+   * plus {@link com.zw3rk.bean.network.mux.NodeFatal}, so the supervisor restarts into a fresh
+   * replay instead of serving a wrong ledger. A walk that never repaired keeps its graceful
+   * stop-and-resume-forward degradation (no repair, nothing to be worse than).
+   */
+  static void failShortfallIfBelow(
+      BlockSink sink, Optional<LedgerPoint> preRepair, boolean repaired) {
+    if (!repaired || preRepair.isEmpty()) {
+      return;
+    }
+    Optional<LedgerPoint> post = sink.appliedPoint();
+    // Below the pre-repair point — or stuck at its slot with a different hash (a same-slot
+    // sibling the walk never got past): the window did not re-fold. A completed walk always ends
+    // above the pre-repair slot, so the hash arm adds no false positives.
+    if (post.isEmpty()
+        || post.get().slot() < preRepair.get().slot()
+        || (post.get().slot() == preRepair.get().slot()
+            && !Arrays.equals(post.get().hash(), preRepair.get().hash()))) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          String.format(
+              "✗ fast-restart: the repaired replay stopped with the sink at slot %s, below its"
+                  + " pre-repair point at slot %d — the window did not re-fold and the ledger"
+                  + " would serve a silently wrong UTxO. Failing closed so the supervisor"
+                  + " restarts into a fresh replay.",
+              post.map(p -> Long.toString(p.slot())).orElse("<empty>"),
+              preRepair.get().slot()));
+      com.zw3rk.bean.network.mux.NodeFatal.fail(
+          "fast-restart replay",
+          new IllegalStateException(
+              "repaired replay shortfall: sink at slot "
+                  + post.map(p -> Long.toString(p.slot())).orElse("<empty>")
+                  + ", pre-repair point at slot "
+                  + preRepair.get().slot()));
+    }
   }
 
   /**
