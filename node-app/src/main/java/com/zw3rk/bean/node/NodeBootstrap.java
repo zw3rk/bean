@@ -337,10 +337,14 @@ final class NodeBootstrap {
     // re-check on revalidation — not sink ordering. This ordering, and the forge readiness gate,
     // are secondary hardening against the same class reaching the forge by a different route.
     if (mempool != null) {
-      sinks.add(
-          timers.timed(
-              SyncTimers.Phase.MEMPOOL,
-              new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement)));
+      // P1: reconcile the mempool off the block-adoption critical path (single FIFO worker inside
+      // the sink; the forge's exact-tip readiness gate still only builds on a reconciled tip).
+      MempoolPruneBlockSink prune =
+          new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement);
+      if (MempoolPruneBlockSink.asyncEnabledByDefault()) {
+        prune.setAsync(true);
+      }
+      sinks.add(timers.timed(SyncTimers.Phase.MEMPOOL, prune));
     }
     // HE-B1: the recurring-RATIFY monitor LAST — its applyBlock reads the folded governance state.
     // The pulser freeze is NOT taken here. PreFoldGovernanceSink snapshots governance before the

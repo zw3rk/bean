@@ -34,6 +34,13 @@ import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -56,7 +63,7 @@ import java.util.function.Function;
  * decode failure is logged and skipped — it must never stall the follow loop (cf. {@code
  * LedgerStateTracker}).
  */
-public final class MempoolPruneBlockSink implements BlockSink {
+public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
 
   private static final System.Logger LOG = System.getLogger(MempoolPruneBlockSink.class.getName());
 
@@ -154,6 +161,297 @@ public final class MempoolPruneBlockSink implements BlockSink {
   /** Test seam for the kill switch ({@link #FORWARD_ROLLBACK_SKIP_PROP}). */
   void setForwardRollbackSkipRevalidate(boolean skip) {
     this.forwardRollbackSkipRevalidate = skip;
+  }
+
+  // ---- P1: async reconciliation off the block-adoption critical path ----
+  //
+  // <p>{@code Mempool.pruneConfirmed}/{@code revalidate} cost O(mempool) under the mempool monitor
+  // (measured 15-50 ms per adopted block, 428-511 ms empty-block relay stalls). In async mode the
+  // adoption thread only decodes the block (confirmed ids + spent inputs, no mempool lock) and
+  // enqueues a work item; a single daemon worker ({@code bean-mempool-prune}) runs the exact same
+  // reconcile logic in FIFO order, so {@code pruneConfirmed}/{@code rollbackTo} ordering — and
+  // the batch/reorg semantics — are identical to sync mode, only later. The UTxO sink already
+  // applied the block before this sink runs, so the live UTxO the worker reads is the one each
+  // enqueued point describes, in order.
+  //
+  // <p>Safe for forging with no forge-side change: readiness is still published by the worker only
+  // after each reconcile completes ({@link #publishReadiness}), so {@code ProducerWiring}'s
+  // exact-tip gate ({@code Mempool#revalidatedAtMatches}, plus the bounded {@code
+  // ForgeReconcileWait} on the mempool's own change signal when configured) skips — or briefly
+  // waits — exactly as it does for a slow synchronous reconcile. Adoption and peer header serving
+  // never block on the prune.
+  //
+  // <p>Off by default for directly-constructed sinks, so every existing unit test stays
+  // synchronous; the live node enables it in {@code NodeBootstrap} unless {@code
+  // -Dcardano.bean.mempool.prune.async=false}.
+
+  /** Kill switch: {@code -Dcardano.bean.mempool.prune.async=false} restores synchronous adoption. */
+  static final String ASYNC_PROP = "cardano.bean.mempool.prune.async";
+
+  /** Live boot reads this once: async unless explicitly disabled. Direct constructors stay sync. */
+  static boolean asyncEnabledByDefault() {
+    return !"false".equalsIgnoreCase(System.getProperty(ASYNC_PROP, "true"));
+  }
+
+  /** A unit of reconcile work. The worker processes these strictly FIFO (see {@link #asyncLoop}). */
+  private interface Op {}
+
+  /** One adopted block's decoded reconcile input: confirmed ids + complete-or-null spends. */
+  private record Apply(LedgerPoint point, List<byte[]> ids, List<Transaction.Input> spent)
+      implements Op {}
+
+  /** A rollback with its forward-only verdict precomputed on the adoption thread. */
+  private record Rollback(LedgerPoint point, boolean forward) implements Op {}
+
+  /** Open a reorg-apply batch. */
+  private record Begin() implements Op {}
+
+  /** Close the batch and flush. */
+  private record End() implements Op {}
+
+  /** The adoption-scope close: pay an owed revalidate, then clear the in-flight flags, in order. */
+  private record ScopeClose() implements Op {}
+
+  /** A block whose body failed to decode on the adoption thread: fail closed on the worker. */
+  private record Fail(LedgerPoint point, RuntimeException cause) implements Op {}
+
+  /** Barrier: completed once every op submitted before it has been processed. */
+  private record Barrier(CompletableFuture<Void> done) implements Op {}
+
+  /** Shutdown sentinel: processed after every prior op, then the worker exits. */
+  private record Poison() implements Op {}
+
+  private volatile boolean async;
+
+  private LinkedBlockingQueue<Op> asyncQueue;
+
+  private Thread asyncWorker;
+
+  /** {@code pruneConfirmed} executions (sync + worker). Test observability for coalescing. */
+  private final AtomicLong pruneCalls = new AtomicLong();
+
+  /**
+   * Test seam: when non-null the worker awaits it before every dequeued work item, so a test can
+   * queue a deterministic backlog and then release it. Null in production.
+   */
+  private volatile CountDownLatch workerGate;
+
+  /** Set once {@link #close()} has run; further submissions fail fast instead of being dropped. */
+  private volatile boolean closed;
+
+  /**
+   * Enables the async serialized worker. Idempotent; call once before first use (the live node
+   * does this at boot). Disabling once enabled is refused: work already queued must keep its FIFO
+   * order on the worker.
+   */
+  public synchronized void setAsync(boolean enable) {
+    if (!enable) {
+      if (async) {
+        throw new IllegalStateException(
+            "MempoolPruneBlockSink: async mode cannot be disabled once enabled");
+      }
+      return;
+    }
+    if (async) {
+      return;
+    }
+    if (closed) {
+      throw new IllegalStateException("MempoolPruneBlockSink is closed");
+    }
+    asyncQueue = new LinkedBlockingQueue<>();
+    Thread worker = new Thread(this::asyncLoop, "bean-mempool-prune");
+    worker.setDaemon(true);
+    async = true;
+    worker.start();
+    asyncWorker = worker;
+  }
+
+  /** Whether the async worker is enabled. */
+  boolean isAsync() {
+    return async;
+  }
+
+  /** {@link #pruneCalls} for tests. */
+  long pruneCallsForTest() {
+    return pruneCalls.get();
+  }
+
+  /** Installs ({@code non-null}) or removes ({@code null}) the worker gate. Test seam. */
+  void workerGateForTest(CountDownLatch gate) {
+    this.workerGate = gate;
+  }
+
+  /** Whether the worker thread exists and is alive. Test seam. */
+  boolean workerAliveForTest() {
+    Thread worker = asyncWorker;
+    return worker != null && worker.isAlive();
+  }
+
+  /**
+   * Blocks until every block submitted before this call has been reconciled (pruned or rolled
+   * back) on the worker. A no-op when async mode is off: every call above already completed
+   * synchronously. The forge path does not need this: its exact-tip readiness gate (plus the
+   * bounded {@code ForgeReconcileWait} when configured) already waits only when the mempool lags
+   * the selected tip.
+   */
+  public void awaitReconciled() throws InterruptedException {
+    LinkedBlockingQueue<Op> queue = asyncQueue;
+    if (queue == null || closed) {
+      // Sync mode, or closed after draining: everything submitted is already reconciled.
+      return;
+    }
+    CompletableFuture<Void> done = new CompletableFuture<>();
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      queue.add(new Barrier(done));
+    }
+    try {
+      done.get();
+    } catch (ExecutionException impossible) {
+      // The worker completes barriers normally; this is unreachable.
+      throw new IllegalStateException("mempool-prune barrier failed", impossible);
+    }
+  }
+
+  /**
+   * As {@link #awaitReconciled()}, bounded: returns {@code true} once reconciled, {@code false} on
+   * timeout.
+   */
+  public boolean awaitReconciled(long timeout, TimeUnit unit) throws InterruptedException {
+    LinkedBlockingQueue<Op> queue = asyncQueue;
+    if (queue == null || closed) {
+      return true;
+    }
+    CompletableFuture<Void> done = new CompletableFuture<>();
+    synchronized (this) {
+      if (closed) {
+        return true;
+      }
+      queue.add(new Barrier(done));
+    }
+    try {
+      done.get(timeout, unit);
+      return true;
+    } catch (ExecutionException impossible) {
+      throw new IllegalStateException("mempool-prune barrier failed", impossible);
+    } catch (TimeoutException timedOut) {
+      return false;
+    }
+  }
+
+  /**
+   * Drains every queued reconcile (FIFO) and stops the worker. Idempotent. The thread is a daemon,
+   * so a sink that is never closed still cannot keep the JVM alive; closing only guarantees the
+   * queued work is actually applied. Submissions after close fail fast.
+   */
+  @Override
+  public synchronized void close() {
+    Thread worker = asyncWorker;
+    LinkedBlockingQueue<Op> queue = asyncQueue;
+    if (worker == null || queue == null) {
+      closed = true;
+      return;
+    }
+    closed = true;
+    queue.add(new Poison());
+    try {
+      worker.join();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } finally {
+      asyncWorker = null;
+      asyncQueue = null;
+    }
+  }
+
+  /** Enqueue one unit of reconcile work; fails fast after {@link #close()}. */
+  private synchronized void submit(Op op) {
+    if (closed || asyncQueue == null) {
+      throw new IllegalStateException("MempoolPruneBlockSink is closed");
+    }
+    asyncQueue.add(op);
+  }
+
+  /** The worker: strictly FIFO, with consecutive immediate prunes coalesced (see below). */
+  private void asyncLoop() {
+    try {
+      for (; ; ) {
+        Op op = asyncQueue.take();
+        if (op instanceof Poison) {
+          return;
+        }
+        CountDownLatch gate = workerGate;
+        if (gate != null) {
+          gate.await();
+        }
+        try {
+          dispatch(op);
+        } catch (RuntimeException | Error stepFailed) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "mempool-prune: async reconcile step failed: " + stepFailed);
+          publishReadiness(null);
+        }
+      }
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  /** Runs one queued op on the worker. Every branch is the sync logic, only later. */
+  private void dispatch(Op op) {
+    if (op instanceof Apply apply) {
+      dispatchApply(apply);
+    } else if (op instanceof Rollback rollback) {
+      rollbackCore(rollback.point, null, rollback.forward);
+    } else if (op instanceof Begin) {
+      beginCore();
+    } else if (op instanceof End) {
+      endCore();
+    } else if (op instanceof ScopeClose) {
+      scopeCloseOnWorker();
+    } else if (op instanceof Fail failed) {
+      handleDecodeFailure(failed.point, failed.cause);
+    } else if (op instanceof Barrier barrier) {
+      barrier.done.complete(null);
+    } else {
+      throw new AssertionError("unknown mempool-prune op: " + op);
+    }
+  }
+
+  /**
+   * Runs one adopted block's reconcile on the worker, coalescing consecutive pending immediate
+   * prunes into a single {@code pruneConfirmed}. While an earlier prune is still running, every
+   * further block adopted outside a batch just extends the union this one prune drains: the union
+   * of ids in arrival order, the union of spends (poisoned to the full pass when ANY block was
+   * unaccountable, exactly as sequential prunes would each force), at the latest slot, publishing
+   * the latest tip. Inside a batch every block only accumulates O(ids) anyway, so those run one by
+   * one and keep their per-block clock ticks.
+   */
+  private void dispatchApply(Apply first) {
+    if (batching) {
+      reconcile(first.point, first.ids, first.spent);
+      return;
+    }
+    List<byte[]> ids = new ArrayList<>(first.ids);
+    List<Transaction.Input> spent = first.spent == null ? null : new ArrayList<>(first.spent);
+    LedgerPoint tip = first.point;
+    Op next;
+    while ((next = asyncQueue.peek()) instanceof Apply) {
+      Apply coalesced = (Apply) asyncQueue.poll();
+      ids.addAll(coalesced.ids);
+      if (spent == null || coalesced.spent == null) {
+        spent = null;
+      } else {
+        spent.addAll(coalesced.spent);
+      }
+      tip = coalesced.point;
+    }
+    // The batch flag cannot have flipped mid-run: only a Begin op flips it, and the peek loop
+    // stops at the first non-Apply. So this is still an immediate prune — one call, in order.
+    reconcile(tip, ids, spent);
   }
 
   public MempoolPruneBlockSink(Mempool mempool) {
@@ -424,14 +722,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
       ConwayBlockBody body = block.isParsed() ? ConwayShapedBody.of(block) : null;
       applyDecodedBlock(point, block, body);
     } catch (RuntimeException e) {
+      if (async) {
+        // Decode needs no mempool state, but the fail-closed fallout (poison the chunk, withdraw
+        // readiness) touches worker-owned state — order it through the queue.
+        submit(new Fail(point, e));
+        return;
+      }
       handleDecodeFailure(point, e);
     }
   }
 
   private void applyDecodedBlock(LedgerPoint point, BlockView block, ConwayBlockBody body) {
+    final List<byte[]> ids;
+    final List<Transaction.Input> spent;
     try {
-      List<byte[]> ids = new ArrayList<>(blockTxIds(body));
-      final int bodyTxs = ids.size();
+      List<byte[]> collected = new ArrayList<>(blockTxIds(body));
+      final int bodyTxs = collected.size();
       // NO announce-time EB drain (Q1 fix — the retired MW4/#131 heuristic). An EB's closure is
       // keyed
       // by its ANNOUNCE slot, which equals its announcing RB's own slot (Dijkstra Leios.hs
@@ -460,16 +766,43 @@ public final class MempoolPruneBlockSink implements BlockSink {
           announced != null
               ? ebClosure.resolve(announced.announceSlot(), announced.ebHash())
               : Optional.empty();
-      addCertifiedEbTxIds(announced, resolvedClosure, ids);
+      addCertifiedEbTxIds(announced, resolvedClosure, collected);
       // H1 (count only): the network's verdicts on what it carried, against the mempool's.
       MempoolParamShadow.observeIncluded(
-          point.slot(), body, List.copyOf(ids.subList(bodyTxs, ids.size())));
+          point.slot(), body, List.copyOf(collected.subList(bodyTxs, collected.size())));
       // R1: alongside the confirmed ids, the complete set of inputs this block took from the
       // ledger — or null if any part of it could not be enumerated, which forces the full pass.
-      List<Transaction.Input> spent = blockSpentInputsOrNull(body);
-      if (spent != null && !addCertifiedEbSpentInputs(announced, resolvedClosure, spent)) {
-        spent = null;
+      List<Transaction.Input> computedSpent = blockSpentInputsOrNull(body);
+      if (computedSpent != null
+          && !addCertifiedEbSpentInputs(announced, resolvedClosure, computedSpent)) {
+        computedSpent = null;
       }
+      ids = collected;
+      spent = computedSpent;
+    } catch (RuntimeException e) {
+      if (async) {
+        submit(new Fail(point, e));
+        return;
+      }
+      handleDecodeFailure(point, e);
+      return;
+    }
+    if (async) {
+      // Decode (above) touched no mempool state; the reconcile below does. Order it through the
+      // queue so it runs after every earlier block, in FIFO.
+      submit(new Apply(point, ids, spent));
+      return;
+    }
+    reconcile(point, ids, spent);
+  }
+
+  /**
+   * The post-decode reconcile for one adopted block. Runs on the caller in sync mode and on the
+   * single worker in async mode — the two modes share this code exactly, so their batching,
+   * readiness and fail-closed behaviour are identical.
+   */
+  private void reconcile(LedgerPoint point, List<byte[]> ids, List<Transaction.Input> spent) {
+    try {
       if (batching) {
         // Fix A: inside a reorg batch, defer the prune to endReorgBatch. Still advance the
         // mempool's
@@ -504,17 +837,28 @@ public final class MempoolPruneBlockSink implements BlockSink {
         // remove()'s rebuild followed by revalidate()'s second rebuild.
         // A revalidate a forward rollback left owed is paid by this full pass: drop the spent
         // set so no no-op detector can short-circuit it (E42 Fix 2).
-        boolean owed = revalidateDeferred;
-        revalidateDeferred = false;
-        mempool.pruneConfirmed(ids, owed ? null : spent, point.slot());
-        // Reconciliation for this block is complete: the held set, its UTxO overlay and its
-        // reward-account verdicts all describe the chain as of `point`. Only now may the forge
-        // build a body to extend it (#204).
-        publishReadiness(point);
+        reconcileImmediate(point, ids, spent, point.slot());
       }
     } catch (RuntimeException e) {
       handleDecodeFailure(point, e);
     }
+  }
+
+  /**
+   * The immediate (per-block) prune: drop the txs this block confirmed, then revalidate the
+   * remainder against the now-current live UTxO — so we stop re-diffusing (and re-forging) txs
+   * whose inputs this block spent. Shared by the per-block path and the worker's coalesced batch.
+   */
+  private void reconcileImmediate(
+      LedgerPoint point, List<byte[]> ids, List<Transaction.Input> spent, long slot) {
+    boolean owed = revalidateDeferred;
+    revalidateDeferred = false;
+    pruneCalls.incrementAndGet();
+    mempool.pruneConfirmed(ids, owed ? null : spent, slot);
+    // Reconciliation for this block is complete: the held set, its UTxO overlay and its
+    // reward-account verdicts all describe the chain as of `point`. Only now may the forge
+    // build a body to extend it (#204).
+    publishReadiness(point);
   }
 
   private void handleDecodeFailure(LedgerPoint point, RuntimeException e) {
@@ -680,6 +1024,14 @@ public final class MempoolPruneBlockSink implements BlockSink {
         RECONCILE_TIMERS ? AdoptionPhaseTimers.open(openedNanos, mempool.sizeLockFree()) : null;
     return () -> {
       adoptionOpen = false;
+      if (async) {
+        // The owed pass (E42 Fix 2) and the flag clears are worker-owned state: order them after
+        // every op the bracket submitted. The bracket timer below still runs now, so the adoption
+        // path itself never waits for the drain.
+        submit(new ScopeClose());
+        closeTimers(openedNanos, phases);
+        return;
+      }
       // E42 Fix 2: a forward rollback with no batch after it (the coordinator always opens one, so
       // this is a backstop) still owes its revalidate. Pay it before the bracket closes.
       if (revalidateDeferred) {
@@ -693,6 +1045,31 @@ public final class MempoolPruneBlockSink implements BlockSink {
       }
       mempool.publishForwardAdoptionInFlight(false);
       mempool.publishReorgInFlight(false);
+      closeTimers(openedNanos, phases);
+    };
+  }
+
+  /**
+   * The adoption-scope close on the worker: pay an owed revalidate (E42 Fix 2 backstop), then
+   * clear the in-flight flags — in FIFO order, after every op the bracket submitted, so the flags
+   * still cover the whole drain exactly as the sync close covers the flush.
+   */
+  private void scopeCloseOnWorker() {
+    if (revalidateDeferred) {
+      revalidateDeferred = false;
+      try {
+        mempool.revalidate();
+      } catch (RuntimeException e) {
+        LOG.log(System.Logger.Level.WARNING, "mempool-prune: deferred revalidate failed: " + e);
+        publishReadiness(null);
+      }
+    }
+    mempool.publishForwardAdoptionInFlight(false);
+    mempool.publishReorgInFlight(false);
+  }
+
+  /** The E27 bracket timer tail of the scope close; runs on the caller in both modes. */
+  private void closeTimers(long openedNanos, AdoptionPhaseTimers phases) {
       if (RECONCILE_TIMERS) {
         // E27 measurement: how long the adoption bracket (the window in which the #204 gate cannot
         // take the empty-body escape unless the adoption is forward-only) stayed open, and whether
@@ -715,7 +1092,6 @@ public final class MempoolPruneBlockSink implements BlockSink {
           log.log(System.Logger.Level.WARNING, "[reconcile-timer] phase split failed", timerFailed);
         }
       }
-    };
   }
 
   /**
@@ -733,6 +1109,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   @Override
   public void beginReorgBatch() {
+    if (async) {
+      // Everything below is worker-owned state: order it after every earlier block. The in-flight
+      // flag is also published now, so the forge escape closes from the first moment the batch is
+      // open rather than once the worker drains to it (re-published by the worker, idempotently).
+      mempool.publishReorgInFlight(true);
+      submit(new Begin());
+      return;
+    }
+    beginCore();
+  }
+
+  /**
+   * Opens a reorg-apply batch. Runs on the caller in sync mode and on the single worker in async
+   * mode.
+   */
+  private void beginCore() {
     batching = true;
     // The chain is mid-change from here until the flush: the readiness gate must not take the
     // empty-body escape while it is, because the branch a block would extend may lose.
@@ -763,6 +1155,20 @@ public final class MempoolPruneBlockSink implements BlockSink {
    */
   @Override
   public void endReorgBatch() {
+    if (async) {
+      // The flush and the flag clears run on the worker, after every block the batch submitted —
+      // so the flags keep covering the whole O(mempool) drain exactly as the sync close does.
+      submit(new End());
+      return;
+    }
+    endCore();
+  }
+
+  /**
+   * Closes the batch and flushes. Runs on the caller in sync mode and on the single worker in
+   * async mode.
+   */
+  private void endCore() {
     if (!batching) {
       return;
     }
@@ -829,6 +1235,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
     try {
       // With a pass owed (E42 Fix 2) the spent set is dropped, so the R1/R7 short-circuits cannot
       // take it even if one was armed after the rollback: this flush is then always the full pass.
+      pruneCalls.incrementAndGet();
       mempool.pruneConfirmed(ids, owed ? null : spentInputs, slot);
       // The chunk is now fully folded into the held set: re-arm the forge against its last block.
       publishReadiness(tip);
@@ -855,8 +1262,22 @@ public final class MempoolPruneBlockSink implements BlockSink {
 
   /** {@link #rollbackTo}; {@code t} is the bracket's phase timer, {@code null} when off. */
   private void rollbackToUntimed(LedgerPoint point, AdoptionPhaseTimers t) {
-    // Each rollback re-decides: a pass it runs itself supersedes one an earlier rollback skipped.
-    revalidateDeferred = false;
+    boolean forward = computeForward(point, t);
+    if (async) {
+      // The verdict above is the only part that must be decided now (it reads the pre-rollback
+      // readiness); the rewind itself is ordered through the queue.
+      submit(new Rollback(point, forward));
+      return;
+    }
+    rollbackCore(point, t, forward);
+  }
+
+  /**
+   * The forward-only verdict for {@link #rollbackTo}: whether this rollback is a no-op at the
+   * already-reconciled point (a pure forward extension). Cheap volatile reads, so it runs on the
+   * caller in both modes — before readiness is withdrawn below.
+   */
+  private boolean computeForward(LedgerPoint point, AdoptionPhaseTimers t) {
     boolean forward = false;
     if (adoptionOpen) {
       // The coordinator rolls the sinks to the common ancestor after the store switch, even for a
@@ -872,6 +1293,17 @@ public final class MempoolPruneBlockSink implements BlockSink {
         t.forward(forward);
       }
     }
+    return forward;
+  }
+
+  /**
+   * {@link #rollbackTo}'s rewind: clear any abandoned accumulation, withdraw readiness, re-admit
+   * drained txs above the rollback point and re-check the held set. Runs on the caller in sync
+   * mode and on the single worker in async mode.
+   */
+  private void rollbackCore(LedgerPoint point, AdoptionPhaseTimers t, boolean forward) {
+    // Each rollback re-decides: a pass it runs itself supersedes one an earlier rollback skipped.
+    revalidateDeferred = false;
     // Fix A guard #1: discard any accumulation from a mid-batch chunk that a rollback abandons, so
     // a
     // stale confirmed id can never leak into a later endReorgBatch flush. Does NOT close the batch
