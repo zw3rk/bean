@@ -50,7 +50,7 @@ import java.util.function.Supplier;
  */
 public final class BootTimers {
 
-  /** Default off. Only the string {@code true} arms it. */
+  /** Default off. Armed by a case-insensitive {@code true} ({@link Boolean#getBoolean}). */
   public static final String PROPERTY = "cardano.bean.boot.timers";
 
   /** The disabled timers: every operation runs the body and emits nothing. */

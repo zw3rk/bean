@@ -40,7 +40,6 @@ import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.node.genesis.ShelleyGenesisInjection;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
@@ -565,13 +564,13 @@ final class LedgerStage {
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
     final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
     final NetworkTarget target = bootConfig.target();
-    // The shared injection, resolved only on a snapshot-less boot: the tracker seed is the only
-    // reader from here (the UTxO seed read it earlier), and a snapshot boot seeds from the snapshot,
-    // so resolving here would parse a document nothing uses. Released below, once the settled seed
-    // (the last consumer) is done, so the million-entry maps never outlive the boot.
+    // The shared injection. Resolved only inside the tracker-seed phase (below), and only on a
+    // snapshot-less boot: the tracker seed is the only reader from here (the UTxO seed read it
+    // earlier), and a snapshot boot seeds from the snapshot, so resolving here would parse a
+    // document nothing uses. No local keeps the parsed maps: a local slot would stay a GC root
+    // until this method returns (past the from-genesis refold), pinning ~1GB per 1.3M outputs on a
+    // warm restart. Released below, once the settled seed (the last consumer) is done.
     final GenesisInjectionHolder injectionHolder = bootConfig.genesisInjection();
-    final ShelleyGenesisInjection genesisInjection =
-        snapshotStateBytes == null ? injectionHolder.get().orElse(null) : null;
     // L-RAT: the governance enactor needs the live treasury pot, but the LedgerStateTracker that
     // owns it is built below. Hand the wiring a supplier over this holder and fill it once the
     // tracker exists; until then it reads 0, which stalls a treasury withdrawal instead of
@@ -692,7 +691,12 @@ final class LedgerStage {
                         network,
                         target.magic(),
                         shelleyGenesis,
-                        genesisInjection,
+                        // Resolved inside the phase (not into a local): the maps must be
+                        // collectible once the factory returns, not live in this frame past the
+                        // refold below. Null on a snapshot boot, which never parses.
+                        snapshotStateBytes == null
+                            ? injectionHolder.get().orElse(null)
+                            : null,
                         // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at
                         // settledPoint (+ re-derive incremental stake from the resumed overlay)
                         // instead of snapshot-seeding; the boot replay then folds only
@@ -778,7 +782,9 @@ final class LedgerStage {
                 network,
                 target.magic(),
                 shelleyGenesis,
-                genesisInjection,
+                // Null: the settled seed only runs on snapshot boots (the enclosing if requires
+                // snapshotStateBytes != null), which never parse the injection.
+                null,
                 sigmaResume ? ledgerResume : Optional.empty(),
                 genesisGovActionLifetime, // sigma-8b
                 securityParamK); // K-KPARAM
