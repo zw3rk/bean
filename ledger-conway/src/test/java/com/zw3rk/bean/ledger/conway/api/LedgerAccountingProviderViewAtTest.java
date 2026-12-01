@@ -24,7 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
@@ -60,9 +62,30 @@ final class LedgerAccountingProviderViewAtTest {
     // Twelve blocks, k = 8 (frames for blocks 4..11): the retained points are the eight
     // applied points f4..f11, crossing the epoch-42/43 boundary on the way down.
     List<LedgerAccountingProvider.Frontier> frontiers = main.frontiers;
+    // B1 guard: every eager component the span moves takes at least two different values over
+    // the retained window, so a view that read the live tip instead of the frame's priors
+    // cannot agree everywhere. The committee stays unwired (Optional.empty) throughout: no
+    // seed facet carries one, and seating one needs an election this span cannot hold.
+    assertDistinct("gov", govHashes(main, frontiers, 4));
+    assertDistinct("vote delegation", voteDelegationHashes(main, frontiers, 4));
+    assertDistinct("treasury", treasuryValues(main, frontiers, 4));
     for (int index = 4; index < blocks.size(); index++) {
       assertViewEqualsFreshFold(main, frontiers.get(index), blocks, "retained block " + index);
     }
+    // The tip view also agrees with the live accessors directly, not only with the fresh
+    // fold's tip view: the shared-oracle half of the D comparison is pinned here.
+    LedgerAccountingProvider.PointView tipView =
+        main.provider
+            .viewAt(main.provider.state().frontier())
+            .orElseThrow(AssertionError::new);
+    assertEquals(
+        main.provider.state().pots().orElseThrow().treasury(),
+        tipView.treasury().orElseThrow(),
+        "tip treasury matches state()");
+    assertArrayEquals(
+        main.provider.protocol().orElseThrow().identity().sha256(),
+        sha256(tipView.protocolParams().orElseThrow()),
+        "tip pparams match protocol()");
 
     // After a rollback and a replay the retained points answer the same way again, and the
     // points that fell out of the replayed window read empty.
@@ -136,6 +159,48 @@ final class LedgerAccountingProviderViewAtTest {
   }
 
   // ---------------------------------------------------------------------------
+  // B1 (pparams): a view before an enacted parameter change reads the old array
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Protocol parameters only move on enactment (or the pre-Conway transition), which the
+   * snapshot-seeded span above cannot reach: no vote in it ratifies. This test folds an enacted
+   * change through {@code EnactedUpdateFold} instead, and shows a pre-enactment view reads the
+   * old array while the tip reads the new one.
+   */
+  @Test
+  void viewAtSurvivesEnactmentAndReadsPreEnactParams() {
+    byte[] update =
+        java.util.HexFormat.of()
+            .parseHex("a50819012c09d81e8201020ad81e820118c80bd81e820104181d1828");
+    EnactedUpdateFold fold = EnactedUpdateFold.throughBabbage();
+    LedgerAccountingProvider.Frontier pre = fold.provider.state().frontier();
+    long entered = fold.enact(update);
+    LedgerAccountingProvider.PointView preView =
+        fold.provider.viewAt(pre).orElseThrow(AssertionError::new);
+    byte[] preParams = preView.protocolParams().orElseThrow(AssertionError::new);
+
+    EnactedUpdateFold fresh = EnactedUpdateFold.throughBabbage();
+    assertEquals(
+        entered, fresh.enact(update), "the same update enacts at the same boundary again");
+    LedgerAccountingProvider.PointView freshPre =
+        fresh.provider.viewAt(pre).orElseThrow(AssertionError::new);
+    assertArrayEquals(
+        freshPre.protocolParams().orElseThrow(AssertionError::new),
+        preParams,
+        "pre-enactment pparams equal a fresh fold");
+
+    LedgerAccountingProvider.PointView tipView =
+        fold.provider.viewAt(fold.provider.state().frontier()).orElseThrow(AssertionError::new);
+    byte[] tipParams = tipView.protocolParams().orElseThrow(AssertionError::new);
+    assertTrue(!Arrays.equals(preParams, tipParams), "enactment changes the parameter array");
+    assertArrayEquals(
+        fold.provider.protocol().orElseThrow().identity().sha256(),
+        sha256(tipParams),
+        "tip pparams match protocol()");
+  }
+
+  // ---------------------------------------------------------------------------
   // B2: the answers do not depend on the typed-priors posture, and pinAt is out
   // ---------------------------------------------------------------------------
 
@@ -151,7 +216,9 @@ final class LedgerAccountingProviderViewAtTest {
       off.apply(block);
       on.apply(block);
     }
-    LedgerAccountingProvider.Frontier point = off.provider.state().frontier();
+    // Compare at a past point (not the tip): at the tip lookupAt answers from the live state
+    // without reading priors in either posture.
+    LedgerAccountingProvider.Frontier point = off.frontiers.get(2);
     LedgerAccountingProvider.PointView viewOff =
         off.provider.viewAt(point).orElseThrow(AssertionError::new);
     LedgerAccountingProvider.PointView viewOn =
@@ -214,11 +281,63 @@ final class LedgerAccountingProviderViewAtTest {
         main.provider
             .viewAt(
                 LedgerAccountingProvider.Frontier.at(
-                    new LedgerAccountingProvider.Point(FIRST_SLOT, new byte[32]),
+                    new LedgerAccountingProvider.Point(
+                        frontiers.get(4).point().orElseThrow().slot(), new byte[32]),
                     frontiers.get(4).blockNo().orElseThrow()))
             .isEmpty(),
         "wrong-hash point reads empty");
     assertArrayEquals(before, main.provider.checkpoint(), "refused captures mutate nothing");
+
+    // B2: rolling back to the floor empties the journal, and then even the tip reads empty:
+    // a present-but-unusable tip view would fail its first lazy read instead.
+    Span floor = Span.fold(8);
+    List<LedgerAccountingProvider.Block> floorBlocks = span(6, 0x7A);
+    for (LedgerAccountingProvider.Block block : floorBlocks) {
+      floor.apply(block);
+    }
+    floor.provider.rollbackTo(LedgerAccountingProvider.Frontier.origin());
+    assertEquals(
+        LedgerAccountingProvider.Frontier.origin(),
+        floor.provider.state().frontier(),
+        "rollback to the floor lands on origin");
+    byte[] floorBefore = floor.provider.checkpoint();
+    assertTrue(
+        floor.provider.viewAt(floor.provider.state().frontier()).isEmpty(),
+        "the tip reads empty once the journal is empty");
+    assertArrayEquals(floorBefore, floor.provider.checkpoint(), "the empty view mutates nothing");
+
+    // A fork switch (roll back below the point, apply a different block at the same height)
+    // retires the old point through content equality on Point.
+    Span fork = Span.fold(8);
+    for (LedgerAccountingProvider.Block block : floorBlocks) {
+      fork.apply(block);
+    }
+    LedgerAccountingProvider.Frontier forkPoint = fork.frontiers.get(4);
+    fork.provider.rollbackTo(fork.frontiers.get(3));
+    List<LedgerAccountingProvider.Block> altBlocks = span(6, 0x7A);
+    Optional<LedgerAccountingProvider.Point> altParent =
+        fork.frontiers.get(3).point();
+    for (int index = 4; index < 6; index++) {
+      LedgerAccountingProvider.Block old = altBlocks.get(index);
+      LedgerAccountingProvider.Block alt =
+          new LedgerAccountingProvider.Block(
+              old.chain(),
+              old.blockNo(),
+              altParent,
+              new LedgerAccountingProvider.Point(old.point().slot(), bytes(32, 0xB0 + index)),
+              old.epoch(),
+              old.protocolMajor(),
+              old.protocolMinor(),
+              old.issuerPoolId(),
+              old.transactions());
+      fork.apply(alt);
+      altParent = Optional.of(alt.point());
+    }
+    assertTrue(
+        fork.provider.viewAt(forkPoint).isEmpty(), "the replaced fork point reads empty");
+    assertTrue(
+        fork.provider.viewAt(fork.provider.state().frontier()).isPresent(),
+        "the new fork tip reads");
   }
 
   // ---------------------------------------------------------------------------
@@ -320,6 +439,61 @@ final class LedgerAccountingProviderViewAtTest {
     throw new AssertionError("point is not a block of the span: " + point);
   }
 
+  private static void assertDistinct(String what, java.util.Set<String> values) {
+    assertTrue(values.size() > 1, what + " takes one value at every retained point: " + values);
+  }
+
+  private static java.util.Set<String> govHashes(
+      Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
+    java.util.Set<String> hashes = new java.util.LinkedHashSet<>();
+    for (int index = from; index < frontiers.size(); index++) {
+      LedgerAccountingProvider.PointView view =
+          span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
+      hashes.add(
+          java.util.HexFormat.of()
+              .formatHex(
+                  sha256(
+                      GovStateCheckpointCodec.encode(
+                          view.govState(), VoteDelegationState.EMPTY))));
+    }
+    return hashes;
+  }
+
+  private static java.util.Set<String> voteDelegationHashes(
+      Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
+    java.util.Set<String> hashes = new java.util.LinkedHashSet<>();
+    for (int index = from; index < frontiers.size(); index++) {
+      LedgerAccountingProvider.PointView view =
+          span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
+      hashes.add(
+          java.util.HexFormat.of()
+              .formatHex(
+                  sha256(
+                      GovStateCheckpointCodec.encode(
+                          GovState.EMPTY, view.voteDelegation()))));
+    }
+    return hashes;
+  }
+
+  private static java.util.Set<String> treasuryValues(
+      Span span, List<LedgerAccountingProvider.Frontier> frontiers, int from) {
+    java.util.Set<String> values = new java.util.LinkedHashSet<>();
+    for (int index = from; index < frontiers.size(); index++) {
+      LedgerAccountingProvider.PointView view =
+          span.provider.viewAt(frontiers.get(index)).orElseThrow(AssertionError::new);
+      values.add(view.treasury().toString());
+    }
+    return values;
+  }
+
+  private static byte[] sha256(byte[] bytes) {
+    try {
+      return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new AssertionError(e);
+    }
+  }
+
   private static void setTypedPriors(LedgerAccountingProvider provider, boolean on)
       throws Exception {
     Field field = LedgerAccountingProvider.class.getDeclaredField("ledger");
@@ -347,6 +521,22 @@ final class LedgerAccountingProviderViewAtTest {
       txs.add(regTx);
       if (prevTxId != null) {
         txs.add(spendPriorOutput(prevTxId, 0L, 0x40 + index, 8_800_000L, 200_000L));
+      }
+      // B1: move the eager components inside the retained window — a DRep registration (block
+      // 5) and a vote delegation (block 6) for voteDelegation, a tabled parameter-change
+      // proposal (block 8) for govState. Protocol parameters only move on enactment or the
+      // pre-Conway transition, neither of which this seed can reach, so pparams are covered by
+      // viewAtSurvivesEnactmentAndReadsPreEnactParams instead; the committee stays unwired
+      // (Optional.empty) throughout, and committee() is a verbatim passthrough of the same
+      // frame object whose gov/vote-delegation/pparams/treasury halves that test guards.
+      if (index == 5) {
+        txs.add(regDRepBody(0xD0));
+      }
+      if (index == 6) {
+        txs.add(voteDelegBody(0x40, 0xD0));
+      }
+      if (index == 8) {
+        txs.add(proposalTx());
       }
       prevTxId = ConwayTx.txId(ConwayTx.decodeTransaction(regTx).rawBody());
       List<LedgerAccountingProvider.BlockTransaction> decoded = new ArrayList<>();
@@ -384,6 +574,121 @@ final class LedgerAccountingProviderViewAtTest {
       inputs.add(new Transaction.Input(ConwayTx.txId(body.bodyCbor()), 0));
     }
     return inputs;
+  }
+
+  /** A transaction body carrying only {@code certificates}, funded from nothing. */
+  private static byte[] certBody(List<byte[]> certificates) {
+    CborWriter body = new CborWriter().writeMapHeader(4);
+    body.writeUInt(0).writeArrayHeader(0);
+    body.writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(baseAddress((byte) 0x60))
+        .writeUInt(1)
+        .writeUInt(9_000_000L);
+    body.writeUInt(2).writeUInt(170_000L);
+    body.writeUInt(4).writeArrayHeader(certificates.size());
+    certificates.forEach(body::writeEncoded);
+    return body.toByteArray();
+  }
+
+  private static byte[] standaloneTx(byte[] body) {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeEncoded(body)
+        .writeMapHeader(0)
+        .writeBool(true)
+        .writeNull()
+        .toByteArray();
+  }
+
+  /** {@code (16, drep, coin, nil)} — a DRep registration without anchor. */
+  private static byte[] regDRepBody(int drep) {
+    byte[] cert =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(16)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(bytes(28, drep))
+            .writeUInt(500_000L)
+            .writeNull()
+            .toByteArray();
+    return standaloneTx(certBody(List.of(cert)));
+  }
+
+  /** {@code (9, staker, drep)} — a vote delegation to a key DRep. */
+  private static byte[] voteDelegBody(int staker, int drep) {
+    byte[] cert =
+        new CborWriter()
+            .writeArrayHeader(3)
+            .writeUInt(9)
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(bytes(28, staker))
+            .writeArrayHeader(2)
+            .writeUInt(0)
+            .writeBytes(bytes(28, drep))
+            .toByteArray();
+    return standaloneTx(certBody(List.of(cert)));
+  }
+
+  /**
+   * A parameter-change proposal tabling the a2 canonical update map. The deposit and the change
+   * output are unfunded (conservation is unchecked at this layer); tabling alone moves govState
+   * without any vote or enactment.
+   */
+  private static byte[] proposalTx() {
+    byte[] update =
+        java.util.HexFormat.of()
+            .parseHex("a50819012c09d81e8201020ad81e820118c80bd81e820104181d1828");
+    byte[] govAction =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeUInt(0)
+            .writeNull()
+            .writeEncoded(update)
+            .writeNull()
+            .toByteArray();
+    byte[] anchor =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeText("https://example.invalid/s7")
+            .writeBytes(bytes(32, 0x24))
+            .toByteArray();
+    byte[] rewardAccount = new byte[29];
+    rewardAccount[0] = (byte) 0xE0;
+    Arrays.fill(rewardAccount, 1, 29, (byte) 0x71);
+    byte[] proposals =
+        new CborWriter()
+            .writeArrayHeader(1)
+            .writeArrayHeader(4)
+            .writeUInt(100_000_000L)
+            .writeBytes(rewardAccount)
+            .writeEncoded(govAction)
+            .writeEncoded(anchor)
+            .toByteArray();
+    CborWriter body = new CborWriter().writeMapHeader(4);
+    body.writeUInt(0).writeArrayHeader(0);
+    body.writeUInt(1)
+        .writeArrayHeader(1)
+        .writeMapHeader(2)
+        .writeUInt(0)
+        .writeBytes(baseAddress((byte) 0x60))
+        .writeUInt(1)
+        .writeUInt(9_000_000L);
+    body.writeUInt(2).writeUInt(170_000L);
+    body.writeUInt(20).writeEncoded(proposals);
+    return standaloneTx(body.toByteArray());
+  }
+
+  private static byte[] baseAddress(byte credential) {
+    byte[] address = new byte[57];
+    address[0] = 0;
+    Arrays.fill(address, 1, 29, (byte) 0x60);
+    Arrays.fill(address, 29, 57, credential);
+    return address;
   }
 
   /** A minimal phase-2-valid Conway spend of one prior output to a base address. */
@@ -426,6 +731,7 @@ final class LedgerAccountingProviderViewAtTest {
     for (int index = 0; index < 14; index++) {
       CREDENTIALS.add(Credential.keyHash(bytes(28, 0x40 + index)));
     }
+    CREDENTIALS.add(Credential.keyHash(bytes(28, 0xD0)));
     POOL_IDS.add(bytesHex(bytes(28, 0x7A)));
     POOL_IDS.add(bytesHex(bytes(28, 0x10)));
   }

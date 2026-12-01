@@ -1256,8 +1256,10 @@ public final class LedgerAccountingProvider {
    * point (the C.8.5 rule); the sink-level {@code UtxoPin} that S8's {@code LapLiveLedger} holds is
    * not part of this provider view.
    *
-   * <p>Empty means the point is not retained: before the oldest retained applied point, after the
-   * tip, or off the folded chain. A view held while further blocks apply keeps answering for its
+   * <p>Empty means the point is not retained: the journal holds no frame applied at it (that
+   * includes the tip once the journal is empty, e.g. right after a rollback to the floor), it is
+   * after the tip, or it is off the folded chain. A view held while further blocks apply keeps
+   * answering for its
    * own point; once the point's priors have left the window, the lazy reads fail closed with
    * {@link StateUnavailable} (today's {@code historyPinStale} → {@code STATE_UNAVAILABLE} rule).
    * The eager values never throw.
@@ -1267,7 +1269,9 @@ public final class LedgerAccountingProvider {
    * PointView#frontier()} is the point-keyed seam it will look up.
    *
    * <p>The provider is single-writer and unsynchronized: call between applies (S8 takes the
-   * adoption ordering lock, R2), never while another thread applies or rolls back.
+   * adoption ordering lock, R2), never while another thread applies or rolls back. A view does
+   * not pin the window: a concurrent apply or rollback can evict its point, and the next lazy
+   * read then throws {@link StateUnavailable} instead of answering for another point.
    */
   public Optional<PointView> viewAt(Frontier target) {
     Objects.requireNonNull(target, "target");
@@ -1303,23 +1307,24 @@ public final class LedgerAccountingProvider {
 
   /**
    * Whether {@code target} names state this provider still retains: an applied point of a
-   * retained frame (the tip's frame is in the journal whenever anything is folded), and the
-   * ledger core agrees. This mirrors S3's {@link LedgerState#retainsExactly} gate (the journal's
-   * anchor when known, else an exact retained frame's point): a pre-image parent below the oldest
-   * retained applied point reads empty even though the oldest frame's whole-object priors
-   * describe it, because the accounts and certificates at that point need the point's own ledger
-   * entry, which has left the window. A bare applied-point check without the ledger half would
-   * accept a below-floor point the journal just emptied; a frame check without the applied-point
-   * half would accept a parent the ledger can no longer read.
+   * retained frame, and the ledger core agrees ({@link LedgerState#retainsExactly}). The tip
+   * qualifies exactly when its frame is still journalled; after a rollback to the floor the
+   * journal is empty and even the tip reads empty. A pre-image parent below the oldest retained
+   * applied point reads empty even though the oldest frame's whole-object priors describe it,
+   * because the accounts and certificates at that point need the point's own ledger entry, which
+   * has left the window.
+   *
+   * <p>Expected difference from S3 for S8's D comparison: S3's {@code TrackerLiveLedger.viewAt}
+   * accepts a journal anchor that is not the tip (a snapshot seed with no frames folded yet), and
+   * answers it from the tracker's live state; this view returns empty there, since a provider
+   * with no frames has no priors to answer from and its lazy reads would fail closed anyway.
    */
   private boolean retains(Frontier target) {
-    boolean framed = target.equals(frontier);
-    if (!framed) {
-      for (LocalUndo frame : localJournal) {
-        if (target.equals(frame.appliedFrontier())) {
-          framed = true;
-          break;
-        }
+    boolean framed = false;
+    for (LocalUndo frame : localJournal) {
+      if (target.equals(frame.appliedFrontier())) {
+        framed = true;
+        break;
       }
     }
     return framed && ledger.retainsExactly(ledgerPointOf(target));
@@ -1337,14 +1342,23 @@ public final class LedgerAccountingProvider {
    * S7 (X7): the provider-level point-in-time read surface. Accounts, certificates and UTxO coins
    * read lazily at {@link #frontier()}; governance, vote delegation, committee, protocol parameters
    * and treasury are the values captured by {@link #viewAt}. Not wired to any consumer in S7.
+   *
+   * <p><b>Confinement.</b> A view is bound to the single writer that captured it: call the lazy
+   * reads on the same thread between that writer's applies (S8 takes the adoption ordering lock,
+   * R2). The lazy reads walk the journal and the live coin map without taking a lock, so a
+   * concurrent apply or rollback can only surface as {@link StateUnavailable} (the retention
+   * re-check), never as another point's data — but S9's MONITOR worker must still take S8's lock
+   * for each lazy read rather than reading a held view from another thread bare.
    */
   public interface PointView {
     /** The retained point this view answers for; the point key S5's header lookup will take. */
     Frontier frontier();
 
     /**
-     * The requested reward accounts at this point, via first-touch priors. Throws {@link
-     * StateUnavailable} once the point has left the window.
+     * The requested reward accounts at this point, via first-touch priors. The balances and
+     * membership are the point's; {@code version()} is the provider's live accounts version, not
+     * the point's (the counter is never journalled). Throws {@link StateUnavailable} once the
+     * point has left the window.
      */
     RewardAccountView.Accounts accounts(Collection<Credential> credentials);
 
