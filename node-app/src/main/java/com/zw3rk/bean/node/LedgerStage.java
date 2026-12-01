@@ -814,7 +814,8 @@ final class LedgerStage {
                         // (settledPoint, tip]. Empty ⇒ the unchanged snapshot seed.
                         sigmaResume ? ledgerResume : Optional.empty(),
                         genesisGovActionLifetime, // sigma-8b
-                        securityParamK)); // K-KPARAM: the undo log covers exactly what the store admits
+                        // K-KPARAM: the undo log covers exactly what the store admits
+                        securityParamK));
     if (ledgerStateTracker != null) {
       // WS44: σ reads each phase-2-invalid transaction's forfeited collateral from the record the
       // UTxO sink wrote, before any fold below (the from-genesis rebuild, the boot replay).
@@ -967,11 +968,11 @@ final class LedgerStage {
       }
     }
 
-    // The tracker seed (live and settled) is the last consumer of the shared genesis injection —
-    // the UTxO seed read it earlier and nothing downstream does — so release the million-entry maps
-    // (and the raw document, if still unparsed on a snapshot boot) here. The follow loop captures
-    // bootConfig until shutdown: without this the injection would pin gigabytes for the node's whole
-    // life. Idempotent; a no-op when the boot never parsed.
+    // The tracker seed (live and settled) is the last consumer of the shared genesis
+    // injection — the UTxO seed read it earlier and nothing downstream does — so release the
+    // million-entry maps (and the raw document, if still unparsed on a snapshot boot) here.
+    // The follow loop captures bootConfig until shutdown: without this the injection would pin
+    // gigabytes for the node's whole life. Idempotent; a no-op when the boot never parsed.
     injectionHolder.release();
 
     // Before any certificate fold. ValidationStage attaches the ledger listener later, so the seed

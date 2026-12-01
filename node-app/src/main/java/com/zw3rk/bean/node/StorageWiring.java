@@ -94,6 +94,11 @@ final class StorageWiring {
                         // arm (not at the call site), so a snapshot boot — which never runs this
                         // arm — never parses. Fail-closed: this arm only runs for a genesis boot,
                         // which always carries the injection.
+                        // The seeded content is the holder's earlier read of the document, while
+                        // the store generation is keyed to the file bytes (SnapshotGeneration):
+                        // an operator edit of the genesis between the two seeds key-new with
+                        // content-old. Genesis inputs are static in practice, so this stays a
+                        // documented gap, not a check.
                         return RawUtxoBootstrap.fromGenesis(
                             readShelleyGenesisSeed(
                                 genesisInjection
