@@ -3893,6 +3893,18 @@ public final class BlockValidator {
       ConwayBlockBody body,
       PreDecodedHierarchy[] preDecodedHierarchies) {
     List<String> out = new ArrayList<>();
+    // P1-PAR pass 1 (the loop below) stays sequential: it resolves each transaction's inputs
+    // against the evolving working overlay and records that transaction's Phase-2 job; pass 2
+    // evaluates the recorded jobs in parallel, and pass 3 folds each outcome back in exact
+    // transaction order. Messages buffer per transaction so a block mixing Dijkstra and Conway
+    // transactions reports byte-identically to the sequential loop.
+    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
+    List<List<String>> perTx = new ArrayList<>(transactions.size());
+    for (int i = 0; i < transactions.size(); i++) {
+      perTx.add(new ArrayList<>());
+    }
+    List<ConwayPhase2Job> phase2Jobs = new ArrayList<>();
+    ConwayPhase2Job[] phase2JobForTx = new ConwayPhase2Job[transactions.size()];
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
     // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
@@ -3902,7 +3914,6 @@ public final class BlockValidator {
     long[] blockExUnits = new long[2];
     boolean[] blockExUnitsOverflow = new boolean[1];
     boolean blockExUnitsExceeded = false;
-    List<ConwayBlockBody.BlockTransaction> transactions = body.transactions();
     for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
       ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
       // R5-S2-02: decode each undecoded Dijkstra transaction once here; dijkstraPhase2 reuses
@@ -3946,7 +3957,7 @@ public final class BlockValidator {
             rules,
             blockSlot,
             working,
-            out,
+            perTx.get(txIndex),
             blockExUnitsExceeded);
         continue;
       }
@@ -3970,69 +3981,37 @@ public final class BlockValidator {
               : null;
       boolean missingInputs = resolved != null && !resolved.missing().isEmpty();
       if (missingInputs) {
-        out.add(
-            HEX.formatHex(bt.tx().txId())
-                + ": phase-2 NOT JUDGED: input state is incomplete (resolved=false)");
+        // P1-PAR: recorded for pass 3 so refusal lines and messages keep transaction order.
+        phase2JobForTx[txIndex] =
+            ConwayPhase2Job.immediate(
+                bt,
+                null,
+                HEX.formatHex(bt.tx().txId())
+                    + ": phase-2 NOT JUDGED: input state is incomplete (resolved=false)");
       } else if (generation.atLeast(LeiosPrototype.W42)
           && !bt.valid()
           && !bt.witnessSet().hasPlutus()) {
-        recordConwayPhase2Refusal("declared validity mismatch");
-        out.add(HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
+        phase2JobForTx[txIndex] =
+            ConwayPhase2Job.immediate(
+                bt,
+                "declared validity mismatch",
+                HEX.formatHex(bt.tx().txId()) + ": bean phase-2 VALID but is_valid=false");
       }
       boolean txExceeded = exceedsMaxTxExUnits(rules.params(), bt.witnessSet().redeemers());
       if (!missingInputs && bt.witnessSet().hasPlutus() && !txExceeded && !blockExUnitsExceeded) {
-        // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
-        // fails — each branch below runs at most once, so this formats at most once per tx.
-        try {
-          ScriptPurposePlan.Plan plan =
-              ScriptPurposePlan.enforce(
-                  bt.tx(),
-                  bt.witnessSet(),
-                  resolved.scriptInputs(),
-                  this.enforce && this.scriptPlanEnforce,
-                  rules.major(),
-                  Set.of(),
-                  guardsRead(bt));
-          // BEAN-AR-20260818-26: cost under the ENACTED protocol major, exactly as the enforcing
-          // path above does. The five-argument overload keys to Phase2Validator's compiled-in PV11
-          // constant, so on a pre-PV11 network this monitor costed V1/V2 scripts under the wrong
-          // cost-model variant and reported divergences bean's own follow path would not produce.
-          Phase2Validator.Result r =
-              Phase2Validator.evaluateScripts(
-                  bt.tx(),
-                  bt.witnessSet(),
-                  rules.params(),
-                  resolved.scriptInputs(),
-                  slotTime,
-                  rules.major(),
-                  plan);
-          if (!r.planValid()) {
-            recordConwayPhase2Refusal("script collection incomplete");
-            out.add(
-                HEX.formatHex(bt.tx().txId())
-                    + ": bean CollectErrors (phase 1, whatever is_valid="
-                    + bt.valid()
-                    + ") — "
-                    + String.join("; ", r.errors()));
-          } else if (r.valid() != bt.valid()) {
-            recordConwayPhase2Refusal("declared validity mismatch");
-            out.add(
-                HEX.formatHex(bt.tx().txId())
-                    + ": bean phase-2 "
-                    + (r.valid() ? "VALID" : "INVALID")
-                    + " but is_valid="
-                    + bt.valid()
-                    + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
-          }
-        } catch (RuntimeException e) {
-          out.add(
-              HEX.formatHex(bt.tx().txId())
-                  + ": phase-2 threw "
-                  + e
-                  + " (is_valid="
-                  + bt.valid()
-                  + ")");
-        }
+        // P1-PAR: pass 1 records the job — the input resolution above is the only sequential
+        // dependency. Pass 2 evaluates it in parallel; pass 3 folds the verdict in order.
+        ConwayPhase2Job job =
+            new ConwayPhase2Job(
+                bt,
+                resolved.scriptInputs(),
+                rules.params(),
+                rules.major(),
+                slotTime,
+                this.enforce && this.scriptPlanEnforce,
+                guardsRead(bt));
+        phase2JobForTx[txIndex] = job;
+        phase2Jobs.add(job);
       }
       // Update the working view for later txs in the block (Z-P2DECL + N30):
       // - valid (is_valid=true): remove spent inputs and produce regular outputs.
@@ -4059,7 +4038,155 @@ public final class BlockValidator {
         }
       }
     }
+    // P1-PAR pass 2: the CEK-heavy evaluations run in parallel (the common ForkJoinPool, the
+    // same executor the vkey batch above uses — CPU-bound work, so fork/join, not virtual
+    // threads). Each job writes only its own outcome fields, and the stream join happens-before
+    // pass 3 reads them back in transaction order. Below the parallel threshold the loop stays
+    // sequential, exactly as before.
+    if (phase2Jobs.size() >= 2 && Runtime.getRuntime().availableProcessors() >= 2) {
+      phase2Jobs.parallelStream().forEach(ConwayPhase2Job::evaluate);
+    } else {
+      for (ConwayPhase2Job job : phase2Jobs) {
+        job.evaluate();
+      }
+    }
+    // P1-PAR pass 3 (sequential): fold every recorded outcome — and every refusal log line — in
+    // exact transaction order, so messages, counts and verdicts are byte-identical to the
+    // sequential loop however the block mixes Dijkstra and Conway transactions.
+    for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
+      ConwayPhase2Job job = phase2JobForTx[txIndex];
+      if (job != null) {
+        foldConwayPhase2Outcome(job, perTx.get(txIndex));
+      }
+    }
+    for (List<String> messages : perTx) {
+      out.addAll(messages);
+    }
     return out;
+  }
+
+  /**
+   * P1-PAR: one Conway transaction's Phase-2 work. Pass 1 resolves {@link #scriptInputs} against
+   * the evolving working overlay and records the job; pass 2 calls {@link #evaluate} off the
+   * sequential path; pass 3 folds the outcome (see {@link BlockValidator#foldConwayPhase2Outcome}).
+   * A job with a
+   * non-null {@link #immediateMessage} needs no script evaluation (missing inputs, or a
+   * scriptless {@code is_valid=false}); its message — and its refusal, if any — is still emitted
+   * in pass 3 so refusal log lines keep transaction order.
+   */
+  private static final class ConwayPhase2Job {
+    final ConwayBlockBody.BlockTransaction bt;
+    final Map<Transaction.Input, UtxoEntry> scriptInputs;
+    final ProtocolParams params;
+    final int major;
+    final SlotTime slotTime;
+    final boolean planEnforce;
+    final Set<Credential> guards;
+    final String immediateRefusal;
+    final String immediateMessage;
+    // Written once by evaluate() on at most one worker thread; read after the pass-2 join.
+    Phase2Validator.Result result;
+    RuntimeException thrown;
+
+    ConwayPhase2Job(
+        ConwayBlockBody.BlockTransaction bt,
+        Map<Transaction.Input, UtxoEntry> scriptInputs,
+        ProtocolParams params,
+        int major,
+        SlotTime slotTime,
+        boolean planEnforce,
+        Set<Credential> guards) {
+      this.bt = bt;
+      this.scriptInputs = scriptInputs;
+      this.params = params;
+      this.major = major;
+      this.slotTime = slotTime;
+      this.planEnforce = planEnforce;
+      this.guards = guards;
+      this.immediateRefusal = null;
+      this.immediateMessage = null;
+    }
+
+    private ConwayPhase2Job(
+        ConwayBlockBody.BlockTransaction bt, String immediateRefusal, String immediateMessage) {
+      this.bt = bt;
+      this.scriptInputs = null;
+      this.params = null;
+      this.major = 0;
+      this.slotTime = null;
+      this.planEnforce = false;
+      this.guards = null;
+      this.immediateRefusal = immediateRefusal;
+      this.immediateMessage = immediateMessage;
+    }
+
+    static ConwayPhase2Job immediate(
+        ConwayBlockBody.BlockTransaction bt, String immediateRefusal, String immediateMessage) {
+      return new ConwayPhase2Job(bt, immediateRefusal, immediateMessage);
+    }
+
+    void evaluate() {
+      if (immediateMessage != null) {
+        return;
+      }
+      try {
+        ScriptPurposePlan.Plan plan =
+            ScriptPurposePlan.enforce(
+                bt.tx(), bt.witnessSet(), scriptInputs, planEnforce, major, Set.of(), guards);
+        // BEAN-AR-20260818-26: cost under the ENACTED protocol major, as the enforcing path does
+        // (see the sequential loop this replaced).
+        result =
+            Phase2Validator.evaluateScripts(
+                bt.tx(), bt.witnessSet(), params, scriptInputs, slotTime, major, plan);
+      } catch (RuntimeException e) {
+        thrown = e;
+      }
+    }
+  }
+
+  /**
+   * P1-PAR pass 3: the per-transaction Phase-2 fold for one recorded job — the sequential loop's
+   * branches verbatim, reading the pass-2 outcome instead of evaluating inline.
+   */
+  private void foldConwayPhase2Outcome(ConwayPhase2Job job, List<String> messages) {
+    if (job.immediateMessage != null) {
+      if (job.immediateRefusal != null) {
+        recordConwayPhase2Refusal(job.immediateRefusal);
+      }
+      messages.add(job.immediateMessage);
+      return;
+    }
+    // Codex R9: the 64-char tx-id hex is formatted only when a Phase-2 check actually
+    // fails — each branch below runs at most once, so this formats at most once per tx.
+    if (job.thrown != null) {
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": phase-2 threw "
+              + job.thrown
+              + " (is_valid="
+              + job.bt.valid()
+              + ")");
+      return;
+    }
+    Phase2Validator.Result r = job.result;
+    if (!r.planValid()) {
+      recordConwayPhase2Refusal("script collection incomplete");
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": bean CollectErrors (phase 1, whatever is_valid="
+              + job.bt.valid()
+              + ") — "
+              + String.join("; ", r.errors()));
+    } else if (r.valid() != job.bt.valid()) {
+      recordConwayPhase2Refusal("declared validity mismatch");
+      messages.add(
+          HEX.formatHex(job.bt.tx().txId())
+              + ": bean phase-2 "
+              + (r.valid() ? "VALID" : "INVALID")
+              + " but is_valid="
+              + job.bt.valid()
+              + (r.errors().isEmpty() ? "" : " — " + String.join("; ", r.errors())));
+    }
   }
 
   /**
