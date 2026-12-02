@@ -662,6 +662,10 @@ public final class ChainDb implements AutoCloseable {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
     }
+    if (bootstrapParent != null && bootstrapParent != verifiedAnchorParent) {
+      throw new IllegalArgumentException(
+          "bootstrapParent must be null or the verified anchor (admission context, not position)");
+    }
     this.immutable = immutable;
     this.k = k;
     this.volatileFragmentFile = volatileFragmentFile;
@@ -1623,16 +1627,25 @@ public final class ChainDb implements AutoCloseable {
    * origin at block -1) — the only posture in which a rollback to Origin is meaningful. A
    * snapshot-booted store never rolls back to origin (that would abandon the snapshot chain).
    *
-   * <p>wbfork (major-8 cross-adoption): the production constructor nulls {@code bootstrapParent}
-   * whenever the owner-gated admission posture is off — it is admission context only, not the
-   * anchor position. The anchor position on every posture is {@code verifiedAnchorParent} (the
-   * verified snapshot AnnTip, or the origin placeholder on a snapshot-less genesis boot), so the
-   * genesis check reads both: test harnesses set them together, production sets only the anchor.
-   * Without this, every Origin-anchored rollback is refused in the field while the round-8 tests
-   * (which set an explicit origin parent) pass — a permanent wedge for any genesis fork.
+   * <p>wbfork (major-8 cross-adoption): the anchor position on every posture is {@code
+   * verifiedAnchorParent} (the verified snapshot AnnTip, or the origin placeholder on a
+   * snapshot-less genesis boot), so the genesis check reads it — not {@code bootstrapParent},
+   * which the production constructor nulls whenever the owner-gated admission posture is off.
+   * Reading only the admission parent would always answer false in the field even on
+   * snapshot-less genesis boots, refusing every Origin-anchored rollback while the round-8
+   * tests (whose harnesses set an explicit origin parent) stay green. Admission context
+   * stays on {@code bootstrapParent} (deliberately null-gated by 9d98df8a1/e7b06131e, ADR-03).
+   *
+   * <p>Edge: the placeholder means "no snapshot was given on <i>this</i> boot", not "this store
+   * is rooted at genesis" — a snapshot chain restarted without {@code --snapshot-state} before
+   * anything settles would also read true. Four things contain it: the volatile-sidecar reload
+   * drops a suffix that does not link to the origin, any real snapshot chain sits far above k
+   * so the depth bound refuses, the executor's own settled-tip/fallback guard still applies,
+   * and the Origin fork's first block must still satisfy exact succession against the anchor
+   * (so only a genuine block 0 with an empty prev hash can open it).
    */
   private boolean isGenesisBootstrapped() {
-    return isOriginPlaceholder(bootstrapParent) || isOriginPlaceholder(verifiedAnchorParent);
+    return isOriginPlaceholder(verifiedAnchorParent);
   }
 
   private static boolean isOriginPlaceholder(ChainExtension.Parent parent) {
@@ -2070,7 +2083,9 @@ public final class ChainDb implements AutoCloseable {
     ChainExtension.Parent expectedParent =
         ancestorInFragment != null
             ? parentOf(ancestorInFragment)
-            : ancestorIsSettledTip ? immutable.tipParent().orElse(null) : bootstrapParent;
+            : ancestorIsSettledTip
+                ? immutable.tipParent().orElse(null)
+                : ancestorIsOrigin ? verifiedAnchorParent : bootstrapParent;
     if (expectedParent == null && enforceExactChainExtensions) {
       return ForkSwitch.REFUSED;
     }

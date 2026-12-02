@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -234,8 +235,43 @@ final class Regression_wbfork_major8_cross_adoption {
       boolean switched =
           db.switchToFork(new byte[0], List.of(toBlock(peer, new byte[] {0x01})));
 
-      assertTrue(!switched, "a past-k rollback to Origin stays refused");
+      assertFalse(switched, "a past-k rollback to Origin stays refused");
       assertEquals(3, db.tip().orElseThrow().blockNo(), "our chain stands");
+    }
+  }
+
+  /**
+   * Negative: the first block of an Origin fork is held to exact succession against the
+   * verified anchor — an inflated block number is refused even though the ancestor itself is
+   * a legal Origin target (new arm), and a non-empty prev hash is refused by the linkage
+   * check that predates the fix. Without the first check, a peer's block claiming a false
+   * height would inherit it for fork choice.
+   */
+  @Test
+  void originSwitchRefusesMalformedFirstBlock(@TempDir java.nio.file.Path dir) {
+    try (ChainDb db = productionStore(dir)) {
+      BlockHeader ours = forkHeader(0, 0xA1, new byte[0], 50L);
+      assertTrue(db.addBlock(toBlock(ours, new byte[] {0x01})), "our own block 0 is stored");
+      BlockHeader inflated = forkHeader(500, 0xB2, new byte[0], 50L);
+
+      boolean switched =
+          db.switchToFork(new byte[0], List.of(toBlock(inflated, new byte[] {0x01})));
+
+      assertFalse(switched, "an Origin fork opening at block 500 is refused");
+      assertArrayEquals(
+          ours.headerHash(), db.tip().orElseThrow().hash(), "our chain stands");
+    }
+    try (ChainDb db = productionStore(dir.resolve("detached"))) {
+      BlockHeader ours = forkHeader(0, 0xA1, new byte[0], 50L);
+      assertTrue(db.addBlock(toBlock(ours, new byte[] {0x01})), "our own block 0 is stored");
+      BlockHeader dangling = forkHeader(0, 0xB2, hashV(9, 9), 50L);
+
+      boolean switched =
+          db.switchToFork(new byte[0], List.of(toBlock(dangling, new byte[] {0x01})));
+
+      assertFalse(switched, "an Origin fork with a non-empty prev hash is refused");
+      assertArrayEquals(
+          ours.headerHash(), db.tip().orElseThrow().hash(), "our chain stands");
     }
   }
 
@@ -254,7 +290,7 @@ final class Regression_wbfork_major8_cross_adoption {
       boolean switched =
           db.switchToFork(new byte[0], List.of(toBlock(peer, new byte[] {0x01})));
 
-      assertTrue(!switched, "a snapshot base never rolls back to Origin");
+      assertFalse(switched, "a snapshot base never rolls back to Origin");
     }
   }
 }
