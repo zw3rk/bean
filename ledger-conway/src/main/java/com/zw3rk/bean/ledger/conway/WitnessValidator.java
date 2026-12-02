@@ -67,9 +67,8 @@ final class WitnessValidator {
   private boolean vkeyWitnessesPreVerified = false;
 
   // ADR-04 owner gate. Bootstrap witnesses and discriminated Byron addresses are always decoded.
-  // The witness a Byron input needs to be spent is always required (requireByronInputWitnesses,
-  // C2); the rest of the bootstrap family affects acceptance only when the node explicitly enables
-  // this gate.
+  // Every supplied bootstrap signature and every Byron input's required root are always checked.
+  // This gate additionally checks explicit empty sets and retained input-address shape/type.
   private boolean bootstrapWitnessEnforce = false;
 
   /**
@@ -313,20 +312,11 @@ final class WitnessValidator {
     // eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:172-195; Dijkstra/UTxO.hs:160 reuses it).
     addVoterKeyWitnesses(tx, requiredKeys);
     Set<BytesKey> neededKeySigners = new HashSet<>(signers.get());
+    // HC40: verified bootstrap roots also answer required key hashes, with either gate setting.
     for (String bootstrapHex : bootstrapNeededSigners) {
       neededKeySigners.add(BytesKey.fromHex(bootstrapHex));
     }
     List<byte[]> missingHashes = Witnessing.missingKeyHashes(neededKeySigners, requiredKeys);
-    if (!missingHashes.isEmpty() && !bootstrapWitnessEnforce) {
-      // HC40: upstream's witness key hashes are the vkey witnesses' hashes UNION every bootstrap
-      // witness's bootstrapWitKeyHash (keyHashWitnessesTxWits, cardano-ledger a8202cd7f3
-      // libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:542-548), so a required key hash a
-      // bootstrap witness's root answers is witnessed. Under the gate those roots are already in
-      // bootstrapNeededSigners (every one verified); with it off, only a root whose signature
-      // verifies may answer — a forged bootstrap witness is InvalidWitnesses upstream, a refusal
-      // either way.
-      missingHashes = withoutVerifiedBootstrapRoots(tx, witnessSet, missingHashes);
-    }
     if (!missingHashes.isEmpty()) {
       // MissingVKeyWitnessesUTXOW (UTXOW Sum 2): the NonEmptySet (KeyHash Witness) of required
       // verification-key hashes that did not sign (#102). A set: a key needed twice (a voter that
@@ -383,51 +373,14 @@ final class WitnessValidator {
   }
 
   /**
-   * HC40: {@code missing} less every hash some bootstrap witness's address root equals, when that
-   * witness is well-shaped and its signature over this transaction verifies. Only reached when a
-   * required key hash is already missing, so the common path pays nothing.
-   */
-  private static List<byte[]> withoutVerifiedBootstrapRoots(
-      Transaction tx, WitnessSet witnessSet, List<byte[]> missing) {
-    if (witnessSet.bootstrapWitnesses().isEmpty()) {
-      return missing;
-    }
-    Map<BytesKey, WitnessSet.BootstrapWitness.Valid> byRoot = new HashMap<>();
-    for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
-      if (witness instanceof WitnessSet.BootstrapWitness.Valid valid) {
-        byRoot.put(BytesKey.of(valid.addressRoot()), valid); // equal roots: the later one
-      }
-    }
-    List<byte[]> still = new ArrayList<>(missing.size());
-    for (byte[] hash : missing) {
-      WitnessSet.BootstrapWitness.Valid witness = byRoot.get(BytesKey.of(hash));
-      boolean answered =
-          witness != null
-              && witness.vkey().length == 32
-              && witness.signature().length == 64
-              && Witnessing.bootstrapSignatureValid(witness, tx.txId());
-      if (!answered) {
-        still.add(hash);
-      }
-    }
-    return still;
-  }
-
-  /**
-   * Enforce cardano-ledger's Shelley bootstrap-witness rules when the ADR-04 owner gate is on. The
-   * root binds the vkey, chain code, and exact address attributes; the signature binds the witness
-   * to the exact transaction-body hash.
-   *
-   * <p>With the gate off, the one rule of the family that authorizes a spend still binds: {@link
-   * #requireByronInputWitnesses}.
+   * Verify every supplied bootstrap witness, independently of which inputs need its address root.
+   * The ADR-04 gate controls additional address/empty-set checks, never signature authorization.
    */
   private Set<String> requireBootstrapWitnesses(
       Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spentInputs) {
-    if (!bootstrapWitnessEnforce) {
-      requireByronInputWitnesses(tx, witnessSet, spentInputs);
-      return Set.of();
-    }
-    if (witnessSet.bootstrapWitnessesPresent() && witnessSet.bootstrapWitnesses().isEmpty()) {
+    if (bootstrapWitnessEnforce
+        && witnessSet.bootstrapWitnessesPresent()
+        && witnessSet.bootstrapWitnesses().isEmpty()) {
       throw new ValidationException("explicit empty bootstrap-witness set in tx " + id(tx));
     }
 
@@ -435,7 +388,7 @@ final class WitnessValidator {
     // Set.fromList. BootstrapWitness Ord compares only bootstrapWitKeyHash, so equal roots collapse
     // to the later representative. Mirror that ordering before signature verification: rejecting a
     // discarded item, or retaining the earlier one, would diverge from deployed (<12) Conway
-    // semantics.
+    // semantics. From PV12 the ConwayTx decoder rejects duplicate roots before this point.
     Map<String, WitnessSet.BootstrapWitness.Valid> witnessesByRoot = new HashMap<>();
     for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
       if (!(witness instanceof WitnessSet.BootstrapWitness.Valid valid)) {
@@ -455,6 +408,11 @@ final class WitnessValidator {
             "invalid bootstrap witness signature in tx " + id(tx),
             new ConwayApplyTxErr.InvalidWitnesses(List.of(valid.vkey())));
       }
+    }
+
+    if (!bootstrapWitnessEnforce) {
+      requireByronInputWitnesses(tx, witnessesByRoot, spentInputs);
+      return Set.copyOf(witnessesByRoot.keySet());
     }
 
     for (Transaction.Input input : spentInputs) {
@@ -511,27 +469,18 @@ final class WitnessValidator {
    * libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:542-548}), and {@code validateVerifiedWits}
    * refuses a bootstrap witness whose signature does not verify ({@code Utxow.hs:402-418}).
    *
-   * <p>Only that much. A transaction that spends no Byron input is not looked at, and the rest of
-   * the family stays behind the gate: the empty key-2 set, a malformed witness, a witness nothing
-   * needs, the address type of the input, and an input whose retained address is malformed or
-   * unknown. Equal roots collapse to the later witness, as under the gate.
+   * <p>Signatures have already been verified for all supplied witnesses. This pass only checks
+   * that every Byron input's address root is present, independently of the owner gate.
    */
   private void requireByronInputWitnesses(
-      Transaction tx, WitnessSet witnessSet, List<Transaction.Input> spendable) {
-    Map<String, WitnessSet.BootstrapWitness.Valid> witnessesByRoot = null;
+      Transaction tx,
+      Map<String, WitnessSet.BootstrapWitness.Valid> witnessesByRoot,
+      List<Transaction.Input> spendable) {
     for (Transaction.Input input : spendable) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null
           || !(entry.paymentAddress() instanceof Addresses.PaymentAddress.Bootstrap bootstrap)) {
         continue;
-      }
-      if (witnessesByRoot == null) {
-        witnessesByRoot = new HashMap<>();
-        for (WitnessSet.BootstrapWitness witness : witnessSet.bootstrapWitnesses()) {
-          if (witness instanceof WitnessSet.BootstrapWitness.Valid valid) {
-            witnessesByRoot.put(HEX.formatHex(valid.addressRoot()), valid);
-          }
-        }
       }
       String root = HEX.formatHex(bootstrap.root());
       WitnessSet.BootstrapWitness.Valid witness = witnessesByRoot.get(root);
@@ -539,15 +488,6 @@ final class WitnessValidator {
         throw new ValidationException(
             "missing bootstrap witness for root " + root + " and input " + input,
             new ConwayApplyTxErr.MissingSignatories(List.of(bootstrap.root())));
-      }
-      if (witness.vkey().length != 32
-          || witness.signature().length != 64
-          || !Witnessing.bootstrapSignatureValid(witness, tx.txId())) {
-        // A key or signature of the wrong length is the same InvalidWitnessesUTXOW failure of the
-        // witness (bwKey), as under the gate (NDC-5 g).
-        throw new ValidationException(
-            "invalid bootstrap witness signature in tx " + id(tx),
-            new ConwayApplyTxErr.InvalidWitnesses(List.of(witness.vkey())));
       }
     }
   }

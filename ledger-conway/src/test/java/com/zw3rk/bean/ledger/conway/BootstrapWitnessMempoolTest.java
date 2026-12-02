@@ -206,11 +206,11 @@ final class BootstrapWitnessMempoolTest {
    * X16: a key-2 item that is not a bootstrap witness fails the witness set ({@code
    * decodeRecordNamed "BootstrapWitness" (const 4)}, cardano-ledger {@code a8202cd7f3} {@code
    * Keys/Bootstrap.hs:109-113}), so the decoder no longer yields a {@code Malformed} item. The
-   * gate-off posture of the mempool toward a witness set that holds one, built here by hand, and
-   * toward an address whose authorization is unavailable is unchanged.
+   * validator also rejects a malformed witness built by hand. The gate-off posture toward an
+   * address whose authorization is unavailable is unchanged when no malformed witness is supplied.
    */
   @Test
-  void defaultOffIgnoresMalformedKey2AndUnavailableAddressAuthorization() {
+  void defaultOffRejectsMalformedKey2ButPreservesUnavailableAddressAuthorization() {
     DecodedSpend spend = validSpend();
     assertThrows(
         RuntimeException.class,
@@ -237,16 +237,16 @@ final class BootstrapWitnessMempoolTest {
 
     Map<Transaction.Input, UtxoEntry> malformedBase = bootstrapBase(malformedAddress);
     Mempool malformed = new Mempool(malformedBase, null, 1, 1 << 20);
-    assertTrue(
+    assertFalse(
         malformed.add(
             MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
-        "gate OFF preserves acceptance even when key 2 and the address are malformed");
+        "malformed supplied bootstrap witnesses are rejected even with the gate OFF");
 
     Map<Transaction.Input, UtxoEntry> legacyBase = new HashMap<>();
     legacyBase.put(INPUT, new UtxoEntry(1_000, null, MultiAsset.EMPTY));
     Mempool legacy = new Mempool(legacyBase, null, 1, 1 << 20);
     assertTrue(
-        legacy.add(MempoolTxs.ofParts(spend.transaction(), spend.bodyBytes(), malformedWitnesses)),
+        legacy.add(tx(spend, List.of())),
         "gate OFF preserves acceptance for a legacy null-address UTxO entry");
   }
 

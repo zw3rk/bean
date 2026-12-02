@@ -147,20 +147,17 @@ public final class DeepStack {
    * {@code FutureTask}, no queue node, no lock, no lambda capture) and round-trips on {@code
    * LockSupport} park/unpark after a brief spin.
    *
-   * <p>Interruption protocol (race-free by construction): only the worker releases {@link #busy}
-   * while it might still be executing the task. A caller interrupted while waiting tries {@code
-   * compareAndSet(SUBMITTED, INTERRUPTED)} — on success it bails out, nudges the worker with an
-   * interrupt so a responsive parked task finishes promptly, and the worker drops the outcome and
-   * releases the baton itself once the task finishes; on failure the worker already published the
-   * outcome, so the caller reads it, cleans up, and still throws as interrupted. Either way {@code
-   * busy} is released exactly once and never while the task is running. The worker drains any raced
-   * interrupt flag at pickup so it cannot leak into the next task.
+   * <p>An interrupted caller first claims cancellation, then signals the worker, and only then
+   * acknowledges that signaling is complete. The worker retains the baton until both the task and
+   * that acknowledgment finish. Thus a delayed cancellation interrupt cannot reach the next task.
+   * Normal completion leaves cleanup to the caller; cancelled completion leaves it to the worker.
    */
   private static final class BatonWorker {
     private static final int STATE_IDLE = 0;
     private static final int STATE_SUBMITTED = 1;
     private static final int STATE_DONE = 2;
-    private static final int STATE_INTERRUPTED = 3;
+    private static final int STATE_CANCELLING = 3;
+    private static final int STATE_INTERRUPTED = 4;
 
     /**
      * Spin iterations before parking in the kernel (~3–5 ms on modern cores): covers normal UPLC
@@ -173,7 +170,6 @@ public final class DeepStack {
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private final AtomicInteger state = new AtomicInteger(STATE_IDLE);
     private volatile boolean workerParked;
-    private volatile boolean callerParked;
     private volatile Supplier<?> taskSlot;
     private volatile Thread callerSlot;
     private volatile Object resultSlot;
@@ -201,25 +197,21 @@ public final class DeepStack {
         Thread.onSpinWait();
       }
       if (state.get() == STATE_SUBMITTED) {
-        callerParked = true;
-        try {
-          while (state.get() == STATE_SUBMITTED) {
-            if (Thread.interrupted()) {
-              if (state.compareAndSet(STATE_SUBMITTED, STATE_INTERRUPTED)) {
-                // Nudge a worker parked inside a responsive task so it finishes promptly; the
-                // worker still owns cleanup and releases busy only after the task returns. A task
-                // that ignores interrupts runs to completion and the worker cleans up after it.
-                workerThread.interrupt();
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException(name + " interrupted", new InterruptedException());
-              }
-              wasInterrupted = true;
-              break;
+        while (state.get() == STATE_SUBMITTED) {
+          if (Thread.interrupted()) {
+            if (state.compareAndSet(STATE_SUBMITTED, STATE_CANCELLING)) {
+              // Keep busy held until this interrupt has been delivered. The worker may have
+              // already finished the task, but cannot admit another caller before acknowledgment.
+              workerThread.interrupt();
+              state.set(STATE_INTERRUPTED);
+              LockSupport.unpark(workerThread);
+              Thread.currentThread().interrupt();
+              throw new IllegalStateException(name + " interrupted", new InterruptedException());
             }
-            LockSupport.park(this);
+            wasInterrupted = true;
+            break;
           }
-        } finally {
-          callerParked = false;
+          LockSupport.park(this);
         }
       }
       // State is DONE here: the worker published the outcome and waits on this cleanup.
@@ -249,7 +241,15 @@ public final class DeepStack {
 
     private boolean submittedOrAbandoned() {
       int s = state.get();
-      return s == STATE_SUBMITTED || s == STATE_INTERRUPTED;
+      return s == STATE_SUBMITTED || s == STATE_CANCELLING || s == STATE_INTERRUPTED;
+    }
+
+    /** The caller must finish signaling before this generation can release the baton. */
+    private void awaitCancellationSignal() {
+      while (state.get() == STATE_CANCELLING) {
+        Thread.interrupted();
+        LockSupport.park(this);
+      }
     }
 
     private void loop() {
@@ -261,8 +261,8 @@ public final class DeepStack {
           workerParked = true;
           try {
             while (!submittedOrAbandoned()) {
-              // A late nudge from a caller that bailed after this worker already finished its
-              // task leaves the flag set; clear it, or park() would return at once and spin hot.
+              // Cancellation can leave the worker interrupted after a task returns; clear the
+              // flag before parking so an idle worker does not spin hot.
               Thread.interrupted();
               LockSupport.park(this);
             }
@@ -270,7 +270,8 @@ public final class DeepStack {
             workerParked = false;
           }
         }
-        if (state.get() == STATE_INTERRUPTED) {
+        if (state.get() != STATE_SUBMITTED) {
+          awaitCancellationSignal();
           // The caller bailed before this worker picked the task up: nobody awaits the outcome
           // and nothing is running, so drop the task and release the baton (ZD26). Without this
           // the worker waits for SUBMITTED forever and busy is never released.
@@ -296,11 +297,10 @@ public final class DeepStack {
         errorSlot = err;
         Thread caller = callerSlot;
         callerSlot = null;
-        if (state.compareAndSet(STATE_SUBMITTED, STATE_DONE)) {
-          if (callerParked) {
-            LockSupport.unpark(caller);
-          }
-        } else {
+        boolean completed = state.compareAndSet(STATE_SUBMITTED, STATE_DONE);
+        LockSupport.unpark(caller);
+        if (!completed) {
+          awaitCancellationSignal();
           // The caller bailed out via STATE_INTERRUPTED: drop the outcome and release the baton
           // here, so busy is never released while the task is still running.
           resultSlot = null;

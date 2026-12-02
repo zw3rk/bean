@@ -2000,8 +2000,10 @@ public final class LedgerValidator implements AdmissionRules {
       // re-read the view so a later transaction of the pass sees the new committee (NDC-4 K).
       certState = certAccumulator.state();
     } else if (certState != null && !tx.certificates().isEmpty()) {
-      // No deposits to record (no pparams), but the committee fold needs none: keep it advancing.
-      certState = certStateAfterCertificates(tx);
+      // Explicit deposits and registration membership still advance without parameters. Legacy
+      // registrations have an unknown deposit; retaining their membership prevents double refunds.
+      certState = certState.applyCertificates(
+          tx.certificates(), CertState.DEPOSIT_UNKNOWN, CertState.DEPOSIT_UNKNOWN, 0L);
     }
     recordDRepDelegationEffects(tx);
   }
@@ -2208,6 +2210,12 @@ public final class LedgerValidator implements AdmissionRules {
       // :309-321). Count-only (MonitoredRule), like every NDC-4 rule on the block path.
       blockMonitored(MonitoredRule.POOL_RETIRE_REGISTERED, () -> monitorPoolRetirements(tx));
       requireCertificateDeposits(tx);
+      // Refunds counted by conservation must belong to an account that still exists at this
+      // certificate's position. Admission's opt-in flag must not bypass this on a wired block.
+      if (certState != null) {
+        requireStakeRegistrations(tx, true);
+        requireDRepRegistrations(tx, true);
+      }
       // NDC-4 DELEG: Deleg.hs:283-299 (delegator, delegatee pool, delegatee DRep), count-only.
       blockMonitored(
           MonitoredRule.DELEG_DELEGATOR_REGISTERED, () -> requireDelegatorsRegistered(tx));
@@ -7199,7 +7207,11 @@ public final class LedgerValidator implements AdmissionRules {
    * wires both together) and is inert otherwise.
    */
   private void requireStakeRegistrations(Transaction tx) {
-    if (!registrationRules || !readsStakeRegistrations(tx)) {
+    requireStakeRegistrations(tx, false);
+  }
+
+  private void requireStakeRegistrations(Transaction tx, boolean block) {
+    if ((!block && !registrationRules) || !readsStakeRegistrations(tx)) {
       return;
     }
     RewardAccountView.AccountFacts accounts = pinnedAccounts;
@@ -7207,6 +7219,27 @@ public final class LedgerValidator implements AdmissionRules {
       Set<Credential> named = new LinkedHashSet<>();
       collectStakeCredentials(tx, named);
       accounts = rewardAccounts.lookup(named);
+    }
+    if (block) {
+      // The certificate view advances after every accepted transaction, even without a pinned
+      // account pass. A fresh lookup may still describe the pre-block tip: use it for reward
+      // balances, but never let its stale membership authorize a second refund.
+      Set<Credential> named = new LinkedHashSet<>();
+      collectStakeCredentials(tx, named);
+      Map<Credential, Long> registered = new HashMap<>();
+      Set<Credential> unknownBalances = new HashSet<>();
+      for (Credential credential : named) {
+        if (accounts != null && !accounts.covers(credential)) {
+          throw new ValidationException("reward-account state does not cover " + credential);
+        }
+        if (certState.stakeDeposits().containsKey(credential)) {
+          registered.put(credential, accounts == null ? 0L : accounts.balanceOf(credential));
+          if (accounts == null || !accounts.balanceKnown(credential)) {
+            unknownBalances.add(credential);
+          }
+        }
+      }
+      accounts = new RewardAccountView.Accounts(named, registered, 0L, unknownBalances);
     }
     if (accounts == null) {
       if (certStateRequired) {
@@ -7418,11 +7451,19 @@ public final class LedgerValidator implements AdmissionRules {
    * #recordDRepRegistrationEffects} or by the pass driver.
    */
   private void requireDRepRegistrations(Transaction tx) {
-    if (!registrationRules) {
+    requireDRepRegistrations(tx, false);
+  }
+
+  private void requireDRepRegistrations(Transaction tx, boolean block) {
+    if (!block && !registrationRules) {
       return;
     }
+    // Blocks read the certificate state advanced after each accepted transaction; admission
+    // keeps its separately pinned overlay. Committee monitoring remains a separate block rule.
+    CertState.DRepRegistrations drepRegistrations =
+        block ? new CertState.DRepRegistrations(certState) : this.drepRegistrations;
     boolean readsDReps = readsDRepRegistrations(tx);
-    boolean committeeCerts = hasCommitteeCertificate(tx);
+    boolean committeeCerts = !block && hasCommitteeCertificate(tx);
     if (!readsDReps && !committeeCerts) {
       return;
     }
