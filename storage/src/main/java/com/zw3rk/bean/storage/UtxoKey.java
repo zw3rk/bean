@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.storage;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 
 /**
@@ -59,9 +62,23 @@ public record UtxoKey(byte[] txId, long ix) implements Comparable<UtxoKey> {
     return o instanceof UtxoKey k && ix == k.ix && Arrays.equals(txId, k.txId);
   }
 
+  /**
+   * Native-order 64-bit view of the txId (no byte swap). The hash is in-process only, so the byte
+   * order is free; a tx id is a uniform hash, so any 8 bytes are well distributed.
+   */
+  private static final VarHandle LONG_NATIVE =
+      MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
+
   @Override
   public int hashCode() {
-    return 31 * Arrays.hashCode(txId) + Long.hashCode(ix);
+    // O(1): fold txId[0..7] ^ txId[24..31] (the constructor pins length 32; the guard keeps any
+    // shorter synthetic array safe). Mixing both ends defeats a prefix-only collision attack.
+    // Equal keys have equal txId bytes, so equal hashes.
+    long h =
+        txId.length >= 32
+            ? (long) LONG_NATIVE.get(txId, 0) ^ (long) LONG_NATIVE.get(txId, 24)
+            : Arrays.hashCode(txId);
+    return (int) (h ^ (h >>> 32)) * 31 + Long.hashCode(ix);
   }
 
   @Override

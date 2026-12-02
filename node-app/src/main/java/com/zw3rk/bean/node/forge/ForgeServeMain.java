@@ -101,6 +101,8 @@ public final class ForgeServeMain {
   public static void main(String[] args) throws Exception {
     com.zw3rk.bean.node.NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node Ed25519 (CRY-1/POOLCRY-1)
+    com.zw3rk.bean.node.NativeCrypto
+        .installLibsodiumBlake2b(); // before any hashing latches BouncyCastle
     // A producer cannot forge without a VRF and there is no pure-JVM fallback, so refuse to start
     // rather than fail at the first elected slot (ADR-0003/ADR-0008).
     com.zw3rk.bean.node.NativeCrypto.requireLibsodiumVrf();

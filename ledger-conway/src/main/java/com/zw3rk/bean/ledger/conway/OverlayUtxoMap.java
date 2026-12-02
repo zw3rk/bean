@@ -39,13 +39,42 @@ import java.util.Set;
  */
 public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEntry> {
 
+  /** Marks a key probed in the base and found absent (distinct from "never probed"). */
+  private static final Object ABSENT = new Object();
+
   private final Map<Transaction.Input, UtxoEntry> base; // immutable; never written
   private final Map<Transaction.Input, UtxoEntry> overlay = new HashMap<>();
   private final Set<Transaction.Input> tombstones = new HashSet<>(); // base keys hidden by a remove
   private int delta; // size() == base.size() + delta (entries added minus removed, net of base)
 
+  // Block-validation mode (see forBlockValidation): the base is probed at most once per key.
+  private final boolean cacheBase;
+  // key -> UtxoEntry | ABSENT; null unless cacheBase
+  private final Map<Transaction.Input, Object> baseCache;
+
   public OverlayUtxoMap(Map<Transaction.Input, UtxoEntry> base) {
+    this(base, false);
+  }
+
+  private OverlayUtxoMap(Map<Transaction.Input, UtxoEntry> base, boolean cacheBase) {
     this.base = base;
+    this.cacheBase = cacheBase;
+    this.baseCache = cacheBase ? new HashMap<>() : null;
+  }
+
+  /**
+   * A map for validating one block (or leg) over a base that does not change for the map's
+   * lifetime. Every base key is probed at most once: the result — entry or {@link #ABSENT} — is
+   * cached, so the {@code containsKey}→{@code get}→{@code remove} sequence the validator runs per
+   * spent input costs one base walk and one decode instead of three. Newly created outputs go
+   * through {@link #putFresh}, which never probes the base.
+   *
+   * <p>Differences from {@code new OverlayUtxoMap(base)} (which Mempool keeps, since it needs live
+   * base visibility and an exact {@code size()}): the base is assumed frozen, and {@link #size}
+   * / {@link #isEmpty} are unsupported because {@code putFresh} does not track the size delta.
+   */
+  public static OverlayUtxoMap forBlockValidation(Map<Transaction.Input, UtxoEntry> base) {
+    return new OverlayUtxoMap(base, true);
   }
 
   @Override
@@ -57,8 +86,18 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
     if (inOverlay != null) {
       return inOverlay; // values are never null
     }
+    if (cacheBase) {
+      Object cached = baseCache.get(key);
+      if (cached != null) {
+        return cached == ABSENT ? null : (UtxoEntry) cached;
+      }
+    }
     AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
-    return base.get(key);
+    UtxoEntry v = base.get(key);
+    if (cacheBase && key instanceof Transaction.Input inp) {
+      baseCache.put(inp, v != null ? v : ABSENT);
+    }
+    return v;
   }
 
   @Override
@@ -71,6 +110,14 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
     }
     if (overlay.containsKey(key)) {
       return true;
+    }
+    if (cacheBase) {
+      Object cached = baseCache.get(key);
+      if (cached != null) {
+        return cached != ABSENT;
+      }
+      // Block validation reads the entry right after: resolve it once and cache it.
+      return get(key) != null;
     }
     AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
     return base.containsKey(key);
@@ -87,6 +134,27 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
     return prior;
   }
 
+  /**
+   * Insert a <b>newly created</b> output (a fresh {@code (txId, index)}) in block-validation mode
+   * without probing the base: a produced output cannot already exist, so the prior-value lookup
+   * {@link #put} makes is pure waste (a miss-scan of the base). Returns nothing, so it does not
+   * stand in for {@link Map#put}; the size delta is not tracked ({@link #size} is unsupported in
+   * this mode). Outside block-validation mode it is exactly {@link #put}.
+   */
+  public void putFresh(Transaction.Input key, UtxoEntry value) {
+    if (!cacheBase) {
+      put(key, value);
+      return;
+    }
+    tombstones.remove(key);
+    overlay.put(key, value);
+  }
+
+  /** True for a map made by {@link #forBlockValidation}. */
+  public boolean isBlockValidationMode() {
+    return cacheBase;
+  }
+
   @Override
   public UtxoEntry remove(Object key) {
     UtxoEntry prior = get(key);
@@ -94,8 +162,18 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
       return null; // already absent — nothing to remove, size unchanged
     }
     overlay.remove(key);
-    AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
-    if (base.containsKey(key)) {
+    boolean inBase;
+    Object cached = cacheBase ? baseCache.get(key) : null;
+    if (cached != null) {
+      inBase = cached != ABSENT; // already probed: no second base walk
+    } else {
+      AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
+      inBase = base.containsKey(key);
+      if (cacheBase && !inBase) {
+        baseCache.put((Transaction.Input) key, ABSENT); // a putFresh output: never in the base
+      }
+    }
+    if (inBase) {
       tombstones.add(
           (Transaction.Input) key); // hide the base entry (key is an Input — prior != null)
     }
@@ -125,7 +203,15 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
 
   @Override
   public int size() {
+    requireSizeTracked();
     return base.size() + delta;
+  }
+
+  private void requireSizeTracked() {
+    if (cacheBase) {
+      throw new UnsupportedOperationException(
+          "size is not tracked in block-validation mode (putFresh skips the delta)");
+    }
   }
 
   @Override

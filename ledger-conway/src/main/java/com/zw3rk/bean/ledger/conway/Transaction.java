@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -521,9 +524,19 @@ public record Transaction(
       return o instanceof Input i && i.index == index && Arrays.equals(i.txId, txId);
     }
 
+    /** Native-order 64-bit view of the txId (no byte swap); the hash never leaves the process. */
+    private static final VarHandle LONG_NATIVE =
+        MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.nativeOrder());
+
     @Override
     public int hashCode() {
-      return 31 * Long.hashCode(index) + Arrays.hashCode(txId);
+      // O(1) for a 32-byte txId: fold txId[0..7] ^ txId[24..31] (both ends, so a prefix-only
+      // collision does not suffice). Equal inputs have equal txId bytes, so equal hashes.
+      long h =
+          txId.length >= 32
+              ? (long) LONG_NATIVE.get(txId, 0) ^ (long) LONG_NATIVE.get(txId, 24)
+              : Arrays.hashCode(txId);
+      return (int) (h ^ (h >>> 32)) * 31 + Long.hashCode(index);
     }
 
     @Override

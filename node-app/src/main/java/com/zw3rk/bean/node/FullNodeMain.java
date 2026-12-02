@@ -1054,6 +1054,15 @@ public final class FullNodeMain {
                     : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    // Install the libsodium Blake2b before anything hashes: Blake2b latches its backend on first
+    // use, so a later install would be ignored. Byte-identical to BouncyCastle, only faster, so
+    // falling back is safe (installLibsodiumBlake2b logs the cause).
+    boolean sodiumBlake2b = NativeCrypto.installLibsodiumBlake2b();
+    LOG.log(
+        sodiumBlake2b ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
+        sodiumBlake2b
+            ? "Blake2b: libsodium backend installed"
+            : "Blake2b: libsodium unavailable, using BouncyCastle fallback");
     // Arm the VRF and Leios BLS seams from the composition root (ADR-0008), the way Ed25519 and
     // Blake2b are armed. Best-effort on purpose: the facades would otherwise discover the same
     // backends on first use, so this only makes the choice explicit and moves any load failure to

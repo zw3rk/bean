@@ -8807,7 +8807,14 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Add an entry to the UTxO, recording it in the current block diff (if recording). */
   private void produce(Transaction.Input input, UtxoEntry entry) {
-    utxo.put(input, entry);
+    // Every caller produces a newly created output (txId, index) and ignores put's prior value, so
+    // a block-validation overlay skips the base miss-scan put would make (the recorder is fed the
+    // entry, never a prior).
+    if (utxo instanceof OverlayUtxoMap om && om.isBlockValidationMode()) {
+      om.putFresh(input, entry);
+    } else {
+      utxo.put(input, entry);
+    }
     if (recorder != null) {
       recorder.produce(input, entry);
     }

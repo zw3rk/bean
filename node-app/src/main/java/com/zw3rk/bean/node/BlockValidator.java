@@ -2311,7 +2311,8 @@ public final class BlockValidator {
       long slot, ConwayBlockBody body, PreDecodedHierarchy[] preDecodedHierarchies) {
     // A throwaway overlay per block: this entry point judges ONE block against the live view and
     // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
-    return divergencesOver(new OverlayUtxoMap(liveView), slot, body, false, preDecodedHierarchies);
+    return divergencesOver(
+        OverlayUtxoMap.forBlockValidation(liveView), slot, body, false, preDecodedHierarchies);
   }
 
   /**
@@ -3218,7 +3219,7 @@ public final class BlockValidator {
     // resolves inputs block i created and cannot re-spend what block i consumed. A per-block
     // overlay would false-reject every cross-block dependency in the candidate. The same goes for
     // the other state block i leaves behind: see openLeg.
-    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    OverlayUtxoMap threaded = OverlayUtxoMap.forBlockValidation(ancestorView);
     int legLength = epochLegLength(branch);
     if (legLength < branch.size()) {
       // Never drop a check silently: a block past an epoch boundary cannot be judged against the
@@ -3450,7 +3451,7 @@ public final class BlockValidator {
       List<BranchClosures.Certified> closures,
       BooleanSupplier staleBeforeBlock,
       MultiPeerGateTiming timing) {
-    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    OverlayUtxoMap threaded = OverlayUtxoMap.forBlockValidation(ancestorView);
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
     int legLength = epochLegLength(branch);
@@ -3912,11 +3913,22 @@ public final class BlockValidator {
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
     // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
     // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
-    Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(view);
+    OverlayUtxoMap working = OverlayUtxoMap.forBlockValidation(view);
     LeiosPrototype generation = judgedGeneration();
     long[] blockExUnits = new long[2];
     boolean[] blockExUnitsOverflow = new boolean[1];
     boolean blockExUnitsExceeded = false;
+    // The working view is read only by a transaction that resolves inputs against it: an undecoded
+    // (Dijkstra) one, or a Conway one that is phase2Relevant. Updates made after the last such
+    // transaction are never read, so skip them (-1: no transaction reads the view at all).
+    int lastNeedingWorking = -1;
+    for (int i = transactions.size() - 1; i >= 0; i--) {
+      ConwayBlockBody.BlockTransaction t = transactions.get(i);
+      if (!t.decoded() || isPhase2Relevant(t, generation)) {
+        lastNeedingWorking = i;
+        break;
+      }
+    }
     for (int txIndex = 0; txIndex < transactions.size(); txIndex++) {
       ConwayBlockBody.BlockTransaction bt = transactions.get(txIndex);
       // R5-S2-02: decode each undecoded Dijkstra transaction once here; dijkstraPhase2 reuses
@@ -3971,8 +3983,7 @@ public final class BlockValidator {
       // W42-3: a scriptless is_valid=false disagrees with evaluation (every script passed). The
       // Plutus arm below covers a transaction that has scripts. Below W42 this stays unreported,
       // as the ranking-block monitor already left it.
-      boolean phase2Relevant =
-          bt.witnessSet().hasPlutus() || (generation.atLeast(LeiosPrototype.W42) && !bt.valid());
+      boolean phase2Relevant = isPhase2Relevant(bt, generation);
       TxInputPlan.Resolved resolved =
           phase2Relevant
               ? new TxInputPlan(
@@ -4021,13 +4032,16 @@ public final class BlockValidator {
       // - invalid (is_valid=false): remove collateral inputs and produce only the collateral
       //   return at index |outputs| (cardano-ledger a8202cd7f3, Babbage/Collateral.hs:43-60
       //   collOuts, applied by Babbage/Rules/Utxo.hs:488-497).
+      if (txIndex >= lastNeedingWorking) {
+        continue; // no later transaction reads the working view
+      }
       if (bt.valid()) {
         for (Transaction.Input in : bt.tx().inputs()) {
           working.remove(in);
         }
         List<Transaction.Output> outs = bt.tx().outputs();
         for (int i = 0; i < outs.size(); i++) {
-          working.put(
+          working.putFresh(
               new Transaction.Input(bt.tx().txId(), i), LedgerValidator.entryOf(outs.get(i)));
         }
       } else if (bt.tx().collateral() != null) {
@@ -4035,7 +4049,7 @@ public final class BlockValidator {
           working.remove(in);
         }
         if (bt.tx().collateral().returnOutput() != null) {
-          working.put(
+          working.putFresh(
               new Transaction.Input(bt.tx().txId(), bt.tx().outputs().size()),
               LedgerValidator.entryOf(bt.tx().collateral().returnOutput()));
         }
@@ -4066,6 +4080,13 @@ public final class BlockValidator {
       out.addAll(messages);
     }
     return out;
+  }
+
+  /** A decoded transaction whose inputs phase 2 resolves: it has Plutus, or (W42+) is_valid=false. */
+  private static boolean isPhase2Relevant(
+      ConwayBlockBody.BlockTransaction bt, LeiosPrototype generation) {
+    return bt.witnessSet().hasPlutus()
+        || (generation.atLeast(LeiosPrototype.W42) && !bt.valid());
   }
 
   /**
