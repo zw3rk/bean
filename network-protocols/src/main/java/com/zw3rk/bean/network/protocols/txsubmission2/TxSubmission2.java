@@ -128,7 +128,16 @@ public final class TxSubmission2 {
         yield w.writeBreak().toByteArray();
       }
       case TxSubmission2Message.ReplyTxs r -> {
-        yield encodeReplyTxs(r.txs(), eraIndex);
+        if (r.eras().isEmpty()) {
+          yield encodeReplyTxs(r.txs(), eraIndex);
+        }
+        CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3).beginIndefiniteArray();
+        for (int i = 0; i < r.txs().size(); i++) {
+          int itemEra = r.eraOf(i);
+          w.writeArrayHeader(2).writeUInt(itemEra >= 0 ? itemEra : eraIndex);
+          w.writeTag(24).writeBytes(r.txs().get(i));
+        }
+        yield w.writeBreak().toByteArray();
       }
     };
   }

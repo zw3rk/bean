@@ -25,12 +25,15 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
@@ -62,12 +65,12 @@ import java.util.function.Supplier;
  * non-integral (floating-point) numbers upstream was not read, so doubles use Java's
  * {@link Double#toString(double)}; treat byte-equality of fractional fields as unverified.
  *
- * <p>Two modes: the {@code LocliTraceEmitter(Appendable, ...)} constructors are synchronous —
- * each {@code emit} formats and writes one {@code putStrLn}-style line under a write lock,
- * flushing per line when the sink is a {@link java.io.Writer}. The {@link #async(Appendable)}
- * factories return a lock-free buffered emitter: the caller thread only stamps {@code at} and
- * the thread id and enqueues, while a single daemon {@code bean-locli-trace-writer} thread
- * drains batches into a reused buffer and flushes once per batch.
+ * <p>Two modes: the {@code LocliTraceEmitter(Appendable, ...)} constructors are synchronous — each
+ * {@code emit} formats and writes one {@code putStrLn}-style line under a write lock, flushing per
+ * line when the sink is a {@link java.io.Writer}. The {@link #async(Appendable)} factories return a
+ * buffered emitter: the caller thread only stamps {@code at} and the thread id and enqueues, while
+ * a single daemon {@code bean-locli-trace-writer} thread drains batches into a reused buffer and
+ * flushes once per batch.
  */
 public final class LocliTraceEmitter implements Flushable, Closeable {
 
@@ -95,6 +98,10 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   private final Thread writer;
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicBoolean closed = new AtomicBoolean(false);
+  private final Object lifecycle = new Object();
+  private final Set<FlushBarrier> pendingBarriers = new HashSet<>();
+  private volatile IOException writerFailure;
+  static final long SHUTDOWN_TIMEOUT_MILLIS = 5_000;
 
   /**
    * @param out sink receiving one JSON line plus {@code '\n'} per event
@@ -138,9 +145,8 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   }
 
   /**
-   * Lock-free buffered emitter: {@code emit} never blocks on I/O and never takes the write lock.
-   * Events that arrive while the bounded queue is full are dropped and counted in {@link
-   * #droppedCount()}.
+   * Buffered emitter: {@code emit} never blocks on I/O and never takes the write lock. Events that
+   * arrive while the bounded queue is full are dropped and counted in {@link #droppedCount()}.
    *
    * @param out sink receiving one JSON line plus {@code '\n'} per event
    */
@@ -218,9 +224,9 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   }
 
   /**
-   * Async fast path: validates and stamps on the caller thread, then enqueues without holding
-   * any I/O lock. Never blocks: a full queue drops and counts. The queued map must not be
-   * mutated after this call returns; every {@code TraceEvents} factory hands over a fresh map.
+   * Async fast path: validates and stamps on the caller thread, then enqueues without holding any
+   * I/O lock. A full queue drops and counts rather than waiting for space. The queued map must not
+   * be mutated after this call returns; every {@code TraceEvents} factory hands over a fresh map.
    */
   private void emitAsync(String namespace, Map<String, Object> data) {
     Objects.requireNonNull(namespace, "namespace");
@@ -228,15 +234,17 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     if (!data.containsKey("kind")) {
       throw new IllegalArgumentException("trace data must carry a 'kind' key");
     }
-    if (closed.get()) {
-      throw new IllegalStateException("locli trace emitter is closed");
-    }
     Instant at = clock.get();
     Objects.requireNonNull(at, "at");
     String tid = thread.get();
     Objects.requireNonNull(tid, "thread");
-    if (!queue.offer(new QueuedEvent(namespace, data, at, tid))) {
-      dropped.incrementAndGet();
+    synchronized (lifecycle) {
+      if (closed.get()) {
+        throw new IllegalStateException("locli trace emitter is closed");
+      }
+      if (!queue.offer(new QueuedEvent(namespace, data, at, tid))) {
+        dropped.incrementAndGet();
+      }
     }
   }
 
@@ -421,22 +429,37 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
       }
       return;
     }
-    if (closed.get()) {
-      flushOut();
-      return;
-    }
     if (Thread.currentThread() == writer) {
       flushOut();
       return;
     }
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SHUTDOWN_TIMEOUT_MILLIS);
     FlushBarrier barrier = new FlushBarrier();
-    try {
-      queue.put(barrier);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted while flushing locli trace", e);
+    synchronized (lifecycle) {
+      while (true) {
+        if (writerFailure != null) {
+          throw writerFailure;
+        }
+        if (closed.get()) {
+          throw new IOException("locli trace emitter is closed");
+        }
+        if (queue.offer(barrier)) {
+          pendingBarriers.add(barrier);
+          break;
+        }
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          throw new IOException("timed out admitting locli trace flush");
+        }
+        try {
+          TimeUnit.NANOSECONDS.timedWait(lifecycle, remaining);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new IOException("interrupted while flushing locli trace", e);
+        }
+      }
     }
-    barrier.await();
+    barrier.await(deadline);
   }
 
   @Override
@@ -447,35 +470,42 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
       }
       return;
     }
-    if (!closed.compareAndSet(false, true)) {
-      flushOut();
-      return;
+    synchronized (lifecycle) {
+      closed.set(true);
+      lifecycle.notifyAll();
     }
     if (Thread.currentThread() == writer) {
-      flushOut();
       return;
     }
-    FlushBarrier barrier = new FlushBarrier();
     try {
-      queue.put(barrier);
+      writer.join(SHUTDOWN_TIMEOUT_MILLIS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IOException("interrupted while closing locli trace", e);
     }
-    barrier.await();
-    try {
-      queue.put(POISON);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted while closing locli trace", e);
+    if (writer.isAlive()) {
+      IOException failure = new IOException("timed out closing locli trace");
+      failBarriers(failure);
+      writer.interrupt();
+      throw failure;
     }
-    try {
-      writer.join();
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new IOException("interrupted while closing locli trace", e);
+    if (writerFailure != null) {
+      throw writerFailure;
     }
-    flushOut();
+  }
+
+  private void failBarriers(IOException failure) {
+    synchronized (lifecycle) {
+      closed.set(true);
+      if (writerFailure == null) {
+        writerFailure = failure;
+      }
+      for (FlushBarrier barrier : pendingBarriers) {
+        barrier.complete(writerFailure);
+      }
+      pendingBarriers.clear();
+      lifecycle.notifyAll();
+    }
   }
 
   private void flushOut() throws IOException {
@@ -495,68 +525,65 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
     try {
       while (true) {
         batch.clear();
-        Object first;
-        try {
-          first = queue.take();
-        } catch (InterruptedException e) {
-          if (closed.get()) {
-            break;
+        Object first = queue.poll(100, TimeUnit.MILLISECONDS);
+        if (first == null) {
+          synchronized (lifecycle) {
+            if (closed.get() && queue.isEmpty()) {
+              break;
+            }
           }
           continue;
         }
-        if (first == POISON) {
-          break;
-        }
         batch.add(first);
         queue.drainTo(batch, ASYNC_BATCH_MAX - 1);
-        boolean poisonSeen = false;
+        synchronized (lifecycle) {
+          lifecycle.notifyAll();
+        }
         for (Object item : batch) {
-          if (item == POISON) {
-            poisonSeen = true;
-            break;
-          }
           if (item instanceof FlushBarrier barrier) {
             writeAndFlushBuffer(buf);
-            try {
-              flushOut();
-            } catch (IOException e) {
-              LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
+            flushOut();
+            synchronized (lifecycle) {
+              pendingBarriers.remove(barrier);
+              barrier.complete(null);
             }
-            barrier.latch.countDown();
             continue;
           }
           QueuedEvent event = (QueuedEvent) item;
           formatLine(buf, event.namespace, event.data, event.at, event.threadId);
         }
         writeAndFlushBuffer(buf);
-        try {
-          flushOut();
-        } catch (IOException e) {
-          LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
-        }
-        if (poisonSeen) {
-          break;
-        }
+        flushOut();
+      }
+      flushOut();
+    } catch (Throwable failure) {
+      failBarriers(new IOException("locli trace writer failed", failure));
+      LOG.log(System.Logger.Level.WARNING, "locli trace writer failed: " + failure);
+      if (failure instanceof Error error) {
+        throw error;
       }
     } finally {
-      try {
-        flushOut();
-      } catch (IOException e) {
-        LOG.log(System.Logger.Level.WARNING, "locli trace flush failed: " + e);
+      // Includes barriers already drained into the local batch when formatting or I/O failed.
+      synchronized (lifecycle) {
+        closed.set(true);
+        for (FlushBarrier barrier : pendingBarriers) {
+          barrier.complete(
+              writerFailure != null
+                  ? writerFailure
+                  : new IOException("locli trace writer stopped before flush"));
+        }
+        pendingBarriers.clear();
+        queue.clear();
+        lifecycle.notifyAll();
       }
     }
   }
 
-  private void writeAndFlushBuffer(StringBuilder buf) {
-    if (buf.length() == 0) {
-      return;
-    }
-    try {
+  private void writeAndFlushBuffer(StringBuilder buf) throws IOException {
+    if (buf.length() != 0) {
       out.append(buf);
-    } catch (IOException e) {
-      LOG.log(System.Logger.Level.WARNING, "locli trace write failed: " + e);
+      buf.setLength(0);
     }
-    buf.setLength(0);
   }
 
   /** One queued event with its caller-stamped timestamp and emitting thread id. */
@@ -567,15 +594,27 @@ public final class LocliTraceEmitter implements Flushable, Closeable {
   private static final class FlushBarrier {
     final CountDownLatch latch = new CountDownLatch(1);
 
-    void await() throws IOException {
+    private volatile IOException failure;
+
+    synchronized void complete(IOException failure) {
+      if (latch.getCount() != 0) {
+        this.failure = failure;
+        latch.countDown();
+      }
+    }
+
+    void await(long deadline) throws IOException {
       try {
-        latch.await();
+        if (!latch.await(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+          throw new IOException("timed out flushing locli trace");
+        }
+        if (failure != null) {
+          throw failure;
+        }
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         throw new IOException("interrupted while flushing locli trace", e);
       }
     }
   }
-
-  private static final Object POISON = new Object();
 }

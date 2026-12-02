@@ -81,8 +81,7 @@ final class Regression_zd224_review_tx_diffuse_failure_logs_no_error {
             (fromIndex, max) -> {
               throw new IllegalStateException("injected in the tx-diffuse provider");
             };
-        N2nDuplex.startProvider(
-            ourMux, new N2nDuplex.TxSide(throwing, null), () -> 6, () -> false);
+        N2nDuplex.startProvider(ourMux, new N2nDuplex.TxSide(throwing, null), () -> 6);
         var txsub = peerMux.responderChannel(MiniProtocolId.TX_SUBMISSION2);
         txsub.receive(TxSubmission2::decode);
         txsub.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 0, 3)));

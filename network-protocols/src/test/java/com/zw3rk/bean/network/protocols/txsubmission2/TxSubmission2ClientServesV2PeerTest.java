@@ -109,7 +109,7 @@ final class TxSubmission2ClientServesV2PeerTest {
   }
 
   private static TxSubmission2Message ask(MuxChannel consumer, TxSubmission2Message request) {
-    consumer.send(TxSubmission2.encode(request));
+    consumer.send(TxSubmission2.encode(request, TxSubmission2.DIJKSTRA_ERA));
     return consumer.receive(TxSubmission2::decode, 10_000_000_000L);
   }
 
@@ -184,7 +184,10 @@ final class TxSubmission2ClientServesV2PeerTest {
     Peer p = start(mempool(3));
     ask(p.consumer(), new TxSubmission2Message.RequestTxIds(true, 0, 3));
     ask(p.consumer(), new TxSubmission2Message.RequestTxIds(false, 2, 0));
-    p.consumer().send(TxSubmission2.encode(new TxSubmission2Message.RequestTxs(List.of(id(0)))));
+    p.consumer()
+        .send(
+            TxSubmission2.encode(
+                new TxSubmission2Message.RequestTxs(List.of(id(0))), TxSubmission2.DIJKSTRA_ERA));
     p.provider().join(10_000);
     assertFalse(p.provider().isAlive());
     assertInstanceOf(

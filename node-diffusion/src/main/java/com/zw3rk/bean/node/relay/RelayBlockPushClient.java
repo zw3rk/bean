@@ -117,10 +117,17 @@ public final class RelayBlockPushClient {
     long acked = 0;
     long nacked = 0;
     try {
-      while (running.getAsBoolean()) {
+      while (running.getAsBoolean()
+          && !channel.isClosed()
+          && !Thread.currentThread().isInterrupted()) {
         Optional<BlockSource.Next> next = source.awaitNext(cursor, NEXT_BLOCK_POLL);
+        if (!running.getAsBoolean()
+            || channel.isClosed()
+            || Thread.currentThread().isInterrupted()) {
+          return;
+        }
         if (next.isEmpty()) {
-          continue; // timeout with no newer forge — loop to re-check running
+          continue; // timeout with no newer forge — re-check connection and interruption
         }
         BlockSource.Next n = next.get();
         cursor = n.version();

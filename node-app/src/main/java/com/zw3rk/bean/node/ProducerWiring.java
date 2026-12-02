@@ -641,13 +641,13 @@ final class ProducerWiring {
 
         @Override
         public void blockForged(long slot, byte[] hash, long blockNo, byte[] prevHashOrNull) {
-          // Before the supplier: emit does not run it when the trace is off, and a later fetch of
-          // this hash must still be suppressed after the block leaves the chain (BlockProp.hs).
-          LocliForgedHashes.note(hash);
           LocliTraceHookup.emit(
-              () ->
-                  TraceEvents.forgedBlock(
-                      slot, LocliTraceHookup.hex(hash), blockNo, prevHashHex(prevHashOrNull)));
+              () -> {
+                // Only traced forges need suppression in later BlockFetch trace events.
+                LocliForgedHashes.note(hash);
+                return TraceEvents.forgedBlock(
+                    slot, LocliTraceHookup.hex(hash), blockNo, prevHashHex(prevHashOrNull));
+              });
         }
 
         @Override

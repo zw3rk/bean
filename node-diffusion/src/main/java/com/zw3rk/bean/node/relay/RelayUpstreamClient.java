@@ -369,6 +369,7 @@ public final class RelayUpstreamClient {
     while (running.getAsBoolean()) {
       Mux mux = null;
       AutoCloseable leios = null;
+      Thread pushWorker = null;
       AtomicReference<String> dropReason = new AtomicReference<>();
       long sessionStartNanos = System.nanoTime();
       boolean wasUp = false;
@@ -422,7 +423,7 @@ public final class RelayUpstreamClient {
           // RelayAuth has no acknowledgement, so wait for the relay to speak on a post-auth id.
           awaitPromotion(promoted, relayHost, relayPort);
           // Push our mempool to the relay (initiator half of the diffusion bundle).
-          N2nDuplex.startProvider(mux, transactions, spec.eraIndexOrConway(), () -> false);
+          N2nDuplex.startProvider(mux, transactions, spec.eraIndexOrConway());
           // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
@@ -434,22 +435,24 @@ public final class RelayUpstreamClient {
           // this authenticated duplex the instant it forges, so the relay ingests it without a pull
           // round trip. Its own virtual thread; it returns on a drop (send/receive throws) and the
           // serve loop below re-dials, starting a fresh push client that resumes from the latest
-          // forge. Never closes the mux itself (the serve loop owns teardown).
+          // forge. A missed ack closes the mux; the serve loop owns worker teardown.
           if (pushSource != null && RelayBlockPush.enabled()) {
             final Mux pushMux = mux;
-            Thread.ofVirtual()
-                .name("producer-block-push")
-                // WS78: per-connection — an Error ends this connection; the loop below re-dials.
-                .uncaughtExceptionHandler(
-                    PeerThreadFailures.endsConnection("producer-block-push", pushMux))
-                .start(
-                    () ->
-                        new RelayBlockPushClient(
-                                pushMux.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
-                                pushSource,
-                                running,
-                                pushMux::close)
-                            .run());
+            pushWorker =
+                Thread.ofVirtual()
+                    .name("producer-block-push")
+                    // WS78: per-connection — an Error ends this connection; the loop below
+                    // re-dials.
+                    .uncaughtExceptionHandler(
+                        PeerThreadFailures.endsConnection("producer-block-push", pushMux))
+                    .start(
+                        () ->
+                            new RelayBlockPushClient(
+                                    pushMux.channel(MiniProtocolId.RELAY_BLOCK_PUSH),
+                                    pushSource,
+                                    running,
+                                    pushMux::close)
+                                .run());
           }
           markUp(status, chainToServe);
           wasUp = true;
@@ -510,6 +513,7 @@ public final class RelayUpstreamClient {
       } finally {
         closeLeiosQuietly(leios); // interrupt+join the Leios responders BEFORE the mux goes away
         closeQuietly(mux);
+        stopPushWorker(pushWorker);
       }
       // The session ended (dropped, or the park loop exited): reflect DOWN and keep the heartbeat
       // beating through the downtime so a sustained-dead egress crosses into ALARM in the log.
@@ -760,6 +764,36 @@ public final class RelayUpstreamClient {
                 mux.close();
               }
             });
+  }
+
+  /** Reap the connection-owned worker even when the block source has no new forge. */
+  static void stopPushWorker(Thread worker) {
+    if (worker == null) {
+      return;
+    }
+    worker.interrupt();
+    // Teardown also runs after the serving thread was interrupted. Still join the worker,
+    // then restore that status so shutdown cannot accidentally turn into a reconnect.
+    boolean interrupted = Thread.interrupted();
+    long deadline = System.nanoTime() + 2_000_000_000L;
+    try {
+      while (worker.isAlive()) {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) {
+          LOG.log(System.Logger.Level.WARNING, "relay block-push worker did not stop within 2 s");
+          break;
+        }
+        try {
+          worker.join(java.time.Duration.ofNanos(remaining));
+        } catch (InterruptedException stopped) {
+          interrupted = true;
+        }
+      }
+    } finally {
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   private static void closeQuietly(Mux mux) {

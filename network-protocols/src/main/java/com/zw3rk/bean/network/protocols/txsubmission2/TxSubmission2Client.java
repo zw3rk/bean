@@ -121,32 +121,32 @@ public final class TxSubmission2Client {
   // ledger as an era mismatch). A supplier so it tracks the tip across the fork.
   private final IntSupplier eraIndex;
   private int cursor; // mempool index of the next entry to announce
-  // announced-not-acknowledged entries keyed by txid for lookup, plus FIFO announce slots so
+  // announced-not-acknowledged entries keyed by (era, txid) for lookup, plus FIFO announce slots so
   // duplicate announcements of the same txid (e.g. re-admitted after a rollback) preserve exact
   // per-announcement acknowledgement accounting
   private final LinkedHashMap<TxKey, TxProvider.Entry> outstanding = new LinkedHashMap<>();
 
   /**
-   * PERF-BYTES-4-2: a binary txid key (equality identical to the old hex-{@code String} keys; hex
-   * is formatted only in the two {@code ProtocolException} messages).
+   * PERF-BYTES-4-2: a binary era-bound txid key (hex is formatted only in the two {@code
+   * ProtocolException} messages).
    */
-  private record TxKey(byte[] bytes, int hash) {
-    static TxKey of(byte[] txId) {
+  private record TxKey(int era, byte[] bytes, int hash) {
+    static TxKey of(int era, byte[] txId) {
       byte[] copy = txId.clone();
-      return new TxKey(copy, Arrays.hashCode(copy));
+      return new TxKey(era, copy, 31 * era + Arrays.hashCode(copy));
     }
 
     /**
      * A lookup-only key over {@code txId} without cloning it. For read-only map lookups only; the
      * announce path (which retains keys) keeps using {@link #of}.
      */
-    static TxKey wrap(byte[] txId) {
-      return new TxKey(txId, Arrays.hashCode(txId));
+    static TxKey wrap(int era, byte[] txId) {
+      return new TxKey(era, txId, 31 * era + Arrays.hashCode(txId));
     }
 
     @Override
     public boolean equals(Object o) {
-      return o instanceof TxKey k && Arrays.equals(bytes, k.bytes);
+      return o instanceof TxKey k && era == k.era && Arrays.equals(bytes, k.bytes);
     }
 
     @Override
@@ -354,16 +354,17 @@ public final class TxSubmission2Client {
       }
     }
     List<TxSubmission2Message.TxIdAndSize> announced = new ArrayList<>(fresh.size());
+    int announcedEra = eraIndex.getAsInt();
     for (TxProvider.Entry e : fresh) {
       int position = cursor++;
-      TxKey k = key(e.txId());
+      TxKey k = TxKey.of(announcedEra, e.txId());
       AnnouncementSlot slot = new AnnouncementSlot(k, position);
       outstandingSlots.addLast(slot);
       outstandingCounts.merge(k, 1, Integer::sum);
       // NET4-2: every fresh announcement is servable until requested or acknowledged.
       unrequestedSlots.computeIfAbsent(k, x -> new ArrayDeque<>()).addLast(slot);
       outstanding.put(k, e);
-      announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size()));
+      announced.add(new TxSubmission2Message.TxIdAndSize(e.txId(), e.size(), announcedEra));
     }
     // POOLCRY-2: the consumer must acknowledge as it pulls; if it keeps requesting fresh txids
     // without acking, `outstanding` (each entry pinning a transaction's bytes) would grow without
@@ -390,7 +391,7 @@ public final class TxSubmission2Client {
               + idListEntries(announced));
     }
     channel.send(
-        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced), eraIndex.getAsInt()));
+        TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(announced), announcedEra));
     return true;
   }
 
@@ -414,7 +415,7 @@ public final class TxSubmission2Client {
     TxKey[] probes = new TxKey[request.txIds().size()];
     int pi = 0;
     for (byte[] txId : request.txIds()) {
-      TxKey probe = TxKey.wrap(txId);
+      TxKey probe = TxKey.wrap(request.eraOf(pi), txId);
       probes[pi++] = probe;
       need.merge(probe, 1, Integer::sum);
     }
@@ -433,6 +434,8 @@ public final class TxSubmission2Client {
       }
     }
     List<byte[]> txs = new ArrayList<>(request.txIds().size());
+    List<Integer> eras = new ArrayList<>(request.txIds().size());
+    List<byte[]> servedIds = new ArrayList<>(request.txIds().size());
     long bytes = 0;
     List<byte[]> ids = request.txIds();
     int i = 0;
@@ -452,9 +455,8 @@ public final class TxSubmission2Client {
       }
       txs.add(e.tx());
       markOneServed(k);
-      // I1: the body is on its way to the peer — the network has it. Marked here, not at
-      // announcement, because an announced-but-never-requested id was never diffused.
-      provider.markServed(e.txId());
+      eras.add(k.era());
+      servedIds.add(e.txId());
     }
     if (truncated) {
       // NET29-1: the consumer treats requested-but-omitted ids as dropped and acknowledges the
@@ -478,7 +480,6 @@ public final class TxSubmission2Client {
       cursor = Math.max(0, rewind);
     }
     // Debug: the peer requested the full transaction bytes — the definitive diffusion hand-off.
-    int arm = eraIndex.getAsInt();
     // PERF-ALLOC-4-3: guard the idList hex rendering so it runs only when traced.
     if (TXSUB_TRACE) {
       trace(
@@ -495,11 +496,12 @@ public final class TxSubmission2Client {
     // spam.
     if (DIFFUSE_HEX) {
       HexFormat hex = HexFormat.of();
-      for (byte[] tx : txs) {
+      for (int j = 0; j < txs.size(); j++) {
+        byte[] tx = txs.get(j);
         LOG.log(
             System.Logger.Level.INFO,
             "[txdiffuse-hex] eraArm="
-                + arm
+                + eras.get(j)
                 + " arity="
                 + standaloneArity(tx)
                 + " len="
@@ -508,7 +510,11 @@ public final class TxSubmission2Client {
                 + hex.formatHex(tx));
       }
     }
-    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs), arm));
+    channel.send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxs(txs, eras)));
+    // A failed bearer write must never mark an undelivered body as diffused.
+    for (byte[] txId : servedIds) {
+      provider.markServed(txId);
+    }
   }
 
   /** Mark the earliest unrequested announcement slot for {@code k} as served (O(1)). */
@@ -586,9 +592,5 @@ public final class TxSubmission2Client {
       hex.formatHex(sb, entries.get(i).txId());
     }
     return sb.toString();
-  }
-
-  private static TxKey key(byte[] txId) {
-    return TxKey.of(txId);
   }
 }
