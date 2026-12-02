@@ -299,6 +299,7 @@ public final class ChainDb implements AutoCloseable {
   // re-append. Written only under `this`; volatile so appendCount() reads it lock-free.
   private volatile long appends;
   private volatile boolean closed;
+  private volatile RuntimeException storeFailure;
 
   // The adoption seam (see AdoptionObserver). Set once by node wiring right after construction;
   // volatile so lock-free readers see it.
@@ -842,6 +843,7 @@ public final class ChainDb implements AutoCloseable {
    * #MAX_SETTLE_BACKLOG}.
    */
   private boolean addBlockLocked(Block block) {
+    requireMutable();
     StoredBlock currentTip = fragment.liveTip();
     ChainExtension.Parent parent =
         currentTip != null ? parentOf(currentTip) : immutable.tipParent().orElse(bootstrapParent);
@@ -942,7 +944,7 @@ public final class ChainDb implements AutoCloseable {
    * before parking; every settle removal / rollback / close bumps the version under the same lock.
    */
   private void awaitBacklogRoom(long[] monitorWaitOut) {
-    while (!closed) {
+    while (!closed && storeFailure == null) {
       long progressSeen = settleProgressVersion; // capture BEFORE the predicate check
       long tEnter = monitorWaitOut == null ? 0L : System.nanoTime();
       synchronized (this) {
@@ -955,7 +957,7 @@ public final class ChainDb implements AutoCloseable {
       }
       settleLock.lock();
       try {
-        if (settleProgressVersion == progressSeen && !closed) {
+        if (settleProgressVersion == progressSeen && !closed && storeFailure == null) {
           try {
             settleProgressed.await(); // untimed, like the original monitor wait
           } catch (InterruptedException interrupted) {
@@ -1110,13 +1112,16 @@ public final class ChainDb implements AutoCloseable {
         // Park while there is nothing beyond k to settle OR a trusted deep re-anchor holds the
         // settler paused (reanchorPauses > 0) — the latter keeps the settler from draining the
         // re-anchor's target block out of the fragment while the re-anchor runs (LOWLVL-3 / E5).
-        while ((fragment.count() <= k || reanchorPauses > 0) && !closed) {
+        while ((fragment.count() <= k || reanchorPauses > 0) && !closed && storeFailure == null) {
           try {
             wait();
           } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return;
           }
+        }
+        if (storeFailure != null) {
+          return; // poisoned durability cannot be retried or drained at close
         }
         if (closed) {
           break; // fall through to the close drain below, off the monitor
@@ -1130,6 +1135,10 @@ public final class ChainDb implements AutoCloseable {
         settleOldestBeyondK();
         backoffMs = 0; // made progress (or nothing to do) — clear the backoff
       } catch (RuntimeException settleFailed) {
+        if (immutable.durabilityFailed()) {
+          latchStoreFailure(settleFailed);
+          throw settleFailed;
+        }
         LOG.log(
             System.Logger.Level.WARNING,
             "chaindb-settler: settle failed (retrying, node stays alive): " + settleFailed);
@@ -1246,6 +1255,7 @@ public final class ChainDb implements AutoCloseable {
   private boolean settleOldestBeyondK() {
     StoredBlock oldest;
     synchronized (this) {
+      requireHealthy();
       // Nothing beyond k to settle, or a trusted deep re-anchor has the settler paused (do not
       // settle its target block out from under it — closes the race where the settler slips one
       // more
@@ -1374,6 +1384,7 @@ public final class ChainDb implements AutoCloseable {
     while (!closed) {
       boolean quiescent;
       synchronized (this) {
+        requireHealthy();
         // The count alone is not the barrier: an in-flight settle has appended but not yet
         // removed its block, so size == k can still hide one unsettled block. Wait for the
         // fence too (SECURITY CON-1: the flag is cleared under this monitor after the removal).
@@ -1399,28 +1410,68 @@ public final class ChainDb implements AutoCloseable {
    * flush. A no-op when nothing is owed.
    */
   public void sync() {
-    synchronized (durabilitySyncMonitor) {
-      if (!pendingSync) {
-        return;
+    try {
+      synchronized (durabilitySyncMonitor) {
+        requireHealthy();
+        if (!pendingSync) {
+          return;
+        }
+        durabilitySync.sync();
+        pendingSync = false;
       }
-      durabilitySync.sync();
-      pendingSync = false;
+    } catch (RuntimeException failure) {
+      if (immutable.durabilityFailed()) {
+        // Acquire the adoption monitor only AFTER releasing the durability monitor.
+        latchStoreFailure(failure);
+      }
+      throw failure;
+    }
+  }
+
+  private void requireHealthy() {
+    RuntimeException failure = storeFailure;
+    if (failure != null) {
+      throw new StorageException("ChainDb durability failed; mutations are disabled", failure);
+    }
+    if (immutable.durabilityFailed()) {
+      throw new StorageException("ChainDb has an unrecoverable fsync failure");
+    }
+  }
+
+  /** Caller holds the same monitor as close and adoption, including timed and fork appends. */
+  private void requireMutable() {
+    if (closed) {
+      throw new StorageException("ChainDb is closed; mutations are disabled");
+    }
+    requireHealthy();
+  }
+
+  private void latchStoreFailure(RuntimeException failure) {
+    synchronized (this) {
+      if (storeFailure == null) {
+        storeFailure = failure;
+      }
+      notifyAll();
+      bumpSettleProgress();
     }
   }
 
   /**
    * The coalescing durability daemon (ADR-0034): every {@link #SYNC_INTERVAL_MS} it issues one
    * {@code immutable.sync()} when a settlement is owed — so a burst of settle-appends shares a
-   * single force, off the settler/forge threads. Best-effort: a failed force re-flags {@code
-   * pendingSync} to retry next cycle, and {@link #close()}'s {@code immutable.close()} force is the
-   * durability backstop.
+   * single force, off the settler/forge threads. A poisoned segment stops the daemon and reaches
+   * the node's background failure handler; only failures without lost durability may be retried.
    */
   private void syncLoop() {
     while (awaitSyncInterval()) {
       try {
         sync();
       } catch (RuntimeException forceFailed) {
-        // sync() leaves the signal set on failure; retry next cycle, with close() as the backstop.
+        if (storeFailure != null || immutable.durabilityFailed()) {
+          latchStoreFailure(forceFailed);
+          throw forceFailed;
+        }
+        // A non-durability failure leaves the signal set for the next cycle.
       }
     }
   }
@@ -1579,6 +1630,7 @@ public final class ChainDb implements AutoCloseable {
    * the fence instead. A {@code null} return means "no mutation happened".
    */
   private Boolean rollbackToLocked(byte[] hash, boolean allowDeepRollback, boolean fenceHeld) {
+    requireMutable();
     StoredBlock inFragment = fragment.byHash(hash);
     if (inFragment != null) {
       if (!allowDeepRollback && rollbackDepthExceedsK(inFragment.blockNo())) {
@@ -1941,6 +1993,7 @@ public final class ChainDb implements AutoCloseable {
       List<Block> newBlocks,
       boolean allowDeepRollback,
       boolean fenceHeld) {
+    requireMutable();
     // One publication for the whole switch (rollback + N appends, and the restore on the failure
     // path): a lock-free tip reader must see the pre-switch chain or the post-switch chain, never
     // the chain part-way through a reorg. Balanced in the finally below.

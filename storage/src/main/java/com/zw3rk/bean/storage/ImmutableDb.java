@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.NavigableMap;
 import java.util.Optional;
@@ -250,6 +251,11 @@ public final class ImmutableDb implements AutoCloseable {
   // (upstream: ClosedDBError on any read of a closed DB, ImmutableDB/Impl/State.hs at
   // ouroboros-consensus 0ce94ef21; RethrowPolicy maps it to ShutdownNode, as StorageFailures does).
   private volatile boolean closed;
+  private volatile boolean durabilityFailed;
+
+  // A valid sidecar was published only after sync. Keep its extents when record validation falls
+  // back to scanning: a framing error inside that prefix must never authorize a torn-tail heal.
+  private final Map<Integer, Long> committedExtents = new HashMap<>();
 
   // Count of fsyncs (channel.force) this store has issued — observability + the test seam that pins
   // the deferred-fsync path: settlement appends fsync=false, so fsyncs come only from sync()/close.
@@ -401,50 +407,72 @@ public final class ImmutableDb implements AutoCloseable {
       throw new StorageException(
           "out-of-order append: expected block " + (current.blockNo() + 1) + " but got " + blockNo);
     }
-    // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
-    // segment stays open for reads; only the tail moves.
-    if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
-      // Force the segment being sealed BEFORE the new one is published. createSegmentDurably makes
-      // the new file's directory entry durable; reopen scans every segment but the highest with
-      // scanComplete, which throws on a torn tail. A crash between the directory fsync and a later
-      // force of the old segment would leave it a torn non-tail and the store unopenable. This runs
-      // for a deferred (fsync=false) append too — that is the production settlement path; the cost
-      // is one fsync per seal (512 MiB of chain by default), not per block.
-      if (active.sync()) {
-        fsyncs.incrementAndGet();
-      }
-      active = createSegmentDurably(active.id() + 1);
-    }
-    if (fsync) {
-      // OLDER SEGMENTS FIRST (S-IMM-FORCEORDER). A forced append can follow deferred appends in a
-      // segment that was just sealed, and those must be on disk BEFORE the new record, not after:
-      // forcing the new segment first leaves a window in which a crash makes the newest record
-      // durable while a predecessor is not — a hole in the middle of the very prefix `durableTip`
-      // is about to declare whole, which recovery then meets as a discontinuity. `segments` is a
-      // NavigableMap keyed by segment id, so this iterates in chain order; the active (tail)
-      // segment is excluded because the append below forces it, and that force must come last.
-      for (Segment segment : segments.values()) {
-        if (segment != active && segment.sync()) {
+    try {
+      // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
+      // segment stays open for reads; only the tail moves.
+      if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
+        // Force the segment being sealed BEFORE the new one is published. createSegmentDurably makes
+        // the new file's directory entry durable; reopen scans every segment but the highest with
+        // scanComplete, which throws on a torn tail. A crash between the directory fsync and a later
+        // force of the old segment would leave it a torn non-tail and the store unopenable. This runs
+        // for a deferred (fsync=false) append too — that is the production settlement path; the cost
+        // is one fsync per seal (512 MiB of chain by default), not per block.
+        if (active.sync()) {
           fsyncs.incrementAndGet();
         }
+        active = createSegmentDurably(active.id() + 1);
       }
-    }
-    indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
-    if (fsync) {
-      fsyncs.incrementAndGet();
-      durableTip = tip;
+      if (fsync) {
+        // OLDER SEGMENTS FIRST (S-IMM-FORCEORDER). A forced append can follow deferred appends in a
+        // segment that was just sealed, and those must be on disk BEFORE the new record, not after:
+        // forcing the new segment first leaves a window in which a crash makes the newest record
+        // durable while a predecessor is not — a hole in the middle of the very prefix `durableTip`
+        // is about to declare whole, which recovery then meets as a discontinuity. `segments` is a
+        // NavigableMap keyed by segment id, so this iterates in chain order; the active (tail)
+        // segment is excluded because the append below forces it, and that force must come last.
+        for (Segment segment : segments.values()) {
+          if (segment != active && segment.sync()) {
+            fsyncs.incrementAndGet();
+          }
+        }
+      }
+      indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
+      if (fsync) {
+        fsyncs.incrementAndGet();
+        durableTip = tip;
+      }
+    } catch (RuntimeException failure) {
+      latchDurabilityFailure();
+      throw failure;
     }
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
   public synchronized void sync() {
     requireWritable("sync");
-    for (Segment segment : segments.values()) {
-      if (segment.sync()) {
-        fsyncs.incrementAndGet();
+    syncSegments();
+  }
+
+  private void syncSegments() {
+    try {
+      for (Segment segment : segments.values()) {
+        if (segment.sync()) {
+          fsyncs.incrementAndGet();
+        }
       }
+      durableTip = tip;
+    } catch (RuntimeException failure) {
+      latchDurabilityFailure();
+      throw failure;
     }
-    durableTip = tip;
+  }
+
+  private void latchDurabilityFailure() {
+    durabilityFailed |= segments.values().stream().anyMatch(Segment::durabilityFailed);
+  }
+
+  boolean durabilityFailed() {
+    return durabilityFailed;
   }
 
   /**
@@ -802,7 +830,7 @@ public final class ImmutableDb implements AutoCloseable {
     RuntimeException failure = null;
     try {
       if (!readOnly) {
-        sync();
+        syncSegments();
         writeIndex(); // persist the segment-aware index so the next open skips the scan
       }
     } catch (IOException e) {
@@ -815,18 +843,18 @@ public final class ImmutableDb implements AutoCloseable {
       // below, and the failure still reaches the caller.
       failure = e;
     }
-    try {
-      for (Segment seg : segments.values()) {
+    for (Segment seg : segments.values()) {
+      try {
         seg.retire();
         if (awaitInflightDrained(seg)) {
           seg.close();
         }
-      }
-    } catch (RuntimeException e) {
-      if (failure == null) {
-        failure = e;
-      } else {
-        failure.addSuppressed(e);
+      } catch (RuntimeException e) {
+        if (failure == null) {
+          failure = e;
+        } else {
+          failure.addSuppressed(e);
+        }
       }
     }
     if (failure != null) {
@@ -878,6 +906,12 @@ public final class ImmutableDb implements AutoCloseable {
   // ---- internals --------------------------------------------------------------------------------
 
   private void requireWritable(String operation) {
+    if (closed) {
+      throw new StorageException("ImmutableDb is closed; cannot " + operation);
+    }
+    if (durabilityFailed) {
+      throw new StorageException("ImmutableDb has an unrecoverable fsync failure; cannot " + operation);
+    }
     if (readOnly) {
       throw new IllegalStateException("read-only ImmutableDb cannot " + operation);
     }
@@ -1256,7 +1290,9 @@ public final class ImmutableDb implements AutoCloseable {
       List<Segment.Located> located =
           strict
               ? seg.scanStrict(remaining)
-              : id == highestSegment ? seg.scan(remaining) : seg.scanComplete(remaining);
+              : id == highestSegment
+                  ? seg.scanRecovering(remaining, committedExtents.getOrDefault(id, 0L))
+                  : seg.scanComplete(remaining);
       recoveryRecordInspections += located.size();
       for (Segment.Located loc : located) {
         if (loc.blockNo() < 0 || loc.slotNo() < 0) {
@@ -1462,6 +1498,7 @@ public final class ImmutableDb implements AutoCloseable {
       List<SegMeta> metas = new ArrayList<>();
       Set<Integer> declaredSegmentIds = new HashSet<>();
       long indexedBySegments = 0;
+      boolean staleLengths = false;
       for (int i = 0; i < segCount; i++) {
         int id = in.readInt();
         long firstBlock = in.readLong();
@@ -1501,15 +1538,16 @@ public final class ImmutableDb implements AutoCloseable {
         if (!existsOnDisk
             || (readOnly && !Files.isRegularFile(segmentFile, LinkOption.NOFOLLOW_LINKS))
             || actualLength != m.byteLen()) {
-          return false; // stale: crash tail / prune / seal since the sidecar
+          staleLengths = true; // still parse the extents before falling back to recovery
         }
       }
-      if (actualIds.size() != segCount) {
-        return false; // an extra segment file the sidecar does not know about
-      }
       List<Integer> declaredIds = metas.stream().map(SegMeta::id).sorted().toList();
-      if (!actualIds.equals(declaredIds)) {
-        return false; // duplicate/missing/replaced id despite equal cardinality
+      // These bounds are conservative recovery fences, not a replacement for the authoritative
+      // scan. Even if later sidecar identity checks fail, never shorten its settled prefix.
+      for (SegMeta meta : metas) {
+        if (actualIds.contains(meta.id())) {
+          committedExtents.put(meta.id(), meta.byteLen());
+        }
       }
       long savedFirst = in.readLong();
       long savedCount = in.readLong();
@@ -1530,6 +1568,9 @@ public final class ImmutableDb implements AutoCloseable {
       }
       if (entryCount < 0 || entryCount != savedCount) {
         throw new IOException("corrupt immutable index entry count");
+      }
+      if (staleLengths || !actualIds.equals(declaredIds)) {
+        return false; // append / prune / seal since the sidecar; recover beyond its committed extent
       }
       Entry tipEntry = null;
       java.util.Map<Integer, SegMeta> segmentMetadata = new HashMap<>();

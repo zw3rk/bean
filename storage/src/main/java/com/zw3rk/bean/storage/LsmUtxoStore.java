@@ -1041,9 +1041,36 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     }
     runs.set(published); // from here the merged run is authoritative
 
+    // The published list no longer owns these runs. Retire every mapping before any unlink
+    // can fail; existing reader leases still defer the actual arena release until their exit.
+    Exception cleanupFailure = null;
     for (RunRef old : segment) {
-      closeQuietly(old.run());
-      deleteRunFiles(old.name());
+      try {
+        old.run().close();
+      } catch (RuntimeException failure) {
+        if (cleanupFailure == null) {
+          cleanupFailure = failure;
+        } else {
+          cleanupFailure.addSuppressed(failure);
+        }
+      }
+    }
+    for (RunRef old : segment) {
+      try {
+        deleteRunFiles(old.name());
+      } catch (IOException | RuntimeException failure) {
+        if (cleanupFailure == null) {
+          cleanupFailure = failure;
+        } else {
+          cleanupFailure.addSuppressed(failure);
+        }
+      }
+    }
+    if (cleanupFailure instanceof IOException ioFailure) {
+      throw ioFailure;
+    }
+    if (cleanupFailure instanceof RuntimeException runtimeFailure) {
+      throw runtimeFailure;
     }
   }
 
