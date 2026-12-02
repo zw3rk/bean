@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -182,14 +183,13 @@ final class ReorgCoordinatorTest {
       // and the rollback failure must be attached as suppressed on the apply failure.
       List<ReorgCoordinator.ForkBlock> branch =
           List.of(fork(2, 1, hash(1)), fork(3, 1, hashV(2, 1)));
-      ReorgCoordinator.SwitchResult result =
-          coordinator.reorgReporting(hash(1), point(1, 0), branch, false);
+      RuntimeException failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> coordinator.reorgReporting(hash(1), point(1, 0), branch, false));
 
-      assertFalse(result.switched());
-      ReorgCoordinator.RejectedBlock rejected = result.rejected();
-      assertEquals(0, rejected.index());
-      assertSame(sink.applyFailure, rejected.cause());
-      assertEquals(List.of(sink.rollbackFailure), List.of(rejected.cause().getSuppressed()));
+      assertSame(sink.applyFailure, failure);
+      assertEquals(List.of(sink.rollbackFailure), List.of(failure.getSuppressed()));
       assertEquals(1, db.tip().orElseThrow().blockNo());
       assertTrue(java.util.Arrays.equals(hash(1), db.tip().orElseThrow().hash()));
     }

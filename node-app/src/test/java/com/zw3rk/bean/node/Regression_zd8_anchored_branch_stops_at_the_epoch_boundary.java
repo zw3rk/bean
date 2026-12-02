@@ -51,7 +51,7 @@ import org.junit.jupiter.api.io.TempDir;
  * pre-transition accounts, governance and UTxO (only the committee was masked), so a canonical
  * first block of an epoch could report a false divergence, and an enforcing gate refused it. With
  * {@link AnchoredBranchLedger#withBoundaryCut()} the walk stops at the boundary: the leading blocks
- * are judged, the rest are counted as boundary-unjudged and are neither a divergence nor refused.
+ * are judged; the rest are boundary-unjudged, held under ENFORCE without a false divergence.
  */
 final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
 
@@ -143,21 +143,26 @@ final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
     return List.of(c2.forkBlock(), c3.forkBlock());
   }
 
-  /** (+) with the cut the epoch-1 block is counted unjudged and not refused, even in ENFORCE. */
+  /** The cut reports missing state under ENFORCE while MONITOR remains non-refusing. */
   @Test
-  void aBlockPastTheBoundaryIsCountedUnjudgedNotJudgedAndNotRefused() {
+  void aBlockPastTheBoundaryIsCountedUnjudgedAndHeldUnderEnforce() {
     for (MultiPeerBranchLedgerGate.Mode mode :
         List.of(MultiPeerBranchLedgerGate.Mode.MONITOR, MultiPeerBranchLedgerGate.Mode.ENFORCE)) {
       MultiPeerBranchLedgerGate g = gate(mode, true);
       var verdict = g.validate(b1.point(), false, forkAcrossTheBoundary());
+      boolean enforce = mode == MultiPeerBranchLedgerGate.Mode.ENFORCE;
       assertEquals(
-          ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID, verdict.decision(), "" + mode);
-      assertFalse(verdict.refuse(), mode + ": a boundary-unjudged block is never refused");
+          enforce
+              ? ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE
+              : ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID,
+          verdict.decision(),
+          "" + mode);
+      assertEquals(enforce, verdict.refuse(), mode + ": an unjudged suffix is held under ENFORCE");
       assertEquals(1, g.boundaryUnjudged(), mode + ": one block lies past the boundary");
       assertEquals(0, g.divergentBranches(), mode + ": no false divergence");
       // C5: a branch with an unjudged block is not "validated"; it has its own counter.
       assertEquals(0, g.validatedBranches(), mode + ": not counted as validated");
-      assertEquals(1, g.validatedPartialBranches(), mode + ": counted as validated-partial");
+      assertEquals(enforce ? 0 : 1, g.validatedPartialBranches(), mode + ": monitor-only partial");
     }
   }
 
@@ -184,7 +189,7 @@ final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
   /**
    * Q5: a fork whose FIRST block starts an epoch would be judged against the balances from before
    * the payout (a reachable false refusal under ENFORCE). The production composition wires the cut,
-   * which stops the walk at that block: nothing is judged and nothing is refused. Here the block
+   * which stops the walk at that block: nothing is judged and the branch is held. Here the block
    * spends an output the pre-boundary state does not hold, standing for any rule the boundary
    * changes the answer of.
    */
@@ -202,11 +207,13 @@ final class Regression_zd8_anchored_branch_stops_at_the_epoch_boundary {
     MultiPeerBranchLedgerGate cut = gate(MultiPeerBranchLedgerGate.Mode.ENFORCE, true);
     var verdict = cut.validate(b1.point(), false, fork);
     assertEquals(
-        ChainDbReorgExecutor.BranchLedgerValidator.Decision.VALID, verdict.decision(), "" + verdict);
-    assertFalse(verdict.refuse(), "no false refusal at the first block of an epoch");
+        ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE,
+        verdict.decision(),
+        "" + verdict);
+    assertTrue(verdict.refuse(), "hold without falsely declaring the branch invalid");
     assertEquals(1, cut.boundaryUnjudged());
     assertEquals(0, cut.validatedBranches(), "an unjudged branch is not validated");
-    assertEquals(1, cut.validatedPartialBranches());
+    assertEquals(0, cut.validatedPartialBranches());
 
     // (-) without the cut the same block is judged on the pre-boundary state: the reachable
     // false divergence the cut exists to prevent.

@@ -757,8 +757,22 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     // state and does not read the live tip. WS57 L2c: without a real UTxO pin wired,
     // captureParentFork falls back to the live view (a target that keeps moving until the worker
     // gets to it) and now says so loudly (a WARNING), instead of silently — see its javadoc.
+    if (forwardExtend
+        && ancestor != null
+        && ancestors != null
+        && !ancestors.liveStateAt(ancestor)) {
+      publishVerdict(unavailableVerdict("derived ledger has not applied the monitor parent", true));
+      return null;
+    }
     BooleanSupplier pinStale = forwardExtend ? validator.parentPinStaleAt(ancestor) : null;
     BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
+    if (forwardExtend
+        && ancestor != null
+        && ancestors != null
+        && !ancestors.liveStateAt(ancestor)) {
+      publishVerdict(unavailableVerdict("derived ledger moved while pinning the monitor parent", true));
+      return null;
+    }
     return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale);
   }
 
@@ -1045,14 +1059,28 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   @Override
   public Verdict validate(
       LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
-    if (timing == null) {
-      return validateNow(ancestor, forwardExtend, branch, null, false);
+    if (mode == Mode.ENFORCE && forwardExtend && ancestor != null && ancestors == null) {
+      return unavailableVerdict(
+          "no derived ledger applied point is wired for the candidate parent", false);
     }
-    long started = System.nanoTime();
+    boolean checkLive =
+        mode != Mode.OFF && forwardExtend && ancestor != null && ancestors != null;
+    if (checkLive && !ancestors.liveStateAt(ancestor)) {
+      return unavailableVerdict("derived ledger has not applied the candidate parent", false);
+    }
+    long started = timing == null ? 0L : System.nanoTime();
     try {
-      return validateNow(ancestor, forwardExtend, branch, null, false);
+      Verdict verdict = validateNow(ancestor, forwardExtend, branch, null, false);
+      // A forge can move the sinks while the judge reads them. Such a judgement says nothing
+      // about this branch, including when it reports a missing input: retry after the sinks settle.
+      if (checkLive && !ancestors.liveStateAt(ancestor)) {
+        return unavailableVerdict("derived ledger moved while judging the candidate parent", false);
+      }
+      return verdict;
     } finally {
-      timing.addGateTotal(System.nanoTime() - started);
+      if (timing != null) {
+        timing.addGateTotal(System.nanoTime() - started);
+      }
     }
   }
 
@@ -1329,11 +1357,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     boolean partial = outcome == AnchoredBranchLedger.Outcome.BOUNDARY_UNJUDGED;
     if (partial) {
-      // ZD8: the blocks past the first epoch boundary after the ancestor are not judged (the
-      // transition is not run on a candidate), exactly as the forward path leaves them. Divergences
-      // already found in the leading blocks are reported as such. A boundary-unjudged block is
-      // never refused here, even under ENFORCE: refusing a canonical first block of an epoch would
-      // wedge adoption across every boundary, which is the false positive this replaces.
+      // The transition is not run on a reconstructed candidate, so only the leading blocks
+      // were judged. Keep that evidence, but never admit the unjudged suffix under ENFORCE:
+      // verdictOf holds it as unavailable unless the judged prefix already proves it invalid.
       java.util.function.LongUnaryOperator epochs = validator.epochOfSlot();
       long anchorEpoch = epochs.applyAsLong(anchor.slot());
       int past = 0;
@@ -1365,6 +1391,17 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       BlockValidator judged,
       boolean async,
       boolean partial) {
+    if (partial
+        && mode == Mode.ENFORCE
+        && judgement.phase1().isEmpty()
+        && (!judged.phase2Enforce() || judgement.phase2().isEmpty())) {
+      // S6-1: neither an empty examined prefix nor a clean prefix validates the suffix.
+      // Even a monitor-only phase-2 divergence in the prefix cannot authorize that suffix.
+      return unavailableVerdict(
+          "the branch has an unjudged suffix past an epoch boundary; the state after the"
+              + " transition is required before the whole branch can be adopted",
+          async);
+    }
     if (judgement.clean()) {
       // A clean verdict over a branch with blocks left unjudged by an epoch boundary is not a
       // validation: it has its own counter (VALIDATED_PARTIAL).

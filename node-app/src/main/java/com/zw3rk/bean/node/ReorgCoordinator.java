@@ -454,11 +454,11 @@ public final class ReorgCoordinator {
             // +
             // re-applied next adoption instead of being skipped, then rethrow.
             LedgerPoint backPoint = i == 0 ? commonAncestorPoint : newBranch.get(i - 1).point();
-            RuntimeException rollbackFailed = null;
+            Throwable rollbackFailed = null;
             if (backPoint != null) {
               try {
                 sink.rollbackTo(backPoint);
-              } catch (RuntimeException rf) {
+              } catch (RuntimeException | Error rf) {
                 rollbackFailed = rf;
                 if (rf != applyFailed) {
                   applyFailed.addSuppressed(rf);
@@ -491,15 +491,15 @@ public final class ReorgCoordinator {
             // deeper than k — ChainDb.rollbackToLocked). Ignoring that boolean is what turned a
             // real inconsistency into a log line claiming a rollback that never happened.
             rollChainBackOrFail(backHash, backPoint, applyFailed);
-            if (reportRejectedBlock
-                && !NodeFatal.isNodeWide(applyFailed)
-                && !NodeFatal.isNodeWide(rollbackFailed)) {
-              throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
+            if (rollbackFailed != null) {
+              // S6-4: a partially rewound composite is an integrity failure, regardless of
+              // exception class. Restoring ChainDb alone does not restore the derived state.
+              // Keep both failures and halt before another candidate can use that state.
+              NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink rollback)", applyFailed);
+              throw applyFailed;
             }
-            if (rollbackFailed != null
-                && NodeFatal.isNodeWide(rollbackFailed)
-                && !NodeFatal.isNodeWide(applyFailed)) {
-              throw rollbackFailed;
+            if (reportRejectedBlock && !NodeFatal.isNodeWide(applyFailed)) {
+              throw new BranchBlockRejected(new RejectedBlock(i, fb.point(), applyFailed));
             }
             throw applyFailed;
           }

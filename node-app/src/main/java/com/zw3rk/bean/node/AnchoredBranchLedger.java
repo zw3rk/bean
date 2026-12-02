@@ -183,6 +183,14 @@ public final class AnchoredBranchLedger {
   }
 
   /**
+   * Whether the live UTxO has applied this exact parent.
+   * ChainDb publishes before derived sinks finish, so its tip alone cannot establish this.
+   */
+  boolean liveStateAt(LedgerPoint parent) {
+    return parent != null && appliedPoint().filter(parent::equals).isPresent();
+  }
+
+  /**
    * Walk {@code branch} (oldest first) from {@code anchor}, forking a validator onto the candidate
    * state entering each block and asking {@code judge} about it, then folding the block into the
    * candidate UTxO, accounts, governance and certificate state.
