@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
+import com.zw3rk.bean.network.protocols.leios.LeiosEquivocationGuard;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits.WireGeneration;
 import com.zw3rk.bean.network.protocols.leios.PhaseMarks;
 import java.util.ArrayDeque;
@@ -166,6 +167,31 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public long offersHeldByLead() {
     return offersHeldByLead.get();
+  }
+
+  /**
+   * CIP-0164 §8 equivocation screen (1A): the EB hashes seen per slot. Each slot has one scheduled
+   * producer, so the slot is the {@code (slot, producer)} key: the same hash again is idempotent
+   * and allowed, while a second distinct hash for the slot is equivocation and is refused from
+   * diffusion (never stored, never offered). Bounded ({@link LeiosEquivocationGuard} evicts the
+   * oldest slots past its cap). The guard is not thread-safe; every use here runs under the
+   * instance monitor, which both {@link #putEb(DemoPoint, DemoLeiosFetch.Block, PhaseMarks)} and
+   * {@link #putAnnouncement(DemoLeiosNotify.BlockAnnouncement, java.util.Optional)} already hold.
+   */
+  private final LeiosEquivocationGuard equivocationGuard = new LeiosEquivocationGuard();
+
+  /** EBs and announcements refused from diffusion as equivocating, since this store was created. */
+  private final java.util.concurrent.atomic.AtomicLong equivocationRefusals =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** EBs and announcements refused from diffusion as equivocating, since this store was created. */
+  public long equivocationRefusals() {
+    return equivocationRefusals.get();
+  }
+
+  /** Test seam: how many slots the equivocation screen currently tracks (never above its cap). */
+  int equivocationTrackedSlotsForTest() {
+    return equivocationGuard.retainedSlotCount();
   }
 
   /** The newest slot of any EB body ever stored here (monotonic); see {@link #bodyMayArriveSoon}. */
@@ -604,10 +630,26 @@ public final class LeiosRelayStore implements LeiosServable {
     putEb(point, eb, PhaseMarks.NONE);
   }
 
-  /** As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. */
+  /**
+   * As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. A
+   * second distinct EB hash for the point's slot is equivocation (CIP-0164 §8) and is refused:
+   * never stored, never offered (see {@link #equivocationRefusals()}).
+   */
   public void putEb(DemoPoint point, DemoLeiosFetch.Block eb, PhaseMarks marks) {
     synchronized (this) {
       marks.mark("demoEbMonitor");
+      // 1A: the equivocation screen. The same hash again is idempotent and allowed (the
+      // already-held return below then absorbs it); a second distinct hash for the slot is refused
+      // from diffusion before it can reach any subscriber.
+      if (!equivocationGuard.shouldDiffuse(point.slot(), point.ebHash())) {
+        equivocationRefusals.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Refusing equivocating EB body for diffusion: slot "
+                + point.slot()
+                + " already holds a different EB hash");
+        return;
+      }
       if (ebs.put(point, eb) != null) {
         return; // already held — re-offering it tells no subscriber anything new
       }
@@ -878,6 +920,19 @@ public final class LeiosRelayStore implements LeiosServable {
       return false;
     }
     synchronized (this) {
+      // 1A: the equivocation screen, as in {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}. A
+      // re-announcement of the held hash is
+      // idempotent and allowed (the already-announced return below then absorbs it); a second
+      // distinct hash for the slot is refused from diffusion.
+      if (!equivocationGuard.shouldDiffuse(point.get().slot(), point.get().ebHash())) {
+        equivocationRefusals.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Refusing equivocating EB announcement for diffusion: slot "
+                + point.get().slot()
+                + " already holds a different EB hash");
+        return false;
+      }
       if (!announcedPoints.add(point.get())) {
         return false;
       }

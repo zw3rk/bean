@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.consensus.ConsensusHeaderProjection;
 import com.zw3rk.bean.consensus.HeaderFacts;
 import com.zw3rk.bean.consensus.SegwitBlock;
-import com.zw3rk.bean.ledger.dijkstra.LeiosSpecPin;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.io.IOException;

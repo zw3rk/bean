@@ -27,7 +27,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.ValidationException;
-import com.zw3rk.bean.ledger.dijkstra.LeiosSpecPin;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
 import com.zw3rk.bean.node.localclient.LedgerHandleTxApplier;

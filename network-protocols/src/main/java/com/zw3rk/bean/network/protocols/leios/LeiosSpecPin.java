@@ -14,37 +14,41 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package com.zw3rk.bean.ledger.dijkstra;
+package com.zw3rk.bean.network.protocols.leios;
 
 /**
- * The <b>single provenance pin</b> for "what Leios/Dijkstra spec is bean authoritative against?" —
- * one grep ({@code LeiosSpecPin}) answers it (M9.2 P0, {@code
+ * The <b>single canonical provenance pin</b> for "what Leios/Dijkstra spec is bean authoritative
+ * against?" — one grep ({@code LeiosSpecPin}) answers it (M9.2 P0, {@code
  * lode/plan/m9.2-authoritative-leios-eb-validation.md} §3.3). It composes the two independently
  * moving upstream surfaces into one auditable value:
  *
  * <ul>
- *   <li><b>ledger</b> (tx-level grammar): {@link #LEDGER_COMMIT} / {@link #CDDL_SHA256}, sourced
- *       verbatim from {@link PinnedCddl} — so the ledger seam has exactly one source of truth (this
- *       class never restates the sha, it re-exports it);
+ *   <li><b>ledger</b> (tx-level grammar): {@link #LEDGER_COMMIT} / {@link #CDDL_SHA256}, the
+ *       cardano-ledger revision bean's Dijkstra phase-1 validator is authoritative against (kept
+ *       equal to {@code com.zw3rk.bean.ledger.dijkstra.PinnedCddl}'s pin by that module's {@code
+ *       LeiosSpecPinTest}; this class states the values literally because {@code
+ *       network-protocols} cannot depend on {@code ledger-dijkstra});
  *   <li><b>consensus / wire</b> (header, block body, vote, cert): {@link #CONSENSUS_WIRE_COMMIT},
  *       the {@code ouroboros-consensus} {@code leios-prototype} revision the deployed magic-164
- *       net speaks. The {@code consensus} module
- *       cannot depend on {@code ledger-dijkstra} (the {@code LeiosEbApplicator} seam is deliberately
- *       generic over {@code S}), so it carries a byte-for-byte <b>mirror</b>
- *       ({@code com.zw3rk.bean.consensus.leios.LeiosSpecPin}); {@code LeiosSpecPinConsistencyTest}
- *       (node-app, which sees both) asserts the mirror never drifts from this canonical pin.
+ *       net speaks.
  * </ul>
  *
- * <h2>Era dispatch note (ADR-0012)</h2>
+ * <p>Owner decision 6A consolidated the former per-module copies ({@code
+ * com.zw3rk.bean.ledger.dijkstra.LeiosSpecPin} and the byte-for-byte {@code
+ * com.zw3rk.bean.consensus.leios.LeiosSpecPin} mirror) here: {@code network-protocols} is the one
+ * module every consumer ({@code consensus}, {@code ledger-dijkstra} tests, {@code node-app})
+ * already depends on, so no mirror can drift.
+ *
+ * <h2>Era dispatch (ADR-0012)</h2>
  *
  * bean is authoritative for Leios EB validation only in the <b>Dijkstra</b> era. This class carries
  * that era's wire identity as plain constants ({@link #ERA_NAME} / {@link #ERA_TELESCOPE_INDEX} /
  * {@link #ERA_BLOCK_ARM} / {@link #ERA_PROTOCOL_MAJOR}) — the same identity the era-agnostic
  * registry {@code com.zw3rk.bean.network.protocols.era.Era#DIJKSTRA} publishes (ADR-0012),
- * restated here because {@code ledger-dijkstra} does not depend on {@code network-protocols}. The
- * follow/apply seam dispatches "validate this EB with the Dijkstra phase-1 validator" by era tag via
- * {@link #authoritativeForBlockArm(int)} / {@link #authoritativeForProtocolMajor(int)}, so a
- * non-Dijkstra block is never routed through the Dijkstra validator.
+ * restated literally because the values must stay stable compile-time constants. The follow/apply
+ * seam dispatches "validate this EB with the Dijkstra phase-1 validator" by era tag via {@link
+ * #authoritativeForBlockArm(int)} / {@link #authoritativeForProtocolMajor(int)}, so a non-Dijkstra
+ * block is never routed through the Dijkstra validator.
  */
 public final class LeiosSpecPin {
 
@@ -52,19 +56,26 @@ public final class LeiosSpecPin {
 
   /**
    * The pinned {@code input-output-hk/cardano-ledger} commit — the tx-level grammar bean's Dijkstra
-   * phase-1 validator is authoritative against. Re-exported from {@link PinnedCddl#COMMIT} so the
-   * ledger pin has a single source of truth.
+   * phase-1 validator is authoritative against. Kept equal to {@code
+   * com.zw3rk.bean.ledger.dijkstra.PinnedCddl#COMMIT} (that module's {@code LeiosSpecPinTest}
+   * asserts the agreement); stated literally because {@code network-protocols} cannot depend on
+   * {@code ledger-dijkstra}.
    */
-  public static final String LEDGER_COMMIT = PinnedCddl.COMMIT;
+  public static final String LEDGER_COMMIT = "9edd1c664054803348e5f9edfa13529e4e844284";
 
-  /** The pinned Dijkstra CDDL sha-256 (re-exported from {@link PinnedCddl#CDDL_SHA256}). */
-  public static final String CDDL_SHA256 = PinnedCddl.CDDL_SHA256;
+  /**
+   * The pinned Dijkstra CDDL sha-256. Kept equal to {@code
+   * com.zw3rk.bean.ledger.dijkstra.PinnedCddl#CDDL_SHA256}; stated literally for the same reason
+   * as {@link #LEDGER_COMMIT}.
+   */
+  public static final String CDDL_SHA256 =
+      "0b74bfffc8f21cb317f82d0edb015f2ad6afcbf701a035f7ddabd31132676d47";
 
   /**
    * The pinned {@code IntersectMBO/ouroboros-consensus} {@code leios-prototype} commit — the header /
-   * block-body / vote / certificate wire the deployed magic-164 net speaks
-   * ({@code prototype-2026w28}). This
-   * is the faster-moving of the two surfaces; the {@code consensus} module chases it.
+   * block-body / vote / certificate wire the deployed magic-164 net speaks ({@code
+   * prototype-2026w28}). This is the faster-moving of the two surfaces; the {@code consensus}
+   * module chases it.
    */
   public static final String CONSENSUS_WIRE_COMMIT = "e013c2003613af1bf675350572fa0b6752ae56ea";
 

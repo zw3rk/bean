@@ -31,7 +31,7 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.dijkstra.LeiosSpecPin;
+import com.zw3rk.bean.network.protocols.leios.LeiosSpecPin;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;

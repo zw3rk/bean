@@ -111,7 +111,8 @@ final class DijkstraCborDatasetMappings {
 
   /**
    * One mapping per corpus rule. Production fixes the Dijkstra decoder version at 12 ({@code
-   * TxEnvelope.DIJKSTRA_DECODER_VERSION}, {@code LeiosSpecPin.ERA_PROTOCOL_MAJOR}) and 28 of the
+   * TxEnvelope.DIJKSTRA_DECODER_VERSION}, {@code
+   * com.zw3rk.bean.network.protocols.leios.LeiosSpecPin#ERA_PROTOCOL_MAJOR}) and 28 of the
    * rules run at it whatever the report says, so a report of another major is refused here rather
    * than silently measured at 12.
    */
