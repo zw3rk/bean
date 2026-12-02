@@ -289,6 +289,7 @@ public final class Sum6Kes {
 
   private static SignKey update(int level, SignKey key, int t) {
     if (level == 0) {
+      zeroize(key); // final exhaustion consumes the leaf, including retained aliases
       return null; // a single-period leaf cannot evolve
     }
     Node node = (Node) key;

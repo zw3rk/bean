@@ -312,10 +312,15 @@ public final class Bls12381 {
   public static byte[] g1ScalarMul(byte[] a, BigInteger s) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment p = decodeG1Jac(arena, a);
-      MemorySegment scalar = scalarLE(arena, s);
-      MemorySegment out = arena.allocate(P1);
-      P1_MULT.invokeExact(out, p, scalar, 255L);
-      return compressG1(arena, out);
+      MemorySegment scalar = arena.allocate(32);
+      try {
+        writeScalarLE(scalar, s);
+        MemorySegment out = arena.allocate(P1);
+        P1_MULT.invokeExact(out, p, scalar, 255L);
+        return compressG1(arena, out);
+      } finally {
+        scalar.fill((byte) 0);
+      }
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_scalarMul", t);
     }
@@ -335,22 +340,28 @@ public final class Bls12381 {
       MemorySegment term = n > 0 ? arena.allocate(P1) : null;
       MemorySegment next = n > 0 ? arena.allocate(P1) : null;
       MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
-      // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
-      // input/affine/jacobian segments per element.
-      MemorySegment in = n > 0 ? arena.allocate(COMP_G1) : null;
-      MemorySegment affine = n > 0 ? arena.allocate(P1_AFFINE) : null;
-      MemorySegment jac = n > 0 ? arena.allocate(P1) : null;
-      for (int i = 0; i < n; i++) {
-        scalarSeg.fill((byte) 0);
-        writeScalarLE(scalarSeg, scalars[i]);
-        decodeG1JacInto(in, affine, jac, points[i]);
-        P1_MULT.invokeExact(term, jac, scalarSeg, 255L);
-        P1_ADD.invokeExact(next, acc, term);
-        MemorySegment tmp = acc;
-        acc = next;
-        next = tmp;
+      try {
+        // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
+        // input/affine/jacobian segments per element.
+        MemorySegment in = n > 0 ? arena.allocate(COMP_G1) : null;
+        MemorySegment affine = n > 0 ? arena.allocate(P1_AFFINE) : null;
+        MemorySegment jac = n > 0 ? arena.allocate(P1) : null;
+        for (int i = 0; i < n; i++) {
+          scalarSeg.fill((byte) 0);
+          writeScalarLE(scalarSeg, scalars[i]);
+          decodeG1JacInto(in, affine, jac, points[i]);
+          P1_MULT.invokeExact(term, jac, scalarSeg, 255L);
+          P1_ADD.invokeExact(next, acc, term);
+          MemorySegment tmp = acc;
+          acc = next;
+          next = tmp;
+        }
+        return compressG1(arena, acc);
+      } finally {
+        if (scalarSeg != null) {
+          scalarSeg.fill((byte) 0);
+        }
       }
-      return compressG1(arena, acc);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_multiScalarMul", t);
     }
@@ -508,10 +519,15 @@ public final class Bls12381 {
   public static byte[] g2ScalarMul(byte[] a, BigInteger s) {
     try (Arena arena = Arena.ofConfined()) {
       MemorySegment p = decodeG2Jac(arena, a);
-      MemorySegment scalar = scalarLE(arena, s);
-      MemorySegment out = arena.allocate(P2);
-      P2_MULT.invokeExact(out, p, scalar, 255L);
-      return compressG2(arena, out);
+      MemorySegment scalar = arena.allocate(32);
+      try {
+        writeScalarLE(scalar, s);
+        MemorySegment out = arena.allocate(P2);
+        P2_MULT.invokeExact(out, p, scalar, 255L);
+        return compressG2(arena, out);
+      } finally {
+        scalar.fill((byte) 0);
+      }
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_scalarMul", t);
     }
@@ -525,22 +541,28 @@ public final class Bls12381 {
       MemorySegment term = n > 0 ? arena.allocate(P2) : null;
       MemorySegment next = n > 0 ? arena.allocate(P2) : null;
       MemorySegment scalarSeg = n > 0 ? arena.allocate(32) : null; // zeroed, reused per scalar
-      // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
-      // input/affine/jacobian segments per element.
-      MemorySegment in = n > 0 ? arena.allocate(COMP_G2) : null;
-      MemorySegment affine = n > 0 ? arena.allocate(P2_AFFINE) : null;
-      MemorySegment jac = n > 0 ? arena.allocate(P2) : null;
-      for (int i = 0; i < n; i++) {
-        scalarSeg.fill((byte) 0);
-        writeScalarLE(scalarSeg, scalars[i]);
-        decodeG2JacInto(in, affine, jac, points[i]);
-        P2_MULT.invokeExact(term, jac, scalarSeg, 255L);
-        P2_ADD.invokeExact(next, acc, term);
-        MemorySegment tmp = acc;
-        acc = next;
-        next = tmp;
+      try {
+        // Decode scratch, allocated once: the per-point decode reuses it instead of allocating
+        // input/affine/jacobian segments per element.
+        MemorySegment in = n > 0 ? arena.allocate(COMP_G2) : null;
+        MemorySegment affine = n > 0 ? arena.allocate(P2_AFFINE) : null;
+        MemorySegment jac = n > 0 ? arena.allocate(P2) : null;
+        for (int i = 0; i < n; i++) {
+          scalarSeg.fill((byte) 0);
+          writeScalarLE(scalarSeg, scalars[i]);
+          decodeG2JacInto(in, affine, jac, points[i]);
+          P2_MULT.invokeExact(term, jac, scalarSeg, 255L);
+          P2_ADD.invokeExact(next, acc, term);
+          MemorySegment tmp = acc;
+          acc = next;
+          next = tmp;
+        }
+        return compressG2(arena, acc);
+      } finally {
+        if (scalarSeg != null) {
+          scalarSeg.fill((byte) 0);
+        }
       }
-      return compressG2(arena, acc);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_multiScalarMul", t);
     }
@@ -922,24 +944,28 @@ public final class Bls12381 {
       MemorySegment acc = arena.allocate(P1);
       MemorySegment proj = arena.allocate(P1);
       MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
-      for (int i = 0; i < points.size(); i++) {
-        checkedG1AffineInto(in, aff, points.get(i));
-        P1_FROM_AFFINE.invokeExact(proj, aff);
-        if (!BigInteger.ONE.equals(scalars[i])) {
-          scalarSeg.fill((byte) 0);
-          writeScalarLE(scalarSeg, scalars[i]);
-          P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+      try {
+        for (int i = 0; i < points.size(); i++) {
+          checkedG1AffineInto(in, aff, points.get(i));
+          P1_FROM_AFFINE.invokeExact(proj, aff);
+          if (!BigInteger.ONE.equals(scalars[i])) {
+            scalarSeg.fill((byte) 0);
+            writeScalarLE(scalarSeg, scalars[i]);
+            P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+          }
+          if (i == 0) {
+            MemorySegment.copy(proj, 0, acc, 0, P1);
+          } else {
+            P1_ADD.invokeExact(acc, acc, proj);
+          }
         }
-        if (i == 0) {
-          MemorySegment.copy(proj, 0, acc, 0, P1);
-        } else {
-          P1_ADD.invokeExact(acc, acc, proj);
-        }
+        // T131: like foldValidG1 — inputs that cancel to the identity must surface as null, never
+        // as the compressed infinity (a certificate must never embed the point at infinity).
+        byte[] out = compressG1(arena, acc);
+        return (out[0] & INFINITY_FLAG) != 0 ? null : out;
+      } finally {
+        scalarSeg.fill((byte) 0);
       }
-      // T131: like foldValidG1 — inputs that cancel to the identity must surface as null, never
-      // as the compressed infinity (a certificate must never embed the point at infinity).
-      byte[] out = compressG1(arena, acc);
-      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_multiScalarMul", t);
     }
@@ -959,24 +985,28 @@ public final class Bls12381 {
       MemorySegment acc = arena.allocate(P2);
       MemorySegment proj = arena.allocate(P2);
       MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
-      for (int i = 0; i < points.size(); i++) {
-        checkedG2AffineInto(in, aff, points.get(i));
-        P2_FROM_AFFINE.invokeExact(proj, aff);
-        if (!BigInteger.ONE.equals(scalars[i])) {
-          scalarSeg.fill((byte) 0);
-          writeScalarLE(scalarSeg, scalars[i]);
-          P2_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+      try {
+        for (int i = 0; i < points.size(); i++) {
+          checkedG2AffineInto(in, aff, points.get(i));
+          P2_FROM_AFFINE.invokeExact(proj, aff);
+          if (!BigInteger.ONE.equals(scalars[i])) {
+            scalarSeg.fill((byte) 0);
+            writeScalarLE(scalarSeg, scalars[i]);
+            P2_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+          }
+          if (i == 0) {
+            MemorySegment.copy(proj, 0, acc, 0, P2);
+          } else {
+            P2_ADD.invokeExact(acc, acc, proj);
+          }
         }
-        if (i == 0) {
-          MemorySegment.copy(proj, 0, acc, 0, P2);
-        } else {
-          P2_ADD.invokeExact(acc, acc, proj);
-        }
+        // T131: like foldValidG2 — inputs that cancel to the identity must surface as null, never
+        // as the compressed infinity (a certificate must never embed the point at infinity).
+        byte[] out = compressG2(arena, acc);
+        return (out[0] & INFINITY_FLAG) != 0 ? null : out;
+      } finally {
+        scalarSeg.fill((byte) 0);
       }
-      // T131: like foldValidG2 — inputs that cancel to the identity must surface as null, never
-      // as the compressed infinity (a certificate must never embed the point at infinity).
-      byte[] out = compressG2(arena, acc);
-      return (out[0] & INFINITY_FLAG) != 0 ? null : out;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_multiScalarMul", t);
     }
@@ -1090,22 +1120,26 @@ public final class Bls12381 {
       MemorySegment proj = arena.allocate(P1);
       MemorySegment affSeg = arena.allocate(P1_AFFINE);
       MemorySegment scalarSeg = arena.allocate(32); // zeroed, reused per scalar
-      for (int i = 0, n = sigs.size(); i < n; i++) {
-        MemorySegment.copy(validated[i], 0, affSeg, ValueLayout.JAVA_BYTE, 0, (int) P1_AFFINE);
-        P1_FROM_AFFINE.invokeExact(proj, affSeg);
-        if (!BigInteger.ONE.equals(scalars[i])) {
-          scalarSeg.fill((byte) 0);
-          writeScalarLE(scalarSeg, scalars[i]);
-          P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+      try {
+        for (int i = 0, n = sigs.size(); i < n; i++) {
+          MemorySegment.copy(validated[i], 0, affSeg, ValueLayout.JAVA_BYTE, 0, (int) P1_AFFINE);
+          P1_FROM_AFFINE.invokeExact(proj, affSeg);
+          if (!BigInteger.ONE.equals(scalars[i])) {
+            scalarSeg.fill((byte) 0);
+            writeScalarLE(scalarSeg, scalars[i]);
+            P1_MULT.invokeExact(proj, proj, scalarSeg, 255L);
+          }
+          if (i == 0) {
+            MemorySegment.copy(proj, 0, acc, 0, P1);
+          } else {
+            P1_ADD.invokeExact(acc, acc, proj);
+          }
         }
-        if (i == 0) {
-          MemorySegment.copy(proj, 0, acc, 0, P1);
-        } else {
-          P1_ADD.invokeExact(acc, acc, proj);
-        }
+        byte[] out = compressG1(arena, acc);
+        return new HashedSum(h, (out[0] & INFINITY_FLAG) != 0 ? null : out);
+      } finally {
+        scalarSeg.fill((byte) 0);
       }
-      byte[] out = compressG1(arena, acc);
-      return new HashedSum(h, (out[0] & INFINITY_FLAG) != 0 ? null : out);
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_multiScalarMul", t);
     }
@@ -1394,16 +1428,6 @@ public final class Bls12381 {
   }
 
   /**
-   * Reduce {@code s} mod r into a non-negative little-endian 32-byte scalar. n·P == (n mod r)·P
-   * since the subgroup has order r, so negative or oversize scalars are handled uniformly.
-   */
-  private static MemorySegment scalarLE(Arena arena, BigInteger s) {
-    MemorySegment seg = arena.allocate(32); // zeroed
-    writeScalarLE(seg, s);
-    return seg;
-  }
-
-  /**
    * Write {@code s} mod r into {@code seg} as a non-negative little-endian 32-byte scalar. The
    * segment must already be zeroed (a fresh {@link Arena} allocation is); only the significant
    * bytes are written. A canonical scalar (already in {@code [0, r)}) skips the {@code mod} copy.
@@ -1411,9 +1435,13 @@ public final class Bls12381 {
   private static void writeScalarLE(MemorySegment seg, BigInteger s) {
     BigInteger m = (s.signum() >= 0 && s.compareTo(R) < 0) ? s : s.mod(R);
     byte[] be = m.toByteArray(); // big-endian, possibly with a leading sign byte
-    int n = Math.min(be.length, 32);
-    for (int i = 0; i < n; i++) {
-      seg.set(ValueLayout.JAVA_BYTE, i, be[be.length - 1 - i]); // reverse to little-endian
+    try {
+      int n = Math.min(be.length, 32);
+      for (int i = 0; i < n; i++) {
+        seg.set(ValueLayout.JAVA_BYTE, i, be[be.length - 1 - i]); // reverse to little-endian
+      }
+    } finally {
+      java.util.Arrays.fill(be, (byte) 0);
     }
   }
 
