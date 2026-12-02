@@ -49,15 +49,15 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class CompiledProgram {
 
-  /** System property gating the whole tier ({@code -Dcardano.bean.plutus.ir=true} to cut in). */
+  /** System property gating the whole tier (default {@code true}; set {@code false} to revert). */
   public static final String ENABLE_PROPERTY = "cardano.bean.plutus.ir";
 
   /** Uses of a decoded entry before it compiles (spec N2). */
   public static final int COMPILE_AFTER_USES = 4;
 
-  /** Whether the compiled tier may build and run. */
+  /** Whether the compiled tier may build and run (default ON; kill-switch {@code =false}). */
   public static boolean enabled() {
-    return Boolean.parseBoolean(System.getProperty(ENABLE_PROPERTY, "false"));
+    return !"false".equalsIgnoreCase(System.getProperty(ENABLE_PROPERTY, "true"));
   }
 
   // ── node ops ──────────────────────────────────────────────────────────────

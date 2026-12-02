@@ -671,14 +671,14 @@ class TierParityTest {
             anchor, 2, VARIANT, PARAMS, new CostModel(), RECORD_CEILING, LOG_CAP),
         "prefix builds on the second use");
     assertNull(CompiledProgram.forUses(anchor, 3), "IR must not compile before the 4th use");
+    assertNotNull(CompiledProgram.forUses(anchor, 4), "IR compiles on the 4th use by default");
     String prevIr = System.getProperty(CompiledProgram.ENABLE_PROPERTY);
-    System.setProperty(CompiledProgram.ENABLE_PROPERTY, "true");
+    System.setProperty(CompiledProgram.ENABLE_PROPERTY, "false");
     try {
-      assertNotNull(CompiledProgram.forUses(anchor, 4), "IR compiles on the 4th use");
+      assertNull(CompiledProgram.forUses(anchor, 100), "IR stays off when explicitly disabled");
     } finally {
       restoreProperty(CompiledProgram.ENABLE_PROPERTY, prevIr);
     }
-    assertNull(CompiledProgram.forUses(anchor, 100), "IR stays off without the flag");
   }
 
   // ── L1 cache semantics ──────────────────────────────────────────────────

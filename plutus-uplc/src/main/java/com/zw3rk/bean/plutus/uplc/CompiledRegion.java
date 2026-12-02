@@ -66,13 +66,13 @@ public final class CompiledRegion {
   private static final System.Logger LOG = System.getLogger(CompiledRegion.class.getName());
 
   /**
-   * System property gating the whole tier ({@code -Dcardano.bean.plutus.region=true} to cut in).
+   * System property gating the whole tier (default {@code true}; set {@code false} to revert).
    */
   public static final String ENABLE_PROPERTY = "cardano.bean.plutus.region";
 
-  /** Whether regions may build and serve. */
+  /** Whether regions may build and serve (default ON; kill-switch {@code =false}). */
   public static boolean enabled() {
-    return Boolean.parseBoolean(System.getProperty(ENABLE_PROPERTY, "false"));
+    return !"false".equalsIgnoreCase(System.getProperty(ENABLE_PROPERTY, "true"));
   }
 
   /**
