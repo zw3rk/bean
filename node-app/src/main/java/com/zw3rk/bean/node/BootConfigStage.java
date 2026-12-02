@@ -461,6 +461,12 @@ final class BootConfigStage {
     if (socket.getParent() != null) {
       Files.createDirectories(socket.getParent());
     }
+    // P3-C: non-blocking background JIT warmup for the cold block #1. Strictly after
+    // Ed25519.setBackend: installBootGuards (FullNodeMain.run, before this stage) installs the
+    // libsodium verifier, and the warmup verifies a signature (which latches the verifier), so
+    // launching it any earlier would risk latching the BouncyCastle default. Daemon,
+    // best-effort (-Dcardano.bean.jitWarmup=false opts out).
+    NodeJitWarmup.startAsync();
     return new BootConfig(
         admissionMode,
         ancillaryVkey,
