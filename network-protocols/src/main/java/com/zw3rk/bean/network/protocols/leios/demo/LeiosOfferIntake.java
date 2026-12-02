@@ -497,6 +497,8 @@ public final class LeiosOfferIntake {
         }
         case DemoLeiosNotify.BlockAnnouncement announcement -> {
           if (wire.atLeast(WireGeneration.W41)) {
+            // Offer discipline is not header authentication. The store records this hint
+            // without using it as equivocation evidence.
             store.putAnnouncement(announcement);
           }
           announcements++;

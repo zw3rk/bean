@@ -920,19 +920,9 @@ public final class LeiosRelayStore implements LeiosServable {
       return false;
     }
     synchronized (this) {
-      // 1A: the equivocation screen, as in {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}. A
-      // re-announcement of the held hash is
-      // idempotent and allowed (the already-announced return below then absorbs it); a second
-      // distinct hash for the slot is refused from diffusion.
-      if (!equivocationGuard.shouldDiffuse(point.get().slot(), point.get().ebHash())) {
-        equivocationRefusals.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "Refusing equivocating EB announcement for diffusion: slot "
-                + point.get().slot()
-                + " already holds a different EB hash");
-        return false;
-      }
+      // An announcement has not passed header/issuer authentication here. It is an offer
+      // hint, not equivocation evidence: arbitrary hashes must not poison a slot before
+      // its EB arrives. Keep point deduplication separate from the body guard.
       if (!announcedPoints.add(point.get())) {
         return false;
       }

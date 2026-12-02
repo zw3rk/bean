@@ -101,6 +101,9 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   private final LongFunction<Optional<EpochCommittee>> committeeForEpoch;
   private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
 
+  /** Guarded by this monitor; invalidates builds running outside it. */
+  private long rollbackGeneration;
+
   /** WS93: the network evidence VALID certificates are recorded into, or {@code null}. */
   private volatile LeiosSeatEvidenceBook seatEvidence;
 
@@ -372,9 +375,18 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     this.signersListener = listener;
   }
 
-  /** WS93: forget the evidence from certificates in blocks after {@code slot}. */
+  /** Forget orphaned evidence and committees, including the rollback epoch's parameters. */
   @Override
   public void rollbackTo(long slot) {
+    synchronized (this) {
+      rollbackGeneration++;
+      if (slot < 0) {
+        cache.clear();
+      } else {
+        long epoch = slotToEpoch.applyAsLong(slot);
+        cache.keySet().removeIf(cachedEpoch -> cachedEpoch >= epoch);
+      }
+    }
     LeiosSeatEvidenceBook book = seatEvidence;
     if (book != null) {
       book.rollbackTo(slot);
@@ -450,17 +462,23 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
    * leaves only {@code tracker → verifier}, which cannot cycle.
    */
   private Optional<EpochCommittee> committeeFor(long epoch) {
+    final long generation;
     synchronized (this) {
       EpochCommittee cached = cache.get(epoch);
       if (cached != null) {
         return Optional.of(cached);
       }
+      generation = rollbackGeneration;
     }
     Optional<EpochCommittee> built = committeeForEpoch.apply(epoch);
     if (built.isEmpty()) {
       return built;
     }
     synchronized (this) {
+      // Never publish or use a committee built across a rollback. A later call can retry.
+      if (generation != rollbackGeneration) {
+        return Optional.empty();
+      }
       EpochCommittee raced = cache.get(epoch);
       if (raced != null) {
         return Optional.of(raced);
