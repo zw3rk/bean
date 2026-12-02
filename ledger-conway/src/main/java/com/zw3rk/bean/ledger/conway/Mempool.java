@@ -2305,6 +2305,16 @@ public final class Mempool {
       if (!fullValidation) {
         return;
       }
+      // Item 4: semantic no-op guard. A re-enactment that changes neither the parameters
+      // (record equality covers every field, cost model and presence flag — never reference
+      // identity) nor the effective major must not arm a rebuild or revalidate, and must not
+      // clear an already-owed one.
+      int before = effectiveProtocolMajor();
+      int after = dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : enactedMajor;
+      boolean paramsPresenceEqual = (this.pparams == null) == (updated == null);
+      if (paramsPresenceEqual && Objects.equals(this.pparams, updated) && after == before) {
+        return;
+      }
       // Arm before any lock-free-visible parameter write — same reasoning as setProtocolParams
       // and setProtocolMajor individually, now covering both writes with one arm.
       this.pparamsChangedSinceRebuild = true;

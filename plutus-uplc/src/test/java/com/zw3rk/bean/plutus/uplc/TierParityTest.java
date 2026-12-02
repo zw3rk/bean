@@ -235,10 +235,25 @@ class TierParityTest {
         flat, new UplcAst.Program(UplcAst.Version.V1_1_0, f.validator()));
   }
 
+  private static PrefixTemplate prefixAfterAsync(
+      PlutusProgramCache.Decoded anchor, CostModel counting) {
+    PrefixTemplate t =
+        PrefixTemplate.forUses(anchor, 2, VARIANT, PARAMS, counting, RECORD_CEILING, LOG_CAP);
+    if (t == null) {
+      try {
+        PrefixTemplate.awaitPendingForTest(5_000);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError(e);
+      }
+      t = PrefixTemplate.forUses(anchor, 2, VARIANT, PARAMS, counting, RECORD_CEILING, LOG_CAP);
+    }
+    return t;
+  }
+
   private static Probe runPrefix(Fixture f, PlutusProgramCache.Decoded anchor, ExBudget ceiling) {
     CostModel counting = new CostModel();
-    PrefixTemplate template =
-        PrefixTemplate.forUses(anchor, 2, VARIANT, PARAMS, counting, RECORD_CEILING, LOG_CAP);
+    PrefixTemplate template = prefixAfterAsync(anchor, counting);
     assertNotNull(template, "prefix template must build for " + f.name());
     CostModel cost = new CostModel(ceiling);
     try {
@@ -362,9 +377,7 @@ class TierParityTest {
 
     byte[] flat = new byte[] {(byte) 0xA1, 0x01};
     CostModel prefixCost = new CostModel();
-    PrefixTemplate template =
-        PrefixTemplate.forUses(
-            anchorFor(f, flat), 2, VARIANT, PARAMS, new CostModel(), RECORD_CEILING, LOG_CAP);
+    PrefixTemplate template = prefixAfterAsync(anchorFor(f, flat), new CostModel());
     assertNotNull(template);
     prefixCost.chargePrefix(template, 1);
     CekMachine.CekValue prefixValue =
@@ -451,8 +464,7 @@ class TierParityTest {
       byte[] flat = new byte[] {(byte) 0xB0, (byte) seq++};
       PlutusProgramCache.Decoded anchor = anchorFor(f, flat);
       CostModel counting = new CostModel();
-      PrefixTemplate template =
-          PrefixTemplate.forUses(anchor, 2, VARIANT, PARAMS, counting, RECORD_CEILING, LOG_CAP);
+      PrefixTemplate template = prefixAfterAsync(anchor, counting);
       assertNotNull(template, "template for " + f.name());
       PrefixTemplate.CostedPrefix costed = template.costedFor(new CostModel());
       ExBudget startup = new CostModel().machineCosts().startup();
@@ -574,8 +586,7 @@ class TierParityTest {
       CostModelFromFlat.CostModelParts parts,
       ExBudget ceiling) {
     CostModel counting = new CostModel(parts, null, VARIANT);
-    PrefixTemplate template =
-        PrefixTemplate.forUses(anchor, 2, VARIANT, PARAMS, counting, RECORD_CEILING, LOG_CAP);
+    PrefixTemplate template = prefixAfterAsync(anchor, counting);
     assertNotNull(template, "negative template must build for " + f.name());
     CostModel cost = new CostModel(parts, ceiling, VARIANT);
     try {
@@ -667,11 +678,18 @@ class TierParityTest {
             anchor, 1, VARIANT, PARAMS, new CostModel(), RECORD_CEILING, LOG_CAP),
         "prefix must not build on the first use");
     assertNotNull(
-        PrefixTemplate.forUses(
-            anchor, 2, VARIANT, PARAMS, new CostModel(), RECORD_CEILING, LOG_CAP),
-        "prefix builds on the second use");
+        prefixAfterAsync(anchor, new CostModel()),
+        "prefix builds asynchronously on the second use");
     assertNull(CompiledProgram.forUses(anchor, 3), "IR must not compile before the 4th use");
-    assertNotNull(CompiledProgram.forUses(anchor, 4), "IR compiles on the 4th use by default");
+    CompiledProgram.forUses(anchor, 4);
+    try {
+      CompiledProgram.awaitPendingForTest(5_000);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError(e);
+    }
+    assertNotNull(
+        CompiledProgram.forUses(anchor, 4), "IR compiles asynchronously on the 4th use by default");
     String prevIr = System.getProperty(CompiledProgram.ENABLE_PROPERTY);
     System.setProperty(CompiledProgram.ENABLE_PROPERTY, "false");
     try {

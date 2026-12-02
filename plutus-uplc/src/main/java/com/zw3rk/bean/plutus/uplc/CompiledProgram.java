@@ -20,7 +20,11 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Level 2b of the Plutus script compilation cache: the cost-model-independent superinstruction
@@ -200,8 +204,13 @@ public final class CompiledProgram {
 
   /**
    * Fetch-or-compile the program for a decoded entry that reached {@link #COMPILE_AFTER_USES} uses.
-   * Returns {@code null} when the tier is disabled or the entry is not hot yet. Races compile twice
-   * and keep one winner (equivalent programs, benign).
+   * Returns {@code null} when the tier is disabled or the entry is not yet hot.
+   *
+   * <p>Compilation never runs on the caller: once hot, the first call enqueues the build on the
+   * bounded daemon compiler pool and returns {@code null} immediately, so the adoption thread falls
+   * back to the deterministic L1 CEK without blocking. Later uses serve the installed program (or
+   * {@code null} forever when the tier declined). Races build twice and keep one winner (equivalent
+   * programs, benign).
    */
   public static CompiledProgram forUses(PlutusProgramCache.Decoded decoded, int uses) {
     if (!enabled() || uses < COMPILE_AFTER_USES) {
@@ -214,20 +223,96 @@ public final class CompiledProgram {
     if (decoded.irRefused()) {
       return null;
     }
-    CompiledProgram fresh;
-    try {
-      fresh = DeepStack.run("uplc-compile", () -> compile(decoded.program().term()));
-    } catch (GroupCapExceeded e) {
-      // HC38: a tier limit, not a script verdict — upstream has no such cap. Decline once and for
-      // all; the caller evaluates on the prefix or plain tier, which give the baseline verdict.
-      decoded.refuseIr();
+    // The validator AST is immutable once decoded, so sharing the term reference with the worker
+    // is the snapshot: compilation reads nothing else (no cost model, no budget, no caller state).
+    UplcAst.Term term = decoded.program().term();
+    if (!IN_FLIGHT.add(decoded)) {
       return null;
     }
-    synchronized (decoded) {
-      if (decoded.ir() == null) {
-        decoded.installIr(fresh);
+    try {
+      COMPILER.execute(new CompileTask(decoded, term));
+    } catch (RuntimeException e) {
+      IN_FLIGHT.remove(decoded);
+    }
+    return null;
+  }
+
+  /**
+   * Test hook: wait until the background compiler is idle (nothing in flight, queue drained, no
+   * active build), or {@code timeoutMs} elapses. Returns without failing on timeout; the caller
+   * then observes whatever the fast path serves.
+   */
+  static void awaitPendingForTest(long timeoutMs) throws InterruptedException {
+    long deadline = System.currentTimeMillis() + timeoutMs;
+    while (System.currentTimeMillis() < deadline) {
+      if (IN_FLIGHT.isEmpty()
+          && COMPILER.getQueue().isEmpty()
+          && COMPILER.getActiveCount() == 0) {
+        return;
       }
-      return decoded.ir();
+      Thread.sleep(1);
+    }
+  }
+
+  /** Decoded entries with a compile queued or running (dedup: at most one build each). */
+  private static final Set<PlutusProgramCache.Decoded> IN_FLIGHT =
+      ConcurrentHashMap.newKeySet();
+
+  /**
+   * Bounded daemon compiler pool: 2 threads, 64-deep queue, drop-on-full. A discarded offer also
+   * drops its in-flight claim (see the handler), so a later use retries once the queue drains.
+   * Never a {@code CallerRunsPolicy}: evaluator threads must not block on compilation.
+   */
+  private static final ThreadPoolExecutor COMPILER =
+      new ThreadPoolExecutor(
+          2,
+          2,
+          60L,
+          TimeUnit.SECONDS,
+          new ArrayBlockingQueue<>(64),
+          r -> {
+            Thread thread = new Thread(r, "bean-uplc-ir-compile");
+            thread.setDaemon(true);
+            return thread;
+          },
+          new ThreadPoolExecutor.DiscardPolicy() {
+            @Override
+            public void rejectedExecution(Runnable r, ThreadPoolExecutor e) {
+              super.rejectedExecution(r, e);
+              if (r instanceof CompileTask task) {
+                IN_FLIGHT.remove(task.decoded);
+              }
+            }
+          });
+
+  /** One background build: compile the snapshotted term, then install-or-decline exactly once. */
+  private record CompileTask(PlutusProgramCache.Decoded decoded, UplcAst.Term term)
+      implements Runnable {
+    @Override
+    public void run() {
+      try {
+        CompiledProgram fresh;
+        try {
+          fresh = DeepStack.run("uplc-compile", () -> compile(term));
+        } catch (GroupCapExceeded e) {
+          // HC38: a tier limit, not a script verdict — upstream has no such cap. Decline once and
+          // for all; the caller evaluates on the prefix or plain tier, which give the verdict.
+          decoded.refuseIr();
+          return;
+        } catch (RuntimeException | Error e) {
+          // Compilation is a deterministic function of the term: anything else recurs forever, so
+          // fail closed to the interpreted tiers rather than re-queueing on every hot use.
+          decoded.refuseIr();
+          return;
+        }
+        synchronized (decoded) {
+          if (decoded.ir() == null) {
+            decoded.installIr(fresh);
+          }
+        }
+      } finally {
+        IN_FLIGHT.remove(decoded);
+      }
     }
   }
 
