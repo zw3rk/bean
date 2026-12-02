@@ -171,7 +171,31 @@ final class Regression_wbfork_major8_cross_adoption {
       ChainDbReorgExecutor executor =
           new ChainDbReorgExecutor(db, new ReorgCoordinator(db, sink), REAL_BUILDER);
       executor.setAllowOriginAncestor(true);
+      // Production runs with the ENFORCE ledger gate installed, which accepts this branch
+      // (it judges the peer block against the genesis state, exactly as on the wedged nodes,
+      // where the gate never refused). The stub below pins that shape: consulted, accepts.
+      java.util.concurrent.atomic.AtomicReference<LedgerPoint> judgedAncestor =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      executor.setBranchLedgerValidator(
+          new ChainDbReorgExecutor.BranchLedgerValidator() {
+            @Override
+            public ChainDbReorgExecutor.BranchLedgerValidator.Verdict validate(
+                LedgerPoint ancestor,
+                boolean forwardExtend,
+                List<ReorgCoordinator.ForkBlock> branch) {
+              judgedAncestor.set(ancestor);
+              return ChainDbReorgExecutor.BranchLedgerValidator.Verdict.valid();
+            }
+
+            @Override
+            public ChainDbReorgExecutor.BranchLedgerValidator.Verdict validate(
+                boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+              return ChainDbReorgExecutor.BranchLedgerValidator.Verdict.valid();
+            }
+          });
       ChainDbReorgExecutor.ExecReport report = executor.executeReport(new byte[0], List.of(peer));
+      assertEquals(
+          LedgerPoint.ORIGIN, judgedAncestor.get(), "the gate judges from the Origin ancestor");
 
       assertEquals(
           ChainSelection.Outcome.SWITCHED,
@@ -203,7 +227,8 @@ final class Regression_wbfork_major8_cross_adoption {
         assertTrue(db.addBlock(toBlock(h, new byte[] {0x01})), "our block " + n + " is stored");
         prev = h.headerHash();
       }
-      // Our tip is block 3: rollback to Origin is depth 4 > k=3.
+      // Our tip is block 3: rollback to Origin is depth 4 > k=3. The bound is measured from
+      // the maximum observed tip (high-water mark), not the current tip, per rollbackDepthExceedsK.
       BlockHeader peer = forkHeader(0, 0xB2, new byte[0], 50L);
 
       boolean switched =
