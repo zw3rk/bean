@@ -139,6 +139,17 @@ public final class LedgerValidator implements AdmissionRules {
   // state
   // (see the class Javadoc's thread-safety note), so a plain long suffices.
   private long phase2Divergences = 0;
+  private long phase2Reuses;
+  private long phase2Evaluations;
+
+  long phase2ReuseCount() {
+    return phase2Reuses;
+  }
+
+  long phase2EvaluationCount() {
+    return phase2Evaluations;
+  }
+
   // ADR-05/06/07 owner gate. Sampled at construction like StrictWireValidation; the setter is the
   // explicit runtime/test seam. Default OFF (the un-raised opt-in
   // ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, P1) until the settled-history differential is
@@ -2128,15 +2139,29 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Validate and apply a block transaction without a slot (skip the validity-interval check). */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx) {
-    applyBlockTransaction(blockTx, OptionalLong.empty());
+    applyBlockTransaction(blockTx, OptionalLong.empty(), null);
   }
 
   /** As above, with the containing block's {@code slot} so the validity interval is checked. */
   public void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, long slot) {
-    applyBlockTransaction(blockTx, OptionalLong.of(slot));
+    applyBlockTransaction(blockTx, OptionalLong.of(slot), null);
   }
 
-  private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+  /** Block-local completed Phase-2 work; null requests ordinary sequential validation. */
+  public void applyBlockTransaction(
+      ConwayBlockBody.BlockTransaction blockTx, long slot, PrevalidatedPhase2 prevalidated) {
+    // Defensive boundary if this final class is ever opened; Dijkstra owns a separate path.
+    if (getClass() != LedgerValidator.class) {
+      applyBlockTransaction(blockTx, slot);
+      return;
+    }
+    applyBlockTransaction(blockTx, OptionalLong.of(slot), prevalidated);
+  }
+
+  private void applyBlockTransaction(
+      ConwayBlockBody.BlockTransaction blockTx,
+      OptionalLong slot,
+      PrevalidatedPhase2 prevalidated) {
     recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.
@@ -2332,12 +2357,24 @@ public final class LedgerValidator implements AdmissionRules {
     }
     // The chain-INVALID branch still re-runs requireCollateralRules in applyInvalid
     // (unconditionally, see its javadoc), after witnesses.
-    ScriptPurposePlan.Plan scriptPlan = followScriptPlan(tx, blockTx.witnessSet());
+    boolean reuse = prevalidated != null && matches(prevalidated, tx, blockTx.witnessSet(), slot);
+    // Count-only planning has observable counters/logs and deliberately returns no plan.
+    ScriptPurposePlan.Plan scriptPlan =
+        reuse && scriptPlanEnforce
+            ? prevalidated.plan()
+            : followScriptPlan(tx, blockTx.witnessSet());
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
-    Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    Phase2Validator.Result phase2;
+    if (reuse) {
+      phase2Reuses++;
+      monitorPhase2Horizon(tx, blockTx.witnessSet(), slot);
+      phase2 = prevalidated.result();
+    } else {
+      phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan, slot);
+    }
     noteTextMeasure(tx, blockTx, phase2);
     // The is_valid claim against bean's phase-2 verdict. With the script-purpose plan built
     // (scriptPlan != null: the node's block path and mempool enforce the plan unless
@@ -2829,34 +2866,197 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan, OptionalLong slot) {
+    monitorPhase2Horizon(tx, witnessSet, slot);
+    return evaluatePhase2Work(tx, witnessSet, plan, slot);
+  }
+
+  private Phase2Validator.Result evaluatePhase2Work(
+      Transaction tx, WitnessSet witnesses, ScriptPurposePlan.Plan plan, OptionalLong slot) {
+    phase2Evaluations++;
+    return Phase2Validator.evaluateScripts(
+        tx, witnesses, pparams, utxo, phase2SlotTime(slot), protocolMajor, plan, textMeasureMode());
+  }
+
+  private SlotTime phase2SlotTime(OptionalLong slot) {
+    return effectiveSlotTime(
+        slot,
+        forecastHorizon != null
+            || (slotTime != null && slotTime.horizon() != null)
+            || pastHorizonBlockEnforceEnabled());
+  }
+
+  private CostModel.TextMeasureMode textMeasureMode() {
+    return blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
+        ? CostModel.TextMeasureMode.ENFORCE
+        : CostModel.TextMeasureMode.COUNT;
+  }
+
+  private void monitorPhase2Horizon(Transaction tx, WitnessSet witnessSet, OptionalLong slot) {
     boolean explicitHorizon =
         forecastHorizon != null || (slotTime != null && slotTime.horizon() != null);
-    boolean enforceAutoHorizon = pastHorizonBlockEnforceEnabled();
-    SlotTime phase2SlotTime = effectiveSlotTime(slot, explicitHorizon || enforceAutoHorizon);
     if (!explicitHorizon
-        && !enforceAutoHorizon
+        && !pastHorizonBlockEnforceEnabled()
         && slotTime != null
-        && slot != null
         && slot.isPresent()
         && !witnessSet.redeemers().isEmpty()) {
-      SlotTime monitorSlotTime = slotTime.forValidationAtSlot(slot.getAsLong(), true);
       try {
-        ScriptContextBuilder.guardValidityIntervalHorizon(tx.validityInterval(), monitorSlotTime);
+        ScriptContextBuilder.guardValidityIntervalHorizon(
+            tx.validityInterval(), slotTime.forValidationAtSlot(slot.getAsLong(), true));
       } catch (ScriptContextBuilder.ContextError e) {
         recordPastHorizonMonitored(id(tx), e.getMessage());
       }
     }
-    return Phase2Validator.evaluateScripts(
-        tx,
-        witnessSet,
-        pparams,
-        utxo,
-        phase2SlotTime,
-        protocolMajor,
-        plan,
-        blockEnforced.contains(MonitoredRule.PLUTUS_TEXT_MEMORY)
-            ? CostModel.TextMeasureMode.ENFORCE
-            : CostModel.TextMeasureMode.COUNT);
+  }
+
+  /**
+   * Opaque completed-work token. Only prevalidatePhase2 can create one, after evaluation returns.
+   * Identity binds immutable transaction/witness/parameter objects; input contents bind
+   * independently materialized UTxO entries. No global cache and no success token for absent inputs
+   * or exceptions.
+   */
+  public static final class PrevalidatedPhase2 {
+    private final Transaction tx;
+    private final WitnessSet witnesses;
+    private final ProtocolParams params;
+    private final int major;
+    private final OptionalLong slot;
+    private final SlotTime clock;
+    private final ForecastHorizon horizon;
+    private final SlotTime effectiveClock;
+    private final boolean enforcePlan;
+    private final boolean autoHorizon;
+    private final CostModel.TextMeasureMode textMode;
+    private final Set<Credential> guards;
+    private final Map<Transaction.Input, List<Object>> inputs;
+    private final ScriptPurposePlan.Plan plan;
+    private final Phase2Validator.Result result;
+
+    private PrevalidatedPhase2(
+        LedgerValidator v,
+        Transaction tx,
+        WitnessSet witnesses,
+        OptionalLong slot,
+        Map<Transaction.Input, List<Object>> inputs,
+        ScriptPurposePlan.Plan plan,
+        Phase2Validator.Result result) {
+      this.tx = tx;
+      this.witnesses = witnesses;
+      this.params = v.pparams;
+      this.major = v.protocolMajor;
+      this.slot = slot;
+      this.clock = v.slotTime;
+      this.horizon = v.forecastHorizon;
+      this.effectiveClock = v.phase2SlotTime(slot);
+      this.enforcePlan = v.scriptPlanEnforce;
+      this.autoHorizon = pastHorizonBlockEnforceEnabled();
+      this.textMode = v.textMeasureMode();
+      this.guards = Set.copyOf(v.guards);
+      this.inputs = Map.copyOf(inputs);
+      this.plan = plan;
+      this.result = copyResult(result);
+    }
+
+    public ScriptPurposePlan.Plan plan() {
+      return plan;
+    }
+
+    public Phase2Validator.Result result() {
+      return copyResult(result);
+    }
+
+    private static Phase2Validator.Result copyResult(Phase2Validator.Result r) {
+      return new Phase2Validator.Result(
+          r.valid(),
+          r.planValid(),
+          List.copyOf(r.errors()),
+          r.budgetUsed(),
+          (java.util.BitSet) r.failedRedeemers().clone(),
+          r.textMeasureDisagreements());
+    }
+  }
+
+  /** Evaluate only Conway Phase-2 against a pinned per-transaction input map. */
+  public PrevalidatedPhase2 prevalidatePhase2(
+      Transaction tx, WitnessSet witnesses, OptionalLong slot) {
+    if (getClass() != LedgerValidator.class
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()) return null;
+    Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) return null;
+      inputs.put(input, phase2InputContents(entry));
+    }
+    // Count-only planning belongs to the sequential validator's telemetry, not worker threads.
+    ScriptPurposePlan.Plan plan = scriptPlanEnforce ? followScriptPlan(tx, witnesses) : null;
+    Phase2Validator.Result result = evaluatePhase2Work(tx, witnesses, plan, slot);
+    return new PrevalidatedPhase2(this, tx, witnesses, slot, inputs, plan, result);
+  }
+
+  boolean matches(PrevalidatedPhase2 p, Transaction tx, WitnessSet witnesses, OptionalLong slot) {
+    if (getClass() != LedgerValidator.class
+        || p.tx != tx
+        || p.witnesses != witnesses
+        || p.params != pparams
+        || p.major != protocolMajor
+        || !p.slot.equals(slot)
+        || !java.util.Objects.equals(p.horizon, forecastHorizon)
+        || !java.util.Objects.equals(p.clock, slotTime)
+        || !java.util.Objects.equals(p.effectiveClock, phase2SlotTime(slot))
+        || p.enforcePlan != scriptPlanEnforce
+        || p.autoHorizon != pastHorizonBlockEnforceEnabled()
+        || p.textMode != textMeasureMode()
+        || !p.guards.equals(guards)
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()) {
+      return false;
+    }
+    if (!p.inputs.keySet().equals(new HashSet<>(tx.readInputs()))) return false;
+    for (var input : p.inputs.entrySet()) {
+      UtxoEntry actual = utxo.get(input.getKey());
+      if (actual == null || !input.getValue().equals(phase2InputContents(actual))) return false;
+    }
+    return true;
+  }
+
+  // Use content values, never record equality on byte[] or UTxO object identity. Hex is an exact
+  // lossless snapshot (not a hash); null and empty remain distinct. The list is private/immutable.
+  private static List<Object> phase2InputContents(UtxoEntry e) {
+    WitnessSet.PlutusScript script = e.referenceScript();
+    WitnessSet.NativeScriptWitness nativeScript = e.referenceNativeScript();
+    Transaction.Output.OutputDatum datum = e.datum();
+    return java.util.Collections.unmodifiableList(
+        Arrays.asList(
+            e.coin(),
+            e.paymentCredential(),
+            e.stakingCredential(),
+            e.assets(),
+            script == null ? null : script.language(),
+            script == null ? null : snapshotBytes(script.cbor()),
+            nativeScript == null ? null : nativeScript.script(),
+            nativeScript == null ? null : snapshotBytes(nativeScript.scriptHash()),
+            nativeScript == null ? null : snapshotBytes(nativeScript.rawScript()),
+            snapshotBytes(e.referenceScriptHash()),
+            datum != null,
+            datum == null ? null : snapshotBytes(datum.hash()),
+            datum == null ? null : snapshotBytes(datum.inline()),
+            e.refScriptSize(),
+            phase2PaymentAddress(e.paymentAddress())));
+  }
+
+  private static Object phase2PaymentAddress(Addresses.PaymentAddress address) {
+    if (address instanceof Addresses.PaymentAddress.Bootstrap b) {
+      return List.of(
+          snapshotBytes(b.root()),
+          snapshotBytes(b.attributesCbor()),
+          b.addressType(),
+          b.networkId());
+    }
+    return address;
+  }
+
+  private static String snapshotBytes(byte[] bytes) {
+    return bytes == null ? null : HEX.formatHex(bytes);
   }
 
   /**
