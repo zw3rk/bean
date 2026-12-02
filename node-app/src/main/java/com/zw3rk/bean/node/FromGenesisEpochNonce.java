@@ -33,6 +33,10 @@ import java.util.Arrays;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 /**
@@ -125,8 +129,36 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    */
   public static final String BOUNDARY_RECONCILE_PROPERTY = "cardano.bean.eta.boundaryReconcile";
 
+  /**
+   * P3-B: run the epoch-boundary store reconciliation on a background thread instead of the
+   * block-adoption thread. Default on; {@code
+   * -Dcardano.bean.fromgenesis.boundaryReconcileAsync=false} restores the synchronous behaviour.
+   */
+  public static final String BOUNDARY_RECONCILE_ASYNC_PROPERTY =
+      "cardano.bean.fromgenesis.boundaryReconcileAsync";
+
+  /**
+   * The shared single-thread daemon worker for background η reconciliations — one at a time,
+   * never on a block-adoption thread, never holding any {@link FromGenesisEpochNonce} monitor
+   * while scanning the store.
+   */
+  private static final ExecutorService RECONCILE_EXECUTOR =
+      Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "bean-eta-reconcile");
+            t.setDaemon(true);
+            return t;
+          });
+
   /** The last epoch whose rollover ran a reconciliation ({@code MIN_VALUE} = none yet). */
   private long lastReconciledEpoch = Long.MIN_VALUE;
+
+  /**
+   * The in-flight (or last completed) background reconciliation. Replaced under the monitor on
+   * every async submit; {@link #awaitReconcile} waits for the current one.
+   */
+  private volatile CompletableFuture<Void> lastReconcile =
+      CompletableFuture.completedFuture(null);
 
   /**
    * True while {@link #rebuild} / {@link #refoldFromStore} drive {@link #applyBlock} in bulk. The
@@ -194,6 +226,11 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     this.replay = new GenesisVrfReplay(initialNonce, epochs, securityParam, activeSlotCoeff);
     this.epochs = epochs;
     this.tipSlot = tipSlot;
+    // P3-B: the background verifier rebuilds an identical probe replay from the store, so the
+    // seed/params must survive construction.
+    this.initialNonceBytes = initialNonce == null ? null : initialNonce.clone();
+    this.securityParam = securityParam;
+    this.activeSlotCoeff = activeSlotCoeff;
     // Undo depth: reorgs are bounded by k BLOCKS (ChainDb.switchToFork); 2k+16 steps is ample and
     // tiny (each step shares the immutable PraosNonces). #198.
     this.maxHistory = (int) Math.min(Integer.MAX_VALUE, 2 * securityParam + 16);
@@ -208,6 +245,12 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   /** η₀ as a full {@link com.zw3rk.bean.ledger.conway.PraosNonces}, captured pre-fold. */
   private final com.zw3rk.bean.ledger.conway.PraosNonces genesisNonces;
+
+  /** P3-B: the η₀ seed + fold params the background verifier rebuilds its probe replay from. */
+  private final byte[] initialNonceBytes;
+
+  private final long securityParam;
+  private final double activeSlotCoeff;
 
   /**
    * The chain's genesis Praos nonce state (η₀ in every slot), captured at construction and never
@@ -571,9 +614,153 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     byte[] beforeEta = valueOf(replay.epochNonce());
     byte[] beforeNext = valueOf(replay.nextEpochNonce());
     long beforeFolded = foldedBlocks;
+    if (!Boolean.parseBoolean(System.getProperty(BOUNDARY_RECONCILE_ASYNC_PROPERTY, "true"))) {
+      long startNanos = System.nanoTime();
+      refoldFromStore();
+      long millis = (System.nanoTime() - startNanos) / 1_000_000L;
+      logSyncReconcileOutcome(cur, beforeEta, beforeNext, beforeFolded, millis);
+      return;
+    }
+    // P3-B: off the block-adoption critical path — the caller holds this monitor; snapshot the
+    // comparison inputs and verify on the shared daemon. The store scan below runs WITHOUT this
+    // monitor; only a detected divergence re-acquires it to heal.
+    ChainDb chainDb = chainDbForRefold;
+    CompletableFuture<Void> done = new CompletableFuture<>();
+    lastReconcile = done;
+    RECONCILE_EXECUTOR.submit(
+        () -> runAsyncReconcile(cur, beforeEta, beforeNext, beforeFolded, chainDb, done));
+  }
+
+  /**
+   * P3-B: the background half of the epoch-boundary reconciliation. Refolds a fresh, local {@link
+   * GenesisVrfReplay} from the store — the exact same seed/params and {@link ChainDb} iteration as
+   * {@link #refoldFromStore()} — without holding this engine's monitor, then compares the
+   * store-derived nonce against the live fold's snapshot. A divergence still in the same epoch
+   * heals the live replay via {@link #refoldFromStore()}; an already-advanced epoch (or a match)
+   * only logs.
+   */
+  private void runAsyncReconcile(
+      long cur,
+      byte[] beforeEta,
+      byte[] beforeNext,
+      long beforeFolded,
+      ChainDb chainDb,
+      CompletableFuture<Void> done) {
     long startNanos = System.nanoTime();
-    refoldFromStore();
-    long millis = (System.nanoTime() - startNanos) / 1_000_000L;
+    try {
+      GenesisVrfReplay probe =
+          new GenesisVrfReplay(initialNonceBytes, epochs, securityParam, activeSlotCoeff);
+      long probeFolded = 0L;
+      Optional<StoredBlock> cursor;
+      try {
+        cursor = chainDb.next(null);
+      } catch (RuntimeException refused) {
+        cursor = Optional.empty();
+      }
+      while (cursor.isPresent()) {
+        StoredBlock b = cursor.get();
+        if (foldIntoProbe(probe, b.body())) {
+          probeFolded++;
+        }
+        final long next = b.blockNo() + 1;
+        try {
+          cursor = chainDb.atNumber(next);
+        } catch (RuntimeException refused) {
+          cursor = Optional.empty();
+        }
+      }
+      long millis = (System.nanoTime() - startNanos) / 1_000_000L;
+      byte[] afterEta = valueOf(probe.epochNonce());
+      byte[] afterNext = valueOf(probe.nextEpochNonce());
+      if (java.util.Arrays.equals(beforeEta, afterEta)
+          && java.util.Arrays.equals(beforeNext, afterNext)) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "✓ from-genesis η reconciled at the epoch %d rollover — live fold matches the"
+                    + " store (%d block(s), %dms, async) η=%s",
+                cur, probeFolded, millis, describe(afterEta)));
+        return;
+      }
+      synchronized (this) {
+        if (replay.currentEpoch() != cur) {
+          // The chain has already rolled on — the snapshot is stale, nothing to heal.
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "✓ from-genesis η reconciled at the epoch %d rollover — live fold matches the"
+                      + " store (%d block(s), %dms, async) η=%s",
+                  cur, probeFolded, millis, describe(afterEta)));
+          return;
+        }
+        refoldFromStore();
+        byte[] healedEta = valueOf(replay.epochNonce());
+        byte[] healedNext = valueOf(replay.nextEpochNonce());
+        long healMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+        if (!java.util.Arrays.equals(beforeEta, healedEta)
+            || !java.util.Arrays.equals(beforeNext, healedNext)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "⚠ from-genesis η DIVERGED at the epoch %d rollover — the live fold drifted from"
+                      + " the canonical chain and every forge this epoch would have been rejected."
+                      + " Corrected from the store in %dms (%d → %d block(s)). live η=%s store"
+                      + " η=%s | live next-η=%s store next-η=%s (#198b)",
+                  cur,
+                  healMillis,
+                  beforeFolded,
+                  foldedBlocks,
+                  describe(beforeEta),
+                  describe(healedEta),
+                  describe(beforeNext),
+                  describe(healedNext)));
+        } else {
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "✓ from-genesis η reconciled at the epoch %d rollover — live fold matches the"
+                      + " store (%d block(s), %dms, async) η=%s",
+                  cur, foldedBlocks, healMillis, describe(healedEta)));
+        }
+      }
+    } finally {
+      done.complete(null);
+    }
+  }
+
+  /**
+   * Fold one stored block into a background probe replay — the success path of {@link #applyBlock}
+   * (BlockView decode, Byron skip, Praos VRF fold) without touching live holes/steps/cursors. A
+   * block the live refold would skip (unparsed non-Byron era, undecodable bytes, fold throw)
+   * contributes nothing here either, so the probe η equals the refold η.
+   *
+   * @return true when the block's VRF contribution folded
+   */
+  private static boolean foldIntoProbe(GenesisVrfReplay probe, byte[] rawBlock) {
+    BlockView block;
+    try {
+      block = BlockView.decode(rawBlock);
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+    if (!block.isParsed()) {
+      return false;
+    }
+    try {
+      BlockHeader h = block.header();
+      probe.advanceTrustedPraos(block.eraIndex(), h.slot(), h.prevHash(), h.vrfOutput());
+      return true;
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * The synchronous (#198b) reconcile outcome log — the exact DIVERGED/✓ lines. The caller holds
+   * this monitor; {@code before*} is the pre-refold live snapshot.
+   */
+  private void logSyncReconcileOutcome(
+      long cur, byte[] beforeEta, byte[] beforeNext, long beforeFolded, long millis) {
     byte[] afterEta = valueOf(replay.epochNonce());
     byte[] afterNext = valueOf(replay.nextEpochNonce());
     if (!java.util.Arrays.equals(beforeEta, afterEta)
@@ -600,6 +787,22 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
               "✓ from-genesis η reconciled at the epoch %d rollover — live fold matches the store"
                   + " (%d block(s), %dms) η=%s",
               cur, foldedBlocks, millis, describe(afterEta)));
+    }
+  }
+
+  /**
+   * Test barrier: blocks until the latest background reconciliation (if any) completes. Returns
+   * immediately when no async reconciliation is in flight — e.g. the synchronous opt-out path or
+   * an epoch without a rollover.
+   */
+  void awaitReconcile() {
+    try {
+      lastReconcile.get(60, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("interrupted waiting for async η reconciliation", e);
+    } catch (Exception e) {
+      throw new AssertionError("async η reconciliation failed", e);
     }
   }
 
