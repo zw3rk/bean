@@ -789,29 +789,20 @@ public final class ImmutableDb implements AutoCloseable {
     if (forced != null) {
       protectedFrom = Math.min(protectedFrom, forced.segmentId());
     }
-    try {
-      for (Segment seg : List.copyOf(segments.values())) { // ascending id (oldest first)
-        if (seg.id() >= protectedFrom) {
-          break;
-        }
-        if (seg == active || seg.isEmpty() || seg.lastSlot() >= horizonSlot) {
-          continue; // never the tail; keep empty, straddling, or above-horizon segments whole
-        }
-        // HC16: publish the new first block BEFORE the unhook removes this segment's entries, so a
-        // lock-free origin read (next/nextHeader/firstSlot/holdsGenesis) never finds the first
-        // number pointing at a removed block. A younger non-empty segment always exists: the
-        // segment holding the tip is protected above.
-        advanceFirstNumberPast(seg);
-        removed += unhookSegment(seg);
-        unlinkLingering(); // oldest first, so a failure here stops the loop before a younger one
+    for (Segment seg : List.copyOf(segments.values())) { // ascending id (oldest first)
+      if (seg.id() >= protectedFrom) {
+        break;
       }
-    } finally {
-      // Even when an unlink throws, the segments already unhooked are gone from the indices, so
-      // the count and the first block must follow them.
-      if (removed > 0) {
-        blockCount -= removed;
-        recomputeFirstNumber();
+      if (seg == active || seg.isEmpty() || seg.lastSlot() >= horizonSlot) {
+        continue; // never the tail; keep empty, straddling, or above-horizon segments whole
       }
+      // HC16: publish the new first block BEFORE the unhook removes this segment's entries, so a
+      // lock-free origin read (next/nextHeader/firstSlot/holdsGenesis) never finds the first
+      // number pointing at a removed block. A younger non-empty segment always exists: the
+      // segment holding the tip is protected above.
+      advanceFirstNumberPast(seg);
+      removed += unhookSegment(seg);
+      unlinkLingering(); // oldest first, so a failure here stops the loop before a younger one
     }
     return removed;
   }
@@ -1159,15 +1150,15 @@ public final class ImmutableDb implements AutoCloseable {
 
   /**
    * Segments already unhooked from the store whose file is not yet unlinked, oldest first. Empty
-   * except after an unlink failed; {@link #pruneBelow} retries them before it drops anything
+   * except after a close or unlink failed; {@link #pruneBelow} retries them before it drops anything
    * younger (S-PRUNE). Guarded by {@code this}.
    */
   private final java.util.ArrayDeque<Segment> lingering = new java.util.ArrayDeque<>();
 
   /**
    * Unhook one segment: remove its blocks from the indices and the segment from the store, retire
-   * it, wait (bounded) for its in-flight reads, close it if they drained, and queue its file for
-   * {@link #unlinkLingering}. Returns the number of blocks removed.
+   * it, commit removal accounting and queue its file for {@link #unlinkLingering}, then wait
+   * (bounded) for its in-flight reads and close it if they drained. Returns the blocks removed.
    *
    * <p><b>The file is unlinked whether or not the reads drained</b> (S-PRUNE). A read wedged past
    * the drain bound keeps its open descriptor, and on POSIX that descriptor stays valid after the
@@ -1191,6 +1182,10 @@ public final class ImmutableDb implements AutoCloseable {
     }
     segments.remove(seg.id());
     seg.retire();
+    // Removal is already visible. Commit its accounting and unlink fence before close can fail.
+    blockCount -= count;
+    recomputeFirstNumber();
+    lingering.addLast(seg);
     if (awaitInflightDrained(seg)) {
       seg.close(); // reads drained — release the fd before the unlink frees the disk space
     }
@@ -1198,7 +1193,6 @@ public final class ImmutableDb implements AutoCloseable {
     // than close the channel under an in-flight read, or spin forever here under the store monitor
     // and freeze every append (LOWLVL-12). The segment is already unhooked, so the store stays
     // consistent; the unlink below still removes the file.
-    lingering.addLast(seg);
     return count;
   }
 

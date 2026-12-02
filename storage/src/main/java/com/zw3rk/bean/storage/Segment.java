@@ -283,6 +283,18 @@ final class Segment implements AutoCloseable {
     }
   }
 
+  /** Force append cleanup metadata, retaining the permanent poison even if a later retry succeeds. */
+  private void forceCleanupForDurability() throws IOException {
+    try {
+      // Cleanup must still be attempted after the original append force poisoned the segment.
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_FSYNC);
+      channel().force(true);
+    } catch (IOException | RuntimeException failure) {
+      poisonDurability(failure);
+      throw failure;
+    }
+  }
+
   /** Refuse any durability claim on a segment whose force has already failed once. */
   private void requireDurable() {
     if (fsyncFailed) {
@@ -729,7 +741,7 @@ final class Segment implements AutoCloseable {
         } catch (RuntimeException e) {
           try {
             channel().truncate(appendOffset);
-            channel().force(true);
+            forceCleanupForDurability();
           } catch (IOException | RuntimeException healFailed) {
             e.addSuppressed(healFailed);
           }
@@ -757,7 +769,7 @@ final class Segment implements AutoCloseable {
           new StorageException("appending block " + blockNo + " to " + file + " failed", e);
       try {
         channel().truncate(appendOffset);
-        channel().force(true);
+        forceCleanupForDurability();
       } catch (IOException | RuntimeException healFailed) {
         failure.addSuppressed(healFailed);
       }

@@ -395,6 +395,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
         }
       } else if (Files.isRegularFile(pointFile, LinkOption.NOFOLLOW_LINKS)) {
         loadCheckpoint();
+      } else if (overlay.runCount() != 0 || overlay.highestFlushedSlot() != -1) {
+        // Durable runs without a checkpoint have no authenticated ledger point. Serving them
+        // under basePoint would expose future creates/spends as snapshot state. A fresh empty
+        // persistent overlay has no such state and needs no checkpoint yet.
+        discardOverlayAfterInvalidCheckpoint();
       }
     }
   }

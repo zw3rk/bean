@@ -932,8 +932,8 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    *   <li>{@code nextRunSeq} is <b>never rewound</b>. Run names stay monotone for the life of the
    *       store, so a file that outlives its manifest entry can never collide with a future run.
    *       This alone removes the wedge, whatever the delete does.
-   *   <li>The in-memory reset runs in a {@code finally}, so a manifest failure cannot leave a
-   *       populated memtable sitting behind an emptied run set.
+   *   <li>The empty manifest commits before the live reset. A failed commit leaves the runs,
+   *       frontier, and memtable intact, so the surviving process can keep reading its old state.
    *   <li>The delete is <b>post-commit cleanup and best-effort</b>. Once the empty manifest is
    *       published these files are orphans by definition — precisely what {@code
    *       deleteRunFilesNotIn} sweeps at the next open — so failing to unlink them costs disk
@@ -946,15 +946,14 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    */
   public synchronized void truncate() throws IOException {
     List<RunRef> old = runs.get();
-    try {
-      runs.set(List.of());
-      highestFlushedSlot = -1;
-      persistManifest(); // commit the empty run set first — the manifest is the authority
-    } finally {
-      for (RunRef rr : old) {
-        closeQuietly(rr.run());
-      }
-      memtable.clear();
+    // Commit the proposed state without changing the live view or releasing its run handles.
+    // Even an ambiguous post-rename failure must leave the old files available for recovery.
+    commitManifest(List.of(), -1, null);
+    runs.set(List.of());
+    highestFlushedSlot = -1;
+    memtable.clear();
+    for (RunRef rr : old) {
+      closeQuietly(rr.run());
     }
     List<String> orphaned = new ArrayList<>();
     for (RunRef rr : old) {

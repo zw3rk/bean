@@ -2093,6 +2093,7 @@ public final class ChainDb implements AutoCloseable {
     List<StoredBlock> displaced =
         empty ? List.of() : suffixAfter(commonAncestorHash, ancestorIsSettledTip);
 
+    long originalMaxTipBlockNo = maxTipBlockNo;
     try {
       Boolean rolled =
           empty ? Boolean.TRUE : rollbackToLocked(commonAncestorHash, allowDeepRollback, fenceHeld);
@@ -2122,7 +2123,12 @@ public final class ChainDb implements AutoCloseable {
       }
       return true;
     } catch (RuntimeException failure) {
-      restoreVolatileSuffix(commonAncestorHash, displaced, allowDeepRollback, fenceHeld);
+      restoreVolatileSuffix(commonAncestorHash, displaced);
+      maxTipBlockNo = originalMaxTipBlockNo;
+      // Recovery must finish even if the async syncer poisoned mutation admission mid-switch.
+      if (storeFailure != null || immutable.durabilityFailed()) {
+        throw failure;
+      }
       return false;
     }
   }
@@ -2133,26 +2139,20 @@ public final class ChainDb implements AutoCloseable {
     return ancestorIsSettledTip ? fragment.toList() : fragment.suffixAfter(ancestorHash);
   }
 
-  /**
-   * Restore a previously-displaced suffix after a failed switch: rewind to the ancestor, re-append.
-   * {@code allowDeepRollback} mirrors the switch that failed so a deep (trusted) re-anchor's
-   * restore can rewind to the same {@code >k} ancestor rather than spuriously clearing the fragment
-   * (#183).
-   */
-  private void restoreVolatileSuffix(
-      byte[] ancestorHash, List<StoredBlock> suffix, boolean allowDeepRollback, boolean fenceHeld) {
-    // Runs inside switchToFork's scope (caller holds `this`, settler paused when fenced),
-    // so roll back through the locked body — never re-enter the pause via rollbackTo.
-    if (Boolean.FALSE.equals(rollbackToLocked(ancestorHash, allowDeepRollback, fenceHeld))) {
-      // The ancestor is not a stored block (a bootstrap switch into an empty store) — clear the
-      // volatile fragment back to empty so a failed bootstrap leaves no partial chain.
-      // (A `null` deferred clear means no mutation happened, so there is nothing to restore.)
-      List<StoredBlock> evicted = fragment.toList();
-      boolean changed = fragment.clear();
-      if (changed) {
-        // STO14-1: the partial bootstrap chain is evicted back to the origin.
-        recordEvictedRollbackAnchors(evicted, Optional.empty());
-      }
+  /** Restore captured state under the switch lock, independently of mutation admission. */
+  private void restoreVolatileSuffix(byte[] ancestorHash, List<StoredBlock> suffix) {
+    // The ancestor was validated before the switch. Do not call rollbackToLocked here: an
+    // asynchronous fsync failure must disable new mutations, not prevent undoing this one.
+    StoredBlock ancestor = fragment.byHash(ancestorHash);
+    List<StoredBlock> evicted =
+        ancestor != null ? fragment.suffixAfter(ancestorHash) : fragment.toList();
+    Optional<ChainExtension.Parent> anchor =
+        ancestor != null ? Optional.of(parentOf(ancestor)) : immutable.tipParent();
+    boolean changed =
+        ancestor != null ? fragment.truncateAfter(ancestorHash) : fragment.clear();
+    if (changed) {
+      recordEvictedRollbackAnchors(evicted, anchor);
+      signalTipRolledBack();
     }
     for (StoredBlock sb : suffix) {
       fragment.append(sb);
@@ -2161,7 +2161,7 @@ public final class ChainDb implements AutoCloseable {
     }
     if (!suffix.isEmpty()) {
       // HIGH-09: the direct re-append above (not addBlockLocked) does not signal. Without this, a
-      // ChainSync responder woken by this method's rollbackToLocked would emit a RollBackward to
+      // ChainSync responder woken by this method's rollback would emit a RollBackward to
       // the ancestor and never learn the tip was restored until the next real block. Signal the
       // restored tip so responders re-advertise it (mirrors rollbackToLocked / addBlockLocked).
       tipVersion++;
