@@ -320,6 +320,10 @@ public final class ChainDb implements AutoCloseable {
   // this → tipLock (the signalers hold `this`); awaitTipChange takes ONLY tipLock, so no cycle.
   private final ReentrantLock tipLock = new ReentrantLock();
   private final Condition tipChanged = tipLock.newCondition();
+  // Monotonic counter bumped under tipLock on every signalTipChanged() — both canonical tip
+  // changes and tentative-header pokes — so awaitTipOrPoke wakes reliably with no missed wakeups
+  // while leaving canonical tipVersion untouched for drought watchdogs.
+  private volatile long tipWakeVersion;
 
   // #197 (same-class sweep; RCA lode/reports/2026-07-18-197-wedge-birth-rca.md): the settle-
   // progress signal for the two vthread-reachable waits that used to Object.wait on `this` — the
@@ -1036,10 +1040,11 @@ public final class ChainDb implements AutoCloseable {
     }
   }
 
-  /** Wake every ChainSync responder parked in {@link #awaitTipChange} (PERF-15). */
+  /** Wake every ChainSync responder parked in {@link #awaitTipChange} or {@link #awaitTipOrPoke} (PERF-15). */
   private void signalTipChanged() {
     tipLock.lock();
     try {
+      tipWakeVersion++;
       tipChanged.signalAll();
     } finally {
       tipLock.unlock();
@@ -1047,12 +1052,44 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * Monotonic counter bumped on every canonical tip change <em>and</em> every {@link
+   * #pokeTipWaiters()} call. Paired with {@link #awaitTipOrPoke} for missed-wakeup-free waiting
+   * across both committed and tentative headers without perturbing canonical {@link #tipVersion()}.
+   */
+  public long tipWakeVersion() {
+    return tipWakeVersion;
+  }
+
+  /**
+   * Block until {@link #tipWakeVersion()} differs from {@code lastSeenWakeVersion} (a canonical
+   * tip change or a {@link #pokeTipWaiters()} call), the db is closed, or {@code timeout} elapses.
+   */
+  public void awaitTipOrPoke(long lastSeenWakeVersion, java.time.Duration timeout) {
+    long deadlineNanos = System.nanoTime() + timeout.toNanos();
+    tipLock.lock();
+    try {
+      while (tipWakeVersion == lastSeenWakeVersion && !closed) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0) {
+          return;
+        }
+        try {
+          tipChanged.awaitNanos(remainingNanos);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          return;
+        }
+      }
+    } finally {
+      tipLock.unlock();
+    }
+  }
+
+  /**
    * P0 tentative-header diffusion pipelining: wake every responder parked in {@link
-   * #awaitTipChange} <em>without</em> changing the tip — a tentative header was published (or
-   * retracted) on top of the current tip, so a parked peer must re-check its reader at once instead
-   * of waiting out its liveness slice. {@link #awaitTipChange} already documents that it makes no
-   * guarantee which event woke it; the caller re-checks, so a poke that finds nothing new is a
-   * benign spurious wakeup. The tip version is untouched: a tentative header is not yet canonical.
+   * #awaitTipOrPoke} <em>without</em> changing canonical {@link #tipVersion()} — a tentative
+   * header was published (or retracted) on top of the current tip, so a parked peer must re-check
+   * its reader at once instead of waiting out its liveness slice.
    */
   public void pokeTipWaiters() {
     signalTipChanged();

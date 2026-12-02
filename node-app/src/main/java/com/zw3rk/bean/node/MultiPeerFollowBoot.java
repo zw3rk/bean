@@ -47,6 +47,7 @@ import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.node.relay.TentativeHeaderPipelining;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
@@ -704,6 +705,11 @@ final class MultiPeerFollowBoot {
       // #169 (Lat-1): the shared opportunistic-announce buffer, so the chain we serve to each
       // outbound-duplex peer rolls a forged header forward at forge-time (null ⇒ fast path off).
       PendingHeaderBuffer announceBuffer,
+      // P0: the shared tentative-header pipelining — the SAME instance every production serve-path
+      // reader consults (built once per ChainDb in StorageStage). The follower publishes each
+      // Praos-validated, body-hash-verified single-block forward extension into it pre-commit.
+      // Null ⇒ the pre-P0 pure post-commit serve path.
+      TentativeHeaderPipelining tentativePipelining,
       // The N2C query surface (exactly one non-null — see N2cWiring.QueryDispatch) to bind the real
       // per-issuer op-cert counters into, once this method's SettledNonceCheckpointer exists:
       // closes
@@ -1067,6 +1073,10 @@ final class MultiPeerFollowBoot {
             .wallClockSlot(followWallClockSlot)
             .staleForkReanchor(staleForkReanchorMode)
             .ownRelays(ownRelays)
+            // P0: publish into the shared per-ChainDb pipelining the serve-path readers consult, so
+            // a body-hash-verified single-block forward extension diffuses pre-commit (null ⇒ the
+            // pre-P0 post-commit serve path, byte-identical to before).
+            .tentativePipelining(tentativePipelining)
             .build();
     // CON-2: the same wall-clock slot ceilings every per-peer header validator — a pre-mined
     // future chain is refused before it can enter a candidate fragment (or evolve its nonce).
@@ -1093,7 +1103,7 @@ final class MultiPeerFollowBoot {
                 target.magic(),
                 // #169 (Lat-1): serve outbound-duplex peers from the fast path too, so a multi-peer
                 // producer (e.g. leios) rolls its forged header forward at forge-time.
-                new ChainDbChainReader(chainDb, false, announceBuffer),
+                new ChainDbChainReader(chainDb, false, announceBuffer, tentativePipelining),
                 mempool,
                 diffusion,
                 consumers,

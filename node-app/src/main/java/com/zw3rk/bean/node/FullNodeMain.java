@@ -609,7 +609,11 @@ public final class FullNodeMain {
     final ChainDbChainReader n2nReader =
         bootStorage.snapshotStateBytes() == null && cfg.historyRetention() == null
             ? new ChainDbChainReader(
-                bootStorage.chainDb(), false, bootStorage.announceBuffer(), true)
+                bootStorage.chainDb(),
+                false,
+                bootStorage.announceBuffer(),
+                bootStorage.tentativePipelining(),
+                true)
             : reader;
     hooks.onStage("local-services");
     LocalServicesStage.LocalServices localServices =

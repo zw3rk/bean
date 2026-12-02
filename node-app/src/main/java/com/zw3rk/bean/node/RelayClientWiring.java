@@ -130,6 +130,31 @@ final class RelayClientWiring {
       // byte unchanged.
       Supplier<LeiosServable> leiosVotes)
       throws java.io.IOException {
+    startRelayClients(
+        cfg, target, chainDb, mempool, diffusion, announceBuffer, null, pushSource, leiosVotes);
+  }
+
+  /**
+   * Full relay-egress wiring with the P0 tentative-header pipelining (the shared per-{@link ChainDb}
+   * instance built in {@code StorageStage}, also published into by the multi-peer follower). The
+   * backfill reader consults it so the relay is rolled a tentative header forward pre-commit. Null
+   * ⇒ the pre-P0 pure post-commit serve path.
+   */
+  static void startRelayClients(
+      NodeConfig cfg,
+      NetworkTarget target,
+      ChainDb chainDb,
+      Mempool mempool,
+      DiffusionObserver diffusion,
+      // #169 (Lat-1): the shared opportunistic-announce buffer (null ⇒ fast path off).
+      PendingHeaderBuffer announceBuffer,
+      // P0: the shared tentative-header pipelining (null ⇒ pre-P0 post-commit serve).
+      com.zw3rk.bean.node.relay.TentativeHeaderPipelining tentativePipelining,
+      // #172 (SW-2): the trusted block-push source (null or flag off ⇒ pure pull path).
+      com.zw3rk.bean.node.relay.RelayBlockPushClient.BlockSource pushSource,
+      // PLAN-RELAY-leios-carriage.md §2.1.A/§A8: re-read per connection (null ⇒ unchanged).
+      Supplier<LeiosServable> leiosVotes)
+      throws java.io.IOException {
     if (cfg.relays().isEmpty()) {
       return;
     }
@@ -141,7 +166,8 @@ final class RelayClientWiring {
     // immediately. This is OUR authenticated link only — the public RelayServer / N2C path keep the
     // ADR-0020-strict reader.
     ChainDbChainReader backfillReader =
-        new ChainDbChainReader(chainDb, /* relayBackfill= */ true, announceBuffer);
+        new ChainDbChainReader(
+            chainDb, /* relayBackfill= */ true, announceBuffer, tentativePipelining);
     long magic = target.magic();
     // RELAY-4: the relay-auth cert gates ONLY relay egress, so a stale/garbage/legacy-v1 cert must
     // never crash the whole producer. RelayEgressAuth.load is fail-open — it decodes + magic-checks

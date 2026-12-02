@@ -70,6 +70,11 @@ public final class TentativeHeaderPipelining {
     return Boolean.parseBoolean(System.getProperty(ENABLE_PROPERTY, "true"));
   }
 
+  /** Alias of {@link #enabled()} for the production boot wiring. */
+  public static boolean isEnabled() {
+    return enabled();
+  }
+
   /** The ns8 era-tagged header form the ChainDB stores and ChainSync serves verbatim. */
   public static byte[] ns8HeaderOf(BlockHeader header) {
     return new com.zw3rk.bean.cbor.CborWriter()

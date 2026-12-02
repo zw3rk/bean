@@ -290,6 +290,8 @@ final class FollowStage {
           leiosProducerRef::get,
           // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
           announceBuffer,
+          // P0: the shared per-ChainDb tentative-header pipelining (null ⇒ post-commit serve).
+          bootStorage.tentativePipelining(),
           // Bind the real settled op-cert counters into whichever N2C query state is live
           // (exactly
           // one is non-null — see N2cWiring.QueryDispatch).

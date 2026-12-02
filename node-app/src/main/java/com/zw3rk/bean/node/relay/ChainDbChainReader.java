@@ -415,11 +415,12 @@ public final class ChainDbChainReader implements ChainReader {
   public Optional<ServedHeader> awaitNextHeader(Point cursor, Duration timeout) {
     long deadlineNanos = System.nanoTime() + timeout.toNanos();
     while (true) {
-      // #169 (Lat-1): check the opportunistic-announce fast path BEFORE the ChainDB tip-version
-      // read
-      // (which takes the ChainDB monitor). When a forge published a header past this cursor, the
-      // parked responder returns it here with a single lock-free volatile read — never queuing
-      // behind the settler/backpressure herd the ChainDB append's notifyAll woke.
+      // Capture the combined tip+poke wake version BEFORE consulting any header source so a
+      // publish/append landing between the check and awaitTipOrPoke cannot be missed.
+      long wakeVersion = chainDb.tipWakeVersion();
+      // #169 (Lat-1): check the opportunistic-announce fast path BEFORE the ChainDB read.
+      // When a forge published a header past this cursor, the parked responder returns it here
+      // with a single lock-free volatile read — never queuing behind the settler/backpressure herd.
       if (announceBuffer.isPresent()) {
         Optional<ServedHeader> fast = announceBuffer.get().headerAfter(cursor);
         if (fast.isPresent()) {
@@ -433,7 +434,6 @@ public final class ChainDbChainReader implements ChainReader {
           return fast;
         }
       }
-      long version = chainDb.tipVersion();
       Optional<ServedHeader> header = nextHeader(cursor);
       if (header.isPresent()) {
         return header;
@@ -442,7 +442,7 @@ public final class ChainDbChainReader implements ChainReader {
       if (remainingNanos <= 0) {
         return Optional.empty();
       }
-      chainDb.awaitTipChange(version, Duration.ofNanos(remainingNanos));
+      chainDb.awaitTipOrPoke(wakeVersion, Duration.ofNanos(remainingNanos));
       if (chainDb.isClosed()) {
         // The store closed while we held the reply open. awaitTipChange short-circuits on a closed
         // store (it returns at once rather than parking), so looping back would busy-spin — pinning

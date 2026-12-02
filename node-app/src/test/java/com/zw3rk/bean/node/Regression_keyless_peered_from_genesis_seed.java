@@ -229,6 +229,7 @@ final class Regression_keyless_peered_from_genesis_seed {
                     null, // leiosHeaderDetector
                     null, // leiosProducer
                     null, // announceBuffer
+                    null, // tentativePipelining (P0: inert in this seed-refusal test)
                     null, // snapshotQueryStateForOcert
                     null, // chainQueryStateForOcert
                     null, // branchBlockValidator
