@@ -175,7 +175,6 @@ final class Regression_j4_w41_multi_level_held_transaction {
 
     Map<Transaction.Input, UtxoEntry> utxo = utxoWithCollateral();
     Mempool mempool = newMempool(utxo);
-    mempool.setRevalNoopDetector(true);
     assertInstanceOf(Mempool.Accepted.class, mempool.admit(hierarchyTx));
     assertEquals(1, mempool.size());
 

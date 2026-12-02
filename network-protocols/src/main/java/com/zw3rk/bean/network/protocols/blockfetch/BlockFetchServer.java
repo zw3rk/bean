@@ -110,7 +110,7 @@ public final class BlockFetchServer implements Responders.Restartable {
   private volatile SendObserver sendObserver = SendObserver.NOOP;
 
   /**
-   * NET5-4: minimum gap between repeated CapExceeded INFO logs from this responder instance. A peer
+   * NET5-4: minimum gap between repeated CapExceeded INFO logs for this connection. A peer
    * flooding over-cap ranges must not fill the logs at one INFO per ~70-byte request.
    */
   private static final long CAP_EXCEEDED_LOG_INTERVAL_NANOS = 30_000_000_000L;
@@ -234,6 +234,15 @@ public final class BlockFetchServer implements Responders.Restartable {
     return endedCleanly;
   }
 
+  /**
+   * Serve this connection across clean mini-protocol restarts. Reuse the responder so ClientDone
+   * cannot replenish its byte budget or reset its refusal-log throttle; {@link #run} resets only
+   * the protocol termination flag.
+   */
+  public void runRestartingOnCleanExit() {
+    Responders.runRestartingOnCleanExit(channel, peer, "block-fetch", () -> this);
+  }
+
   /** Serve range requests until the peer is done or the channel closes. */
   @Override
   public void run() {
@@ -301,7 +310,7 @@ public final class BlockFetchServer implements Responders.Restartable {
 
   /**
    * NET5-4: whether a CapExceeded refusal may log at {@code nowNanos}, throttling repeats to one
-   * INFO per {@link #CAP_EXCEEDED_LOG_INTERVAL_NANOS} per responder instance. Package-private for
+   * INFO per {@link #CAP_EXCEEDED_LOG_INTERVAL_NANOS} per connection. Package-private for
    * unit testing.
    */
   boolean capExceededLogDue(long nowNanos) {

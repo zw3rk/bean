@@ -506,6 +506,8 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private TreasuryView treasury;
 
+  private boolean treasuryBlockPath;
+
   /**
    * Wire the treasury {@link #requireTreasuryValue} compares against; null is "unknown" (inert on
    * chain data, refused on an admission validator, G3).
@@ -3648,9 +3650,19 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private static final int VRF_DUPLICATE_DISALLOWED_MAJOR = 11;
 
+  /** Use the treasury rule's block policy when an era delegate reuses admission rules. */
+  public void setTreasuryBlockPath(boolean blockPath) {
+    treasuryBlockPath = blockPath;
+  }
+
   /** Current-treasury re-check for incremental revalidation and the pre-sign forge subset. */
   void recheckTreasuryValue(Transaction tx) {
-    requireTreasuryValue(tx, OptionalLong.empty());
+    if (treasuryBlockPath) {
+      blockMonitored(
+          MonitoredRule.TREASURY_VALUE, () -> requireTreasuryValue(tx, OptionalLong.empty()));
+    } else {
+      requireTreasuryValue(tx, OptionalLong.empty());
+    }
   }
 
   /** DRep-delegation re-check for incremental revalidation and the pre-sign forge subset. */
@@ -5860,9 +5872,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
-    // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
-    // no slot, so it compares with the current treasury.
-    requireTreasuryValue(tx, OptionalLong.empty());
+    // ISVALID-GAPS item 1: strict at admission; an era delegate can select the block policy.
+    // This path has no slot, so it compares with the current treasury.
+    recheckTreasuryValue(tx);
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
     // percentage, or mismatched against the declared total, so bean must not admit (and then

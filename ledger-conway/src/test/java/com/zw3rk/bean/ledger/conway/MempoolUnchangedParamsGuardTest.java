@@ -35,6 +35,27 @@ import org.junit.jupiter.api.Test;
 final class MempoolUnchangedParamsGuardTest {
 
   @Test
+  void dijkstraPinRetainsEnactedMajorWithoutRebuilding() {
+    Mempool mempool = new Mempool(new HashMap<>(), new ProtocolParams(0, 0), 0, 1 << 20);
+    mempool.setProtocolMajor(10);
+    mempool.setDijkstraTip(() -> true);
+    long passesBefore = mempool.revalidationPasses();
+    long epochBefore = mempool.forgeViewEpoch();
+
+    mempool.setProtocolParamsAndMajor(new ProtocolParams(0, 0), 11);
+
+    assertEquals(11, mempool.enactedProtocolMajor());
+    assertEquals(12, mempool.protocolMajor());
+    assertEquals(passesBefore, mempool.revalidationPasses());
+    assertEquals(epochBefore, mempool.forgeViewEpoch());
+
+    // Removing the tip pin must reveal the retained enactment, not the old major.
+    mempool.setDijkstraTip(() -> false);
+    assertEquals(11, mempool.protocolMajor());
+    assertEquals(11, mempool.forgeValidationState().protocolMajor());
+  }
+
+  @Test
   @DisplayName(
       "equal freshly constructed params skip revalidate() and preserve an already-pending rebuild")
   void equalFreshParamsSkipRevalidateAndPreservePendingRebuild() {

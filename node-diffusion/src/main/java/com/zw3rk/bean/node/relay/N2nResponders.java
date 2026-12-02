@@ -355,17 +355,14 @@ public final class N2nResponders {
         .start(
             collapsingOnExit(
                 mux,
-                restarting(
-                    blockFetchChannel,
-                    peer,
-                    "block-fetch",
-                    () ->
-                        new BlockFetchServer(
+                () ->
+                    new BlockFetchServer(
                             blockFetchChannel,
                             reader,
                             peer,
                             violations,
-                            BlockFetchSendObservers.forPeer(peer)))));
+                            BlockFetchSendObservers.forPeer(peer))
+                        .runRestartingOnCleanExit()));
     // Always answer the peer's KeepAlive probes so it does not drop us as dead.
     Thread.ofVirtual()
         .name("serve-keepalive")

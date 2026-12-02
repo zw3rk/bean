@@ -49,8 +49,10 @@ public final class Responders {
    * ouroboros-network 1.2.0.0 {@code framework/lib/Ouroboros/Network/InboundGovernor.hs:409-440}).
    * That is what a peer that demotes us hot→warm and later re-promotes us relies on: it ends
    * ChainSync/BlockFetch/TxSubmission2 with {@code MsgDone} and restarts them on the same
-   * connection. Any other exit returns, leaving the caller's exit policy (MUX-W2 collapse for an
-   * essential responder, a retired channel for a non-fatal one) unchanged.
+   * connection. A factory may return the same responder when its run method resets protocol state
+   * and it must retain connection-scoped budgets (as BlockFetch does). Any other exit returns,
+   * leaving the caller's exit policy (MUX-W2 collapse for an essential responder, a retired channel
+   * for a non-fatal one) unchanged.
    */
   public static void runRestartingOnCleanExit(
       MuxChannel channel, String peer, String protocol, Supplier<? extends Restartable> factory) {

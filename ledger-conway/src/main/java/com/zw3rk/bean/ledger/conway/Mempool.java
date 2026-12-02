@@ -2295,14 +2295,15 @@ public final class Mempool {
    * enact sinks did) each arm/rebuild/publish independently: the first call's rebuild re-opens the
    * forge with the NEW pparams paired with the OLD major before the second call even runs — a
    * window {@link #forgeValidationState()} can hand a concurrent forge read — and the boundary pays
-   * two full O(pool) rebuilds instead of one. A no-op before full validation is wired (relaxed mode
-   * / tests), matching {@link #setProtocolParams}.
+   * two full O(pool) rebuilds instead of one. Before full validation is wired (relaxed mode /
+   * tests), retain the enacted parameters and major without rebuilding.
    */
   public void setProtocolParamsAndMajor(ProtocolParams updated, int enactedMajor) {
     this.latestEnactedParams = updated;
     recomputeCapacity(); // w45a: the capacity follows the parameters, relaxed or not
     synchronized (this) {
       if (!fullValidation) {
+        this.protocolMajor = enactedMajor;
         return;
       }
       // Item 4: semantic no-op guard. A re-enactment that changes neither the parameters
@@ -2313,6 +2314,8 @@ public final class Mempool {
       int after = dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : enactedMajor;
       boolean paramsPresenceEqual = (this.pparams == null) == (updated == null);
       if (paramsPresenceEqual && Objects.equals(this.pparams, updated) && after == before) {
+        // Dijkstra pins the effective major, but must not discard the enacted value.
+        this.protocolMajor = enactedMajor;
         return;
       }
       // Arm before any lock-free-visible parameter write — same reasoning as setProtocolParams

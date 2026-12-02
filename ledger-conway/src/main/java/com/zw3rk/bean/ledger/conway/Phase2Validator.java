@@ -503,14 +503,11 @@ public final class Phase2Validator {
         failed.set(i);
         return Result.planInvalid(errors, failed);
       } catch (Throwable e) {
-        // Fail CLOSED on ANY throwable, not just Exception (C1 / PLUTUS-3). The decode + eval run
-        // on
-        // the DeepStack, which rethrows Error, so a residual OutOfMemoryError / StackOverflowError
-        // from an adversarial script would otherwise ESCAPE a `catch (Exception)` and abort the
-        // whole
-        // block/mempool validation instead of failing just this redeemer. Marking the redeemer
-        // failed
-        // (allValid=false) treats the pathological script exactly as an invalid one.
+        // Host failures are not deterministic script verdicts. DeepStack preserves Errors;
+        // let them abort validation instead of accepting an is_valid=false transaction.
+        if (e instanceof Error error) {
+          throw error;
+        }
         errors.add(
             "redeemer "
                 + i
@@ -880,6 +877,9 @@ public final class Phase2Validator {
                 .value();
         requireValidResult(script.language(), tierValue);
       } catch (Throwable e) {
+        if (e instanceof Error error) {
+          throw error;
+        }
         return false; // any evaluation error or budget ceiling breach fails closed
       }
     }
@@ -1053,7 +1053,10 @@ public final class Phase2Validator {
       requireValidResult(script.language(), result.value());
       return new ScriptRun(true, result.budget(), "");
     } catch (Throwable e) {
-      // Fail closed on any throwable, as evaluateScripts does (C1 / PLUTUS-3).
+      // Match evaluateScripts: host failures must never become ledger verdicts.
+      if (e instanceof Error error) {
+        throw error;
+      }
       return new ScriptRun(
           false, ExBudget.ZERO, e.getMessage() == null ? e.toString() : e.getMessage());
     }

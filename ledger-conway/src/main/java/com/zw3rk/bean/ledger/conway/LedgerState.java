@@ -933,7 +933,16 @@ public final class LedgerState implements RewardAccountView {
     Credential priorDrep = stakeDRep.get(staker);
     boolean priorMember = isDRepDelegator(priorDrep, staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
-    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared));
+    boolean priorDestinationMember = isDRepDelegator(drep, staker);
+    recordUndo(
+        () -> {
+          restoreDRepDelegator(staker, priorDrep, priorMember, priorCleared);
+          // PV9 can already retain membership at the destination independently of the pointer.
+          // Undoing D2 -> D1 must preserve that earlier D1 membership from D1 -> D2.
+          if (priorDestinationMember) {
+            drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
+          }
+        });
     clearedDrepDelegation.remove(staker);
     boolean bootstrap = drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR;
     // PV9 credentialed re-delegation inserts only. Abstain, a first delegation, and PV10+ move.
