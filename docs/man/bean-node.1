@@ -526,12 +526,6 @@ INSTANCE, (ii). I6, default off
 \fBcardano.bean.mempool.atCapShedLeafFallback\fR
 INSTANCE, (ii). I8, default off
 .TP
-\fBcardano.bean.mempool.reval.noop\fR
-INSTANCE, (iii). a "noop detector" — dev diagnostic
-.TP
-\fBcardano.bean.mempool.reval.shadow\fR
-INSTANCE, (iii). shadow\-revalidation sampling, diagnostic
-.TP
 \fBcardano.bean.phase2.enforce\fR
 INSTANCE (mutable), (ii). see also the 3 independent FullNodeMain reads of the same key below — 4 total readers of one key
 .TP
@@ -1024,9 +1018,6 @@ FROZEN, (iii). Integer bytes, default 512: cap on the raw tx body dumped on a de
 FROZEN, (iii). Boolean, default false: log the raw transaction body bytes when body decoding fails. Diagnostic only; it logs tx bytes, so keep off outside testnets.
 .TP
 \fBcardano.bean.mempool.evictExpiredPromptly\fR
-See the audit document.
-.TP
-\fBcardano.bean.mempool.reval.confirmedSet\fR
 See the audit document.
 .TP
 \fBcardano.bean.mempool.shedRootProbeBudget\fR

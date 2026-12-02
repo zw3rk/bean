@@ -33,20 +33,18 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * WS51 M2: {@link Mempool#majorDriftedSinceLastJudged()} is consulted only inside {@link
- * Mempool#revalidate()}. {@link Mempool#pruneConfirmed(java.util.Collection, java.util.Collection,
- * long)} returns without ever calling {@code revalidate()} when the R1 no-op fast path (armed by
- * {@code -Dcardano.bean.mempool.reval.noop}) finds nothing held touched by the adopted block — so a
- * major that drifted with NO setter call (a {@code setDijkstraTip} supplier tracking the followed
- * chain tip, exactly as WS43 covers for {@link Mempool#revalidate()} itself) is never caught: the
- * held set keeps a stale major's verdict, open for the forge, across an arbitrary run of foreign
- * blocks.
+ * WS51 M2: {@link Mempool#majorDriftedSinceLastJudged()} is consulted inside {@link
+ * Mempool#revalidate()}, which every {@link Mempool#pruneConfirmed(java.util.Collection,
+ * java.util.Collection, long)} runs. A major that drifted with NO setter call (a {@code
+ * setDijkstraTip} supplier tracking the followed chain tip, exactly as WS43 covers for {@link
+ * Mempool#revalidate()} itself) must still be caught on a foreign block: the held set must not
+ * keep a stale major's verdict, open for the forge, across an arbitrary run of foreign blocks.
  */
 final class Regression_ws51_m2_reval_noop_skips_major_drift_check {
 
   @Test
-  @DisplayName("(-) a foreign block's R1 no-op path must still catch a drifted major")
-  void r1NoOpFastPathMustStillCatchAMajorDrift() {
+  @DisplayName("(-) a foreign block must still catch a drifted major")
+  void foreignBlockMustStillCatchAMajorDrift() {
     WitnessSet.PlutusScript pass = v3(Phase2AdmitFixture.PASS);
     Transaction.Input spend = input(0x61, 0);
     Transaction.Input collateral = input(0xD6, 1);
@@ -68,21 +66,17 @@ final class Regression_ws51_m2_reval_noop_skips_major_drift_check {
     byte[] id = Phase2AdmitFixture.txId(tx);
     assertTrue(mempool.hasTx(id), "precondition: the list-redeemer tx is held under PV 11");
 
-    mempool.setRevalNoopDetector(true); // -Dcardano.bean.mempool.reval.noop
     tipIsDijkstra.set(true); // the followed chain tip crosses into Dijkstra — no setter call
 
-    // A wholly foreign block: confirms nothing held and spends no input a held tx reads. Every
-    // condition the R1 no-op fast path checks — other than the major drift — holds, so it would
-    // otherwise short-circuit the whole reconciliation with no rebuild at all.
+    // A wholly foreign block: confirms nothing held and spends no input a held tx reads.
     byte[] foreignId = filled(32, 0x77);
     Transaction.Input foreignSpent = input(0x88, 0);
     mempool.pruneConfirmed(List.of(foreignId), List.of(foreignSpent), 1_000L);
 
     assertFalse(
         mempool.hasTx(id),
-        "the R1 no-op fast path must still notice a drifted major and force the full rebuild that"
-            + " re-decodes (and refuses) the held list-form-redeemer tx at PV 12 — a no-op verdict"
-            + " must never certify a held set judged under a stale major");
+        "reconciliation must still notice a drifted major and force the full rebuild that"
+            + " re-decodes (and refuses) the held list-form-redeemer tx at PV 12");
   }
 
   private static String describe(Mempool.Result result) {

@@ -1677,30 +1677,26 @@ public final class Mempool {
   // tx-id hex -> the effective slot at which the tx was first admitted (the TTL clock). Kept
   // aligned with `accepted`; cleared wherever the mempool is rebuilt, pruned in
   // remove()/evictToFit(). Mutated ONLY through stampAdmitted/unstampAdmitted/clearAdmittedStamps
-  // so the R1 admitted-slot buckets can never drift from it.
+  // so the TTL clock can never drift from it.
   private final Map<String, Long> admittedAtSlot = new HashMap<>();
 
-  // ---- R1: the reconciliation no-op detector's indices (lode/plan/mempool-flood-ingest-and-
-  // diffusion.md §3 D3/R1). Measured live: 377,908 held txs re-validated across 40 incremental
-  // passes for 30 drops — 0.01% useful work, p50 3.4 s / max 7.5 s per pass at 10 k depth, forge
-  // readiness withdrawn ~17% of wall-clock. A block that touches nothing held flips no verdict:
-  // the working overlay's base IS the live view, so its spends/produces are already visible with
-  // no rebuild. These indices make "touches nothing held" O(block) to decide. All maintained under
-  // the monitor, exclusively in the putAccepted/removeAccepted/clearAccepted funnels (plus the
+  // ---- Held-set indices. The working overlay's base IS the live view, so a block's spends and
+  // produces are already visible with no rebuild. These indices support the I6 capacity-shed
+  // dependent closure, prompt expiry eviction, and the TTL clock. All maintained under the
+  // monitor, exclusively in the putAccepted/removeAccepted/clearAccepted funnels (plus the
   // admitted-stamp funnel above), so they can never drift from the held set. Cost per mutation:
   // O(#readInputs) hash ops + O(log n) bucket ops — noise against the Ed25519/phase-1 admission
-  // work. Consulted only by pruneConfirmed(ids, spends, slot); default-off behaviour is unchanged.
+  // work.
 
   /**
    * Every input a held tx must still resolve ({@code spend ∪ collateral ∪ reference}, upstream
    * {@code allInputs}; {@link Transaction#readInputs()} omits collateral), mapped to the tx-id
    * hexes of its <b>readers</b> — a reference input may be shared by several held txs (a spend is
    * unique by the progressive-overlay admission, but the index deliberately does not rely on that).
-   * A block spend hitting this map means some held tx's input-resolution verdict may flip (R1
-   * consults only {@code containsKey}; the set size is the former refcount). The reader identities
-   * exist for I6 ({@link CapacityPolicy.AtCapIncrementalShed}): the dependent closure of an
-   * eviction victim is exactly the transitive readers of its produced outputs, found here in
-   * O(closure) instead of an O(pool) scan.
+   * A block spend hitting this map means some held tx's input-resolution verdict may flip. The
+   * reader identities exist for I6 ({@link CapacityPolicy.AtCapIncrementalShed}): the dependent
+   * closure of an eviction victim is exactly the transitive readers of its produced outputs, found
+   * here in O(closure) instead of an O(pool) scan.
    */
   private final Map<Transaction.Input, Set<String>> watchedInputRefs = new HashMap<>();
 
@@ -1717,162 +1713,6 @@ public final class Mempool {
 
   /** Held finite {@code invalid_hereafter} bounds, bucketed (count per slot); min = firstKey. */
   private final java.util.TreeMap<Long, Integer> expiryBuckets = new java.util.TreeMap<>();
-
-  /** Held declared {@code invalid_before} bounds, bucketed (count per slot); max = lastKey. */
-  private final java.util.TreeMap<Long, Integer> startBuckets =
-      new java.util.TreeMap<>(Long::compareUnsigned);
-
-  /** First-admission slots, bucketed — the TTL twin of {@link #admittedAtSlot}; min = firstKey. */
-  private final java.util.TreeMap<Long, Integer> admittedBuckets = new java.util.TreeMap<>();
-
-  /**
-   * How many held txs carry state the incremental pass judges beyond inputs + interval + TTL:
-   * withdrawals (the #204 drain rule), a declared {@code current_treasury_value}, or what {@code
-   * requireParentStateRules} re-checks (pool registrations, governance proposals, votes). Any such
-   * tx disables the fast path — those verdicts depend on live state the input index cannot see.
-   */
-  private int accountRelevantHeld;
-
-  /**
-   * R1 gate: arm the no-op detector ({@code -Dcardano.bean.mempool.reval.noop}; {@link
-   * #setRevalNoopDetector}). Default OFF — every reconciliation takes today's full pass,
-   * byte-for-byte.
-   */
-  private boolean revalNoopDetector = Boolean.getBoolean("cardano.bean.mempool.reval.noop");
-
-  /**
-   * R1 shadow verify: every Nth no-op verdict runs the full pass anyway and counts any disagreement
-   * ({@code -Dcardano.bean.mempool.reval.shadow=N}; {@link #setRevalShadowEvery}). 0 (default)
-   * disables shadowing; ship soaks with a low N.
-   */
-  private long revalShadowEvery = Long.getLong("cardano.bean.mempool.reval.shadow", 0L);
-
-  /** Monotone count of no-op verdicts (fast-pathed or shadow-verified). */
-  private long revalNoopVerdicts;
-
-  /**
-   * R7 gate: reconcile by the CONFIRMED SET rather than the pool ({@code
-   * -Dcardano.bean.mempool.reval.confirmedSet}; {@link #setReconcileConfirmedSet}). Default OFF —
-   * every reconciliation takes today's path, byte-for-byte.
-   *
-   * <p><b>KNOWN UNSOUND — DO NOT ARM (2026-09-01T23:47Z).</b> Armed on the leios producer with
-   * {@code reval.shadow=20}, this path produced {@code shadowDiv=1}: the full pass disagreed with a
-   * bounded verdict on a shape the 40-round randomised matrix in {@code
-   * Regression_reconcile_by_the_confirmed_set_not_the_pool} never generated. The divergence is
-   * evidence, not damage (the shadow ends in the full pass's outcome), but the removal set was
-   * wrong at least once and the counterexample is NOT yet characterised. It was disarmed at 23:49Z.
-   * A green suite here does not mean correct.
-   *
-   * <p><b>It also did not help.</b> At matched depth 10 000 it measured 1.06 windows/block and p50
-   * 4729 ms against a pre-R7 1.07 and p50 4484 — no benefit, marginally worse. The apparent
-   * 30&nbsp;→&nbsp;8 window improvement in the first arm was STARTING DEPTH (empty pool vs ~9572),
-   * not this path. So removing the confirmed set is not where the O(pool) cost lives; the remaining
-   * overlay rebuild dominates, and the next attempt should target that instead.
-   *
-   * <p>Why it exists: R1's no-op detector requires a block that confirms <b>nothing held</b> — its
-   * regression calls that "a foreign block". Measured on the 2026-09-01 leios producer, R1 was
-   * armed and sound ({@code shadowDiv=0}) yet {@code noopVerdicts} froze at 8 across 31 consecutive
-   * full passes: when this node is the network's transaction source, essentially every block
-   * confirms held transactions, so the predicate is false by construction and the O(pool) rebuild
-   * runs every block. At depth 10 000 that pass is 2.8–4.5 s — wider than the 4 s Leios vote window
-   * it has to fit inside, which is the measured cause of the signing ceiling (design: {@code
-   * lode/plan/mempool-reconcile-by-confirmed-set.md}).
-   */
-  private boolean reconcileConfirmedSet =
-      Boolean.getBoolean("cardano.bean.mempool.reval.confirmedSet");
-
-  /** Monotone count of bounded (confirmed-set) reconciliations. */
-  private long revalBoundedVerdicts;
-
-  /** Shadow-verify disagreements — MUST stay 0; each is logged at ERROR, never a crash. */
-  private long revalShadowDivergences;
-
-  /**
-   * Shadow disagreements attributable to the WALL-CLOCK RACE rather than to unsound removal: the
-   * fast path judged at one slot, the shadow's honest pass re-derived a later one, and a TTL or
-   * validity bound tripped in between. {@code shadowVerifyNoOp} has always documented this case in
-   * prose but could not count it, and {@code shadowVerifyBounded} did not even mention it — so a
-   * single divergence could not be told apart from a genuine wrong-removal. That ambiguity is what
-   * condemned R7 on one uncharacterised {@code shadowDiv=1}.
-   *
-   * <p>Classification is FAIL-SAFE: a divergence is called benign only when the decision predicates
-   * demonstrably flip between the two slots. Anything else — including an unrecognised drop reason
-   * — counts as a real divergence, because under-reporting unsoundness is the dangerous direction.
-   */
-  private long revalShadowClockDivergences;
-
-  /**
-   * When non-null, {@link #revalidateIncremental} appends {@code shortId:reason} for every tx it
-   * drops. Set only around a shadow pass, under the monitor, and cleared in a finally — production
-   * passes see null and allocate nothing. Without it a divergence says only HOW MANY txs the full
-   * pass dropped, never which or why, which is what made shadowDiv unactionable.
-   */
-  private java.util.List<String> dropRecorder;
-
-  /**
-   * Plan item (b): why the R1 no-op fast path DECLINED, counted per reason.
-   *
-   * <p>Why this exists: the R7 javadoc asserted "essentially every block confirms held
-   * transactions, so the predicate is false by construction", and the live trace contradicted it —
-   * {@code REVALIDATE(incremental) kept=10000 dropped=0} means the removal loop removed nothing,
-   * i.e. {@code ids ∩ held = ∅} on those very passes. At 600 tx/s with the I6 shed churning, pool
-   * residence (~17 s) is SHORTER than mining latency (~25 s), so held txs are usually shed before
-   * they are mined and the topology argument cuts the other way. The reason {@code noopVerdicts}
-   * froze at 8 across 31 consecutive full passes is therefore unidentified, and every fix proposed
-   * for it so far has been built on a story the logs do not support. Count the branches instead.
-   */
-  enum R1Decline {
-    DETECTOR_OFF,
-    SPENT_NULL,
-    NO_BASE_OR_RELAXED,
-    PPARAMS_CHANGED,
-    // WS54/M2: the WS43 drift the no-op fast path must not certify a held set under — see
-    // pruneConfirmedFast's arm-and-decline block.
-    MAJOR_DRIFTED,
-    // Unreachable since "align to tip+1" (OWNER 2026-11-02): Origin judges at slot 0, so the judged
-    // slot is never negative. Kept as a guard, and so the counter partition keeps its labels.
-    NEGATIVE_SLOT,
-    ACCOUNT_RELEVANT,
-    TTL_MIN_TRIPPED,
-    EXPIRY_MIN_TRIPPED,
-    START_MAX_TRIPPED,
-    CONFIRMED_HELD,
-    WATCHED_SPENT
-  }
-
-  private final java.util.EnumMap<R1Decline, Long> r1Declines =
-      new java.util.EnumMap<>(R1Decline.class);
-
-  /**
-   * Held txs the last reconciliation actually drained — the number that settles the contradiction.
-   */
-  private long lastConfirmedHeld;
-
-  private void declined(R1Decline reason) {
-    r1Declines.merge(reason, 1L, Long::sum);
-  }
-
-  /** Per-reason R1 decline counts, most frequent first — for the status line and for tests. */
-  public synchronized String r1DeclineSummary() {
-    if (r1Declines.isEmpty()) {
-      return "none";
-    }
-    return r1Declines.entrySet().stream()
-        .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
-        .map(e -> e.getKey() + ":" + e.getValue())
-        .reduce((a, b) -> a + "," + b)
-        .orElse("none");
-  }
-
-  /** Count for one decline reason (tests). */
-  public synchronized long r1DeclineCount(R1Decline reason) {
-    return r1Declines.getOrDefault(reason, 0L);
-  }
-
-  /** Held txs drained by the last reconciliation — settles the ids-intersect-held question. */
-  synchronized long lastConfirmedHeldForTest() {
-    return lastConfirmedHeld;
-  }
 
   /**
    * Defect B (leios empty-forge, 2026-07-16): a bounded buffer of transactions <b>drained at the
@@ -6337,7 +6177,6 @@ public final class Mempool {
     // it back on any throw; `accepted` is only edited after the pass, so it is untouched.
     final Map<Transaction.Input, UtxoEntry> priorWorking = this.working;
     final LedgerValidator priorValidator = this.validator;
-    final int priorDropRecords = dropRecorder == null ? 0 : dropRecorder.size();
     boolean passComplete = false;
     // Single pass in arrival order. A LinkedHashMap.values() iterator can't structurally remove a
     // keyed entry, so collect the ids to drop and apply the removals after the pass.
@@ -6377,9 +6216,6 @@ public final class Mempool {
           kept++;
         } else {
           toDrop.add(idHex);
-          if (dropRecorder != null && dropRecorder.size() < SHADOW_DETAIL_MAX) {
-            dropRecorder.add(shortId(idHex) + ":" + dropReason);
-          }
           if (TRACE && (localOriginIds.contains(idHex) || relayedDropTraces.due())) {
             trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=" + dropReason);
           }
@@ -6391,11 +6227,6 @@ public final class Mempool {
       if (!passComplete) {
         this.working = priorWorking;
         this.validator = priorValidator;
-        if (dropRecorder != null) {
-          while (dropRecorder.size() > priorDropRecords) {
-            dropRecorder.remove(dropRecorder.size() - 1);
-          }
-        }
       }
     }
     boolean traceCounts = countTraceLive();
@@ -6416,12 +6247,6 @@ public final class Mempool {
     // concurrent removal by one entry). Bounded by the ledger's own size; once per adopted block.
     diffusedIds.retainAll(accepted.keySet());
     if (TRACE && (kept > 0 || !toDrop.isEmpty())) {
-      // R1 observability: this line is emitted only from the FULL pass, so pairing it with the
-      // no-op counters shows the fast path's hit ratio at a glance. Without them an armed
-      // -Dcardano.bean.mempool.reval.noop is indistinguishable from a disarmed one on a live node
-      // — the 2026-09-01 leios investigation could not tell whether the mitigation ever engaged,
-      // which left "reconciliation is the forge-blind cost" untestable in production.
-      // shadowDiv MUST stay 0: a non-zero value means the fast path disagreed with the full pass.
       trace(
           "REVALIDATE(incremental) kept="
               + kept
@@ -6430,21 +6255,7 @@ public final class Mempool {
               + " (full="
               + (fullValidation && pparams != null)
               + ") size→"
-              + accepted.size()
-              + " noopVerdicts="
-              + revalNoopVerdicts
-              + " boundedVerdicts="
-              + revalBoundedVerdicts
-              + " shadowDiv="
-              + revalShadowDivergences
-              + " shadowClockDiv="
-              + revalShadowClockDivergences
-              + " shadowSkipped="
-              + revalShadowSkipped
-              + " confirmedHeld="
-              + lastConfirmedHeld
-              + " r1Decline="
-              + r1DeclineSummary());
+              + accepted.size());
     }
     fireRemoved(traced);
   }
@@ -7081,10 +6892,6 @@ public final class Mempool {
   private void drainConfirmed(Collection<byte[]> ids, long confirmingSlot) {
     this.currentSlot =
         confirmingSlot; // advance the validity-interval clock (setCurrentSlot inlined)
-    // Plan item (b): how many of this block's ids were actually HELD. `kept=10000 dropped=0` with
-    // confirmedHeld=0 says ids INTERSECT held was empty, which refutes "every block confirms held
-    // transactions"; a large value confirms it. One number, one settled argument.
-    int held = 0;
     boolean traceCounts = countTraceLive();
     ArrayList<byte[]> traced = null;
     if (!ids.isEmpty()) {
@@ -7094,7 +6901,6 @@ public final class Mempool {
         boolean local = localOriginIds.contains(idHex);
         Tx tx = removeAccepted(idHex);
         if (tx != null) {
-          held++;
           localOriginIds.remove(idHex);
           diffusedIds.remove(idHex);
           unstampAdmitted(idHex);
@@ -7110,397 +6916,27 @@ public final class Mempool {
       }
       evictSettledDrained();
     }
-    lastConfirmedHeld = held;
     fireRemoved(traced);
   }
 
   /**
-   * R1 (the reconciliation no-op detector; {@code lode/plan/mempool-flood-ingest-and-diffusion.md}
-   * §3 D3/R1): {@link #pruneConfirmed(Collection, long)} with the adopted block/chunk's <b>spent
-   * inputs</b> alongside its confirmed ids, so a reconciliation that provably touches nothing held
-   * can short-circuit to advancing the slot — no O(mempool) overlay rebuild, no per-tx re-checks,
-   * no forge-readiness blackout. Measured live, 377,908 re-validations across 40 passes produced 30
-   * drops (0.01% useful work) at p50 3.4 s / max 7.5 s per pass.
+   * {@link #pruneConfirmed(Collection, long)} with the adopted block/chunk's spent inputs alongside
+   * its confirmed ids. Every reconciliation drains the confirmed set and takes the full
+   * revalidation pass.
    *
-   * <p><b>Caller contract.</b> {@code blockSpentInputs} must be the complete set of inputs the
-   * adopted block/chunk spent from the ledger — the union over exactly the transactions whose ids
-   * are in {@code ids} (including any certified-EB closure the UTxO fold applied). The base the
-   * working overlay wraps must have been mutated ONLY by that block application since the last
-   * reconciliation (the existing sink ordering). A caller that cannot guarantee either passes
-   * {@code null}, which always takes the full pass — as does the two-arg overload, so every
-   * existing call site is byte-for-byte unchanged.
-   *
-   * <p><b>Why the skipped pass is sound.</b> The overlay's base is the LIVE view ({@link
-   * OverlayUtxoMap} reads fall through to it), so the block's spends and produces are already
-   * visible with no rebuild. If nothing held was confirmed ({@code ids} ∩ held = ∅), no held
-   * read-input was spent ({@code blockSpentInputs} ∩ {@link #watchedInputRefs} = ∅), no held
-   * validity bound or TTL trips at the new slot (exact min/max bucket checks — the identical
-   * predicates {@code incrementalDropReason} applies), and nothing held is account-relevant, then
-   * every drop reason evaluates to "keep" and {@code working == replay(held over base')} holds
-   * verbatim — the overlay layers only the held txs' tombstones and outputs, all untouched. The one
-   * tombstone subtlety (a held child's overlay-resolved spend gains a base entry only when its held
-   * parent lands on-chain) is covered by the confirmed-ids check: that parent is held, so the fast
-   * path falls back. Housekeeping the full path does per call ({@code evictSettledDrained}) is
-   * deferred — every consumer of the drained buffer re-checks the horizon itself.
-   *
-   * <p>Gated by {@link #revalNoopDetector} (default OFF). The shadow verify ({@link
-   * #revalShadowEvery}) runs the full pass on every Nth no-op verdict and counts disagreements
-   * ({@link #revalShadowDivergences()}) — log-and-count, never a crash; the shadowed call ends in
-   * the full pass's (correct) state either way.
+   * <p>{@code blockSpentInputs} is accepted for source compatibility and ignored: it is the union
+   * over exactly the transactions whose ids are in {@code ids} (including any certified-EB closure
+   * the UTxO fold applied), or {@code null} when a chunk's spends cannot be enumerated.
    */
   public void pruneConfirmed(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    PendingShadow shadow = null;
-    synchronized (this) {
-      switch (pruneConfirmedFast(ids, blockSpentInputs, confirmingSlot)) {
-        case DONE -> {
-          return;
-        }
-        case DONE_SHADOW -> {
-          shadow = pendingShadow;
-          pendingShadow = null;
-        }
-        case FULL -> {
-          drainConfirmed(ids, confirmingSlot);
-          if (pparamsChangedSinceRebuild) {
-            armForgeRebuildPending();
-          }
-        }
-      }
-    }
-    // ZD130: the shadow's honest full pass runs here, off the monitor, like the full pass below —
-    // run inside it, the re-entrant monitor would pin the off-monitor phase-2 evaluation of
-    // revalidate() (M-GOD2) to the caller's section, on the ops posture that arms the shadow.
-    if (shadow != null) {
-      runShadowVerify(shadow);
-      return;
-    }
-    // The full pass, off the caller's monitor section, so a pparams rebuild evaluates off it.
-    revalidate();
+    pruneConfirmed(ids, confirmingSlot);
   }
-
-  /** What {@link #pruneConfirmedFast} decided. */
-  private enum FastResult {
-    /** The fast path finished the call; the caller must not revalidate. */
-    DONE,
-    /** The fast path judged the call; the shadow verify still owes its pass, off the monitor. */
-    DONE_SHADOW,
-    /** The fast path declined: drain and run the full pass. */
-    FULL
-  }
-
-  /**
-   * A shadow verify owed after the monitor is released: the held set and clock frontier as the fast
-   * path left them, and what the honest full pass needs to re-run. {@code ids} is null for R7,
-   * whose bounded removal already happened.
-   */
-  private record PendingShadow(
-      String rule,
-      Set<String> before,
-      ClockFrontier frontier,
-      long decisionNow,
-      Collection<byte[]> ids,
-      long confirmingSlot,
-      long heldChanges) {}
-
-  /** Set by {@link #pruneConfirmedFast} under the monitor; taken by {@link #pruneConfirmed}. */
-  private PendingShadow pendingShadow;
-
-  /**
-   * ZD130: how many times the held set changed by a thread other than the shadow pass in flight.
-   * The shadow runs off the monitor, so another thread may admit, evict or drop between the
-   * before-set it captured and its comparison; such a change is not the fast path's doing and must
-   * not read as a divergence. Bumped by the three store funnels; guarded by the monitor.
-   */
-  private long foreignHeldChanges;
-
-  /**
-   * The thread running a shadow pass (null otherwise): its own funnel calls are not foreign. One
-   * field: shadow passes must not overlap. If pass A and pass B overlapped while this field names B,
-   * A's own funnel calls would count as foreign, A would skip, and a real divergence would be
-   * hidden. Overlap cannot happen today: the only production caller is {@code
-   * MempoolPruneBlockSink} (:509/:832), which is serialized, and {@code Mempool} starts no threads.
-   */
-  private Thread shadowPassThread;
-
-  /** Shadow verdicts discarded because the held set changed under them (ZD130). */
-  private long revalShadowSkipped;
-
-  /** Called by the store funnels, under the monitor, after any change to the held set. */
-  private void noteHeldChange() {
-    if (Thread.currentThread() != shadowPassThread) {
-      foreignHeldChanges++;
-    }
-  }
-
-  /**
-   * ZD130: shadow comparisons dropped because another thread changed the held set while the shadow
-   * pass ran off the monitor. Not a divergence; a count so the drop is visible.
-   */
-  public synchronized long revalShadowSkipped() {
-    return revalShadowSkipped;
-  }
-
-  /**
-   * The R1/R7 decisions of {@link #pruneConfirmed(Collection, Collection, long)}. Says whether the
-   * fast path finished the call, owes a shadow verify, or declined. Caller holds the monitor.
-   */
-  private FastResult pruneConfirmedFast(
-      Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    // WS54/M2: majorDriftedSinceLastJudged() is otherwise consulted only inside revalidate() — and
-    // this fast path, when it fires, never calls revalidate() at all. Arm exactly as revalidate()
-    // does (same WS43 reasoning: before anything else, so a concurrent lock-free forge read cannot
-    // observe an open gate paired with a stale judgement), so a no-op verdict below can never
-    // certify a held set judged under a major the followed chain has already left behind.
-    boolean majorDrifted =
-        fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged();
-    if (majorDrifted) {
-      this.pparamsChangedSinceRebuild = true;
-      armForgeRebuildPending();
-    }
-    long decisionSlot = effectiveNow(confirmingSlot);
-    // Plan item (b): the pre-gate declines are attributed individually. As one &&-chain they were
-    // indistinguishable, so a detector frozen by (say) a null spent-set looked identical to one
-    // structurally inapplicable — and the wrong story was told for hours on that ambiguity.
-    if (!revalNoopDetector) {
-      declined(R1Decline.DETECTOR_OFF);
-    } else if (blockSpentInputs == null) {
-      declined(R1Decline.SPENT_NULL);
-    } else if (!fullValidation || validationBase == null) {
-      declined(R1Decline.NO_BASE_OR_RELAXED);
-    } else if (majorDrifted) {
-      declined(R1Decline.MAJOR_DRIFTED);
-    } else if (pparamsChangedSinceRebuild) {
-      declined(R1Decline.PPARAMS_CHANGED);
-    }
-    if (revalNoopDetector
-        && blockSpentInputs != null
-        && fullValidation
-        && validationBase != null
-        && !pparamsChangedSinceRebuild
-        && reconciliationIsNoOp(ids, blockSpentInputs, confirmingSlot)) {
-      revalNoopVerdicts++;
-      if (revalShadowEvery > 0 && revalNoopVerdicts % revalShadowEvery == 0) {
-        // decisionSlot is captured HERE, at the slot the fast path actually judged at. Deriving it
-        // inside the shadow would re-read a clock that has already moved, which is exactly the
-        // movement the classifier exists to detect — it would mask every benign race as unsound.
-        pendingShadow =
-            new PendingShadow(
-                "R1",
-                Set.copyOf(accepted.keySet()),
-                clockFrontier(),
-                decisionSlot,
-                ids,
-                confirmingSlot,
-                foreignHeldChanges);
-        return FastResult.DONE_SHADOW;
-      }
-      // The no-op fast path: the held set, its overlay and every verdict are already correct
-      // against the block-updated live base; only the validity-interval clock moves.
-      this.currentSlot = confirmingSlot;
-      return FastResult.DONE;
-    }
-    // R7: the block DID confirm something held — the case R1 must decline and, on a network where
-    // this node is the transaction source, the case that is always taken. Remove exactly the
-    // confirmed set instead of rebuilding the overlay over the whole pool.
-    if (reconcileConfirmedSet
-        && blockSpentInputs != null
-        && fullValidation
-        && validationBase != null
-        && !pparamsChangedSinceRebuild
-        && pruneConfirmedBounded(ids, blockSpentInputs, confirmingSlot)) {
-      revalBoundedVerdicts++;
-      if (revalShadowEvery > 0 && revalBoundedVerdicts % revalShadowEvery == 0) {
-        pendingShadow =
-            new PendingShadow(
-                "R7",
-                Set.copyOf(accepted.keySet()),
-                clockFrontier(),
-                effectiveNow(confirmingSlot),
-                null,
-                confirmingSlot,
-                foreignHeldChanges);
-        return FastResult.DONE_SHADOW;
-      }
-      return FastResult.DONE;
-    }
-    return FastResult.FULL;
-  }
-
-  /**
-   * R7: reconcile an adopted block by removing exactly the transactions it confirmed, in time
-   * bounded by the confirmed set rather than the pool. Returns {@code false} — having mutated
-   * nothing — whenever the bounded argument does not hold, and the caller takes the full pass.
-   *
-   * <p><b>Why the skipped rebuild is sound.</b> The working overlay's base is the LIVE view, and
-   * the block has already been folded into it, so for a confirmed transaction the base now says
-   * exactly what its overlay contribution said: each produced output is a base entry, and each
-   * spent input is spent in the base. Erasing the overlay's now-redundant copy therefore leaves
-   * precisely the visible state a fresh replay would build. Every surviving transaction's verdict
-   * is untouched, provided the three refusals below hold.
-   *
-   * <p><b>Three refusals, each load-bearing.</b>
-   *
-   * <ul>
-   *   <li><b>A held reader of a confirmed transaction's output.</b> This is where confirmation
-   *       differs from I6 eviction and why {@code collectDependentClosure} must NOT be reused here:
-   *       an evicted parent's dependents become unresolvable and are swept, but a
-   *       <em>confirmed</em> parent's output is on chain, so its dependents stay VALID and sweeping
-   *       them would drop good transactions. The overlay key is also contended — the child's spend
-   *       tombstones the very output the parent produced — so erasing the parent's contribution
-   *       could resurrect a spent output. Rather than carry two undo semantics in one journal,
-   *       refuse and let the full pass re-base the child.
-   *   <li><b>A block-spent input some held transaction reads.</b> That transaction is now {@code
-   *       BadInputsUTxO} and must be dropped with I6's <em>eviction</em> semantics, not these.
-   *       Mixing the two in one journal is the same hazard; refuse.
-   *   <li><b>Pass state.</b> {@link #touchesPassState} — removing a withdrawal/certificate/gov
-   *       transaction can flip verdicts for transactions outside the input graph, which no index
-   *       here can see (#204).
-   * </ul>
-   *
-   * <p>The remaining validity-clock refusals (TTL, {@code invalid_before}/{@code
-   * invalid_hereafter}, a negative or regressing slot) are the exact predicates {@link
-   * #reconciliationIsNoOp} applies, because a bounded removal still advances the clock for every
-   * surviving transaction.
-   */
-  private boolean pruneConfirmedBounded(
-      Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    if (!(working instanceof OverlayUtxoMap overlay)) {
-      return false; // relaxed mode / no overlay installed — correctness beats the bound
-    }
-    long now = effectiveNow(confirmingSlot);
-    if (now < 0 || accountRelevantHeld > 0) {
-      return false;
-    }
-    if (maxAgeSlots > 0
-        && !admittedBuckets.isEmpty()
-        && now - admittedBuckets.firstKey() > maxAgeSlots) {
-      return false; // some held tx ages out — the full pass owns TTL
-    }
-    if (!expiryBuckets.isEmpty() && now >= expiryBuckets.firstKey()) {
-      return false;
-    }
-    if (!startBuckets.isEmpty() && Long.compareUnsigned(now, startBuckets.lastKey()) < 0) {
-      return false;
-    }
-    LinkedHashSet<String> removal = new LinkedHashSet<>();
-    for (byte[] id : ids) {
-      String idHex = HEX.formatHex(id);
-      Tx held = accepted.get(idHex);
-      if (held == null) {
-        continue; // confirmed but never held — nothing to do for it
-      }
-      if (touchesPassState(held)) {
-        return false; // refusal 3
-      }
-      for (TxLevelProjection.TxLevel level : held.levels()) {
-        byte[] memberId = level.txId();
-        int outs = level.outputs().size();
-        for (int i = 0; i < outs; i++) {
-          if (watchedInputRefs.containsKey(new Transaction.Input(memberId, i))) {
-            return false; // refusal 1
-          }
-        }
-      }
-      if (removal.size() >= MAX_EVICTIONS) {
-        return false; // bound the undo work under the monitor, like every other bounded path
-      }
-      removal.add(idHex);
-    }
-    if (removal.isEmpty()) {
-      return false; // nothing held was confirmed — not this path's case
-    }
-    // Refusal 2, applied only AFTER the removal set is known. blockSpentInputs necessarily contains
-    // the spends of the confirmed transactions themselves, so the reader it finds for those is the
-    // confirmed transaction — precisely the case being handled. Only a reader OUTSIDE the removal
-    // set is a genuine BadInputsUTxO victim, and that one needs I6's eviction undo, not this one.
-    for (Transaction.Input spent : blockSpentInputs) {
-      Set<String> readers = watchedInputRefs.get(spent);
-      if (readers == null) {
-        continue;
-      }
-      for (String reader : readers) {
-        if (!removal.contains(reader)) {
-          return false;
-        }
-      }
-    }
-    // Undo exactly the removal set's overlay contributions, journaling each touched key so a
-    // failure restores the overlay bit-for-bit. Each key is touched once: no two held transactions
-    // spend the same key, and refusal 1 guarantees no survivor reads a member's output.
-    Set<String> removedLevelIds = new HashSet<>();
-    for (String idHex : removal) {
-      for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-        removedLevelIds.add(HEX.formatHex(level.txId()));
-      }
-    }
-    List<OverlayRestore> journal = new ArrayList<>();
-    try {
-      for (String idHex : removal) {
-        for (TxLevelProjection.TxLevel level : accepted.get(idHex).levels()) {
-          byte[] memberId = level.txId();
-          int outs = level.outputs().size();
-          for (int i = 0; i < outs; i++) {
-            Transaction.Input out = new Transaction.Input(memberId, i);
-            journal.add(new OverlayRestore(out, overlay.get(out)));
-            overlay.erase(out); // falls through to the base entry the block just produced
-          }
-          for (Transaction.Input in : level.inputs()) {
-            byte[] producerId = in.txIdReadOnly();
-            String producerHex = HEX.formatHex(producerId);
-            if (removedLevelIds.contains(producerHex)) {
-              continue; // intra-set spend — its producer's outputs were erased above
-            }
-            journal.add(new OverlayRestore(in, overlay.get(in)));
-            UtxoEntry produced = survivingHeldOutput(producerHex, producerId, (int) in.index());
-            if (produced != null) {
-              // Defensive: a confirmed tx cannot really spend a still-held tx's output (it could
-              // not
-              // have been mined), but if the index ever said so, restore what a replay would put.
-              overlay.put(in, produced);
-            } else {
-              overlay.erase(in); // falls through to the base, where the block spent it
-            }
-          }
-        }
-      }
-    } catch (RuntimeException e) {
-      restoreOverlay(overlay, journal);
-      return false; // nothing mutated — the full pass runs
-    }
-    boolean traceCounts = countTraceLive();
-    ArrayList<byte[]> traced = null;
-    for (String idHex : removal) {
-      boolean local = localOriginIds.contains(idHex);
-      Tx removed = removeAccepted(idHex);
-      if (removed != null) {
-        localOriginIds.remove(idHex);
-        diffusedIds.remove(idHex);
-        unstampAdmitted(idHex);
-        bytes -= removed.size();
-        if (traceCounts) {
-          traced = noteCount(traced, removed);
-        }
-        // Same rollback bookkeeping the full pass does: a reorg of the confirming block re-admits.
-        drainedAtTip.remove(idHex);
-        drainedAtTip.put(idHex, new Drained(removed, confirmingSlot, local));
-      }
-    }
-    evictSettledDrained();
-    this.currentSlot = confirmingSlot;
-    refreshForgeSnapshot(); // T22: the full pass publishes through revalidate(); this path must too
-    fireRemoved(traced);
-    return true;
-  }
-
-  /** Cap on {@code (shortId:reason)} pairs carried in one divergence log line. */
-  private static final int SHADOW_DETAIL_MAX = 16;
 
   /**
    * The slot a tip at {@code tipSlot} judges at — {@link #tickedSlot}, with the test seam's wall
-   * clock when wired. {@link #effectiveSlot} is this of the current tip, and the reconcile fast
-   * paths (R1, R7) and their shadow classifier apply it to the confirming block's slot, which is
-   * the tip the full pass then judges at.
+   * clock when wired. {@link #effectiveSlot} is this of the current tip; the reconciliation entry
+   * points apply it to the confirming block's slot, which is the tip the full pass then judges at.
    */
   private long effectiveNow(long tipSlot) {
     long ticked = tickedSlot(tipSlot);
@@ -7508,227 +6944,14 @@ public final class Mempool {
   }
 
   /**
-   * The three clock frontiers, snapshotted BEFORE a shadow pass runs. Evaluating the gate after the
-   * pass is useless: the pass has already dropped the very tx whose bound tripped, so its bucket is
-   * gone and the flip that explains the divergence has become invisible. That mistake makes every
-   * benign race look like unsoundness — the opposite of what this classifier is for.
-   */
-  private record ClockFrontier(Long oldestAdmitted, Long earliestExpiry, Long latestStart) {
-    /**
-     * Whether a CLOCK-driven predicate would refuse the fast path at {@code now} — the three bucket
-     * branches of {@link #reconciliationIsNoOp}, and only those. Used to tell a wall-clock race
-     * apart from an unsound removal: if this flips between the decision slot and the shadow's slot,
-     * a bound tripped in between and the disagreement is benign.
-     */
-    boolean wouldRefuseAt(long now, long maxAgeSlots) {
-      if (maxAgeSlots > 0 && oldestAdmitted != null && now - oldestAdmitted > maxAgeSlots) {
-        return true;
-      }
-      if (earliestExpiry != null && now >= earliestExpiry) {
-        return true;
-      }
-      return latestStart != null && now < latestStart;
-    }
-  }
-
-  private ClockFrontier clockFrontier() {
-    return new ClockFrontier(
-        admittedBuckets.isEmpty() ? null : admittedBuckets.firstKey(),
-        expiryBuckets.isEmpty() ? null : expiryBuckets.firstKey(),
-        startBuckets.isEmpty() ? null : startBuckets.lastKey());
-  }
-
-  /**
-   * Classify a shadow disagreement and log it. {@code decisionNow} is the slot the fast path judged
-   * at. Benign only when the clock gate demonstrably flips between the two slots AND the drop set
-   * is non-empty; everything else — including an unclassifiable reason — is a real divergence.
-   */
-  private void classifyShadowDivergence(
-      String tag,
-      long decisionNow,
-      ClockFrontier frontier,
-      int droppedCount,
-      java.util.List<String> detail) {
-    // Only the test seam's wall clock can move the judged slot between the decision and the shadow
-    // pass: both judge the same tip. With no clock wired (every boot) nothing flips, so any
-    // disagreement is a real one.
-    long shadowNow =
-        wallClockSlot == null ? decisionNow : Math.max(decisionNow, wallClockSlot.getAsLong());
-    boolean clockFlipped =
-        shadowNow != decisionNow
-            && !frontier.wouldRefuseAt(decisionNow, maxAgeSlots)
-            && frontier.wouldRefuseAt(shadowNow, maxAgeSlots);
-    String pairs =
-        detail == null || detail.isEmpty() ? "(none recorded)" : String.join(", ", detail);
-    if (clockFlipped && droppedCount > 0) {
-      revalShadowClockDivergences++;
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "[mempool] "
-              + tag
-              + " shadow-verify CLOCK divergence #"
-              + revalShadowClockDivergences
-              + ": a validity bound tripped between the decision at slot "
-              + decisionNow
-              + " and the shadow pass at slot "
-              + shadowNow
-              + " — BENIGN, not an unsound removal. Dropped: "
-              + pairs);
-      return;
-    }
-    revalShadowDivergences++;
-    LOG.log(
-        System.Logger.Level.ERROR,
-        "[mempool] "
-            + tag
-            + " shadow-verify DIVERGENCE #"
-            + revalShadowDivergences
-            + ": the full pass dropped "
-            + droppedCount
-            + " transaction(s) the fast path kept, at slot "
-            + decisionNow
-            + ", with no clock flip to explain it. This is a SOUNDNESS alarm — disarm the path and"
-            + " report it. Dropped: "
-            + pairs);
-  }
-
-  /**
-   * R1: whether this reconciliation can touch NOTHING held — every check is the exact index twin of
-   * a drop reason in {@code incrementalDropReason}, evaluated at the slot the full pass would use.
-   * Any hit (or an unknown, e.g. a negative slot where interval checks are skipped) returns false
-   * and the caller takes the full pass. Read-only; O(|ids| + |spends| + log n).
-   */
-  private boolean reconciliationIsNoOp(
-      Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
-    long now = effectiveNow(confirmingSlot);
-    if (now < 0) {
-      declined(R1Decline.NEGATIVE_SLOT);
-      return false; // interval semantics change at negative slots — let the full pass decide
-    }
-    if (accountRelevantHeld > 0) {
-      declined(R1Decline.ACCOUNT_RELEVANT);
-      return false; // live account/cert/gov state the indices cannot see (#204)
-    }
-    if (maxAgeSlots > 0
-        && !admittedBuckets.isEmpty()
-        && now - admittedBuckets.firstKey() > maxAgeSlots) {
-      declined(R1Decline.TTL_MIN_TRIPPED);
-      return false; // some held tx ages out (isStale's exact predicate)
-    }
-    if (!expiryBuckets.isEmpty() && now >= expiryBuckets.firstKey()) {
-      declined(R1Decline.EXPIRY_MIN_TRIPPED);
-      return false; // some held invalid_hereafter trips (slot >= end)
-    }
-    if (!startBuckets.isEmpty() && Long.compareUnsigned(now, startBuckets.lastKey()) < 0) {
-      declined(R1Decline.START_MAX_TRIPPED);
-      return false; // some held invalid_before trips (slot < start — a slot regression)
-    }
-    for (byte[] id : ids) {
-      if (accepted.containsKey(HEX.formatHex(id))) {
-        declined(R1Decline.CONFIRMED_HELD);
-        return false; // the block confirms something held — drain it (and re-base its children)
-      }
-    }
-    for (Transaction.Input spent : blockSpentInputs) {
-      if (watchedInputRefs.containsKey(spent)) {
-        declined(R1Decline.WATCHED_SPENT);
-        return false; // the block spent an input a held tx reads — BadInputsUTxO for it
-      }
-    }
-    return true;
-  }
-
-  /**
-   * R1/R7 shadow verify: run the honest full pass for a call the fast path judged and count a
-   * divergence if it changed the held set. The state ends in the full pass's outcome — correct
-   * either way — so a divergence is evidence, never damage. Called off the monitor (ZD130); the
-   * before-set was captured under it, and the recorder, the pass and the comparison each take it.
-   */
-  private void runShadowVerify(PendingShadow shadow) {
-    awaitOffMonitorPause(); // test seam: the shadow pass is itself an off-monitor point (ZD130)
-    java.util.List<String> detail = new ArrayList<>();
-    synchronized (this) {
-      dropRecorder = detail;
-      shadowPassThread = Thread.currentThread();
-    }
-    try {
-      if (shadow.ids() != null) {
-        pruneConfirmed(shadow.ids(), shadow.confirmingSlot());
-      } else {
-        revalidate();
-      }
-    } finally {
-      synchronized (this) {
-        dropRecorder = null;
-        shadowPassThread = null;
-      }
-    }
-    synchronized (this) {
-      if (foreignHeldChanges != shadow.heldChanges()) {
-        // ZD130: another thread changed the held set while the pass ran off the monitor, so the
-        // before-set no longer describes what the pass started from; any difference may be theirs.
-        revalShadowSkipped++;
-        return;
-      }
-      if (!accepted.keySet().equals(shadow.before())) {
-        classifyShadowDivergence(
-            shadow.rule(),
-            shadow.decisionNow(),
-            shadow.frontier(),
-            shadow.before().size() - accepted.size(),
-            detail);
-      }
-    }
-  }
-
-  /** Arm/disarm the R1 no-op detector at runtime (tests/ops) — see {@link #revalNoopDetector}. */
-  public synchronized void setRevalNoopDetector(boolean enabled) {
-    this.revalNoopDetector = enabled;
-  }
-
-  /** Shadow-verify every Nth no-op verdict (0 disables) — see {@link #revalShadowEvery}. */
-  public synchronized void setRevalShadowEvery(long every) {
-    this.revalShadowEvery = Math.max(0, every);
-  }
-
-  /** Monotone count of R1 no-op verdicts (fast-pathed or shadow-verified). */
-  public synchronized long revalNoopVerdicts() {
-    return revalNoopVerdicts;
-  }
-
-  /** Arm/disarm R7 confirmed-set reconciliation at runtime (tests/ops). */
-  public synchronized void setReconcileConfirmedSet(boolean enabled) {
-    this.reconcileConfirmedSet = enabled;
-  }
-
-  /**
    * E42 Fix 2: whether a forward adoption's rollback may leave the held set's {@link #revalidate()}
    * to the batch flush. True only when that revalidate would be the incremental pass ({@link
-   * #incrementalRevalidationSafe()}, no unseen major drift) <em>and</em> the flush's {@link
-   * #pruneConfirmed(Collection, Collection, long)} is certain to run the full pass: R1 ({@link
-   * #revalNoopDetector}) and R7 ({@link #reconcileConfirmedSet}) are both off, so neither can
-   * short-circuit it. Anything else keeps the rollback-time revalidate.
+   * #incrementalRevalidationSafe()}, no unseen major drift); the flush's {@link
+   * #pruneConfirmed(Collection, Collection, long)} always runs the full pass. Anything else keeps
+   * the rollback-time revalidate.
    */
   public synchronized boolean rollbackRevalidateDeferrable() {
-    return incrementalRevalidationSafe()
-        && !majorDriftedSinceLastJudged()
-        && !revalNoopDetector
-        && !reconcileConfirmedSet;
-  }
-
-  /** Monotone count of R7 bounded (confirmed-set) reconciliations. */
-  public synchronized long revalBoundedVerdicts() {
-    return revalBoundedVerdicts;
-  }
-
-  /** R1 shadow-verify disagreements so far — MUST stay 0 in a sound deployment. */
-  public synchronized long revalShadowDivergences() {
-    return revalShadowDivergences;
-  }
-
-  /** Shadow disagreements explained by the wall-clock race — benign; see the field's javadoc. */
-  public synchronized long revalShadowClockDivergences() {
-    return revalShadowClockDivergences;
+    return incrementalRevalidationSafe() && !majorDriftedSinceLastJudged();
   }
 
   /**
@@ -9513,24 +8736,23 @@ public final class Mempool {
     Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
     heldIds.add(idHex); // M-HASTX: published AFTER the store — see the heldIds field doc
     contentVersion++;
-    noteHeldChange();
     if (replaced != null) {
       // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
       // is no longer a prefix of the held set and the next publish must rebuild rather than lie.
-      unindexHeld(idHex, replaced); // R1: keep the indices exact even on this defensive path
+      unindexHeld(idHex, replaced); // keep the indices exact even on this defensive path
       indexHeld(idHex, tx);
       publishAppendOnly = false;
       return;
     }
-    indexHeld(idHex, tx); // R1: the funnels are the ONLY writers of the no-op detector's indices
+    indexHeld(idHex, tx); // the funnels are the ONLY writers of the held-set indices
     if (publishAppendOnly) {
       appendToPublishBuf(tx);
     }
   }
 
-  // ---- R1 index maintenance (see the field block by admittedAtSlot) ----------------------------
+  // ---- Held-set index maintenance (see the field block by admittedAtSlot) --------------------
 
-  /** R1/I6: register a newly-held tx with the detector/closure indices. Funnel-only caller. */
+  /** Register a newly-held tx with the closure/expiry indices. Funnel-only caller. */
   private void indexHeld(String idHex, Tx tx) {
     for (Transaction.Input in : adoptionInputs(tx)) {
       watchedInputRefs.computeIfAbsent(in, k -> new HashSet<>(4)).add(idHex);
@@ -9543,12 +8765,6 @@ public final class Mempool {
       if (interval.end().isPresent() && interval.end().getAsLong() >= 0) {
         bump(expiryBuckets, interval.end().getAsLong());
       }
-      if (interval.start().isPresent()) {
-        bump(startBuckets, interval.start().getAsLong());
-      }
-    }
-    if (isAccountRelevant(tx)) {
-      accountRelevantHeld++;
     }
     // PERF-DS-1: index every level id (level 0 is the top-level id for a single-level tx, which
     // survivingHeldOutput resolves via `accepted` first — registering it too keeps put/remove
@@ -9558,7 +8774,7 @@ public final class Mempool {
     }
   }
 
-  /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
+  /** Unregister a dropped/removed tx from the indices. Funnel-only caller. */
   private void unindexHeld(String idHex, Tx tx) {
     for (Transaction.Input in : adoptionInputs(tx)) {
       Set<String> readers = watchedInputRefs.get(in);
@@ -9572,12 +8788,6 @@ public final class Mempool {
       if (interval.end().isPresent() && interval.end().getAsLong() >= 0) {
         drop(expiryBuckets, interval.end().getAsLong());
       }
-      if (interval.start().isPresent()) {
-        drop(startBuckets, interval.start().getAsLong());
-      }
-    }
-    if (isAccountRelevant(tx)) {
-      accountRelevantHeld--;
     }
     // PERF-DS-1: remove only this tx's own registrations (value-guarded, mirroring the
     // putAccepted replaced-entry path, which unindexes the old tx before indexing the new one).
@@ -9675,27 +8885,19 @@ public final class Mempool {
   }
 
   /**
-   * R1: the sole mutators of {@link #admittedAtSlot}, keeping {@link #admittedBuckets} (the TTL min
-   * index) exact — including the re-stamp+restore dance in {@link #revalidate(Map)}.
+   * The sole mutators of {@link #admittedAtSlot} — including the re-stamp+restore dance in {@link
+   * #revalidate(Map)}.
    */
   private void stampAdmitted(String idHex, long slot) {
-    Long prior = admittedAtSlot.put(idHex, slot);
-    if (prior != null) {
-      drop(admittedBuckets, prior);
-    }
-    bump(admittedBuckets, slot);
+    admittedAtSlot.put(idHex, slot);
   }
 
   private void unstampAdmitted(String idHex) {
-    Long prior = admittedAtSlot.remove(idHex);
-    if (prior != null) {
-      drop(admittedBuckets, prior);
-    }
+    admittedAtSlot.remove(idHex);
   }
 
   private void clearAdmittedStamps() {
     admittedAtSlot.clear();
-    admittedBuckets.clear();
   }
 
   /**
@@ -9720,9 +8922,8 @@ public final class Mempool {
     heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
-      unindexHeld(idHex, removed); // R1: keep the detector/closure indices in step with the set
+      unindexHeld(idHex, removed); // keep the closure/expiry indices in step with the set
       contentVersion++;
-      noteHeldChange();
       publishAppendOnly = false; // the buffer is no longer a prefix — rebuild on the next publish
     }
     return removed;
@@ -9737,16 +8938,13 @@ public final class Mempool {
     if (!accepted.isEmpty()) {
       heldIds.clear(); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
       accepted.clear();
-      // R1: an emptied held set has empty indices — by definition, not by n unindex calls. The
-      // admitted-slot buckets are NOT cleared here: they track admittedAtSlot, which survives this
+      // An emptied held set has empty indices — by definition, not by n unindex calls. The
+      // admitted stamps are NOT cleared here: they track admittedAtSlot, which survives this
       // (commitEvictionAdmit clears+re-puts the held map while survivors keep their TTL stamps).
       watchedInputRefs.clear();
       expiryBuckets.clear();
-      startBuckets.clear();
       subLevelOwnerById.clear(); // PERF-DS-1: an emptied held set has an empty sub-level index
-      accountRelevantHeld = 0;
       contentVersion++;
-      noteHeldChange();
       publishAppendOnly = false;
     }
   }

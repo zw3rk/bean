@@ -34,18 +34,17 @@ import org.junit.jupiter.api.Test;
 /**
  * WS20 High 1. Upstream {@code allInputs = spend ∪ collateral ∪ reference} must be in the UTxO
  * (Babbage {@code Utxo.hs}). The adopt path watched only {@code readInputs()} (spend ∪ reference),
- * so a block that spent a held transaction's collateral left it in the pool on both the R1 fast
- * path and the full incremental path, and the forge could still sign it.
+ * so a block that spent a held transaction's collateral left it in the pool, and the forge could
+ * still sign it.
  */
 final class Regression_ws22_chain_spent_collateral {
 
   private static final long COIN = 2_000_000L;
 
   @Test
-  void fastPathTripsAndDropsWhenABlockSpendsCollateral() {
+  void reconciliationDropsWhenABlockSpendsCollateral() {
     Map<Transaction.Input, UtxoEntry> base = base();
     Mempool mempool = pool(base);
-    mempool.setRevalNoopDetector(true);
     mempool.setCurrentSlot(10);
     Mempool.Tx held = heldTx();
     Mempool.Tx bystander = bystander();
@@ -58,7 +57,7 @@ final class Regression_ws22_chain_spent_collateral {
     byte[] foreign = filled(32, 0x99);
     mempool.pruneConfirmed(List.of(foreign), List.of(collateral), 11);
 
-    assertEquals(passes + 1, mempool.revalidationPasses(), "a collateral spend must trip R1");
+    assertEquals(passes + 1, mempool.revalidationPasses(), "a collateral spend revalidates");
     assertFalse(mempool.hasTx(held.transaction().txId()), "the held tx is dropped");
     assertTrue(mempool.hasTx(bystander.transaction().txId()), "an untouched tx stays");
     assertTrue(

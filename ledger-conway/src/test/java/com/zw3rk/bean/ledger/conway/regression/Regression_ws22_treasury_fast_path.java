@@ -35,9 +35,9 @@ import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * WS20 High 2. {@code incrementalDropReason} re-judges a declared {@code current_treasury_value},
- * but {@code isAccountRelevant} did not, so {@code -Dcardano.bean.mempool.reval.noop} skipped that
- * re-check. A boundary that moved the treasury left the transaction held and forge-eligible.
+ * WS20 High 2. {@code incrementalDropReason} re-judges a declared {@code current_treasury_value}.
+ * A boundary that moved the treasury must leave the stale declaration dropped, never held and
+ * forge-eligible.
  */
 final class Regression_ws22_treasury_fast_path {
 
@@ -45,15 +45,13 @@ final class Regression_ws22_treasury_fast_path {
   private static final long TREASURY = 1_000L;
 
   @Test
-  void noopDetectorStillDropsAStaleTreasuryDeclaration() {
+  void reconciliationStillDropsAStaleTreasuryDeclaration() {
     long[] treasury = {TREASURY};
     Map<Transaction.Input, UtxoEntry> base = new HashMap<>();
     base.put(input(0x01), UtxoEntry.ofCoin(COIN));
     Mempool mempool = new Mempool(base, new ProtocolParams(0, 0), 0, 1 << 20);
     mempool.setProtocolMajor(10);
     mempool.setTreasury(epoch -> OptionalLong.of(treasury[0]));
-    // The production default stays off. This test arms the fast path the way the producer does.
-    mempool.setRevalNoopDetector(true);
     mempool.setCurrentSlot(10);
 
     Mempool.Tx held = treasuryTx(0x11, input(0x01), TREASURY);
