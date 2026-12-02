@@ -1622,11 +1622,21 @@ public final class ChainDb implements AutoCloseable {
    * Round 8 item 1: whether this store was booted from genesis (its first block's parent is the
    * origin at block -1) — the only posture in which a rollback to Origin is meaningful. A
    * snapshot-booted store never rolls back to origin (that would abandon the snapshot chain).
+   *
+   * <p>wbfork (major-8 cross-adoption): the production constructor nulls {@code bootstrapParent}
+   * whenever the owner-gated admission posture is off — it is admission context only, not the
+   * anchor position. The anchor position on every posture is {@code verifiedAnchorParent} (the
+   * verified snapshot AnnTip, or the origin placeholder on a snapshot-less genesis boot), so the
+   * genesis check reads both: test harnesses set them together, production sets only the anchor.
+   * Without this, every Origin-anchored rollback is refused in the field while the round-8 tests
+   * (which set an explicit origin parent) pass — a permanent wedge for any genesis fork.
    */
   private boolean isGenesisBootstrapped() {
-    return bootstrapParent != null
-        && bootstrapParent.blockNo() == -1
-        && bootstrapParent.hash().length == 0;
+    return isOriginPlaceholder(bootstrapParent) || isOriginPlaceholder(verifiedAnchorParent);
+  }
+
+  private static boolean isOriginPlaceholder(ChainExtension.Parent parent) {
+    return parent != null && parent.blockNo() == -1 && parent.hash().length == 0;
   }
 
   /**
