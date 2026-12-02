@@ -705,7 +705,12 @@ final class LedgerStateTest {
 
     state.beginBlock(pt(200));
     state.commitBlock();
-    assertFalse(state.journalRetains(pt(100)), "evicted once the k=1 window holds only 200");
+    assertTrue(state.journalRetains(pt(100)), "the inverse of 200 still reconstructs 100");
+    assertTrue(state.lookupAt(pt(100), List.of()).isPresent());
+
+    state.beginBlock(pt(300));
+    state.commitBlock();
+    assertFalse(state.journalRetains(pt(100)), "100 is now below the k=1 reconstruction floor");
     assertTrue(
         state.lookupAt(pt(100), List.of()).isEmpty(),
         "journalRetains agrees with lookupAt here too");

@@ -554,17 +554,10 @@ public final class LedgerState implements RewardAccountView {
   private final Deque<BlockUndo> history = new ArrayDeque<>();
   private BlockUndo current;
 
-  /**
-   * Slot of the oldest frame still in {@link #history}, or {@link Long#MAX_VALUE} while nothing is
-   * retained yet (before the first commit, or with journaling off — {@link #journalK} {@code <= 0},
-   * under which {@link #history} never gains a frame at all). {@code volatile}: {@link
-   * #journalRetains} is read from the async MONITOR worker thread (K-KPARAM / WS33 stale-pin
-   * review, reward/cert-history class), well after the fold thread that owns {@link #history} has
-   * moved on, mirroring {@code SnapshotUtxoLsm}'s {@code volatile settledPoint}. {@code MAX_VALUE}
-   * as the "nothing retained" value means every real point reads as not-yet-retained rather than
-   * falsely "found" — the same direction {@link #lookupAt} itself fails in when {@link #history} is
-   * empty.
-   */
+  /** Exact state reached by undoing every retained frame: seed, then newest evicted point. */
+  private LedgerPoint historyFloor;
+
+  /** Inclusive lower slot bound, published for the cheap asynchronous retention pre-check. */
   private volatile long oldestRetainedSlot = Long.MAX_VALUE;
 
   /**
@@ -585,6 +578,9 @@ public final class LedgerState implements RewardAccountView {
 
     /** First-touch DRep deposit before this block; {@link OptionalLong#empty()} = not recorded. */
     final Map<Credential, OptionalLong> priorDRepDeposits = new HashMap<>();
+
+    /** First-touch effective stake deposit, including bootstrap deposits; empty means unknown. */
+    final Map<Credential, Optional<Long>> priorStakeDeposits = new HashMap<>();
 
     BlockUndo(LedgerPoint point) {
       this.point = point;
@@ -1218,6 +1214,7 @@ public final class LedgerState implements RewardAccountView {
 
   /** Record {@code c}'s actual registration deposit (recording the prior value for undo). */
   private void putStakeDeposit(Credential c, long deposit) {
+    recordStakeDepositPrior(c);
     Long prior = stakeDeposits.get(c);
     recordUndo(
         () -> {
@@ -1237,6 +1234,7 @@ public final class LedgerState implements RewardAccountView {
    * — and each removal records its inverse so a reorg restores it.
    */
   private void removeStakeDeposit(Credential c) {
+    recordStakeDepositPrior(c);
     Long prior = stakeDeposits.remove(c);
     if (prior != null) {
       recordUndo(() -> stakeDeposits.put(c, prior));
@@ -1244,6 +1242,12 @@ public final class LedgerState implements RewardAccountView {
     Long priorBootstrap = bootstrapStakeDeposits.remove(c);
     if (priorBootstrap != null) {
       recordUndo(() -> bootstrapStakeDeposits.put(c, priorBootstrap));
+    }
+  }
+
+  private void recordStakeDepositPrior(Credential c) {
+    if (current != null) {
+      current.priorStakeDeposits.putIfAbsent(c, stakeDepositOf(c));
     }
   }
 
@@ -3710,7 +3714,7 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     }
-    if (!found) {
+    if (!found && (historyFloor == null || !historyFloor.equals(point))) {
       return Optional.empty();
     }
     Map<Credential, Long> registeredBalances = new HashMap<>();
@@ -3742,6 +3746,10 @@ public final class LedgerState implements RewardAccountView {
     for (String poolId : poolIds) {
       poolValues.put(poolId, registeredPools.containsKey(poolId));
     }
+    Map<Credential, Optional<Long>> stakeValues = new HashMap<>();
+    for (Credential credential : credentials) {
+      stakeValues.put(credential, stakeDepositOf(credential));
+    }
     Map<Credential, OptionalLong> drepValues = new HashMap<>();
     for (Credential credential : credentials) {
       drepValues.put(credential, drepDepositOf(credential));
@@ -3769,26 +3777,25 @@ public final class LedgerState implements RewardAccountView {
         }
       }
       for (Credential credential : credentials) {
+        Optional<Long> stakePrior = block.priorStakeDeposits.get(credential);
+        if (stakePrior != null) {
+          stakeValues.put(credential, stakePrior);
+        }
         OptionalLong prior = block.priorDRepDeposits.get(credential);
         if (prior != null) {
           drepValues.put(credential, prior);
         }
       }
     }
-    if (!found) {
+    if (!found && (historyFloor == null || !historyFloor.equals(point))) {
       return Optional.empty();
     }
     Map<Credential, Long> stakeDepositsAtPoint = new HashMap<>();
     accountValues.forEach(
         (credential, value) -> {
           if (value.registered()) {
-            // L-REFUND: DEPOSIT_UNKNOWN, not 0L. This is a point-in-time reconstruction — the
-            // per-block journal records whether a credential was REGISTERED at that point, not
-            // what it had deposited, and the live stakeDepositOf may since have been changed by a
-            // re-registration. Rather than assert an amount this projection cannot reconstruct,
-            // declare it unknown and let the refund rule fall back to the parameter bound. 0L
-            // would have read as "deposited nothing" and false-rejected honest refunds.
-            stakeDepositsAtPoint.put(credential, CertState.DEPOSIT_UNKNOWN);
+            stakeDepositsAtPoint.put(
+                credential, stakeValues.get(credential).orElse(CertState.DEPOSIT_UNKNOWN));
           }
         });
     Map<String, Long> poolDepositsAtPoint = new HashMap<>();
@@ -3798,8 +3805,7 @@ public final class LedgerState implements RewardAccountView {
             poolDepositsAtPoint.put(poolId, 0L);
           }
         });
-    // L-REFUND-DREPSEED: unlike the stake amounts, the DRep deposit IS journaled by value (the
-    // first-touch prior of each block), so the reconstruction at the point is exact.
+    // Both stake and DRep amounts use first-touch priors for exact reconstruction.
     Map<Credential, Long> drepDepositsAtPoint = new HashMap<>();
     drepValues.forEach(
         (credential, deposit) -> deposit.ifPresent(d -> drepDepositsAtPoint.put(credential, d)));
@@ -5508,6 +5514,22 @@ public final class LedgerState implements RewardAccountView {
     this.journalK = k;
   }
 
+  /** Record the exact bootstrap point before opening any block frames. */
+  public void seedHistoryPoint(LedgerPoint point) {
+    if (current != null || !history.isEmpty()) {
+      throw new IllegalStateException("Cannot seed the history point after journaling has started");
+    }
+    historyFloor = point;
+    refreshHistoryBound();
+  }
+
+  private void refreshHistoryBound() {
+    oldestRetainedSlot =
+        historyFloor != null
+            ? historyFloor.slot()
+            : history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
+  }
+
   /**
    * A <b>savepoint inside the open block frame</b>: the number of inverse closures recorded so far,
    * or {@code -1} when no frame is open (journaling disabled — seeding / boot replay / unit tests).
@@ -5569,6 +5591,10 @@ public final class LedgerState implements RewardAccountView {
                 + " is still open (missing commitBlock/rollbackTo) — refusing to overwrite it");
       }
       current = new BlockUndo(point);
+    } else {
+      // A fold without inverse deltas cannot preserve the seeded historical state.
+      historyFloor = null;
+      refreshHistoryBound();
     }
   }
 
@@ -5577,10 +5603,10 @@ public final class LedgerState implements RewardAccountView {
     if (current != null) {
       history.addLast(current);
       while (history.size() > journalK) {
-        history.removeFirst();
+        historyFloor = history.removeFirst().point;
       }
       current = null;
-      oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
+      refreshHistoryBound();
     }
   }
 
@@ -5599,7 +5625,7 @@ public final class LedgerState implements RewardAccountView {
     while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
       undo(history.removeLast());
     }
-    oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
+    refreshHistoryBound();
   }
 
   /** The point of the scratch frame {@link #dryRun} opens. It is never committed. */
@@ -5679,8 +5705,8 @@ public final class LedgerState implements RewardAccountView {
    * async worker evaluates it later, well after the fold thread may have evicted that exact point —
    * this lets the caller ask BEFORE that lookup fails and gets mis-reported as a divergence,
    * exactly as {@code SnapshotUtxoLsm.parentPinStale} lets the UTxO pin ask before falling through
-   * to a settled store that has moved on. {@code false} before the first commit, or with journaling
-   * off ({@link #journalK} {@code <= 0}), exactly where {@link #lookupAt} would also find nothing.
+   * to a settled store that has moved on. The seed and newest evicted point are included: all
+   * retained inverse deltas reconstruct that floor even though it has no frame of its own.
    */
   public boolean journalRetains(LedgerPoint point) {
     return point != null && point.slot() >= oldestRetainedSlot;
@@ -5703,6 +5729,9 @@ public final class LedgerState implements RewardAccountView {
   public boolean journalRetainsExactly(LedgerPoint point) {
     if (point == null) {
       return false;
+    }
+    if (point.equals(historyFloor)) {
+      return true;
     }
     for (BlockUndo block : history) {
       if (block.point.equals(point)) {

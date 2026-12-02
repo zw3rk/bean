@@ -611,7 +611,11 @@ final class LedgerStateTrackerTest {
 
     ls.beginBlock(new LedgerPoint(200L, filled(32, 200)));
     ls.commitBlock();
-    assertTrue(staleAt100.getAsBoolean(), "evicted once the k=1 window holds only 200");
+    assertFalse(staleAt100.getAsBoolean(), "100 is the inclusive k=1 reconstruction floor");
+
+    ls.beginBlock(new LedgerPoint(300L, filled(32, 300)));
+    ls.commitBlock();
+    assertTrue(staleAt100.getAsBoolean(), "100 is now below the k=1 reconstruction floor");
 
     assertFalse(
         t.historyPinStale(null).getAsBoolean(), "no point pinned at all ⇒ never reported stale");

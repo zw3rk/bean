@@ -137,6 +137,7 @@ public final class LedgerStateTracker
    * {@link #applyBlock}; this is a seed, not a fold. See {@link #seedAnchor}.
    */
   public synchronized void seedAnchor(LedgerPoint point) {
+    ledgerState.seedHistoryPoint(point);
     this.seedAnchor = point;
   }
 
