@@ -93,7 +93,6 @@ import java.util.function.Supplier;
  *     stall-response policy uses to judge whether a zero-block stall window is statistically
  *     plausible quiet (#197). Default {@code 0.0} = unknown ⇒ the pre-#197 preserve-first response
  *     is kept bit-for-bit; negative inputs normalise to 0.0.
- * @param adoptStuckReconnect the adopt-stuck watch opt-in one-shot reconnect (default OFF).
  * @param mempoolDepth #23: a read-only mempool-depth (tx count) source for the liveness watchdog's
  *     "is the node busy?" signal — read via the mempool's existing {@code size()} getter. Empty ⇒
  *     {@code () -> 0} (never busy ⇒ the liveness watchdog is inert), the conservative default for a
@@ -140,7 +139,6 @@ public record MultiPeerConfig(
     Supplier<Set<String>> bigLedgerView,
     PeerRankMode peerRank,
     double activeSlotsPerSecond,
-    boolean adoptStuckReconnect,
     Optional<IntSupplier> mempoolDepth,
     Optional<LivenessShedController> livenessShed,
     Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard,
@@ -238,7 +236,6 @@ public record MultiPeerConfig(
     private Supplier<Set<String>> bigLedgerView = Set::of;
     private PeerRankMode peerRank = PeerRankMode.ADOPTION;
     private double activeSlotsPerSecond = 0.0;
-    private boolean adoptStuckReconnect = false;
     private Optional<IntSupplier> mempoolDepth = Optional.empty();
     private Optional<LivenessShedController> livenessShed = Optional.empty();
     private Optional<ChainDbReorgExecutor.DeepReanchorGuard> deepReanchorGuard = Optional.empty();
@@ -319,17 +316,6 @@ public record MultiPeerConfig(
      */
     public Builder activeSlotsPerSecond(double activeSlotsPerSecond) {
       this.activeSlotsPerSecond = activeSlotsPerSecond;
-      return this;
-    }
-
-    /**
-     * Adopt-stuck watch: opt-in one-shot {@code forceReconnectAll} when the adopt-stuck alarm fires
-     * (default OFF). Leave OFF unless the deployment has evidence the stuck class is a single
-     * bad-serving peer rather than a deterministic validation/codec reject — an auto-reconnect on a
-     * reject cannot help and only churns sessions. The alarm + published gauge fire regardless.
-     */
-    public Builder adoptStuckReconnect(boolean enabled) {
-      this.adoptStuckReconnect = enabled;
       return this;
     }
 
@@ -419,7 +405,6 @@ public record MultiPeerConfig(
           bigLedgerView,
           peerRank,
           activeSlotsPerSecond,
-          adoptStuckReconnect,
           mempoolDepth,
           livenessShed,
           deepReanchorGuard,

@@ -39,7 +39,7 @@ final class DeferredBigInteger {
    * multiplication-route and materialization hooks below record into the thread-confined {@link
    * UplcProfile} window collector. Absent, the JIT eliminates every hook.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   static final int SENTINEL_BIT_LENGTH = 2047;
   private static final int PREC = 256;

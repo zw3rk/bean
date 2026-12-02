@@ -4269,7 +4269,7 @@ public final class CekMachine {
    * all: the JIT eliminates dead branches at runtime, but their bytecodes still count against the
    * C2 inline budgets, so the graphs are separated at entry instead.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   /**
    * When tracing is enabled, log a saturated builtin application and its result to stderr — the

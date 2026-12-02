@@ -170,7 +170,7 @@ final class VrfAndBlsBackendLatchTest {
 
     // Malformed-input rejections are decided before the backend is consulted, so a bad
     // registration is rejected identically with or without a native library.
-    assertTrue(!BlsVote.verifyPossessionProof(new byte[95], new byte[48]));
+    assertTrue(!BlsVote.verifyPossessionProof(new byte[95], new byte[48], BlsVote.PopDst.SIGNING_SUITE));
     assertTrue(!BlsVote.verifyLeiosPop(new byte[96], new byte[3]));
     assertTrue(
         !BlsVote.fastAggregateVerifyLeios(List.of(), new byte[1], new byte[1], new byte[48]));

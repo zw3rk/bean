@@ -27,8 +27,8 @@ import java.util.Objects;
  * prevHash}. Like {@link TxId}, it is the "real Cardano identity, not a raw SHA-256" type the D2/D3
  * cloud fix uses to verify a stored block body against its key before serving it as canonical.
  *
- * <p>A {@code BlockId} is a distinct type from a bare {@link Hash32} and from a {@link TxId}: it
- * never compares equal to either even with identical bytes.
+ * <p>A {@code BlockId} is a distinct type from a {@link TxId}: it
+ * never compares equal to it even with identical bytes.
  *
  * <p><b>Byte provenance:</b> {@code ofHeader} hashes exactly the bytes it is given; the caller must
  * pass the ORIGINAL tag-24-wrapped header CBOR, never a re-encoding: with CBOR nested in CBOR the

@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.buildFromGenesisEpochNonce;
 import static com.zw3rk.bean.node.BootServices.startMithrilSigner;
-import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
 import static com.zw3rk.bean.node.FullNodeMain.buildLedgerStateTracker;
 import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
@@ -56,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Boot stage 5 of {@link FullNodeMain#run}: assemble the governance wiring, build the live ledger
  * state tracker, arm the stateful validation sources, arm the settled checkpointer, rebuild the
  * from-genesis certificate state, build the from-genesis epoch nonce, start the Mithril signer,
- * bind the live ledger into the local state queries, and start the stake consistency check.
+ * and bind the live ledger into the local state queries.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
  * FullNodeMain}'s name so the log lines are unchanged.
@@ -974,7 +973,6 @@ final class LedgerStage {
             .map(ShelleyGenesis::maxLovelaceSupply)
             .orElse(FullNodeMain.MAX_LOVELACE_SUPPLY));
 
-    startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
     return new LedgerContext(
         blockValidatorForEnact,
         fromGenesisEpochNonce,

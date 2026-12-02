@@ -85,7 +85,7 @@ final class BuiltinCbor {
    * Absent, the JIT eliminates every hook. Production caches are never cleared or bypassed for
    * measurement.
    */
-  private static final boolean PROFILE = Boolean.getBoolean("cardano.bean.uplc.profile");
+  private static final boolean PROFILE = UplcProfile.ENABLED;
 
   private record SizeEntry(byte[] key, long size) {}
 

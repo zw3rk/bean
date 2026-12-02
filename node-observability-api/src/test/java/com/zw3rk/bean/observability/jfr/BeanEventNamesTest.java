@@ -32,8 +32,6 @@ final class BeanEventNamesTest {
     assertEquals("bean.block.Adopted", BeanEventNames.BLOCK_ADOPTED);
     assertEquals("bean.block.Announced", BeanEventNames.BLOCK_ANNOUNCED);
     assertEquals("bean.stage.Stage", BeanEventNames.STAGE);
-    assertEquals("bean.mux.Sdu", BeanEventNames.MUX_SDU);
-    assertEquals("bean.mempool.Tx", BeanEventNames.MEMPOOL_TX);
     assertEquals("bean.forge.Leadership", BeanEventNames.FORGE_LEADERSHIP);
     assertEquals("bean.forge.Forged", BeanEventNames.FORGE_FORGED);
   }

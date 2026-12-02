@@ -54,12 +54,6 @@ public final class BeanEventNames {
 
   // --- emitted from lower modules (classes defined there; names centralised here) ---
 
-  /** A mux SDU crossed the bearer (sampled). */
-  public static final String MUX_SDU = "bean.mux.Sdu";
-
-  /** A mempool transaction add / drop / revalidate. */
-  public static final String MEMPOOL_TX = "bean.mempool.Tx";
-
   /** A slot leadership check result. */
   public static final String FORGE_LEADERSHIP = "bean.forge.Leadership";
 

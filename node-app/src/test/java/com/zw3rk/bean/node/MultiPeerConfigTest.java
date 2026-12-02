@@ -129,7 +129,7 @@ final class MultiPeerConfigTest {
     // Mirrors each setter's null-guard; passing nulls to the canonical constructor normalises them.
     MultiPeerConfig c =
         new MultiPeerConfig(
-            null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, false, null,
+            null, null, null, 3, 7, null, null, null, null, false, 5, null, null, 0.0, null,
             null, null, null, null, null, null);
     assertTrue(c.liveEpochNonce().isEmpty());
     assertEquals(Set.of(), c.ownRelays().get());

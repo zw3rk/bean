@@ -125,7 +125,7 @@ final class LeiosBlsStakeLoaderTest {
         registrationCert(
             poolId(n),
             vrf(n),
-            encodedLeiosKey(BlsVote.publicKey(secret), BlsVote.possessionProof(secret))));
+            encodedLeiosKey(BlsVote.publicKey(secret), BlsVote.possessionProof(secret, BlsVote.PopDst.SIGNING_SUITE))));
   }
 
   /** Parameters for a pool that registered no Leios key (the pre-w30 10-element form). */

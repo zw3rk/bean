@@ -76,7 +76,7 @@ final class LeiosProducerServiceW32Test {
   private static LeiosBlsStake keyed(int n, long num, long den) {
     BigInteger s = sk(n);
     return new LeiosBlsStake(
-        poolId(n), num, num, den, BlsVote.publicKey(s), BlsVote.possessionProof(s));
+        poolId(n), num, num, den, BlsVote.publicKey(s), BlsVote.possessionProof(s, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /** w32 input for a pool that registered nothing. */
@@ -259,7 +259,7 @@ final class LeiosProducerServiceW32Test {
     BigInteger derived = BlsVote.demoVoteSecretKeyFromPoolId(poolId(1));
     LeiosBlsStake registeredDerived =
         new LeiosBlsStake(
-            poolId(1), 60, 60, 100, BlsVote.publicKey(derived), BlsVote.possessionProof(derived));
+            poolId(1), 60, 60, 100, BlsVote.publicKey(derived), BlsVote.possessionProof(derived, BlsVote.PopDst.SIGNING_SUITE));
     List<LeiosBlsStake> w32 = List.of(registeredDerived, keyed(2, 40, 100));
 
     LeiosProducerService.CommitteeState s = state(w32, Map.of(), List.of(poolId(1))).orElseThrow();

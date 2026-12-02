@@ -111,7 +111,7 @@ final class LeiosKeyRegistrationTest {
   void registeredPossessionProofVerifies() {
     BigInteger sk = operatorSecret();
     byte[] vkey = BlsVote.publicKey(sk);
-    byte[] pop = BlsVote.possessionProof(sk);
+    byte[] pop = BlsVote.possessionProof(sk, BlsVote.PopDst.SIGNING_SUITE);
     assertEquals(96, vkey.length, "leios_pubkey is a compressed G2 point");
     assertEquals(48, pop.length, "createPossessionProofDSIGN is a single compressed G1 point");
 
@@ -120,7 +120,7 @@ final class LeiosKeyRegistrationTest {
     assertArrayEquals(vkey, registered.blsPublicKey(), "the key must survive encode → decode");
     assertArrayEquals(pop, registered.blsPossessionProof(), "so must the proof");
     assertTrue(
-        BlsVote.verifyPossessionProof(registered.blsPublicKey(), registered.blsPossessionProof()),
+        BlsVote.verifyPossessionProof(registered.blsPublicKey(), registered.blsPossessionProof(), BlsVote.PopDst.SIGNING_SUITE),
         "what bean wrote on-chain must be the proof upstream's mkLeiosCommittee accepts");
   }
 
@@ -129,7 +129,7 @@ final class LeiosKeyRegistrationTest {
   void registeredPoolIsSeatedKeyed() {
     BigInteger sk = operatorSecret();
     PoolRegistrationCert cert =
-        baseRegistration().withLeiosKey(BlsVote.publicKey(sk), BlsVote.possessionProof(sk));
+        baseRegistration().withLeiosKey(BlsVote.publicKey(sk), BlsVote.possessionProof(sk, BlsVote.PopDst.SIGNING_SUITE));
 
     LeiosSeatCommittee committee = LeiosSeatCommittee.select(List.of(seatInput(cert)));
 
@@ -146,7 +146,7 @@ final class LeiosKeyRegistrationTest {
     byte[] cipPop = BlsVote.makeLeiosPop(sk, vkey);
     assertEquals(96, cipPop.length, "the CIP-0164 proof is mu1 ‖ mu2");
     assertFalse(
-        BlsVote.verifyPossessionProof(vkey, cipPop),
+        BlsVote.verifyPossessionProof(vkey, cipPop, BlsVote.PopDst.SIGNING_SUITE),
         "upstream would never accept it — which is exactly why it must not reach the wire");
 
     assertThrows(
@@ -181,9 +181,9 @@ final class LeiosKeyRegistrationTest {
   @DisplayName("(+) the operator key's own registration slot is the 48-byte form")
   void operatorKeyProducesTheRegisteredForm() {
     BigInteger sk = operatorSecret();
-    byte[] slot = PoolParameters.encodeLeiosKey(BlsVote.publicKey(sk), BlsVote.possessionProof(sk));
+    byte[] slot = PoolParameters.encodeLeiosKey(BlsVote.publicKey(sk), BlsVote.possessionProof(sk, BlsVote.PopDst.SIGNING_SUITE));
     LeiosBlsStake registered = seatInput(baseRegistration().withRawLeiosKey(Optional.of(slot)));
     assertTrue(
-        BlsVote.verifyPossessionProof(registered.blsPublicKey(), registered.blsPossessionProof()));
+        BlsVote.verifyPossessionProof(registered.blsPublicKey(), registered.blsPossessionProof(), BlsVote.PopDst.SIGNING_SUITE));
   }
 }

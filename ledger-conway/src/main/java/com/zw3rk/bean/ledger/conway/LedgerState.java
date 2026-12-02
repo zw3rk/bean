@@ -1819,22 +1819,6 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
-  /**
-   * #166 diagnostic: log every produce/consume of ONE watched staking credential (hex). Off by
-   * default.
-   */
-  private static final String WATCH_CRED = System.getProperty("cardano.bean.stake.watchcred", "");
-
-  private void watch(String op, Credential cred, Transaction.Input ref, long coin) {
-    if (!WATCH_CRED.isEmpty() && HEX.formatHex(cred.hash()).equals(WATCH_CRED)) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "[stake-watch] %s ref=%s#%d coin=%d -> stakeOf=%d",
-              op, HEX.formatHex(ref.txId()), ref.index(), coin, stake.stakeOf(cred)));
-    }
-  }
-
   private void recordedProduce(Transaction.Input ref, byte[] address, long coin) {
     Credential cred = Addresses.stakeCredentialOf(address);
     if (cred == null) {
@@ -1862,7 +1846,6 @@ public final class LedgerState implements RewardAccountView {
           stake.setIndex(ref, priorEntry);
         });
     stake.produceCredential(ref, cred, coin);
-    watch("PRODUCE", cred, ref, coin);
   }
 
   private void recordedConsume(Transaction.Input ref) {
@@ -1889,7 +1872,6 @@ public final class LedgerState implements RewardAccountView {
           stake.setIndex(ref, entry);
         });
     stake.consume(ref);
-    watch("CONSUME", entry.credential(), ref, entry.coin());
   }
 
   private void setPots(Pots next) {
@@ -4075,31 +4057,6 @@ public final class LedgerState implements RewardAccountView {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
     }
     if (rewardUpdate != null) {
-      if (RU_DIAG) {
-        long entering = snapshots.currentEpoch() + 1;
-        LOG.log(
-            System.Logger.Level.WARNING,
-            String.format(
-                "[ru-diag] entering=%d deltaT=%d deltaR=%d feesConsumed=%d paid=%d reserves=%d"
-                    + " fees=%d blocksPrev=%d",
-                entering,
-                rewardUpdate.deltaTreasury(),
-                rewardUpdate.deltaReserves(),
-                rewardUpdate.feesConsumed(),
-                rewardUpdate.effectiveRewards(),
-                pots == null ? -1 : pots.reserves(),
-                pots == null ? -1 : pots.fees(),
-                blocksPrevEpoch.values().stream().mapToLong(Long::longValue).sum()));
-        rewardUpdate.poolRewards().entrySet().stream()
-            .sorted(Map.Entry.comparingByKey())
-            .forEach(
-                e ->
-                    LOG.log(
-                        System.Logger.Level.WARNING,
-                        String.format(
-                            "[ru-pool] entering=%d pool %s reward=%d",
-                            entering, e.getKey(), e.getValue())));
-      }
       applyRewardUpdate(rewardUpdate);
     }
     // L-RWPP: NEWEPOCH-level like the reward application — the update just applied was the last
@@ -4485,21 +4442,6 @@ public final class LedgerState implements RewardAccountView {
   private static final boolean PERPOOL_DIAG = Boolean.getBoolean("cardano.bean.freeze.perpool");
 
   /**
-   * sigma-7 residual chase: print each boundary's reward update — the pot deltas, the inputs the
-   * calculator consumed, and the full per-pool reward split — so an offline refold can be diffed
-   * per epoch per pool against an external oracle (KleioScan {@code stake_history.op_rewards} / a
-   * node's {@code possibleRewardUpdate}). Off by default; refold-time diagnostic only.
-   */
-  private static final boolean RU_DIAG = Boolean.getBoolean("cardano.bean.ru.diag");
-
-  /**
-   * #166: dump ONE watched pool's per-delegator frozen mark (UTxO + reward split) at every freeze,
-   * to localise a pool's σ gap to the exact delegator AND component. {@code
-   * -Dcardano.bean.pool.watch=<poolIdHex>}. Off by default.
-   */
-  private static final String POOL_WATCH = System.getProperty("cardano.bean.pool.watch", "");
-
-  /**
    * Freeze the live delegated stake into a {@link StakeSnapshot}: every delegating credential's
    * pool and its current <b>active</b> stake — UTxO-controlled lovelace plus its reward balance
    * (the two halves the bootstrap snapshot's stake folds together).
@@ -4576,28 +4518,6 @@ public final class LedgerState implements RewardAccountView {
                           e.getKey(),
                           e.getValue(),
                           registeredPools.containsKey(e.getKey()) ? "[reg]" : "[UNREG]")));
-    }
-    if (!POOL_WATCH.isEmpty()) {
-      long epoch = snapshots == null ? -1 : snapshots.currentEpoch() + 1;
-      long tot = 0;
-      int n = 0;
-      StringBuilder sb = new StringBuilder();
-      for (Map.Entry<Credential, byte[]> d : frozenDelegations.entrySet()) {
-        if (HEX.formatHex(d.getValue()).equals(POOL_WATCH)) {
-          Credential c = d.getKey();
-          long u = stake.stakeOf(c);
-          long r = rewardBalances.getOrDefault(c, 0L);
-          tot += u + r;
-          n++;
-          sb.append(
-              String.format(
-                  "%n[pool-watch]   cred=%s utxo=%d reward=%d", HEX.formatHex(c.hash()), u, r));
-        }
-      }
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s", epoch, POOL_WATCH, n, tot, sb));
     }
     // WP12: freeze the pool set (pool id → VRF) WITH the stake — cardano-ledger's per-snapshot
     // ssStakePoolsSnapShot. nesPd (and thus the Leios committee) filters by THIS set, never by the

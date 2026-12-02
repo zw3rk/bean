@@ -70,7 +70,7 @@ final class Regression_w38_rotation_pair_keeps_a_pool_voting {
         stake,
         total,
         BlsVote.publicKey(registered),
-        BlsVote.possessionProof(registered));
+        BlsVote.possessionProof(registered, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   private static Optional<LeiosProducerService.CommitteeState> state(

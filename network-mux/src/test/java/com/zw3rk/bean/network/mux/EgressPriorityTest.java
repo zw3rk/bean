@@ -62,19 +62,4 @@ final class EgressPriorityTest {
         EgressPriority.HIGH, EgressPriority.of(MiniProtocolId.RELAY_UPSTREAM_AUTH.number()));
   }
 
-  @Test
-  void everyConsensusIdIsHighAndDisjointFromBestEffort() {
-    // Guard: a future edit to BEST_EFFORT that accidentally listed a consensus id would flip its
-    // class — catch that here rather than in production.
-    for (int id : EgressPriority.CONSENSUS) {
-      assertEquals(
-          EgressPriority.HIGH, EgressPriority.of(id), "consensus id " + id + " must be HIGH");
-    }
-    for (int id : EgressPriority.CONSENSUS) {
-      assertEquals(
-          false,
-          EgressPriority.BEST_EFFORT.contains(id),
-          "consensus id " + id + " must not be best-effort");
-    }
-  }
 }

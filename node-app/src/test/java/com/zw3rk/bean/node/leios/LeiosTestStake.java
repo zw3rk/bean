@@ -135,7 +135,7 @@ public final class LeiosTestStake {
   public static LeiosBlsStake keyed(byte[] poolId, long stake, long totalStake) {
     BigInteger s = secretFor(poolId);
     return new LeiosBlsStake(
-        poolId, stake, stake, totalStake, BlsVote.publicKey(s), BlsVote.possessionProof(s));
+        poolId, stake, stake, totalStake, BlsVote.publicKey(s), BlsVote.possessionProof(s, BlsVote.PopDst.SIGNING_SUITE));
   }
 
   /** A pool that registered no {@code leios_key} — present in the distribution, but unvotable. */

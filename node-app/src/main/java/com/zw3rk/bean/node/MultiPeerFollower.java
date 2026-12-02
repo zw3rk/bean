@@ -1228,16 +1228,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
   }
 
   /**
-   * Adopt-stuck watch (opt-in, default OFF): when the adopt-stuck alarm fires, ALSO take a one-shot
-   * {@link #forceReconnectAll()} — for the case it is a single genuinely-bad-serving peer rather
-   * than a deterministic validation/codec reject. Bounded to at most one reconnect per {@link
-   * #ADOPT_STUCK_WINDOW_MILLIS} by the watchdog's re-arm, so it can never crash-loop. Default OFF
-   * because the real cause here is a reject that fails identically after any reconnect — the alarm,
-   * not a reconnect, is the primary value (§adopt-stuck fire). Wired once at construction.
-   */
-  private final boolean adoptStuckReconnect;
-
-  /**
    * #23 liveness watch: a read-only view of the current mempool depth (tx count) — the "is the node
    * busy?" signal the liveness watchdog keys on. Reads the mempool's existing {@code size()} getter
    * (never mutates it). Defaults to {@code () -> 0} (never busy ⇒ the liveness watchdog can never
@@ -1833,7 +1823,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
     // Fix 1 (adopt-side stale-own-fork re-anchor): the wall-clock source + rollout mode.
     this.wallClockSlot = config.wallClockSlot();
     this.staleForkReanchorMode = config.staleForkReanchorMode();
-    this.adoptStuckReconnect = config.adoptStuckReconnect();
     // #23 liveness watch: the mempool-depth view (never busy by default ⇒ the watchdog is inert
     // unless wired) and the shared shed switch (null ⇒ alarm-and-gauge only, no shed action).
     this.mempoolDepth = config.mempoolDepth().orElse(() -> 0);
@@ -2781,15 +2770,6 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         peerLead != Long.MIN_VALUE && peerLead >= ADOPT_STUCK_LEAD_THRESHOLD;
     if (fired) {
       publishAndAlarmAdoptStuck(wd, ourTipBlockNo, bestPeerBlockNo, peerLead, last, now);
-      if (adoptStuckReconnect) {
-        // Opt-in one-shot (default OFF): in case it is a single bad-serving peer rather than a
-        // deterministic reject. Bounded to once per window by the watchdog's re-arm — never a loop.
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "[multipeer] ADOPT-STUCK: taking the opt-in one-shot reconnect"
-                + " (adopt-stuck-reconnect enabled) — investigate regardless");
-        forceReconnectAll();
-      }
     } else if (!peerMeaningfullyAhead || !adoptFailing) {
       // Healthy / recovered / quiet / caught-up — clear any prior stuck flag so the gauge reflects
       // current health (mirrors the delivery-stamp re-base). While the condition is still building

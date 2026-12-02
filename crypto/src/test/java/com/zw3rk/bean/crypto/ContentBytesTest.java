@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 /**
  * The shared {@link ContentBytes} base contract exercised across the concrete content-identity
  * types. The load-bearing property is <b>type-exact equality</b>: two distinct identity types that
- * happen to carry the same 32 bytes ({@link Hash32}, {@link TxId}, {@link BlockId}) must NOT
+ * happen to carry the same 32 bytes ({@link TxId}, {@link BlockId}) must NOT
  * compare equal, so a {@link BlockId} can never be silently used where a {@link TxId} is expected
  * in a map.
  */
@@ -43,18 +43,15 @@ final class ContentBytesTest {
   @Test
   void distinctIdentityTypesWithIdenticalBytesAreNotEqual() {
     byte[] raw = bytes32();
-    Hash32 h = Hash32.of(raw);
     TxId t = TxId.ofHash(raw);
     BlockId b = BlockId.ofHash(raw);
 
     // Byte content is identical...
-    assertEquals(h.toHex(), t.toHex());
     assertEquals(t.toHex(), b.toHex());
 
     // ...but the types are distinct, so they must not be equal (type safety).
-    assertNotEquals(h, t);
     assertNotEquals(t, b);
-    assertNotEquals(h, b);
+    assertNotEquals(b, t);
   }
 
   @Test
@@ -67,15 +64,15 @@ final class ContentBytesTest {
 
   @Test
   void notEqualToNullOrOtherObject() {
-    Hash32 h = Hash32.of(bytes32());
-    assertFalse(h.equals(null));
-    assertFalse(h.equals("not a hash"));
+    TxId t = TxId.ofHash(bytes32());
+    assertFalse(t.equals(null));
+    assertFalse(t.equals("not a hash"));
   }
 
   @Test
   void toStringIsTypeTaggedHex() {
-    Hash32 h = Hash32.of(bytes32());
-    assertTrue(h.toString().startsWith("Hash32("), () -> "was: " + h);
-    assertTrue(h.toString().contains(h.toHex()));
+    TxId t = TxId.ofHash(bytes32());
+    assertTrue(t.toString().startsWith("TxId("), () -> "was: " + t);
+    assertTrue(t.toString().contains(t.toHex()));
   }
 }

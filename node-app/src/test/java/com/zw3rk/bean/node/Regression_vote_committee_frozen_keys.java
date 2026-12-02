@@ -110,7 +110,7 @@ final class Regression_vote_committee_frozen_keys {
             key.map(
                 k ->
                     PoolParameters.encodeLeiosKey(
-                        BlsVote.publicKey(k), BlsVote.possessionProof(k))));
+                        BlsVote.publicKey(k), BlsVote.possessionProof(k, BlsVote.PopDst.SIGNING_SUITE))));
   }
 
   private static TxStakeCerts register(byte[] pool, byte[] vrf, Optional<BigInteger> key) {
