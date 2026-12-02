@@ -527,7 +527,7 @@ final class StorageStage {
         // B5: a MONITOR block validator beside the mempool (see buildFromGenesisValidator).
         blockValidator =
             SnapshotBoot.buildFromGenesisValidator(
-                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get());
+                snapshotUtxo, fromGenesisMempoolBase, networkId, shelleyGenesis.get(), enforceValidation);
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 from-genesis block validator ARMED in MONITOR mode (phase-1 on the genesis"

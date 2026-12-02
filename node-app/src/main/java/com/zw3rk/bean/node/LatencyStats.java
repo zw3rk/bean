@@ -68,13 +68,12 @@ public final class LatencyStats {
     if (ms < 0) {
       ms = 0; // clock skew / a serve before the slot's wall-clock start: clamp, don't skew the avg
     }
-    Acc a =
-        metrics.computeIfAbsent(
-            metric,
-            k -> {
-              order.addIfAbsent(k);
-              return new Acc();
-            });
+    Acc a = metrics.get(metric);
+    if (a == null) {
+      a = metrics.computeIfAbsent(metric, k -> new Acc());
+      // Publish the accumulator before making its name visible to either reporter.
+      order.addIfAbsent(metric);
+    }
     a.count.incrementAndGet();
     a.sumMs.addAndGet(ms);
     a.minMs.accumulateAndGet(ms, Math::min);
@@ -100,6 +99,9 @@ public final class LatencyStats {
         continue;
       }
       Acc a = metrics.get(name);
+      if (a == null) {
+        continue;
+      }
       long n = a.lifeCount.get();
       if (n == 0) {
         continue;
@@ -126,6 +128,9 @@ public final class LatencyStats {
     StringBuilder sb = new StringBuilder();
     for (String name : order) {
       Acc a = metrics.get(name);
+      if (a == null) {
+        continue;
+      }
       long n = a.count.getAndSet(0);
       long sum = a.sumMs.getAndSet(0);
       long min = a.minMs.getAndSet(Long.MAX_VALUE);

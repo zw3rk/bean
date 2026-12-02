@@ -90,6 +90,11 @@ public final class MithrilCertificateChain {
 
   /** Verify a standard (multi-signature) certificate: signed-message consistency + STM. */
   public static boolean verifyStandard(MithrilCertificate cert) {
+    return hasValidStandardStructure(cert) && MithrilStmVerifier.verify(cert);
+  }
+
+  /** Shared preflight for standalone and chain verification, before expensive STM work. */
+  private static boolean hasValidStandardStructure(MithrilCertificate cert) {
     if (cert.isGenesis()) {
       return false;
     }
@@ -102,7 +107,7 @@ public final class MithrilCertificateChain {
     if (!epochMatchesProtocolMessage(cert)) {
       return false;
     }
-    return MithrilStmVerifier.verify(cert);
+    return true;
   }
 
   /**
@@ -179,13 +184,7 @@ public final class MithrilCertificateChain {
     // any expensive BLS/STM multi-signature verification.
     for (int i = 0; i < last; i++) {
       MithrilCertificate cert = tipToGenesis.get(i);
-      if (cert.isGenesis()) {
-        return false;
-      }
-      if (!cert.signedMessage().equals(cert.protocolMessage().computeHash())) {
-        return false;
-      }
-      if (!epochMatchesProtocolMessage(cert)) {
+      if (!hasValidStandardStructure(cert)) {
         return false;
       }
       if (!linksTo(cert, tipToGenesis.get(i + 1))) {

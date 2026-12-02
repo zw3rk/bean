@@ -4800,25 +4800,32 @@ final class ProducerWiring {
                   Thread.currentThread().interrupt();
                   return;
                 }
-                long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
-                long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
-                long net = networkTipSlot.getAsLong();
-                String stats = latency.drainAndFormat();
-                LOG.log(
-                    System.Logger.Level.INFO,
-                    String.format(
-                        "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)",
-                        stats.isEmpty() ? "(no samples)" : stats,
-                        tip,
-                        tip < 0 ? -1 : wall - tip,
-                        net < 0 ? "?" : Long.toString(Math.max(0, net - tip))));
-                // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
-                // the
-                // 30s window above never shows a distribution. Printed only once any forge has
-                // fired.
-                String forgeDist = latency.formatLifetime("forge");
-                if (!forgeDist.isEmpty()) {
-                  LOG.log(System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
+                try {
+                  long wall = forgeSlotClock.currentSlot(Clock.systemUTC());
+                  long tip = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+                  long net = networkTipSlot.getAsLong();
+                  String stats = latency.drainAndFormat();
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "📊 lat[30s] %s | tip %d (behind wall-clock %ds, network %s)",
+                          stats.isEmpty() ? "(no samples)" : stats,
+                          tip,
+                          tip < 0 ? -1 : wall - tip,
+                          net < 0 ? "?" : Long.toString(Math.max(0, net - tip))));
+                  // Accumulated (lifetime) forge distribution — forges are minutes/hours apart, so
+                  // the
+                  // 30s window above never shows a distribution. Printed only once any forge has
+                  // fired.
+                  String forgeDist = latency.formatLifetime("forge");
+                  if (!forgeDist.isEmpty()) {
+                    LOG.log(System.Logger.Level.INFO, String.format("📈 forge[life] %s", forgeDist));
+                  }
+                } catch (RuntimeException telemetryFailure) {
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "Latency telemetry reporting failed; continuing node operation",
+                      telemetryFailure);
                 }
               }
             });

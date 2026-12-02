@@ -2486,6 +2486,12 @@ public final class BlockValidator {
     LedgerValidator validator =
         new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
+    // Resolve once so ordinary transactions and Dijkstra hierarchies share the same policy.
+    String scriptIntegrityOverride =
+        System.getProperty(LedgerValidator.SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+    boolean scriptIntegrityEnforce =
+        scriptIntegrityOverride == null || Boolean.parseBoolean(scriptIntegrityOverride);
+    validator.setScriptIntegrityEnforce(scriptIntegrityEnforce);
     // E2: with the switch on (the default), the script-purpose plan is a phase-1 rule of an
     // enforcing leg, so a missing redeemer, datum or script, an unsatisfied native script and a
     // validity tag the scripts contradict are divergences that reject. Only ever raised: with the
@@ -2597,7 +2603,9 @@ public final class BlockValidator {
             judgedGeneration(),
             // CON4-4: the same map the leg's own validator gets (see openLeg above), so
             // PoolRetirement epoch bounds bind on the hierarchy path too.
-            epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot);
+            epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot,
+            scriptIntegrityEnforce,
+            boundary != null ? boundary.treasury : treasury);
     return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 

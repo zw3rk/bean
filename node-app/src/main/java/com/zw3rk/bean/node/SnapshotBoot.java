@@ -838,9 +838,7 @@ final class SnapshotBoot {
     // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false (see
     // BlockValidator.PHASE2_ENFORCE_PROPERTY); the mempool enforces phase-2 independently
     // (admission cannot fork).
-    blockValidator.setPhase2Enforce(
-        EnforcementPosture.resolvePhase2Enforce(
-            enforceValidation, System.getProperty(BlockValidator.PHASE2_ENFORCE_PROPERTY)));
+    configurePhase2Posture(blockValidator, enforceValidation);
     LOG.log(
         System.Logger.Level.WARNING,
         enforceValidation
@@ -945,22 +943,34 @@ final class SnapshotBoot {
     return new Validators(blockValidator, headerMonitor);
   }
 
+  private static void configurePhase2Posture(
+      BlockValidator blockValidator, boolean enforceValidation) {
+    blockValidator.setPhase2Enforce(
+        EnforcementPosture.resolvePhase2Enforce(
+            enforceValidation, System.getProperty(BlockValidator.PHASE2_ENFORCE_PROPERTY)));
+  }
+
   /**
    * B5: the from-genesis boot's MONITOR block validator. Upstream validates every block on every
    * path; without this a snapshot-less producer (magic-164) had no phase-1 block validation, no
    * branch-gate judge and no anchored-ledger judge. It is built beside the from-genesis mempool,
    * over the same live UTxO view, on the genesis parameters; {@link FromGenesisParamFollower}
    * hands it the network's parameters once B1 exists (after the genesis replay brings them to the
-   * tip's epoch) and at every enactment after. Its own posture is always MONITOR ({@code check}
-   * logs and counts, never throws, whatever the enforce posture). C5: the multi-peer branch ledger
+   * tip's epoch) and at every enactment after. Its phase-1 posture stays MONITOR; phase-2 follows
+   * the configured validation posture and its explicit system-property override. C5: the
+   * multi-peer branch ledger
    * gate judges with it and, ENFORCE by default, refuses a branch on the phase-1 divergences it
    * reports. Mirrors {@link
    * #buildSnapshotValidators} minus the snapshot-only parts (the header monitor).
    */
   static BlockValidator buildFromGenesisValidator(
-      LiveUtxo snapshotUtxo, ProtocolParams genesisParams, int networkId, ShelleyGenesis genesis) {
+      LiveUtxo snapshotUtxo,
+      ProtocolParams genesisParams,
+      int networkId,
+      ShelleyGenesis genesis,
+      boolean enforceValidation) {
     return buildFromGenesisValidator(
-        snapshotUtxo.liveView(), snapshotUtxo, genesisParams, networkId, genesis);
+        snapshotUtxo.liveView(), snapshotUtxo, genesisParams, networkId, genesis, enforceValidation);
   }
 
   /** As above over an explicit view; {@code pinSource} (nullable) supplies the MONITOR's pins. */
@@ -973,7 +983,21 @@ final class SnapshotBoot {
       ProtocolParams genesisParams,
       int networkId,
       ShelleyGenesis genesis) {
+    return buildFromGenesisValidator(liveView, pinSource, genesisParams, networkId, genesis, true);
+  }
+
+  static BlockValidator buildFromGenesisValidator(
+      java.util.Map<
+              com.zw3rk.bean.ledger.conway.Transaction.Input,
+              com.zw3rk.bean.ledger.conway.UtxoEntry>
+          liveView,
+      LiveUtxo pinSource,
+      ProtocolParams genesisParams,
+      int networkId,
+      ShelleyGenesis genesis,
+      boolean enforceValidation) {
     BlockValidator blockValidator = new BlockValidator(liveView, genesisParams, networkId, false);
+    configurePhase2Posture(blockValidator, enforceValidation);
     if (pinSource instanceof SnapshotUtxoLsm lsm) {
       blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
       blockValidator.setParentPinClock(lsm::parentPinStale);
