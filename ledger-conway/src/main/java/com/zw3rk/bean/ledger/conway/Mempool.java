@@ -2106,14 +2106,18 @@ public final class Mempool {
   // found zero divergences. E2 (owner ruling 2026-10-14): the same property is the kill-switch of
   // the node's enforcing block validator too (BlockValidator.scriptPlanEnforce, default-on), which
   // raises the plan on the LedgerValidator of each leg it judges. A LedgerValidator nobody raises
-  // keeps its own field, ScriptPurposePlan.enforcementConfigured() (opt-in), and only counts — see
-  // ScriptPurposePlan's class javadoc.
+  // keeps its own field, ScriptPurposePlan.enforcementConfigured() (the dedicated un-raised opt-in
+  // ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, P1), and only counts — see ScriptPurposePlan's
+  // class javadoc.
   private boolean scriptPlanEnforce = defaultScriptPlanEnforceAtAdmission();
 
-  /** {@link #scriptPlanEnforce}'s default: true unless explicitly set to {@code false}. */
+  /**
+   * {@link #scriptPlanEnforce}'s default: the shared kill-switch {@link
+   * ScriptPurposePlan#killSwitchEnabled()} — true unless explicitly set to {@code false} — so
+   * admission/forge and the enforcing block validator can never drift apart again (P1).
+   */
   private static boolean defaultScriptPlanEnforceAtAdmission() {
-    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
-    return value == null || Boolean.parseBoolean(value);
+    return ScriptPurposePlan.killSwitchEnabled();
   }
 
   // ADR-04 owner-gated posture, mirrored on every validator this mempool constructs.

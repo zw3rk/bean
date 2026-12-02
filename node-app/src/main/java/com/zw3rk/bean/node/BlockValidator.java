@@ -251,10 +251,13 @@ public final class BlockValidator {
   // value, and the general posture stays the outer gate (see openLeg).
   private boolean scriptPlanEnforce = scriptPlanEnforceDefault();
 
-  /** {@link #scriptPlanEnforce}'s default: true unless the property is set to {@code false}. */
+  /**
+   * {@link #scriptPlanEnforce}'s default: the shared kill-switch {@link
+   * ScriptPurposePlan#killSwitchEnabled()} — true unless the property is set to {@code false} — so
+   * the block validator and mempool admission/forge can never drift apart again (P1).
+   */
   private static boolean scriptPlanEnforceDefault() {
-    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
-    return value == null || Boolean.parseBoolean(value);
+    return ScriptPurposePlan.killSwitchEnabled();
   }
 
   // HE-B1 flip: when the recurring enactment is APPLYING (the served govActionDeposit tracks the
@@ -4275,8 +4278,7 @@ public final class BlockValidator {
         SlotTime effectiveSt = slotTime;
         if (slotTime != null && blockSlot != null && blockSlot.isPresent()) {
           boolean explicitHorizon = slotTime.horizon() != null;
-          boolean enforceAutoHorizon =
-              Boolean.getBoolean(LedgerValidator.PAST_HORIZON_BLOCK_ENFORCE_PROP);
+          boolean enforceAutoHorizon = LedgerValidator.pastHorizonBlockEnforceEnabled();
           if (explicitHorizon || enforceAutoHorizon) {
             effectiveSt = slotTime.forValidationAtSlot(blockSlot.getAsLong(), true);
           } else if (!btRedeemers.isEmpty()) {

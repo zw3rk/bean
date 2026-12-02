@@ -4465,14 +4465,22 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * #156 diagnostic: break down each self-frozen mark's total into its components. Off by default.
+   * #156 diagnostic: break down each self-frozen mark's total into its components. Off by default,
+   * on its own property — it used to share {@code cardano.bean.header.diag} with the header
+   * rejection diagnostics, so flipping that flag spammed the freeze log (P6).
    */
-  private static final boolean FREEZE_DIAG = Boolean.getBoolean("cardano.bean.header.diag");
+  public static final String FREEZE_DIAG_PROPERTY = "cardano.bean.ledger.freeze.diag";
+
+  /** Whether {@link #FREEZE_DIAG_PROPERTY} opts the freeze-component diagnostic in (P6). */
+  static boolean freezeDiagEnabled() {
+    return Boolean.getBoolean(FREEZE_DIAG_PROPERTY);
+  }
 
   /**
    * #162: dump each registered pool's frozen σ at every mark, for the reward-exactness oracle
    * cross-check (vs cardano-node {@code query stake-snapshot} / Koios per-pool active_stake). Off
-   * by default + separate from {@link #FREEZE_DIAG} (verbose: one line per pool per boundary).
+   * by default + separate from {@link #freezeDiagEnabled()} (verbose: one line per pool per
+   * boundary). Reads {@code cardano.bean.freeze.perpool}, live on magic-164 — untouched by P6.
    */
   private static final boolean PERPOOL_DIAG = Boolean.getBoolean("cardano.bean.freeze.perpool");
 
@@ -4522,7 +4530,7 @@ public final class LedgerState implements RewardAccountView {
         }
       }
     }
-    if (FREEZE_DIAG) {
+    if (freezeDiagEnabled()) {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(

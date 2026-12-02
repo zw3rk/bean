@@ -835,11 +835,12 @@ final class SnapshotBoot {
     // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
     // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
     // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
-    // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
-    // mempool enforces phase-2 independently (admission cannot fork).
+    // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false (see
+    // BlockValidator.PHASE2_ENFORCE_PROPERTY); the mempool enforces phase-2 independently
+    // (admission cannot fork).
     blockValidator.setPhase2Enforce(
         EnforcementPosture.resolvePhase2Enforce(
-            enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+            enforceValidation, System.getProperty(BlockValidator.PHASE2_ENFORCE_PROPERTY)));
     LOG.log(
         System.Logger.Level.WARNING,
         enforceValidation

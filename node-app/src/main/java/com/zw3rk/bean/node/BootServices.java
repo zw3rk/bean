@@ -1005,7 +1005,7 @@ final class BootServices {
         !peers.isEmpty(),
         peers.size(),
         EnforcementPosture.resolvePhase2Enforce(
-            enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
+            enforceValidation, System.getProperty(BlockValidator.PHASE2_ENFORCE_PROPERTY)),
         headerMonitor != null,
         blockValidator != null,
         ledgerGateMode,

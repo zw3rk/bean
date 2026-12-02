@@ -140,7 +140,9 @@ public final class LedgerValidator implements AdmissionRules {
   // (see the class Javadoc's thread-safety note), so a plain long suffices.
   private long phase2Divergences = 0;
   // ADR-05/06/07 owner gate. Sampled at construction like StrictWireValidation; the setter is the
-  // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
+  // explicit runtime/test seam. Default OFF (the un-raised opt-in
+  // ScriptPurposePlan.ENFORCE_UNRAISED_PROPERTY, P1) until the settled-history differential is
+  // clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
   /** NDC-2: see {@link #setScriptWellFormedDeferred}. */
@@ -2721,6 +2723,15 @@ public final class LedgerValidator implements AdmissionRules {
   public static final String PAST_HORIZON_BLOCK_ENFORCE_PROP =
       "cardano.bean.pastHorizon.blockEnforce";
 
+  /**
+   * The single reader of {@link #PAST_HORIZON_BLOCK_ENFORCE_PROP} (P7): the past-horizon
+   * validity-interval rule enforces only under an explicit {@code =true}; callers must not
+   * duplicate the {@link Boolean#getBoolean} read.
+   */
+  public static boolean pastHorizonBlockEnforceEnabled() {
+    return Boolean.getBoolean(PAST_HORIZON_BLOCK_ENFORCE_PROP);
+  }
+
   private static final java.util.concurrent.atomic.AtomicLong PAST_HORIZON_MONITORED_COUNT =
       new java.util.concurrent.atomic.AtomicLong();
 
@@ -2820,7 +2831,7 @@ public final class LedgerValidator implements AdmissionRules {
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan, OptionalLong slot) {
     boolean explicitHorizon =
         forecastHorizon != null || (slotTime != null && slotTime.horizon() != null);
-    boolean enforceAutoHorizon = Boolean.getBoolean(PAST_HORIZON_BLOCK_ENFORCE_PROP);
+    boolean enforceAutoHorizon = pastHorizonBlockEnforceEnabled();
     SlotTime phase2SlotTime = effectiveSlotTime(slot, explicitHorizon || enforceAutoHorizon);
     if (!explicitHorizon
         && !enforceAutoHorizon

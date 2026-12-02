@@ -620,9 +620,12 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
 
   /**
-   * Whether a certificate verdict other than VALID rejects the block (ENFORCE) or is only recorded
-   * (MONITOR, the default). Per-sink rather than a mutable static, so the posture is explicit at
-   * the wiring site and a test can pin both arms without leaking global state between tests.
+   * Whether a certificate verdict other than VALID rejects the block (ENFORCE, the default) or is
+   * only recorded (MONITOR, via {@code -Dcardano.bean.leios.cert.enforce=false}). Per-sink rather
+   * than a mutable static, so the posture is explicit at the wiring site and a test can pin both
+   * arms without leaking global state between tests. The field default is {@link
+   * #CERT_ENFORCE_DEFAULT} (ENFORCE); production always declares the live posture explicitly via
+   * {@link #liveCertEnforce()} (P2).
    */
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
 
@@ -635,14 +638,13 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile LeiosCertEnforceGate certEnforceGate = LeiosCertEnforceGate.live();
 
   /**
-   * R3: header/body consistency enforcement, separate from the verdict switch above. OFF unless
-   * {@code -Dcardano.bean.leios.cert.structural.enforce=true}; MONITOR counts a mismatch as {@code
-   * malformed} and applies the block as before.
+   * R3: header/body consistency enforcement, separate from the verdict switch above. ON unless
+   * {@code -Dcardano.bean.leios.cert.structural.enforce=false}; MONITOR counts a mismatch as {@code
+   * malformed} and applies the block as before. The field default is {@link
+   * #liveStructuralEnforce()} (ENFORCE); production always declares the live posture explicitly
+   * (P3).
    */
-  private static final boolean CERT_STRUCTURAL_ENFORCE_DEFAULT =
-      Boolean.getBoolean("cardano.bean.leios.cert.structural.enforce");
-
-  private volatile boolean certStructuralEnforce = CERT_STRUCTURAL_ENFORCE_DEFAULT;
+  private volatile boolean certStructuralEnforce = liveStructuralEnforce();
 
   /**
    * F5: the structural posture a PRODUCTION fold sink declares. ON unless {@code
@@ -651,8 +653,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    * presence must equal the header's {@code leios_certified} bit, and a certificate and
    * transactions never share a body ({@code Shelley/Ledger/Block.hs:224-236}, refused at BlockFetch
    * in {@code BlockFetch/ClientInterface.hs:179-181}). Leios-only: only Dijkstra headers produce
-   * the facts it judges, so mainnet Conway blocks never reach it. The sink's own field default
-   * stays opt-in so tests composing a sink for closure mechanics are unaffected.
+   * the facts it judges, so mainnet Conway blocks never reach it. Tests composing a sink for
+   * closure mechanics declare the MONITOR arm explicitly via {@link #setCertStructuralEnforce},
+   * as the field default is ENFORCE (P3).
    */
   public static boolean liveStructuralEnforce() {
     String v = System.getProperty("cardano.bean.leios.cert.structural.enforce");
