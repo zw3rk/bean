@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The mempool's <b>tx-count-cap capacity policy</b>: the one seam through which every generation of
@@ -179,15 +180,194 @@ interface CapacityPolicy {
   }
 
   /**
+   * Owner Decision 5B: the consolidated at-cap posture switch, read from {@code
+   * -Dcardano.bean.mempool.atCapPolicy} (case-insensitive, surrounding whitespace ignored).
+   *
+   * <ul>
+   *   <li>{@code SHED} (the default): the new bounded-shed posture — I6 armed, I8 armed, and a
+   *       sane bounded I9 root-probe budget of {@value #DEFAULT_SHED_ROOT_PROBE_BUDGET} unless
+   *       {@code cardano.bean.mempool.shedRootProbeBudget} is explicitly set (an explicit {@code
+   *       0} keeps the walk unbounded).
+   *   <li>{@code REJECT}: stock {@code cardano-node} O(1) hard-reject — {@code atCapReject}
+   *       armed, {@code atCapShedOldest} disarmed.
+   *   <li>{@code LEGACY}: the legacy O(pool) eviction path — {@code atCapShedOldest} and {@code
+   *       atCapReject} both disarmed.
+   * </ul>
+   *
+   * <p><b>Malformed values fail fast.</b> An explicitly set {@code atCapPolicy} that is none of
+   * {@code shed}, {@code reject}, {@code legacy} (case-insensitive) throws {@link
+   * IllegalArgumentException} from {@link #resolveAtCapPolicy()} and {@link #chain()} — loud at
+   * startup instead of a silently misconfigured producer. An unset property never throws: it
+   * falls back to the legacy-aware default below.
+   *
+   * <p><b>Backward compatibility with the explicit legacy flags</b> ({@code
+   * cardano.bean.mempool.atCapShedOldest}, {@code atCapShedLeafFallback}, {@code atCapReject},
+   * {@code shedRootProbeBudget}; {@code localShedReserve} is orthogonal and always honored
+   * as-is):
+   *
+   * <ul>
+   *   <li>When {@code atCapPolicy} is explicitly set, it sets the base posture above; any legacy
+   *       flag that is <em>explicitly present</em> ({@code System.getProperty(...) != null})
+   *       still overrides its own knob (e.g. {@code atCapPolicy=shed} with an explicit {@code
+   *       atCapShedOldest=false} stays disarmed).
+   *   <li>When {@code atCapPolicy} is unset, the legacy flags rule exactly as before: {@code
+   *       atCapReject=true} with {@code atCapShedOldest} unset arms the reject; an explicit
+   *       {@code atCapShedOldest=false} disarms to the legacy path; an explicit {@code
+   *       atCapShedOldest=true} arms the shed.
+   *   <li>When {@code atCapPolicy} AND all four at-cap legacy flags are unset, the default is
+   *       {@code SHED} (I6 + I8 armed, probe budget {@value #DEFAULT_SHED_ROOT_PROBE_BUDGET}).
+   * </ul>
+   */
+  public enum AtCapPolicy {
+    /** Bounded oldest-first shed (I6), with the leaf fallback (I8) and a bounded probe budget. */
+    SHED,
+    /** Stock O(1) hard-reject (I5); the shed is disarmed. */
+    REJECT,
+    /** The legacy O(pool) eviction path; shed and reject are both disarmed. */
+    LEGACY
+  }
+
+  /** System property selecting the {@link AtCapPolicy}; unset means the legacy-aware default. */
+  String AT_CAP_POLICY_PROPERTY = "cardano.bean.mempool.atCapPolicy";
+
+  /** System property arming the I6 at-cap shed. */
+  String AT_CAP_SHED_OLDEST_PROPERTY = "cardano.bean.mempool.atCapShedOldest";
+
+  /** System property arming the I8 leaf fallback. */
+  String AT_CAP_SHED_LEAF_FALLBACK_PROPERTY = "cardano.bean.mempool.atCapShedLeafFallback";
+
+  /** System property arming the I5 at-cap reject. */
+  String AT_CAP_REJECT_PROPERTY = "cardano.bean.mempool.atCapReject";
+
+  /** System property bounding the I9 shed-root walk ({@code 0} = unbounded). */
+  String SHED_ROOT_PROBE_BUDGET_PROPERTY = "cardano.bean.mempool.shedRootProbeBudget";
+
+  /** The I9 root-probe budget the SHED posture applies unless explicitly overridden. */
+  int DEFAULT_SHED_ROOT_PROBE_BUDGET = 256;
+
+  /**
+   * Parse an explicitly set {@code atCapPolicy} value (case-insensitive, whitespace ignored).
+   *
+   * @throws IllegalArgumentException when the value is none of {@code shed}, {@code reject},
+   *     {@code legacy} — fail fast instead of running a misconfigured producer.
+   */
+  private static AtCapPolicy parseAtCapPolicy(String raw) {
+    switch (raw.trim().toLowerCase(Locale.ROOT)) {
+      case "shed":
+        return AtCapPolicy.SHED;
+      case "reject":
+        return AtCapPolicy.REJECT;
+      case "legacy":
+        return AtCapPolicy.LEGACY;
+      default:
+        throw new IllegalArgumentException(
+            "cardano.bean.mempool.atCapPolicy must be one of shed, reject, legacy"
+                + " (case-insensitive); got: '"
+                + raw
+                + "'");
+    }
+  }
+
+  /**
+   * Resolve the effective at-cap posture: the explicit {@code atCapPolicy} when set (fail-fast
+   * on a malformed value — see {@link AtCapPolicy}), otherwise the legacy-aware default — the
+   * armed legacy flags when any at-cap flag is explicitly present, else {@link AtCapPolicy#SHED}.
+   * Reports the <em>base</em> posture; when {@code atCapPolicy} is set, explicitly present
+   * legacy flags may still override individual knobs — see {@link #chain()}.
+   */
+  static AtCapPolicy resolveAtCapPolicy() {
+    String raw = System.getProperty(AT_CAP_POLICY_PROPERTY);
+    if (raw != null) {
+      return parseAtCapPolicy(raw);
+    }
+    boolean shedSet = System.getProperty(AT_CAP_SHED_OLDEST_PROPERTY) != null;
+    boolean leafSet = System.getProperty(AT_CAP_SHED_LEAF_FALLBACK_PROPERTY) != null;
+    boolean rejectSet = System.getProperty(AT_CAP_REJECT_PROPERTY) != null;
+    boolean probeSet = System.getProperty(SHED_ROOT_PROBE_BUDGET_PROPERTY) != null;
+    boolean shedArmed;
+    boolean rejectArmed;
+    if (!shedSet && !leafSet && !rejectSet && !probeSet) {
+      shedArmed = true; // the new default: SHED (I6 + I8, probe budget 256 — see chain())
+      rejectArmed = false;
+    } else {
+      shedArmed = Boolean.getBoolean(AT_CAP_SHED_OLDEST_PROPERTY);
+      rejectArmed = Boolean.getBoolean(AT_CAP_REJECT_PROPERTY);
+    }
+    // The label follows the effective verdict: an armed shed governs (it supersedes the
+    // reject), otherwise an armed reject, otherwise the legacy path.
+    if (shedArmed) {
+      return AtCapPolicy.SHED;
+    }
+    return rejectArmed ? AtCapPolicy.REJECT : AtCapPolicy.LEGACY;
+  }
+
+  /**
    * Build the SUPERSEDES chain. <b>This declaration order is the policy</b>: most-specific first,
    * I6 → I5 → I3 → I1, each generation deferring to the next for everything it does not own.
+   *
+   * <p>The chain then applies {@link AtCapPolicy}: the explicit {@code atCapPolicy} sets the base
+   * posture with explicitly present legacy flags overriding their own knobs; with no explicit
+   * {@code atCapPolicy} and no explicit at-cap legacy flag the SHED default is armed.
    */
   static Chain chain() {
     ShedOrder i1 = new ShedOrder(); // the tail: which transactions may be shed, and in what order
     NoVictimFastExit i3 = new NoVictimFastExit(i1); // the unconditional O(1) full-mode exit
     AtCapReject i5 = new AtCapReject(i3); // supersedes I3 when armed
     AtCapIncrementalShed i6 = new AtCapIncrementalShed(i5); // supersedes I5 when armed
+    applyAtCapPolicy(i6, i5);
     return new Chain(i6, i5, i3, i1);
+  }
+
+  /**
+   * Apply {@link AtCapPolicy} to a freshly built chain, whose generations already read the
+   * explicit legacy flags in their constructors. Only knobs WITHOUT an explicitly present
+   * legacy property are touched here, so explicit flags always win.
+   */
+  private static void applyAtCapPolicy(AtCapIncrementalShed i6, AtCapReject i5) {
+    String raw = System.getProperty(AT_CAP_POLICY_PROPERTY);
+    if (raw != null) {
+      AtCapPolicy base = parseAtCapPolicy(raw); // fail fast on a malformed explicit value
+      switch (base) {
+        case SHED:
+          if (System.getProperty(AT_CAP_SHED_OLDEST_PROPERTY) == null) {
+            i6.arm(true);
+          }
+          if (System.getProperty(AT_CAP_SHED_LEAF_FALLBACK_PROPERTY) == null) {
+            i6.armLeafFallback(true);
+          }
+          if (System.getProperty(SHED_ROOT_PROBE_BUDGET_PROPERTY) == null) {
+            i6.setRootProbeBudget(DEFAULT_SHED_ROOT_PROBE_BUDGET);
+          }
+          break;
+        case REJECT:
+          if (System.getProperty(AT_CAP_SHED_OLDEST_PROPERTY) == null) {
+            i6.arm(false);
+          }
+          if (System.getProperty(AT_CAP_REJECT_PROPERTY) == null) {
+            i5.arm(true);
+          }
+          break;
+        case LEGACY:
+          if (System.getProperty(AT_CAP_SHED_OLDEST_PROPERTY) == null) {
+            i6.arm(false);
+          }
+          if (System.getProperty(AT_CAP_REJECT_PROPERTY) == null) {
+            i5.arm(false);
+          }
+          break;
+      }
+      return;
+    }
+    if (System.getProperty(AT_CAP_SHED_OLDEST_PROPERTY) == null
+        && System.getProperty(AT_CAP_SHED_LEAF_FALLBACK_PROPERTY) == null
+        && System.getProperty(AT_CAP_REJECT_PROPERTY) == null
+        && System.getProperty(SHED_ROOT_PROBE_BUDGET_PROPERTY) == null) {
+      i6.arm(true);
+      i6.armLeafFallback(true);
+      i6.setRootProbeBudget(DEFAULT_SHED_ROOT_PROBE_BUDGET);
+    }
+    // Otherwise at least one at-cap legacy flag is explicit, and the constructors above already
+    // honored every explicit flag: nothing to do.
   }
 
   /** Shared delegation: a generation answers only the questions it owns and defers the rest. */
