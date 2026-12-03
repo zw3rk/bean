@@ -1235,7 +1235,10 @@ public final class NodeFollower {
     boolean[] emitted = new boolean[batch.size()];
     for (int attempt = 1; attempt <= BLOCK_FETCH_ATTEMPTS && decoded == null; attempt++) {
       fetchTrace.arm(headers, headAlreadyStored, remote);
-      List<FetchedBlock> detailed = blockFetch.fetchRangeDetailed(from, to);
+      // R4-S5-1: pass the known batch size, not the slot span — a batch containing a Byron EBB
+      // holds more blocks than slots (the EBB shares its successor's slot), which the slot-span
+      // heuristic would trip on.
+      List<FetchedBlock> detailed = blockFetch.fetchRangeDetailed(from, to, batch.size());
       if (detailed == null) {
         lastError = new ProtocolException("block-fetch returned no batch");
         continue;

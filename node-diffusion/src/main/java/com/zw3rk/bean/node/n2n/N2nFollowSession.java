@@ -72,6 +72,18 @@ public interface N2nFollowSession extends AutoCloseable {
   /** Fetch the inclusive point range in chain order. */
   List<byte[]> fetchRange(Point from, Point to);
 
+  /**
+   * As {@link #fetchRange(Point, Point)}, with an explicit block-count cap for a caller that
+   * already knows how many blocks the range holds (a batch of {@code maxBlocks} headers). This
+   * sidesteps the slot-span heuristic inside {@code BlockFetchClient}, which under-counts across
+   * Byron epoch-boundary blocks (an EBB shares its successor's slot, so a Byron range holds more
+   * blocks than slots). The default keeps backwards compatibility for scripted sessions by
+   * delegating to the two-arg form.
+   */
+  default List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
+    return fetchRange(from, to);
+  }
+
   @Override
   void close();
 }

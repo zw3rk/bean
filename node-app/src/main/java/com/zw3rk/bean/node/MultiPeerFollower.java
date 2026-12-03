@@ -176,6 +176,18 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       }
       return out;
     }
+
+    /**
+     * As {@link #fetchRangeDetailed(Point, Point)}, with an explicit block-count cap for a caller
+     * that already knows how many blocks the range holds (a batch of {@code maxBlocks} headers).
+     * This sidesteps the slot-span heuristic inside {@code BlockFetchClient}, which under-counts
+     * across Byron epoch-boundary blocks (an EBB shares its successor's slot, so a Byron range
+     * holds more blocks than slots). The default keeps backwards compatibility for scripted
+     * sessions by delegating to the two-arg form.
+     */
+    default List<FetchedBlock> fetchRangeDetailed(Point from, Point to, long maxBlocks) {
+      return fetchRangeDetailed(from, to);
+    }
   }
 
   /** Opens a {@link PeerSession} to a peer address (host:port). */
@@ -396,6 +408,11 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
         @Override
         public List<FetchedBlock> fetchRangeDetailed(Point from, Point to) {
           return blockFetch.fetchRangeDetailed(from, to);
+        }
+
+        @Override
+        public List<FetchedBlock> fetchRangeDetailed(Point from, Point to, long maxBlocks) {
+          return blockFetch.fetchRangeDetailed(from, to, maxBlocks);
         }
 
         @Override
@@ -6039,7 +6056,8 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
                   List<FetchedBlock> detailed =
                       session.fetchRangeDetailed(
                           Point.at(first.slot(), first.headerHash()),
-                          Point.at(last.slot(), last.headerHash()));
+                          Point.at(last.slot(), last.headerHash()),
+                          headers.size());
                   syncTimers.stop(SyncTimers.Phase.FOLLOW_BODY_FETCH, fetchSpan, headers.size());
                   List<byte[]> bodies = null;
                   Instant[] arrived = null;

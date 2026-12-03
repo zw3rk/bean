@@ -207,6 +207,11 @@ public final class N2nFollowSessions {
       }
 
       @Override
+      public List<byte[]> fetchRange(Point from, Point to, long maxBlocks) {
+        return blockFetch.fetchRange(from, to, maxBlocks);
+      }
+
+      @Override
       public void close() {
         if (open.compareAndSet(true, false)) {
           mux.close();

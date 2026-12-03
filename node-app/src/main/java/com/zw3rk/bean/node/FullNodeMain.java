@@ -1748,8 +1748,8 @@ public final class FullNodeMain {
    * LedgerState#restore(LedgerState.Snapshot)} + re-derive the incremental UTxO stake from the
    * resumed overlay ({@code snapshotUtxo::forEachLiveOutput}, the codec omits it) — then wrap it in
    * a tracker with the SAME epoch schedule + reward constants the snapshot path uses, so the boot
-   * replay folds only {@code (settledPoint, tip]} on top. Any restore failure falls through to the
-   * snapshot seed (fail-safe), never a null tracker on a producer.
+   * replay folds only {@code (settledPoint, tip]} on top. A restore failure fails closed (aborts
+   * boot), never falling through to the snapshot seed or a null tracker on a producer.
    */
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes,
