@@ -196,11 +196,16 @@ public final class LedgerStateCheckpointCodec {
    * plus {@link LedgerState.Snapshot#pointerStakeActive()}): the {@code Ptr(slot, txIx, certIx)} →
    * credential map a resume needs to resolve pointer-address UTxO the same way the fold did, and
    * the flag that says whether that coin counts toward the frozen stake snapshots. Unlike the
-   * v9–v14 bumps, v15 is gated on the <em>flag</em>, not on the map: any state with {@code
+   * v9–v14 bumps, v15 is gated on the <em>flag</em>, not on the map: unless v16 is needed, a state with {@code
    * pointerStakeActive == false} — every Conway/Dijkstra state today — keeps its exact v8–v14
    * bytes, while a state with the flag set writes v15 even when the map is empty. A v15 stream
    * carries the v9–v14 fields even when they are empty. A v2–v14 checkpoint decodes with an empty
    * map and a cleared flag, which is the pre-bump behaviour (pointer stake ignored).
+   *
+   * <p>v16 appends the exact current DRep account pointers. PV9 reverse memberships can retain
+   * stale entries and cannot reconstruct those pointers. Presence of this field, including an
+   * empty map, disables legacy reconstruction. States without pointers or reverse memberships
+   * retain the older layouts; v2–v15 checkpoints retain the historical restore fallback.
    *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
@@ -231,6 +236,11 @@ public final class LedgerStateCheckpointCodec {
    * LedgerState.Snapshot#pointerStakeActive()}.
    */
   public static final int FORMAT_VERSION_V15 = 15;
+
+  /** Layout carrying the exact current DRep account pointers independently of reverse sets. */
+  private static final int FORMAT_VERSION_V16 = 16;
+
+  private static final int TOP_ARITY_V16 = 31;
 
   /** {@link LedgerState.Snapshot#keyDeposit()} when the parameter is unknown. */
   private static final long KEY_DEPOSIT_UNKNOWN = -1L;
@@ -294,6 +304,7 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
+      case FORMAT_VERSION_V16 -> TOP_ARITY_V16;
       case FORMAT_VERSION_V15 -> TOP_ARITY_V15;
       case FORMAT_VERSION_V14 -> TOP_ARITY_V14;
       case FORMAT_VERSION_V13 -> TOP_ARITY_V13;
@@ -334,13 +345,10 @@ public final class LedgerStateCheckpointCodec {
     // R5-S1-011: start from an O(1) size estimate so a full checkpoint does not grow its way up
     // from the default. The bytes are identical either way — this only sizes the first array.
     CborWriter w = new CborWriter(estimatedCapacity(s));
-    // v15 only when pointer stake is active: the flag (not the map) gates it, so a state with
-    // pointerStakeActive == false keeps its exact v8–v14 bytes. v14 only when a live W42
-    // voting-key stamp has to travel. v13 only when a known key deposit
-    // has to travel (X38), or when v14 needs the field present. v12 only when a stored pool
-    // deposit has to travel. v11 only when a future-pool re-registration has to travel. Otherwise
-    // v10, v9, or v8 as before. An empty new map does not change those bytes.
-    boolean v15 = s.pointerStakeActive();
+    // Exact account pointers need v16 even when empty: PV9 reverse memberships may be stale.
+    // With no pointer field, preserve the older layouts and their restore fallback.
+    boolean v16 = s.stakeDRep().isPresent();
+    boolean v15 = v16 || s.pointerStakeActive();
     boolean v14 = v15 || !s.w42BlsStamps().isEmpty();
     boolean v13 = v14 || s.keyDeposit() != KEY_DEPOSIT_UNKNOWN;
     boolean v12 = v13 || !s.poolDeposits().isEmpty();
@@ -348,29 +356,33 @@ public final class LedgerStateCheckpointCodec {
     boolean v10 = v11 || !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
     boolean v9 = v10 || !s.drepDeposits().isEmpty();
     int version =
-        v15
-            ? FORMAT_VERSION_V15
-            : v14
-                ? FORMAT_VERSION_V14
-                : v13
-                    ? FORMAT_VERSION_V13
-                    : v12
-                        ? FORMAT_VERSION_V12
-                        : v11
-                            ? FORMAT_VERSION_V11
-                            : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
+        v16
+            ? FORMAT_VERSION_V16
+            : v15
+                ? FORMAT_VERSION_V15
+                : v14
+                    ? FORMAT_VERSION_V14
+                    : v13
+                        ? FORMAT_VERSION_V13
+                        : v12
+                            ? FORMAT_VERSION_V12
+                            : v11
+                                ? FORMAT_VERSION_V11
+                                : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
     int arity =
-        v15
-            ? TOP_ARITY_V15
-            : v14
-                ? TOP_ARITY_V14
-                : v13
-                    ? TOP_ARITY_V13
-                    : v12
-                        ? TOP_ARITY_V12
-                        : v11
-                            ? TOP_ARITY_V11
-                            : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
+        v16
+            ? TOP_ARITY_V16
+            : v15
+                ? TOP_ARITY_V15
+                : v14
+                    ? TOP_ARITY_V14
+                    : v13
+                        ? TOP_ARITY_V13
+                        : v12
+                            ? TOP_ARITY_V12
+                            : v11
+                                ? TOP_ARITY_V11
+                                : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
     w.writeArrayHeader(arity).writeText(MAGIC).writeUInt(version);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
@@ -420,6 +432,9 @@ public final class LedgerStateCheckpointCodec {
     if (v15) {
       writeStakePointers(w, s.stakePointers());
       w.writeBool(s.pointerStakeActive());
+    }
+    if (v16) {
+      writeDrepPointers(w, s.stakeDRep().orElseThrow());
     }
     return w.toByteArray();
   }
@@ -797,7 +812,8 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY_V15
+    if (topArity != TOP_ARITY_V16
+        && topArity != TOP_ARITY_V15
         && topArity != TOP_ARITY_V14
         && topArity != TOP_ARITY_V13
         && topArity != TOP_ARITY_V12
@@ -809,8 +825,10 @@ public final class LedgerStateCheckpointCodec {
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
-              + TOP_ARITY_V15
+              + TOP_ARITY_V16
               + " (or the older "
+              + TOP_ARITY_V15
+              + " / "
               + TOP_ARITY_V14
               + " / "
               + TOP_ARITY_V13
@@ -836,7 +854,8 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION_V15
+    if (version != FORMAT_VERSION_V16
+        && version != FORMAT_VERSION_V15
         && version != FORMAT_VERSION_V14
         && version != FORMAT_VERSION_V13
         && version != FORMAT_VERSION_V12
@@ -906,6 +925,8 @@ public final class LedgerStateCheckpointCodec {
     Map<Addresses.StakePointer, Credential> stakePointers =
         version >= FORMAT_VERSION_V15 ? readStakePointers(r) : Map.of();
     boolean pointerStakeActive = version >= FORMAT_VERSION_V15 && r.readBool();
+    Optional<Map<Credential, Credential>> stakeDRep =
+        version >= FORMAT_VERSION_V16 ? Optional.of(readDrepPointers(r)) : Optional.empty();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -937,7 +958,8 @@ public final class LedgerStateCheckpointCodec {
         keyDeposit,
         w42BlsStamps,
         stakePointers,
-        pointerStakeActive);
+        pointerStakeActive,
+        stakeDRep);
   }
 
   private static Map<Addresses.StakePointer, Credential> readStakePointers(CborReader r) {
@@ -984,6 +1006,26 @@ public final class LedgerStateCheckpointCodec {
       out.put(poolId, new FutureStakePool(vrf, readPoolParameters(r)));
     }
     return out;
+  }
+
+  private static void writeDrepPointers(CborWriter w, Map<Credential, Credential> pointers) {
+    List<Credential> stakers = new ArrayList<>(pointers.keySet());
+    stakers.sort(CRED_ORDER);
+    w.writeMapHeader(stakers.size());
+    for (Credential staker : stakers) {
+      writeCredential(w, staker);
+      writeCredential(w, pointers.get(staker));
+    }
+  }
+
+  private static Map<Credential, Credential> readDrepPointers(CborReader r) {
+    long count = requireMap(r, "drep account pointers");
+    Map<Credential, Credential> pointers = new HashMap<>();
+    for (long i = 0; i < count; i++) {
+      Credential staker = readCredential(r);
+      pointers.put(staker, readCredential(r));
+    }
+    return pointers;
   }
 
   /**

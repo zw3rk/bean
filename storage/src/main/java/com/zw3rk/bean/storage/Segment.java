@@ -743,6 +743,7 @@ final class Segment implements AutoCloseable {
             channel().truncate(appendOffset);
             forceCleanupForDurability();
           } catch (IOException | RuntimeException healFailed) {
+            poisonDurability(healFailed);
             e.addSuppressed(healFailed);
           }
           throw e;
@@ -771,6 +772,8 @@ final class Segment implements AutoCloseable {
         channel().truncate(appendOffset);
         forceCleanupForDurability();
       } catch (IOException | RuntimeException healFailed) {
+        // A failed truncate leaves the partial record on disk; no later append may reuse it.
+        poisonDurability(healFailed);
         failure.addSuppressed(healFailed);
       }
       throw failure;

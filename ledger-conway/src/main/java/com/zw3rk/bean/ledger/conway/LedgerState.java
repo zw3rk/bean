@@ -240,8 +240,8 @@ public final class LedgerState implements RewardAccountView {
    * Stake credential → the credentialed DRep its account points at, so a move or a stake
    * deregistration is O(1). Not always the reverse of {@link #drepDelegators}: in the bootstrap
    * phase an account may point at a DRep that was not registered when it delegated, and is then in
-   * no set ({@link #moveDRepDelegator}). Not a checkpoint field. {@link #restore} rebuilds it from
-   * the sets, so such a pointer does not survive a restart.
+   * no set ({@link #moveDRepDelegator}). Checkpointed independently since v16. Older
+   * checkpoints fall back to rebuilding it from the sets.
    */
   private final Map<Credential, Credential> stakeDRep = new HashMap<>();
 
@@ -4893,7 +4893,76 @@ public final class LedgerState implements RewardAccountView {
       // counts toward the frozen stake snapshots. Empty/cleared before v15, which is the
       // pre-bump behaviour (pointer stake ignored).
       Map<Addresses.StakePointer, Credential> stakePointers,
-      boolean pointerStakeActive) {
+      boolean pointerStakeActive,
+      // v16: current account pointers are independent of PV9 reverse memberships. Absent means
+      // a legacy checkpoint; present-but-empty must never infer pointers from stale membership.
+      Optional<Map<Credential, Credential>> stakeDRep) {
+
+    /** Pre-v16 shape: current DRep pointers were absent and restore used reverse membership. */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys,
+        long pendingTreasuryDonation,
+        OptionalLong rewardFeeSnapshot,
+        Map<Long, RewardParams> stagedRewardParams,
+        Map<Credential, Long> drepDeposits,
+        Map<String, List<Long>> poolRegistrationEpochs,
+        Map<Credential, Set<Credential>> drepDelegators,
+        Map<String, FutureStakePool> futureStakePools,
+        Map<String, Long> poolDeposits,
+        long keyDeposit,
+        Map<String, W42BlsStamp> w42BlsStamps,
+        Map<Addresses.StakePointer, Credential> stakePointers,
+        boolean pointerStakeActive) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          pendingTreasuryDonation,
+          rewardFeeSnapshot,
+          stagedRewardParams,
+          drepDeposits,
+          poolRegistrationEpochs,
+          drepDelegators,
+          futureStakePools,
+          poolDeposits,
+          keyDeposit,
+          w42BlsStamps,
+          stakePointers,
+          pointerStakeActive,
+          Optional.empty());
+    }
 
     /**
      * Without the key deposit and the pointer-stake table — the v12 shape. Kept so every
@@ -5241,6 +5310,7 @@ public final class LedgerState implements RewardAccountView {
       poolDeposits = poolDeposits == null ? Map.of() : Map.copyOf(poolDeposits);
       w42BlsStamps = w42BlsStamps == null ? Map.of() : Map.copyOf(w42BlsStamps);
       stakePointers = stakePointers == null ? Map.of() : Map.copyOf(stakePointers);
+      stakeDRep = stakeDRep == null ? Optional.empty() : stakeDRep.map(Map::copyOf);
     }
   }
 
@@ -5290,7 +5360,10 @@ public final class LedgerState implements RewardAccountView {
         keyDeposit,
         w42BlsStampsForSnapshot(),
         Map.copyOf(stakePointers),
-        pointerStakeActive);
+        pointerStakeActive,
+        stakeDRep.isEmpty() && drepDelegators.isEmpty()
+            ? Optional.empty()
+            : Optional.of(stakeDRep));
   }
 
   /** Live W42 voting-key stamps, for {@link Snapshot#w42BlsStamps()}. */
@@ -5428,8 +5501,9 @@ public final class LedgerState implements RewardAccountView {
                   .add(stamp.registeredIn());
             });
     // v10 delegators. A pre-v10 snapshot carries none: the map stays empty, which is unknown, and
-    // clearedDrepDelegation stays empty, so this is not "nobody delegates". stakeDRep is the
-    // reverse index, rebuilt from the map; it is not its own checkpoint field.
+    // clearedDrepDelegation stays empty, so this is not "nobody delegates". Before v16 the
+    // current pointer was not stored, so only legacy checkpoints use reverse membership as a
+    // fallback. PV9 membership can be stale and cannot reconstruct a v16 account pointer.
     drepDelegators.clear();
     stakeDRep.clear();
     clearedDrepDelegation.clear();
@@ -5445,10 +5519,13 @@ public final class LedgerState implements RewardAccountView {
                 return;
               }
               drepDelegators.put(drep, copy);
-              for (Credential staker : copy) {
-                stakeDRep.put(staker, drep);
+              if (snap.stakeDRep().isEmpty()) {
+                for (Credential staker : copy) {
+                  stakeDRep.put(staker, drep);
+                }
               }
             });
+    snap.stakeDRep().ifPresent(stakeDRep::putAll);
   }
 
   /**

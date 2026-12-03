@@ -8594,7 +8594,7 @@ public final class LedgerValidator implements AdmissionRules {
     long keyDeposit = pparams.keyDeposit();
     long poolDeposit = pparams.poolDeposit();
     long drepDeposit = pparams.drepDeposit();
-    consumed.add(tx.withdrawals());
+    consumed.addWithdrawals(tx);
     produced.add(tx.fee());
     produced.add(tx.donation());
     Set<Credential> registeredHere = new HashSet<>();
@@ -8811,7 +8811,7 @@ public final class LedgerValidator implements AdmissionRules {
     // and promotes to the exact unsigned-64 BigInteger past that, so the consumed==produced
     // decision matches the node across the whole range; for valid data every coin < total supply
     // (~2^55) so this is identical to the long sum. Regression_value_conservation_coin_overflow.
-    consumed.add(tx.withdrawals());
+    consumed.addWithdrawals(tx);
     consumed.add(certs.explicitRefunds());
     for (Transaction.Input input : tx.inputs()) {
       UtxoEntry entry = utxo.get(input);
@@ -8916,6 +8916,20 @@ public final class LedgerValidator implements AdmissionRules {
         return;
       }
       big = BigInteger.valueOf(sum).add(u64(coin));
+    }
+
+    /** Sum individual unsigned withdrawals before any narrowing can discard a carry. */
+    void addWithdrawals(Transaction tx) {
+      if (tx.withdrawalEntries().isEmpty()) {
+        // Legacy constructors can supply only an aggregate, with no per-account entries.
+        add(tx.withdrawals());
+        return;
+      }
+      BigInteger withdrawals = BigInteger.ZERO;
+      for (Transaction.Withdrawal withdrawal : tx.withdrawalEntries()) {
+        withdrawals = withdrawals.add(u64(withdrawal.coin()));
+      }
+      big = toBigInteger().add(withdrawals);
     }
 
     /** Add {@code unit * factor} (a deposit times a count), promoting exactly on overflow. */

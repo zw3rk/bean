@@ -2135,16 +2135,18 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions against the new posture off the
     // monitor; the upgrade below reuses each verdict whose capture still describes its state.
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      ticket = beginFullRebuildPass();
-      jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
+      }
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           upgradeToFullValidation(tipUtxo, pparams, networkId, slotTime);
@@ -2152,8 +2154,12 @@ public final class Mempool {
         } finally {
           precomputedPhase2.clear();
         }
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }
@@ -5787,22 +5793,24 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions' scripts off the monitor first; the
     // rebuild below reuses each verdict whose capture still describes the state it validates in.
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      ticket = beginFullRebuildPass();
-      jobs =
-          capturePass(
-              fullValidation ? newTipUtxo : null,
-              pparams,
-              slotTime,
-              List.of(),
-              List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs =
+            capturePass(
+                fullValidation ? newTipUtxo : null,
+                pparams,
+                slotTime,
+                List.of(),
+                List.copyOf(accepted.values()));
+      }
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           // Apply even if a newer arm is already owed: this pass re-evaluates under the
@@ -5812,8 +5820,12 @@ public final class Mempool {
         } finally {
           precomputedPhase2.clear();
         }
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }
@@ -6050,38 +6062,40 @@ public final class Mempool {
    */
   public void revalidate() {
     List<Phase2Job> jobs;
-    int ticket;
-    synchronized (this) {
-      // WS43: catch a major that moved on its own since the held set was last judged — the one
-      // change setProtocolMajor/setDijkstraTip cannot see coming, because nothing calls them.
-      // Arm exactly as they do, before anything else, so a concurrent lock-free forge read cannot
-      // observe an open gate paired with a stale judgement while this pass is still deciding.
-      if (fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged()) {
-        pparamsChangedSinceRebuild = true;
-        armForgeRebuildPending();
+    int ticket = 0;
+    boolean started = false;
+    boolean published = false;
+    try {
+      synchronized (this) {
+        // WS43: catch a major that moved on its own since the held set was last judged — the one
+        // change setProtocolMajor/setDijkstraTip cannot see coming, because nothing calls them.
+        // Arm exactly as they do, before anything else, so a concurrent lock-free forge read cannot
+        // observe an open gate paired with a stale judgement while this pass is still deciding.
+        if (fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged()) {
+          pparamsChangedSinceRebuild = true;
+          armForgeRebuildPending();
+        }
+        if (incrementalRevalidationSafe()) {
+          revalidateIncremental();
+          refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
+          return;
+        }
+        // Relaxed mode (witness re-check), no base yet, pparams changed, or (WS43) the major
+        // drifted: full rebuild. M-GOD2-RESIDUE: capture its held Plutus transactions here and
+        // evaluate them off the monitor.
+        ticket = beginFullRebuildPass();
+        started = true;
+        jobs =
+            capturePass(
+                fullValidation ? validationBase : null,
+                pparams,
+                slotTime,
+                List.of(),
+                List.copyOf(accepted.values()));
       }
-      if (incrementalRevalidationSafe()) {
-        revalidateIncremental();
-        refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
-        return;
-      }
-      // Relaxed mode (witness re-check), no base yet, pparams changed, or (WS43) the major
-      // drifted: full rebuild. M-GOD2-RESIDUE: capture its held Plutus transactions here and
-      // evaluate them off the monitor.
-      ticket = beginFullRebuildPass();
-      jobs =
-          capturePass(
-              fullValidation ? validationBase : null,
-              pparams,
-              slotTime,
-              List.of(),
-              List.copyOf(accepted.values()));
-    }
-    awaitOffMonitorPause();
-    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
-    synchronized (this) {
-      boolean published = false;
-      try {
+      awaitOffMonitorPause();
+      Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+      synchronized (this) {
         precomputedPhase2.putAll(verdicts);
         try {
           // Re-decided: the state may have moved while the monitor was free. A pass whose
@@ -6100,8 +6114,12 @@ public final class Mempool {
         // refresh of its own); the rebuild branch already refreshed, so the guard makes this a
         // no-op.
         refreshForgeSnapshot();
-      } finally {
-        endFullRebuildPass(ticket, published);
+      }
+    } finally {
+      if (started) {
+        synchronized (this) {
+          endFullRebuildPass(ticket, published);
+        }
       }
     }
   }

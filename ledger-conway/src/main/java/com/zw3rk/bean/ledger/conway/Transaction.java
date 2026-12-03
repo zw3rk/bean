@@ -343,7 +343,8 @@ public record Transaction(
   /**
    * A single withdrawal: a 29-byte {@code rewardAccount} (header ‖ 28-byte stake credential hash)
    * and the {@code coin} claimed from it. Phase-2 needs the per-account coin to build the {@code
-   * TxInfo} withdrawals map; phase-1 only sums them ({@link #withdrawals()}).
+   * TxInfo} withdrawals map; value conservation sums these entries exactly rather than using
+   * the potentially wrapping legacy {@link #withdrawals()} aggregate.
    */
   public record Withdrawal(byte[] rewardAccount, long coin) {
     /** Defensive copy: the caller's account array is not shared. */
