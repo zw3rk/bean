@@ -170,8 +170,14 @@ final class TrackerLiveLedger implements LiveLedger {
       // the capture point is still applied, a missing header is truly absent (an unfed monitor,
       // as on --peers) and the headerless view is the answer; otherwise the tip moved on and
       // took the header with it, so retry at the fresh tip.
-      if (view.headerPresent() || tracker.appliedPoint().map(t::equals).orElse(false)) {
-        return view;
+      try {
+        if (view.headerPresent() || tracker.appliedPoint().map(t::equals).orElse(false)) {
+          return view;
+        }
+      } catch (RuntimeException e) {
+        // Never let a taken view escape the loop, even on the error path.
+        view.close();
+        throw e;
       }
       // HC21 leiosleak: the stale capture is nobody's answer — close it before retrying. Its
       // UTxO pin would otherwise stay open in the registry forever while every later fold logs
