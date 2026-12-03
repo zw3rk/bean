@@ -1771,6 +1771,31 @@ public final class BlockValidator {
     }
   }
 
+  /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the recorded per-epoch parameter
+   * history, the scheduled epoch, and whether the slot→epoch schedule is wired. Read-only;
+   * callers log it when a fork's epoch has no parameters.
+   */
+  String diagParamsRange() {
+    synchronized (this) {
+      String window =
+          protocolParamsByEpoch.isEmpty()
+              ? "none"
+              : protocolParamsByEpoch.firstKey()
+                  + ".."
+                  + protocolParamsByEpoch.lastKey()
+                  + "#"
+                  + protocolParamsByEpoch.size();
+      return "epochs=["
+          + window
+          + "] scheduled="
+          + (scheduled == null ? "none" : String.valueOf(scheduled.epoch()))
+          + " slotEpochs="
+          + (epochOfSlot == null ? "absent" : "wired");
+    }
+  }
+
   Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
     PulserQuery pulser = queryPulser(epoch);
     synchronized (this) {

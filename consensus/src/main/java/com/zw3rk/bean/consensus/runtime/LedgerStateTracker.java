@@ -2149,6 +2149,29 @@ public final class LedgerStateTracker
   }
 
   /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the journal's retained points window
+   * and the applied tip. Read-only; callers log it when a fork's ancestor has no account or
+   * certificate state.
+   */
+  public synchronized String diagRetainedRange() {
+    java.util.List<LedgerPoint> retained = ledgerState.retainedPoints();
+    String window =
+        retained.isEmpty()
+            ? "none"
+            : retained.get(0).slot()
+                + ".."
+                + retained.get(retained.size() - 1).slot()
+                + "#"
+                + retained.size();
+    java.util.Optional<LedgerPoint> tip = appliedPointLockFree();
+    return "journal=["
+        + window
+        + "] tip="
+        + (tip.isEmpty() ? "none" : String.valueOf(tip.get().slot()));
+  }
+
+  /**
    * Fold-l0 S3: the epoch {@code slot} falls in on the fold's own schedule — the authority a
    * past-point view's epoch is read from (never the live epoch of a later point). {@code -1} when
    * this tracker was built without a schedule (then no boundary ever ticks either, and a past

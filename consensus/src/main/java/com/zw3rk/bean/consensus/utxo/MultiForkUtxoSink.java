@@ -349,6 +349,36 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
   }
 
   /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the volatile handle window, the
+   * settled point, whether the live handle is hash-exact, and the recorded slot window. Read-only;
+   * callers log it when a fork's ancestor has no handle.
+   */
+  public synchronized String diagRetainedRange() {
+    String handles =
+        volatileHandles.isEmpty()
+            ? "none"
+            : volatileHandles.peekFirst().point().slot()
+                + ".."
+                + volatileHandles.peekLast().point().slot()
+                + "#"
+                + volatileHandles.size();
+    String recordedRange =
+        recorded.isEmpty()
+            ? "none"
+            : recorded.firstKey() + ".." + recorded.lastKey() + "#" + recorded.size();
+    return "handles=["
+        + handles
+        + "] settled="
+        + (settledPoint == null ? "none" : String.valueOf(settledPoint.slot()))
+        + " exact="
+        + currentHandleExact
+        + " recorded=["
+        + recordedRange
+        + "]";
+  }
+
+  /**
    * Fast-restart parallel-replay seam (part 3): apply a block whose UTxO forward diff was
    * precomputed off the fold thread. A {@code decoded} carrier applies its precomputed diff
    * directly (byte-identical to {@link #applyForward}); a {@code !decoded} carrier re-decodes via
@@ -389,8 +419,31 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     }
     recorded.tailMap(point.slot(), false).clear();
     currentPoint = point;
+    // wbheld: losing exactness here blinds the ancestor reads the ledger gate needs — every later
+    // in-window fork then holds (HELD_UNJUDGED) while forwards keep working. Name the transition
+    // at the source (the gate only sees the resulting miss) so the next hold is diagnosable from
+    // the log alone. While inexact no new checkpoints are recorded, and each settle drops the
+    // checkpoints at or below its target: exactness returns only when a rollback lands on a
+    // checkpoint the settle frontier has not passed yet; once the frontier passes the loss point
+    // nothing is retained anymore, a blindness that lasts until a restart re-folds the window.
+    boolean wasExact = currentHandleExact;
     currentHandleExact = exact.isPresent();
-    if (!currentHandleExact) {
+    if (wasExact && !currentHandleExact) {
+      recorded.clear();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "UTxO ancestor handle no longer exact after rollbackTo "
+              + point
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!wasExact && currentHandleExact) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "UTxO ancestor handle exact again after rollbackTo "
+              + point
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!currentHandleExact) {
       recorded.clear();
     }
     if (snapshotUtxo != null) {
@@ -462,8 +515,25 @@ public final class MultiForkUtxoSink implements BlockSink, UtxoPinSource {
     }
     recorded.tailMap(resumePoint.slot(), false).clear();
     currentPoint = resumePoint;
+    // wbheld: same blinding transition as rollbackTo above — name it at the source.
+    boolean wasExact = currentHandleExact;
     currentHandleExact = exact.isPresent();
-    if (!currentHandleExact) {
+    if (wasExact && !currentHandleExact) {
+      recorded.clear();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "UTxO ancestor handle no longer exact after realignTo "
+              + resumePoint
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!wasExact && currentHandleExact) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "UTxO ancestor handle exact again after realignTo "
+              + resumePoint
+              + "; retained "
+              + diagRetainedRange());
+    } else if (!currentHandleExact) {
       recorded.clear();
     }
     if (snapshotUtxo != null) {

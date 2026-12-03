@@ -209,13 +209,29 @@ public final class AnchoredBranchLedger {
       LongUnaryOperator epochOfSlot,
       BlockJudge judge,
       MultiPeerGateTiming timing) {
+    return judge(anchor, branch, epochOfSlot, judge, timing, null);
+  }
+
+  /**
+   * As {@link #judge(LedgerPoint, List, LongUnaryOperator, BlockJudge, MultiPeerGateTiming)}. A
+   * null {@code diag} judges exactly as before. Otherwise every {@link Outcome#STATE_UNAVAILABLE}
+   * return records the failing lookup and every store's retained range at that moment; nothing
+   * else records anything.
+   */
+  Outcome judge(
+      LedgerPoint anchor,
+      List<BlockValidator.BranchBlock> branch,
+      LongUnaryOperator epochOfSlot,
+      BlockJudge judge,
+      MultiPeerGateTiming timing,
+      AncestorDiag diag) {
     if (timing == null) {
-      return judgeUntimed(anchor, branch, epochOfSlot, judge);
+      return judgeUntimed(anchor, branch, epochOfSlot, judge, diag);
     }
     long phaseBefore = timing.phaseNanos();
     long started = System.nanoTime();
     try {
-      return judgeUntimed(anchor, branch, epochOfSlot, judge);
+      return judgeUntimed(anchor, branch, epochOfSlot, judge, diag);
     } finally {
       long wall = System.nanoTime() - started;
       long phase = timing.phaseNanos() - phaseBefore;
@@ -228,7 +244,27 @@ public final class AnchoredBranchLedger {
       List<BlockValidator.BranchBlock> branch,
       LongUnaryOperator epochOfSlot,
       BlockJudge judge) {
+    return judgeUntimed(anchor, branch, epochOfSlot, judge, null);
+  }
+
+  private Outcome judgeUntimed(
+      LedgerPoint anchor,
+      List<BlockValidator.BranchBlock> branch,
+      LongUnaryOperator epochOfSlot,
+      BlockJudge judge,
+      AncestorDiag diag) {
     if (utxo == null || blocks == null || anchor == null || epochOfSlot == null) {
+      noteUnavailable(diag, "wiring", anchor, branch, epochOfSlot);
+      if (diag != null) {
+        diag.range(
+            "detail",
+            "utxo="
+                + (utxo == null ? "null" : "wired")
+                + " blocks="
+                + (blocks == null ? "null" : "wired")
+                + " schedule="
+                + (epochOfSlot == null ? "null" : "wired"));
+      }
       return Outcome.STATE_UNAVAILABLE;
     }
     // P10: each block is one leg, and a block certifying an Endorser Block is two: the closure,
@@ -259,6 +295,7 @@ public final class AnchoredBranchLedger {
         || !accountBase.orElseThrow().queried().containsAll(touchedAccounts)) {
       // ZD9: a credential the branch reads that the anchor view did not resolve is unavailable
       // state, never "not registered".
+      noteUnavailable(diag, "accounts.lookupAt", anchor, branch, epochOfSlot);
       return Outcome.STATE_UNAVAILABLE;
     }
 
@@ -271,6 +308,7 @@ public final class AnchoredBranchLedger {
     Optional<GovState> candidateGov =
         governance == null ? Optional.empty() : governance.govStateAt(anchor);
     if (touchesGovernance && candidateGov.isEmpty()) {
+      noteUnavailable(diag, "governance.govStateAt", anchor, branch, epochOfSlot);
       return Outcome.STATE_UNAVAILABLE;
     }
 
@@ -288,6 +326,7 @@ public final class AnchoredBranchLedger {
             ? Optional.empty()
             : accounts.certStateAt(anchor, certCredentials, touchedPools);
     if (touchesCertState && candidateCerts.isEmpty()) {
+      noteUnavailable(diag, "certs.certStateAt", anchor, branch, epochOfSlot);
       return Outcome.STATE_UNAVAILABLE;
     }
 
@@ -304,6 +343,7 @@ public final class AnchoredBranchLedger {
     }
     Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
     if (exactAnchor.isEmpty()) {
+      noteUnavailable(diag, "utxo.handleAt", anchor, branch, epochOfSlot);
       return Outcome.STATE_UNAVAILABLE;
     }
     LedgerHandle handle = exactAnchor.orElseThrow();
@@ -339,7 +379,18 @@ public final class AnchoredBranchLedger {
               : certState;
       Optional<BlockValidator> fork =
           blocks.forkForEpoch(epoch, new HandleUtxoMap(view), candidateAccounts, gov, forkCerts);
-      if (effectiveParams.isEmpty() || fork.isEmpty()) {
+      if (effectiveParams.isEmpty()) {
+        noteUnavailable(
+            diag,
+            "params.protocolParamsForEpoch(epoch=" + epoch + ")",
+            anchor,
+            branch,
+            epochOfSlot);
+        return Outcome.STATE_UNAVAILABLE;
+      }
+      if (fork.isEmpty()) {
+        noteUnavailable(
+            diag, "validator.forkForEpoch(epoch=" + epoch + ")", anchor, branch, epochOfSlot);
         return Outcome.STATE_UNAVAILABLE;
       }
       if (pastAnchorEpoch && blocks.committeeWired()) {
@@ -353,9 +404,16 @@ public final class AnchoredBranchLedger {
       BlockValidator validator = fork.orElseThrow();
       if (!judge.accept(validator, block)) {
         // C5-PP: refused under parameters that may not be the chain's is not a verdict.
-        return validator.protocolParamsUncertainty(epoch) != null
-            ? Outcome.STATE_UNAVAILABLE
-            : Outcome.INVALID;
+        String uncertainty = validator.protocolParamsUncertainty(epoch);
+        if (uncertainty != null) {
+          noteUnavailable(
+              diag, "params.uncertain(epoch=" + epoch + ")", anchor, branch, epochOfSlot);
+          if (diag != null) {
+            diag.range("detail", uncertainty);
+          }
+          return Outcome.STATE_UNAVAILABLE;
+        }
+        return Outcome.INVALID;
       }
       for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
         if (!transaction.valid()) {
@@ -391,6 +449,72 @@ public final class AnchoredBranchLedger {
       view = handle;
     }
     return Outcome.VALID;
+  }
+
+  /**
+   * Record a {@link Outcome#STATE_UNAVAILABLE} return in {@code diag}: the failing lookup plus
+   * the branch context and every wired store's retained range at that moment. A null {@code diag}
+   * records nothing. Reads never mutate a store; an unreadable store records as such instead of
+   * throwing, so the diagnostic can never change the outcome.
+   */
+  private void noteUnavailable(
+      AncestorDiag diag,
+      String step,
+      LedgerPoint anchor,
+      List<BlockValidator.BranchBlock> branch,
+      LongUnaryOperator epochOfSlot) {
+    if (diag == null) {
+      return;
+    }
+    diag.fail(step);
+    StringBuilder branchCtx = new StringBuilder();
+    branchCtx.append("n=").append(branch == null ? "null" : branch.size());
+    try {
+      if (anchor != null) {
+        branchCtx.append(" anchorSlot=").append(anchor.slot());
+      }
+      if (anchor != null && epochOfSlot != null) {
+        branchCtx.append(" anchorEpoch=").append(epochOfSlot.applyAsLong(anchor.slot()));
+      }
+      if (branch != null && !branch.isEmpty() && epochOfSlot != null) {
+        long first = Long.MAX_VALUE;
+        long last = Long.MIN_VALUE;
+        for (BlockValidator.BranchBlock block : branch) {
+          long epoch = epochOfSlot.applyAsLong(block.slot());
+          if (epoch < first) {
+            first = epoch;
+          }
+          if (epoch > last) {
+            last = epoch;
+          }
+        }
+        branchCtx.append(" blockEpochs=[").append(first).append("..").append(last).append(']');
+      }
+    } catch (RuntimeException unreadable) {
+      branchCtx.append(" epochs=unreadable:").append(unreadable);
+    }
+    diag.range("branch", branchCtx.toString());
+    if (utxo != null) {
+      diag.range("utxo", readRange(utxo::diagRetainedRange));
+    }
+    if (accounts != null) {
+      diag.range("accounts", readRange(accounts::diagRetainedRange));
+    }
+    if (governance != null) {
+      diag.range("gov", readRange(governance::diagRetainedRange));
+    }
+    if (blocks != null) {
+      diag.range("params", readRange(blocks::diagParamsRange));
+    }
+  }
+
+  private static String readRange(java.util.function.Supplier<String> read) {
+    try {
+      String range = read.get();
+      return range == null ? "unreadable" : range;
+    } catch (RuntimeException unreadable) {
+      return "unreadable: " + unreadable;
+    }
   }
 
   private static final ConwayBlockBody NO_TRANSACTIONS = new ConwayBlockBody(List.of());

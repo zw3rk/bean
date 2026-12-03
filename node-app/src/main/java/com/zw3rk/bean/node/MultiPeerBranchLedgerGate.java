@@ -101,6 +101,17 @@ import java.util.function.Consumer;
  * default-off. Unset, {@link #configure} installs no recorder and the judge calls are the untimed
  * ones. The samples never change a verdict.
  *
+ * <p><b>Ancestor diagnostic.</b> {@code
+ * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true} names, on one {@code ancestorDiag} log
+ * line per held fork, exactly which ancestor lookup failed ({@code utxo.handleAt}, {@code
+ * accounts.lookupAt}, {@code governance.govStateAt}, {@code certs.certStateAt}, {@code
+ * params.protocolParamsForEpoch}, {@code validator.forkForEpoch}, {@code params.uncertain}, the
+ * slot→epoch schedule, or the wiring) and the retained range of every store at that moment (see
+ * {@link AncestorDiag}). Default-off. Unset, no carrier is allocated and no store range is read;
+ * the verdict detail is unchanged either way. Only {@code STATE_UNAVAILABLE} failures are
+ * named: a branch held for another reason (an unjudgeable leg, a missing Endorser Block
+ * closure, or blocks past the epoch boundary) logs no {@code ancestorDiag} line.
+ *
  * <p><b>MONITOR is asynchronous.</b> The executor does not call {@link #validate} for MONITOR. It
  * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon worker.
  * The queue holds at most a quarter of this network's k blocks ({@link #monitorQueueBlockBudget()};
@@ -1310,10 +1321,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             phase2.addAll(j.phase2());
             return true; // record every block, as the forward path does
           };
+      AncestorDiag diag = AncestorDiag.enabled() ? new AncestorDiag() : null;
       outcome =
-          timing == null
-              ? ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock)
-              : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
+          ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing, diag);
+      if (diag != null && outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "ancestorDiag anchor slot "
+                + anchor.slot()
+                + " ("
+                + blocks.size()
+                + " block(s)): "
+                + diag.render());
+      }
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true, async);
     } catch (StackOverflowError deep) {

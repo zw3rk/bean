@@ -2236,6 +2236,31 @@ public final class GovernanceTracker implements BlockSink {
   public record PointState(GovState govState, VoteDelegationState delegationState) {}
 
   /**
+   * One-line retained range for the wbheld ancestor diagnostic ({@code
+   * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the checkpoint history window, the
+   * history floor, the bound, and the applied tip. Read-only; callers log it when a fork's
+   * ancestor has no governance state.
+   */
+  public synchronized String diagRetainedRange() {
+    String window =
+        history.isEmpty()
+            ? "none"
+            : history.peekFirst().point().slot()
+                + ".."
+                + history.peekLast().point().slot()
+                + "#"
+                + history.size();
+    return "history=["
+        + window
+        + "] floor="
+        + (historyFloor == null ? "none" : String.valueOf(historyFloor.slot()))
+        + " maxHistory="
+        + maxHistory
+        + " tip="
+        + (currentPoint == null ? "none" : String.valueOf(currentPoint.slot()));
+  }
+
+  /**
    * HC21: the governance at {@code point}, read-only: the current point, any retained checkpoint's
    * point, or the history floor (the point just below the oldest retained checkpoint, whose state
    * every retained delta together reconstructs). Empty for any other point. Both values are
