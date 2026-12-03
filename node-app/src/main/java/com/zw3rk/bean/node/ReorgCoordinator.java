@@ -410,11 +410,12 @@ public final class ReorgCoordinator {
                 healOrRollbackFailed),
             healOrRollbackFailed);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
-        if (sinkRollbackAttempted) {
+        if (sinkRollbackAttempted || healOrRollbackFailed.getSuppressed().length > 0) {
+          // Failed heal compensation is just as unsafe as an initial rollback failure.
           // A partial composite rollback leaves derived state inconsistent even after the chain
           // store is restored. Treat it like a failed post-apply compensation, not a peer fault.
           NodeFatal.fail(
-              Thread.currentThread().getName() + " (reorg initial sink rollback)",
+              Thread.currentThread().getName() + " (reorg heal/rollback recovery)",
               healOrRollbackFailed);
         }
         throw healOrRollbackFailed;
@@ -651,6 +652,7 @@ public final class ReorgCoordinator {
     if (applied == null || applied.slot() >= commonAncestorPoint.slot()) {
       return; // sinks at/above the ancestor — the normal lockstep case (or a genuine rollback)
     }
+    LedgerPoint healedPoint = applied;
     byte[] at = applied.hash();
     int healed = 0;
     boolean capped = false;
@@ -667,7 +669,24 @@ public final class ReorgCoordinator {
         capped = true; // blocks at/below the ancestor remain unapplied: bannered below
         break;
       }
-      sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      LedgerPoint beforeApply = healedPoint;
+      try {
+        sink.applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+      } catch (RuntimeException applyFailed) {
+        // A sink may mutate before throwing. Rewind to the last completely healed block;
+        // failed compensation must reach the outer fatal guard even for non-storage faults.
+        try {
+          sink.rollbackTo(beforeApply);
+        } catch (RuntimeException | Error rollbackFailed) {
+          if (rollbackFailed != applyFailed) {
+            applyFailed.addSuppressed(rollbackFailed);
+          } else {
+            NodeFatal.fail(Thread.currentThread().getName() + " (reorg heal recovery)", applyFailed);
+          }
+        }
+        throw applyFailed;
+      }
+      healedPoint = new LedgerPoint(b.slotNo(), b.hash());
       healed++;
       at = b.hash();
     }

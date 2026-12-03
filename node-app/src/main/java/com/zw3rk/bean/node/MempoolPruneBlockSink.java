@@ -121,6 +121,15 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
    */
   private volatile boolean adoptionOpen;
 
+  /** Serializes scope publication with worker flag clears; never held during reconciliation. */
+  private final Object adoptionLock = new Object();
+
+  /**
+   * Each queued close may clear flags only for the adoption that submitted it. Scopes are serial
+   * on the single adoption writer, like the batch buffers; only their worker drains overlap.
+   */
+  private volatile long adoptionGeneration;
+
   /**
    * E42 Fix 2 kill switch: {@code -Dcardano.bean.mempool.forwardRollbackSkipRevalidate} (default
    * {@code true}). {@code false} restores the rollback-time {@link Mempool#revalidate()} on every
@@ -207,10 +216,10 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
   private record Begin() implements Op {}
 
   /** Close the batch and flush. */
-  private record End() implements Op {}
+  private record End(long generation) implements Op {}
 
   /** The adoption-scope close: pay an owed revalidate, then clear the in-flight flags, in order. */
-  private record ScopeClose() implements Op {}
+  private record ScopeClose(long generation) implements Op {}
 
   /** A block whose body failed to decode on the adoption thread: fail closed on the worker. */
   private record Fail(LedgerPoint point, RuntimeException cause) implements Op {}
@@ -408,10 +417,10 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
       rollbackCore(rollback.point, null, rollback.forward);
     } else if (op instanceof Begin) {
       beginCore();
-    } else if (op instanceof End) {
-      endCore();
-    } else if (op instanceof ScopeClose) {
-      scopeCloseOnWorker();
+    } else if (op instanceof End end) {
+      endCore(end.generation);
+    } else if (op instanceof ScopeClose close) {
+      scopeCloseOnWorker(close.generation);
     } else if (op instanceof Fail failed) {
       handleDecodeFailure(failed.point, failed.cause);
     } else if (op instanceof Barrier barrier) {
@@ -1015,20 +1024,28 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
     // Pessimistic until the rollback below proves otherwise: whether this adoption rolls anything
     // back is known only once the store has switched and the coordinator rolls the sinks to the
     // common ancestor.
-    mempool.publishForwardAdoptionInFlight(false);
-    mempool.publishReorgInFlight(true);
-    adoptionOpen = true;
+    final long generation;
+    synchronized (adoptionLock) {
+      generation = ++adoptionGeneration;
+      mempool.publishForwardAdoptionInFlight(false);
+      mempool.publishReorgInFlight(true);
+      adoptionOpen = true;
+    }
     final long openedNanos = System.nanoTime();
     // Per-phase split of the same bracket (AdoptionPhaseTimers); null, and never touched, when off.
     final AdoptionPhaseTimers phases =
         RECONCILE_TIMERS ? AdoptionPhaseTimers.open(openedNanos, mempool.sizeLockFree()) : null;
     return () -> {
-      adoptionOpen = false;
+      synchronized (adoptionLock) {
+        if (generation == adoptionGeneration) {
+          adoptionOpen = false;
+        }
+      }
       if (async) {
         // The owed pass (E42 Fix 2) and the flag clears are worker-owned state: order them after
         // every op the bracket submitted. The bracket timer below still runs now, so the adoption
         // path itself never waits for the drain.
-        submit(new ScopeClose());
+        submit(new ScopeClose(generation));
         closeTimers(openedNanos, phases);
         return;
       }
@@ -1043,8 +1060,7 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
           publishReadiness(null);
         }
       }
-      mempool.publishForwardAdoptionInFlight(false);
-      mempool.publishReorgInFlight(false);
+      clearAdoptionFlags(generation);
       closeTimers(openedNanos, phases);
     };
   }
@@ -1054,7 +1070,7 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
    * clear the in-flight flags — in FIFO order, after every op the bracket submitted, so the flags
    * still cover the whole drain exactly as the sync close covers the flush.
    */
-  private void scopeCloseOnWorker() {
+  private void scopeCloseOnWorker(long generation) {
     if (revalidateDeferred) {
       revalidateDeferred = false;
       try {
@@ -1064,8 +1080,18 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
         publishReadiness(null);
       }
     }
-    mempool.publishForwardAdoptionInFlight(false);
-    mempool.publishReorgInFlight(false);
+    clearAdoptionFlags(generation);
+  }
+
+  private void clearAdoptionFlags(long generation) {
+    synchronized (adoptionLock) {
+      // A newer scope may have opened while this close was queued or reconciling. The check and
+      // both publications must be atomic with respect to that open, or its exclusion can be lost.
+      if (generation == adoptionGeneration) {
+        mempool.publishForwardAdoptionInFlight(false);
+        mempool.publishReorgInFlight(false);
+      }
+    }
   }
 
   /** The E27 bracket timer tail of the scope close; runs on the caller in both modes. */
@@ -1158,17 +1184,17 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
     if (async) {
       // The flush and the flag clears run on the worker, after every block the batch submitted —
       // so the flags keep covering the whole O(mempool) drain exactly as the sync close does.
-      submit(new End());
+      submit(new End(adoptionGeneration));
       return;
     }
-    endCore();
+    endCore(adoptionGeneration);
   }
 
   /**
    * Closes the batch and flushes. Runs on the caller in sync mode and on the single worker in
    * async mode.
    */
-  private void endCore() {
+  private void endCore(long generation) {
     if (!batching) {
       return;
     }
@@ -1183,8 +1209,7 @@ public final class MempoolPruneBlockSink implements BlockSink, AutoCloseable {
     try {
       flushBatch();
     } finally {
-      mempool.publishForwardAdoptionInFlight(false);
-      mempool.publishReorgInFlight(false);
+      clearAdoptionFlags(generation);
       if (t != null) {
         t.sinkExit();
       }

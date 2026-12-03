@@ -32,8 +32,11 @@ import com.zw3rk.bean.storage.StorageException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Recovery failures describe local integrity, never the validity of a peer's block. */
 final class ReorgCoordinatorRollbackFailureTest {
@@ -139,6 +142,69 @@ final class ReorgCoordinatorRollbackFailureTest {
       assertArrayEquals(hash(1, 0), points[0].hash());
       assertArrayEquals(hash(2, 0), points[1].hash(), "failed child retains old branch state");
       assertArrayEquals(hash(1, 0), points[2].hash(), "later children still rewind");
+    } finally {
+      NodeFatal.arm(previous);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void preRollbackHealFailureHaltsOnlyWhenCompensationFails(
+      boolean compensationFails, @TempDir Path dir) {
+    IllegalArgumentException applyFailure = new IllegalArgumentException("local heal failed");
+    IllegalStateException rollbackFailure = new IllegalStateException("heal compensation failed");
+    LedgerPoint[] points = {point(0, 0), point(0, 0)};
+    List<BlockSink> children = new ArrayList<>();
+    for (int i = 0; i < points.length; i++) {
+      final int index = i;
+      children.add(
+          new BlockSink() {
+            @Override
+            public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+              assertArrayEquals(hash(1, 0), point.hash(), "only the local heal may apply");
+              if (index == 1) {
+                throw applyFailure;
+              }
+              points[index] = point;
+            }
+
+            @Override
+            public void rollbackTo(LedgerPoint point) {
+              if (index == 0 && compensationFails) {
+                throw rollbackFailure;
+              }
+              points[index] = point;
+            }
+
+            @Override
+            public Optional<LedgerPoint> appliedPoint() {
+              return Optional.of(points[index]);
+            }
+          });
+    }
+    List<Integer> halts = new ArrayList<>();
+    NodeFatal.Halter previous = NodeFatal.arm(halts::add);
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      db.addBlock(block(0, 0, new byte[0]));
+      db.addBlock(block(1, 0, hash(0, 0)));
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, new CompositeBlockSink(children));
+      RuntimeException failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> coordinator.reorgReporting(hash(1, 0), point(1, 0), branch(3), false));
+
+      assertSame(applyFailure, failure);
+      if (compensationFails) {
+        assertSame(rollbackFailure, failure.getSuppressed()[0]);
+        assertEquals(List.of(NodeFatal.EXIT_CODE), halts);
+        assertArrayEquals(hash(1, 0), points[0].hash(), "failed compensation leaves partial heal");
+      } else {
+        assertEquals(0, failure.getSuppressed().length);
+        assertEquals(List.of(), halts);
+        assertArrayEquals(hash(0, 0), points[0].hash(), "successful compensation permits retry");
+      }
+      assertArrayEquals(hash(1, 0), db.tip().orElseThrow().hash());
+      assertArrayEquals(hash(0, 0), points[1].hash());
     } finally {
       NodeFatal.arm(previous);
     }

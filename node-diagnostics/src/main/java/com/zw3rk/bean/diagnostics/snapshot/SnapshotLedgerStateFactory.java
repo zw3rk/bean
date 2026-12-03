@@ -102,9 +102,10 @@ public final class SnapshotLedgerStateFactory {
   /**
    * Build the live tracker from a validated checkpoint, genesis seed, or Mithril snapshot.
    *
-   * <p>Restore failure falls through to the snapshot seed. Optional snapshot substructures remain
-   * fail-soft exactly as in production; failure of the core <i>snapshot</i> seed logs and returns
-   * null.
+   * <p>TRUST checkpoint restore failure aborts boot: the caller has already retained the
+   * checkpoint UTxO overlay and replay floor, so falling back to snapshot ledger state would mix
+   * two chain points. Without a resume, optional snapshot substructures remain fail-soft; failure
+   * of the core <i>snapshot</i> seed logs and returns null.
    *
    * <p><b>The genesis seed is the exception: it fails closed</b> (BEAN-ADR-20260817-06). A caller
    * reaches the genesis branch only by having supplied a {@code GenesisBootstrap}, i.e. an operator
@@ -188,10 +189,12 @@ public final class SnapshotLedgerStateFactory {
         tracker.setSecurityParamK(genesisSecurityParamK);
         return tracker;
       } catch (RuntimeException e) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "↻ #157 TRUST resume: ledger-state restore failed — falling back to the snapshot seed: "
-                + e);
+        // SnapshotBoot has already kept the checkpoint overlay and advanced the replay floor.
+        // Only aborting boot preserves their agreement with the ledger-state tracker.
+        throw new IllegalStateException(
+            "TRUST resume: ledger-state restoration failed at checkpoint slot "
+                + resume.get().settledPoint().slot(),
+            e);
       }
     }
 
