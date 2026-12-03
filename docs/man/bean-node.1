@@ -1437,7 +1437,7 @@ See the audit document.
 See the audit document.
 .TP
 \fBcardano.bean.multipeer.ledgerGate.ancestorDiag\fR
-See the audit document.
+LIVE (per held fork), (iii). Default false; boolean. When true, every fork the multi\-peer branch ledger gate cannot judge logs one ancestorDiag line naming exactly which ancestor lookup failed (wiring, accounts.lookupAt, governance.govStateAt, certs.certStateAt, utxo.handleAt, params.protocolParamsForEpoch, validator.forkForEpoch, params.uncertain, or the slot→epoch schedule via the branch context) and the retained range of every wired store at that moment (UTxO handle window, σ journal window, governance checkpoint window, recorded per\-epoch parameters). Diagnostic only: it never changes a verdict, a counter, or the verdict detail; unarmed, no carrier is allocated and no store range is read.
 .TP
 \fBcardano.bean.multipeer.ledgerGate\fR
 See the audit document.
