@@ -149,7 +149,8 @@ final class TrackerLiveLedger implements LiveLedger {
    * bounded retention window (not a tear: every read answered for the captured point, the chain
    * simply outran it). That capture is retried too while the tracker's applied point keeps
    * moving; only a capture whose point is still applied with no header — an unfed monitor, as
-   * on {@code --peers} — returns the headerless view.
+   * on {@code --peers} — returns the headerless view. A dropped capture is closed before the
+   * retry, so its UTxO pin never outlives the loop.
    */
   @Override
   public LedgerView atTip() {
@@ -172,6 +173,10 @@ final class TrackerLiveLedger implements LiveLedger {
       if (view.headerPresent() || tracker.appliedPoint().map(t::equals).orElse(false)) {
         return view;
       }
+      // HC21 leiosleak: the stale capture is nobody's answer — close it before retrying. Its
+      // UTxO pin would otherwise stay open in the registry forever while every later fold logs
+      // into it (56 immortal pins → ~6k retained entries/s → OOM on darwin-2).
+      view.close();
       yieldToWriter(i);
     }
     return capture(tip().point());
