@@ -2039,12 +2039,13 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
    * {@link #selectionTickErrors} and emit one throttled stderr line — rather than swallowing it
    * silently. A persistently-failing {@code selectAndMaybeSwitch} (a decode error at the tip, a
    * closed {@link ChainDb}) previously left the cross-peer fork choice dead while the node still
-   * looked alive; now it is diagnosable. The tick's exception is never propagated, so the caller's
-   * loop always survives (a transient failure must not stop the ticker). Package-visible + action-
-   * injected so the swallow-vs-surface behaviour is unit-testable without a live selection.
+   * looked alive; now it is diagnosable. Node-wide failures first invoke the fatal policy; other
+   * failures leave the loop alive (a transient failure must not stop the ticker). Package-visible
+   * and action-injected so the behaviour is unit-testable without a live selection.
    *
    * @param tick the tick action (normally {@code this::selectAndMaybeSwitch})
-   * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues either way
+   * @return {@code true} iff the tick threw (for tests/diagnostics); the loop continues if the
+   *     fatal policy returns
    */
   boolean runSelectionTick(Runnable tick) {
     selectionTickCount.incrementAndGet();
@@ -2052,6 +2053,7 @@ public final class MultiPeerFollower implements ForgeSyncGate.DeliveryDroughtVie
       tick.run();
       return false;
     } catch (RuntimeException ex) {
+      NodeFatal.failIfNodeWide("chain-select", ex);
       long n = selectionTickErrors.incrementAndGet();
       // Throttle to powers of two (1, 2, 4, 8, …) so a hot failure loop cannot flood stderr, while
       // the first failure — and a growing count — is always visible. A dead ticker is never silent.

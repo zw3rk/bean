@@ -380,6 +380,7 @@ public final class ReorgCoordinator {
       // design — see above), but a throw from either used to escape with switchToFork's advance
       // already in place and NEITHER rollback run, leaving the store leading the sinks (the silent
       // gap-skip). Restore both to the common ancestor, loudly, then rethrow.
+      boolean sinkRollbackAttempted = false;
       try {
         if (t != null) {
           t.begin(AdoptionPhaseTimers.Phase.HEAL);
@@ -392,6 +393,7 @@ public final class ReorgCoordinator {
           if (t != null) {
             t.begin(AdoptionPhaseTimers.Phase.ROLLBACK);
           }
+          sinkRollbackAttempted = true;
           sink.rollbackTo(commonAncestorPoint); // null ⇒ bootstrap extend (sinks at the snapshot)
           if (t != null) {
             t.end(AdoptionPhaseTimers.Phase.ROLLBACK);
@@ -408,6 +410,13 @@ public final class ReorgCoordinator {
                 healOrRollbackFailed),
             healOrRollbackFailed);
         rollChainBackOrFail(commonAncestorHash, commonAncestorPoint, healOrRollbackFailed);
+        if (sinkRollbackAttempted) {
+          // A partial composite rollback leaves derived state inconsistent even after the chain
+          // store is restored. Treat it like a failed post-apply compensation, not a peer fault.
+          NodeFatal.fail(
+              Thread.currentThread().getName() + " (reorg initial sink rollback)",
+              healOrRollbackFailed);
+        }
         throw healOrRollbackFailed;
       }
       // Fix A (lode/plan/leios-adopt-throughput-under-load.md): bracket the per-block apply loop so
@@ -579,10 +588,26 @@ public final class ReorgCoordinator {
    */
   private void rollChainBackOrFail(
       byte[] targetHash, LedgerPoint targetPoint, RuntimeException cause) {
-    if (chainDb.rollbackTo(targetHash)) {
-      return;
+    try {
+      if (chainDb.rollbackTo(targetHash)) {
+        return;
+      }
+    } catch (RuntimeException | Error restoreFailed) {
+      if (restoreFailed != cause) {
+        cause.addSuppressed(restoreFailed);
+      }
+      NodeFatal.fail(Thread.currentThread().getName() + " (reorg chain restoration)", cause);
+      throw cause;
     }
-    long tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    long tipSlot = -1L;
+    try {
+      tipSlot = chainDb.tip().map(b -> b.slotNo()).orElse(-1L);
+    } catch (RuntimeException | Error tipFailed) {
+      // Diagnostics must not bypass the fatal restoration path or hide the original failure.
+      if (tipFailed != cause) {
+        cause.addSuppressed(tipFailed);
+      }
+    }
     String message =
         "chain store rollback to slot "
             + (targetPoint != null ? targetPoint.slot() : -1L)
@@ -591,8 +616,9 @@ public final class ReorgCoordinator {
             + tipSlot
             + " LEADING the derived sinks — a later adoption would gap-skip the unapplied blocks"
             + " (σ-drift #35). A resume realign is required to converge.";
-    LOG.log(System.Logger.Level.WARNING, String.format("⚠️ [reorg] %s", message));
-    throw new ChainRollbackRefusedException(message, cause);
+    ChainRollbackRefusedException refused = new ChainRollbackRefusedException(message, cause);
+    NodeFatal.fail(Thread.currentThread().getName() + " (reorg chain restoration)", refused);
+    throw refused;
   }
 
   /**

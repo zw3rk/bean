@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -27,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.StorageException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -94,6 +96,127 @@ final class ReorgCoordinatorRollbackFailureTest {
     } finally {
       NodeFatal.arm(previous);
     }
+  }
+
+  @Test
+  void initialPartialCompositeRollbackHaltsAfterRestoringChain(@TempDir Path dir) {
+    IllegalStateException rollbackFailure = new IllegalStateException("initial rollback failed");
+    LedgerPoint[] points = {point(2, 0), point(2, 0), point(2, 0)};
+    List<BlockSink> children = new ArrayList<>();
+    for (int i = 0; i < points.length; i++) {
+      final int index = i;
+      children.add(
+          new BlockSink() {
+            @Override
+            public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+              throw new AssertionError("branch must not apply after failed initial rollback");
+            }
+
+            @Override
+            public void rollbackTo(LedgerPoint point) {
+              if (index == 1) {
+                throw rollbackFailure;
+              }
+              points[index] = point;
+            }
+          });
+    }
+    List<Integer> halts = new ArrayList<>();
+    NodeFatal.Halter previous = NodeFatal.arm(halts::add);
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      for (int n = 0; n <= 2; n++) {
+        db.addBlock(block(n, 0, n == 0 ? new byte[0] : hash(n - 1, 0)));
+      }
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, new CompositeBlockSink(children));
+      RuntimeException failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> coordinator.reorgReporting(hash(1, 0), point(1, 0), branch(3), false));
+
+      assertSame(rollbackFailure, failure);
+      assertEquals(List.of(NodeFatal.EXIT_CODE), halts);
+      assertArrayEquals(hash(1, 0), db.tip().orElseThrow().hash());
+      assertArrayEquals(hash(1, 0), points[0].hash());
+      assertArrayEquals(hash(2, 0), points[1].hash(), "failed child retains old branch state");
+      assertArrayEquals(hash(1, 0), points[2].hash(), "later children still rewind");
+    } finally {
+      NodeFatal.arm(previous);
+    }
+  }
+
+  @Test
+  void refusedChainRestorationHaltsAndRetainsInitialRollbackFailure(@TempDir Path dir) {
+    IllegalStateException rollbackFailure = new IllegalStateException("initial rollback failed");
+    IllegalArgumentException childFailure = new IllegalArgumentException("another child failed");
+    rollbackFailure.addSuppressed(childFailure);
+    List<Integer> halts = new ArrayList<>();
+    NodeFatal.Halter previous = NodeFatal.arm(halts::add);
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2)) {
+      db.addBlock(block(0, 0, new byte[0]));
+      db.addBlock(block(1, 0, hash(0, 0)));
+      BlockSink sink = failingRollback(rollbackFailure, () -> {});
+      ReorgCoordinator coordinator = new ReorgCoordinator(db, sink);
+      ReorgCoordinator.ChainRollbackRefusedException failure =
+          assertThrows(
+              ReorgCoordinator.ChainRollbackRefusedException.class,
+              () -> coordinator.reorgReporting(hash(1, 0), point(1, 0), branch(5), false));
+
+      assertSame(rollbackFailure, failure.getCause());
+      assertEquals(List.of(childFailure), List.of(failure.getCause().getSuppressed()));
+      assertEquals(List.of(NodeFatal.EXIT_CODE), halts);
+      assertArrayEquals(hash(5, 1), db.tip().orElseThrow().hash());
+    } finally {
+      NodeFatal.arm(previous);
+    }
+  }
+
+  @Test
+  void throwingChainRestorationHaltsAndSuppressesFailureOnInitialRollback(@TempDir Path dir) {
+    IllegalStateException rollbackFailure = new IllegalStateException("initial rollback failed");
+    List<Integer> halts = new ArrayList<>();
+    NodeFatal.Halter previous = NodeFatal.arm(halts::add);
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 100)) {
+      db.addBlock(block(0, 0, new byte[0]));
+      db.addBlock(block(1, 0, hash(0, 0)));
+      ReorgCoordinator coordinator =
+          new ReorgCoordinator(db, failingRollback(rollbackFailure, db::close));
+      RuntimeException failure =
+          assertThrows(
+              RuntimeException.class,
+              () -> coordinator.reorgReporting(hash(1, 0), point(1, 0), branch(3), false));
+
+      assertSame(rollbackFailure, failure);
+      assertEquals(1, failure.getSuppressed().length);
+      assertInstanceOf(StorageException.class, failure.getSuppressed()[0]);
+      assertEquals(List.of(NodeFatal.EXIT_CODE), halts);
+    } finally {
+      NodeFatal.arm(previous);
+    }
+  }
+
+  private static BlockSink failingRollback(RuntimeException failure, Runnable beforeFailure) {
+    return new BlockSink() {
+      @Override
+      public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+        throw new AssertionError("branch must not apply after failed initial rollback");
+      }
+
+      @Override
+      public void rollbackTo(LedgerPoint point) {
+        beforeFailure.run();
+        throw failure;
+      }
+    };
+  }
+
+  private static List<ReorgCoordinator.ForkBlock> branch(int tip) {
+    List<ReorgCoordinator.ForkBlock> branch = new ArrayList<>();
+    for (int n = 2; n <= tip; n++) {
+      branch.add(
+          new ReorgCoordinator.ForkBlock(
+              block(n, 1, n == 2 ? hash(1, 0) : hash(n - 1, 1)), point(n, 1), new byte[0]));
+    }
+    return branch;
   }
 
   private static byte[] hash(int n, int variant) {

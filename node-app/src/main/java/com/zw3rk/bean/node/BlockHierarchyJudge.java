@@ -116,6 +116,8 @@ public final class BlockHierarchyJudge {
   private final boolean govStateRequired;
   private final boolean scriptIntegrityEnforce;
   private final LedgerValidator.TreasuryView treasury;
+  private final LedgerValidator.HardForkBase hardForkBase;
+  private final LedgerValidator.EnactedGovView enactedGovView;
 
   /**
    * The slot → epoch map the pool-retirement bound needs (CON4-4), as the leg's Conway validator is
@@ -227,6 +229,45 @@ public final class BlockHierarchyJudge {
       LongUnaryOperator epochOfSlot,
       boolean scriptIntegrityEnforce,
       LedgerValidator.TreasuryView treasury) {
+    this(
+        levels,
+        view,
+        params,
+        networkId,
+        accounts,
+        accountsPass,
+        vrf,
+        certStateRequired,
+        govStateRequired,
+        certState,
+        govState,
+        generation,
+        epochOfSlot,
+        scriptIntegrityEnforce,
+        treasury,
+        null,
+        null);
+  }
+
+  /** Governance context already qualified for the ordinary leg's epoch. */
+  BlockHierarchyJudge(
+      TxLevelProjection levels,
+      Map<Transaction.Input, UtxoEntry> view,
+      ProtocolParams params,
+      int networkId,
+      RewardAccountView accounts,
+      RewardAccountView.Overlay accountsPass,
+      LedgerValidator.PoolVrfKeyHashSource vrf,
+      boolean certStateRequired,
+      boolean govStateRequired,
+      CertState certState,
+      GovState govState,
+      LeiosPrototype generation,
+      LongUnaryOperator epochOfSlot,
+      boolean scriptIntegrityEnforce,
+      LedgerValidator.TreasuryView treasury,
+      LedgerValidator.HardForkBase hardForkBase,
+      LedgerValidator.EnactedGovView enactedGovView) {
     this.levels = levels;
     this.view = view;
     this.params = params;
@@ -242,6 +283,8 @@ public final class BlockHierarchyJudge {
     this.epochOfSlot = epochOfSlot;
     this.scriptIntegrityEnforce = scriptIntegrityEnforce;
     this.treasury = treasury;
+    this.hardForkBase = hardForkBase;
+    this.enactedGovView = enactedGovView;
   }
 
   /**
@@ -434,6 +477,8 @@ public final class BlockHierarchyJudge {
     validator.setWellFormedCountOnly(true);
     validator.setCertState(certState);
     validator.setGovState(govState);
+    validator.setHardForkBase(hardForkBase);
+    validator.setEnactedGovView(enactedGovView);
     validator.setPoolVrfKeyHashSource(vrf);
     // CON4-4: without this the pool-retirement epoch bound is a no-op on the hierarchy path.
     validator.setEpochOfSlot(epochOfSlot);

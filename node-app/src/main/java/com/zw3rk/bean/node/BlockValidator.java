@@ -2567,14 +2567,15 @@ public final class BlockValidator {
     // epoch transition may lie between them (the first leg of an epoch is judged before the fold
     // crosses into it, see boundaryViews): the base says so, and the validator then keeps only the
     // tests that hold whatever that transition enacted.
-    validator.setHardForkBase(
-        hardForkBase == null || legInStateEpoch(firstSlot)
-            ? hardForkBase
-            : hardForkBase.beforeBoundary());
+    boolean inStateEpoch = legInStateEpoch(firstSlot);
+    LedgerValidator.HardForkBase legHardForkBase =
+        hardForkBase == null || inStateEpoch ? hardForkBase : hardForkBase.beforeBoundary();
+    validator.setHardForkBase(legHardForkBase);
     // A leg judged before the fold crosses into the epoch the state is of may have a boundary
     // between: the boundary can enact a root or a constitution this view does not show, so the
     // view is withheld (the base above is marked for the same reason).
-    validator.setEnactedGovView(legInStateEpoch(firstSlot) ? enactedGovView : null);
+    LedgerValidator.EnactedGovView legEnactedGovView = inStateEpoch ? enactedGovView : null;
+    validator.setEnactedGovView(legEnactedGovView);
     // NDC-B18: a leg that starts in an epoch the state has not entered is judged against no
     // committee (see withLegCommittee); the transactions that read it are counted as abstained.
     boolean committeePastBoundary = boundary != null && committeeSource != null;
@@ -2634,7 +2635,9 @@ public final class BlockValidator {
             // PoolRetirement epoch bounds bind on the hierarchy path too.
             epochOfSlot != null ? epochOfSlot : retirementEpochOfSlot,
             scriptIntegrityEnforce,
-            boundary != null ? boundary.treasury : treasury);
+            boundary != null ? boundary.treasury : treasury,
+            legHardForkBase,
+            legEnactedGovView);
     return new Leg(validator, boundary == null ? 0 : boundary.abstained, null, judge);
   }
 

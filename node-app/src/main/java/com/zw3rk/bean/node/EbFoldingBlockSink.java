@@ -314,6 +314,14 @@ public final class EbFoldingBlockSink implements BlockSink {
      * chain (WS93: they stop being network evidence). Stateless verifiers ignore it.
      */
     default void rollbackTo(long slot) {}
+
+    /**
+     * Fence ledger-backed committee reads and builds for the entire rollback, including re-derive
+     * rollbacks that retain network evidence. Stateless verifiers just run the ledger operation.
+     */
+    default void withRollbackFence(long slot, Runnable rollback) {
+      rollback.run();
+    }
   }
 
   /**
@@ -1435,27 +1443,32 @@ public final class EbFoldingBlockSink implements BlockSink {
    * verifier and the memo to the ancestor.
    */
   public void rollbackForRederive(LedgerPoint point) {
-    unwind(point);
-    delegate.rollbackTo(point);
+    certVerifier.withRollbackFence(
+        point.slot(),
+        () -> {
+          unwind(point);
+          delegate.rollbackTo(point);
+        });
     foldObserver.rolledBack(point);
   }
 
   @Override
   public void rollbackTo(LedgerPoint point) {
-    unwind(point);
-    // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
-    // Drop the memo with the book. A cached VALID returns without calling the verifier, so
-    // re-adopting the same block would otherwise leave its certificate unrecorded.
-    certVerifier.rollbackTo(point.slot());
-    // CON4-1 / WS93: the observation cache skips re-verification, which would also skip
-    // re-recording that evidence when a rolled-back CertRB is re-adopted — evict entries above
-    // the point (a rollback to genesis clears the cache outright).
-    if (point.slot() <= 0) {
-      certObservation.clear();
-    } else {
-      certObservation.rollbackAbove(point.slot());
-    }
-    delegate.rollbackTo(point);
+    CertVerifier verifier = certVerifier;
+    verifier.withRollbackFence(
+        point.slot(),
+        () -> {
+          unwind(point);
+          // WS93: a cached VALID skips the verifier, so discard orphaned evidence and its memo
+          // together. Re-adopting the certificate must record it again.
+          verifier.rollbackTo(point.slot());
+          if (point.slot() <= 0) {
+            certObservation.clear();
+          } else {
+            certObservation.rollbackAbove(point.slot());
+          }
+          delegate.rollbackTo(point);
+        });
     foldObserver.rolledBack(point);
   }
 
