@@ -390,7 +390,10 @@ public final class ChainDbChainReader implements ChainReader {
       // A strict snapshot/front-pruned reader refuses origin in findIntersect/nextHeader and must
       // report the same fact here. Otherwise ChainSync mistakes the unservable origin for our tip,
       // sends AwaitReply, and parks forever waiting for a successor it can never serve.
-      return relayBackfill || chainDb.holdsGenesis();
+      // Mirror findIntersect's liveness-hole-2 branch: on an EMPTY genesis-rooted store,
+      // holdsGenesis() is false (no block 0 yet), yet ORIGIN is the honest serveable tip to park on
+      // until block 0 arrives — refusing it here collapses every inbound ChainSync session at boot.
+      return relayBackfill || chainDb.holdsGenesis() || (genesisRooted && chainDb.size() == 0);
     }
     // Includes the opportunistic just-forged block before it reaches ChainDB.
     if (announceBuffer.isPresent() && announceBuffer.get().blockAtBorrowed(cursor).isPresent()) {

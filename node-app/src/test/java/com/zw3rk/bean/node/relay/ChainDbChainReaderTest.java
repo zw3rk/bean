@@ -284,6 +284,9 @@ final class ChainDbChainReaderTest {
       assertTrue(
           r.isPresent(), "an empty genesis-rooted store honestly intersects at the origin");
       assertTrue(r.get().isOrigin());
+      assertTrue(
+          reader.servesCursor(Point.ORIGIN),
+          "an empty genesis-rooted store must serve ORIGIN so ChainSync parks instead of closing");
       // The flag never invents an intersection: an unoffered origin is still refused.
       assertTrue(
           reader.findIntersect(List.of(Point.at(100, hash(0)))).isEmpty(),
@@ -298,14 +301,20 @@ final class ChainDbChainReaderTest {
   @Test
   void emptySnapshotRootedStoreStillRefusesOrigin(@TempDir Path dir) {
     try (ChainDb db = open(dir, 2)) {
+      ChainDbChainReader defaultReader = new ChainDbChainReader(db);
       assertTrue(
-          new ChainDbChainReader(db).findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          defaultReader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "an empty snapshot-rooted store must still report IntersectNotFound");
+      assertFalse(
+          defaultReader.servesCursor(Point.ORIGIN),
+          "an empty snapshot-rooted store must not serve ORIGIN");
+      ChainDbChainReader explicitFalse = new ChainDbChainReader(db, false, null, false);
       assertTrue(
-          new ChainDbChainReader(db, false, null, false)
-                  .findIntersect(List.of(Point.ORIGIN))
-                  .isEmpty(),
+          explicitFalse.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "explicit genesisRooted=false refuses too");
+      assertFalse(
+          explicitFalse.servesCursor(Point.ORIGIN),
+          "explicit genesisRooted=false must not serve ORIGIN");
     }
   }
 
@@ -328,14 +337,20 @@ final class ChainDbChainReaderTest {
       assertFalse(db.holdsGenesis(), "the pruned store must not hold genesis");
       assertTrue(db.size() > 0, "the pruned store is non-empty");
       assertEquals(100L, db.firstSlot().orElseThrow(), "only the genesis chunk was pruned");
+      ChainDbChainReader genesisReader = new ChainDbChainReader(db, false, null, true);
       assertTrue(
-          new ChainDbChainReader(db, false, null, true)
-                  .findIntersect(List.of(Point.ORIGIN))
-                  .isEmpty(),
+          genesisReader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "a pruned store must still refuse the origin even when genesisRooted");
+      assertFalse(
+          genesisReader.servesCursor(Point.ORIGIN),
+          "a pruned store must not serve ORIGIN even when genesisRooted");
+      ChainDbChainReader defaultReader = new ChainDbChainReader(db);
       assertTrue(
-          new ChainDbChainReader(db).findIntersect(List.of(Point.ORIGIN)).isEmpty(),
+          defaultReader.findIntersect(List.of(Point.ORIGIN)).isEmpty(),
           "and the default reader refuses too (unchanged)");
+      assertFalse(
+          defaultReader.servesCursor(Point.ORIGIN),
+          "and the default reader must not serve ORIGIN");
     }
   }
 }
