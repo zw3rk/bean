@@ -26,8 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * 1A wiring: {@link LeiosRelayStore} screens EB bodies through {@link LeiosEquivocationGuard}
- * (CIP-0164 §8) before diffusion.
+ * Body storage never treats unauthenticated content hashes as issuer equivocation evidence.
  */
 final class LeiosEquivocationWiringTest {
 
@@ -61,7 +60,7 @@ final class LeiosEquivocationWiringTest {
     assertTrue(store.block(p1).isPresent());
     assertTrue(store.block(p2).isPresent());
     assertEquals(0, store.equivocationRefusals());
-    assertEquals(2, store.equivocationTrackedSlotsForTest());
+    assertEquals(0, store.equivocationTrackedSlotsForTest());
 
     store.putVotes(List.of(new DemoLeiosNotify.Vote(p1.ebHash(), 0, new byte[48])));
 
@@ -79,7 +78,7 @@ final class LeiosEquivocationWiringTest {
 
   @Test
   @Timeout(30)
-  void secondDistinctHashForSlotIsRefusedAndNeverDiffused() throws Exception {
+  void secondDistinctBodyForSlotIsStoredAndOffered() throws Exception {
     LeiosRelayStore store = new LeiosRelayStore();
     DemoLeiosNotifyServer.Source subscriber = store.notificationSource();
 
@@ -89,27 +88,27 @@ final class LeiosEquivocationWiringTest {
     DemoPoint pointB = new DemoPoint(200, ebB.computeEbHash());
 
     store.putEb(pointA, ebA);
-    store.putEb(pointB, ebB); // equivocation: refused from diffusion
+    store.putEb(pointB, ebB); // another unauthenticated body, not equivocation evidence
 
     assertTrue(store.block(pointA).isPresent(), "the first EB must stay stored");
-    assertTrue(store.block(pointB).isEmpty(), "the equivocating EB must never be stored");
-    assertEquals(1, store.equivocationRefusals());
-    assertEquals(1, store.equivocationTrackedSlotsForTest());
+    assertTrue(store.block(pointB).isPresent(), "a remote body must not poison the slot");
+    assertEquals(0, store.equivocationRefusals());
+    assertEquals(0, store.equivocationTrackedSlotsForTest());
 
     store.putVotes(List.of(new DemoLeiosNotify.Vote(pointA.ebHash(), 0, new byte[48])));
 
     DemoLeiosNotify first = subscriber.next();
     assertInstanceOf(DemoLeiosNotify.BlockOffer.class, first);
     assertEquals(pointA, ((DemoLeiosNotify.BlockOffer) first).point());
-    assertInstanceOf(
-        DemoLeiosNotify.Votes.class,
-        subscriber.next(),
-        "the refused EB must never be offered: votes follow the single honest offer");
+    DemoLeiosNotify.BlockOffer second =
+        assertInstanceOf(DemoLeiosNotify.BlockOffer.class, subscriber.next());
+    assertEquals(pointB, second.point());
+    assertInstanceOf(DemoLeiosNotify.Votes.class, subscriber.next());
   }
 
   @Test
   @Timeout(120)
-  void guardRetentionStaysBoundedAcrossManySlots() {
+  void bodiesDoNotPopulateGuardAcrossManySlots() {
     LeiosRelayStore store = new LeiosRelayStore();
     int total = LeiosEquivocationGuard.MAX_RETAINED_SLOTS + 512;
     for (int i = 0; i < total; i++) {
@@ -122,8 +121,8 @@ final class LeiosEquivocationWiringTest {
 
     assertEquals(0, store.equivocationRefusals(), "distinct slots are never equivocation");
     assertEquals(
-        LeiosEquivocationGuard.MAX_RETAINED_SLOTS,
+        0,
         store.equivocationTrackedSlotsForTest(),
-        "the guard must evict the oldest slots past its cap");
+        "unauthenticated bodies must not populate the guard");
   }
 }

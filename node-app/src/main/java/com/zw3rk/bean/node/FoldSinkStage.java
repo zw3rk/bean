@@ -450,6 +450,9 @@ final class FoldSinkStage {
       // the monitored-rule reports read, instead of leaving them on a per-closure applier.
       if (ledgerContext.blockValidatorForEnact() != null) {
         concreteEbGate.setMonitoredSink(ledgerContext.blockValidatorForEnact()::recordMonitored);
+        concreteEbGate.setGovernanceContextSources(
+            ledgerContext.blockValidatorForEnact()::hardForkBaseForSlot,
+            ledgerContext.blockValidatorForEnact()::enactedGovViewForSlot);
       }
       LOG.log(
           System.Logger.Level.INFO,

@@ -2691,6 +2691,17 @@ public final class BlockValidator {
     return epochs != null && held.isPresent() && epochs.applyAsLong(firstSlot) == held.getAsLong();
   }
 
+  /** The RB hard-fork context, with the same epoch qualification for an EB closure. */
+  public LedgerValidator.HardForkBase hardForkBaseForSlot(long slot) {
+    LedgerValidator.HardForkBase base = hardForkBaseNow();
+    return base == null || legInStateEpoch(slot) ? base : base.beforeBoundary();
+  }
+
+  /** Withhold roots and guardrails across an unprocessed epoch boundary, as for RBs. */
+  public LedgerValidator.EnactedGovView enactedGovViewForSlot(long slot) {
+    return legInStateEpoch(slot) ? enactedGovViewNow() : null;
+  }
+
   /** The protocol major of {@code epoch}, from the pinned rules on a pinned validator. */
   private int majorOfEpoch(long epoch) {
     Map<Long, Rules> captured = capturedRules;

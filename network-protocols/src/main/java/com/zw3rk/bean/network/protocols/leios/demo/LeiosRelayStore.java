@@ -170,13 +170,8 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
-   * CIP-0164 §8 equivocation screen (1A): the EB hashes seen per slot. Each slot has one scheduled
-   * producer, so the slot is the {@code (slot, producer)} key: the same hash again is idempotent
-   * and allowed, while a second distinct hash for the slot is equivocation and is refused from
-   * diffusion (never stored, never offered). Bounded ({@link LeiosEquivocationGuard} evicts the
-   * oldest slots past its cap). The guard is not thread-safe; every use here runs under the
-   * instance monitor, which both {@link #putEb(DemoPoint, DemoLeiosFetch.Block, PhaseMarks)} and
-   * {@link #putAnnouncement(DemoLeiosNotify.BlockAnnouncement, java.util.Optional)} already hold.
+   * Reserved for authenticated, issuer-scoped evidence. Neither remote bodies nor unverified
+   * announcements may populate this guard; content hashes alone do not prove equivocation.
    */
   private final LeiosEquivocationGuard equivocationGuard = new LeiosEquivocationGuard();
 
@@ -632,24 +627,14 @@ public final class LeiosRelayStore implements LeiosServable {
 
   /**
    * As {@link #putEb(DemoPoint, DemoLeiosFetch.Block)}, reporting its steps to {@code marks}. A
-   * second distinct EB hash for the point's slot is equivocation (CIP-0164 §8) and is refused:
-   * never stored, never offered (see {@link #equivocationRefusals()}).
+   * distinct body for the same slot is stored independently: body admission cannot establish
+   * issuer equivocation. Authentication belongs to the header/announcement path.
    */
   public void putEb(DemoPoint point, DemoLeiosFetch.Block eb, PhaseMarks marks) {
     synchronized (this) {
       marks.mark("demoEbMonitor");
-      // 1A: the equivocation screen. The same hash again is idempotent and allowed (the
-      // already-held return below then absorbs it); a second distinct hash for the slot is refused
-      // from diffusion before it can reach any subscriber.
-      if (!equivocationGuard.shouldDiffuse(point.slot(), point.ebHash())) {
-        equivocationRefusals.incrementAndGet();
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "Refusing equivocating EB body for diffusion: slot "
-                + point.slot()
-                + " already holds a different EB hash");
-        return;
-      }
+      // Bodies are content-addressed data, not authenticated issuer evidence. A peer may
+      // supply any hash for a slot; it must not suppress a genuine EB for that same slot.
       if (ebs.put(point, eb) != null) {
         return; // already held — re-offering it tells no subscriber anything new
       }

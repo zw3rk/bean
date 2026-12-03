@@ -29,6 +29,9 @@ import java.util.TreeMap;
  * the relay <b>must refuse to further diffuse</b> EBs for that slot — insulating the honest network
  * from the split.
  *
+ * <p>Callers must supply authenticated evidence for a single issuer; unauthenticated body hashes
+ * or announcements are not evidence. Separate instances are required for distinct issuers.
+ *
  * <p>This tracks the EB hashes seen per slot and answers "is this slot equivocated?" / "should I
  * relay this EB?". <b>Mutable, confined</b>: mutable state is permitted only when it stays confined
  * to one owner, so this type is not thread-safe and callers must guard it externally. Pure,
