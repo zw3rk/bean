@@ -305,7 +305,12 @@ public final class GenesisParamInputs {
         switch (language) {
           case CostModels.PLUTUS_V1 -> 166;
           case CostModels.PLUTUS_V2 -> 175;
-          case CostModels.PLUTUS_V3, CostModels.PLUTUS_V4 -> 251;
+          case CostModels.PLUTUS_V3 -> 251;
+          // costModelInitParamCount PlutusV4: 251 below rc-2026w49, 369 from the re-tagged
+          // ledger (cardano-ledger 7e72138b4). The armed generation decides; unarmed is 251.
+          case CostModels.PLUTUS_V4 ->
+              DijkstraGenesis.W41GenesisParams.plutusV4CostModelParams(
+                  LeiosPrototype.active().atLeast(LeiosPrototype.W49));
           default ->
               throw new IllegalArgumentException(
                   what + ": unknown cost-model language " + language);

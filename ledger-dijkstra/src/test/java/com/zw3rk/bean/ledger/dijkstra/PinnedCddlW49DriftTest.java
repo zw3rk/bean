@@ -40,9 +40,9 @@ import org.junit.jupiter.api.Test;
  * <p>{@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at that commit is vendored verbatim as
  * {@code golden/dijkstra-w49.cddl}, {@code eras/dijkstra/impl/golden/tx.cbor} as {@code
  * golden/dijkstra-tx-w49.cbor}, and {@code config/dijkstra-genesis.json} at the pin as {@code
- * golden/dijkstra-genesis-w49.json}. The content assertions below pin what the W49 wire depends
- * on: the frozen certificate shape in the CDDL, and the renamed multi-asset cost key in the
- * genesis JSON.
+ * golden/dijkstra-genesis-w49.json}. The content assertions below pin what the W49 wire depends on:
+ * the frozen certificate shape in the CDDL, and the renamed multi-asset cost key in the genesis
+ * JSON.
  */
 final class PinnedCddlW49DriftTest {
 
@@ -54,9 +54,14 @@ final class PinnedCddlW49DriftTest {
   private static final String UPSTREAM_W49_GOLDEN_TX_SHA256 =
       "1c3b62fdcaa22f0d19f49773d26b9861a44a51b80bbd6c6b646323b79767d98f";
 
-  /** {@code sha256sum config/dijkstra-genesis.json} at the rc-2026w49 pin. */
+  /**
+   * {@code sha256sum testnet/config/dijkstra-genesis.json} at ouroboros-leios {@code f29ddfb0e}
+   * (the re-tagged rc-2026w49; blake2b-256 {@code cd9ee531...}, its {@code DijkstraGenesisHash}).
+   * The earlier {@code b7e5a9447} document, sha256 {@code a7298d37...}, carried 251 PlutusV4 cost
+   * model values; this one carries 369.
+   */
   private static final String UPSTREAM_W49_GENESIS_SHA256 =
-      "a7298d373257e2b2011229f53e01c90be5d74c5a15ffce08a1a109c55813fc82";
+      "2418ce76a7262d60029cecf5bc7613b854dd1f52dec3968b88cf6c22797f2a89";
 
   private static byte[] resource(String path) {
     try (var in = PinnedCddlW49DriftTest.class.getResourceAsStream(path)) {
@@ -87,7 +92,7 @@ final class PinnedCddlW49DriftTest {
         954, new String(cddl, StandardCharsets.UTF_8).split("\n", -1).length - 1, "954 lines");
     assertEquals(UPSTREAM_W49_CDDL_SHA256, PinnedCddl.W49_CDDL_SHA256);
     assertEquals(PinnedCddl.W49_CDDL_SHA256, PinnedCddl.cddlSha256(LeiosPrototype.W49));
-    assertEquals("cf400247eedcc2d442e89bbdd48ac3e79c977f66", PinnedCddl.commit(LeiosPrototype.W49));
+    assertEquals("7e72138b4b4979d6b3159ea5c3adcd2c290f9e7f", PinnedCddl.commit(LeiosPrototype.W49));
     assertTrue(PinnedCddl.matchesCddl(cddl, LeiosPrototype.W49));
   }
 
@@ -116,8 +121,8 @@ final class PinnedCddlW49DriftTest {
   /**
    * The genesis route: the multi-asset reference-input cost key is renamed in the rc-2026w49
    * genesis document itself ({@code config/dijkstra-genesis.json} at the pin, vendored verbatim).
-   * The transaction CDDL never named that key — the rename lives in the genesis JSON, which is
-   * what {@code DijkstraGenesis} detection keys on.
+   * The transaction CDDL never named that key — the rename lives in the genesis JSON, which is what
+   * {@code DijkstraGenesis} detection keys on.
    */
   @Test
   void onlyTheW49GenesisHasTheRenamedMultiAssetKey() {
@@ -133,8 +138,7 @@ final class PinnedCddlW49DriftTest {
   void theW49CddlFreezesTheTwoElementCertificate() {
     String w49 = new String(resource("/golden/dijkstra-w49.cddl"), StandardCharsets.UTF_8);
     assertTrue(
-        w49.contains(
-            "leios_certificate =\n  [ signers   : bytes .size (0 .. 8192)"),
+        w49.contains("leios_certificate =\n  [ signers   : bytes .size (0 .. 8192)"),
         "2-element certificate with the bitfield cap");
     assertTrue(w49.contains("leios_signature = bytes .size 48"), "48-byte aggregate signature");
   }
@@ -144,7 +148,8 @@ final class PinnedCddlW49DriftTest {
   void theW49CddlCarriesUncompressedBlsKeys() {
     String w49 = new String(resource("/golden/dijkstra-w49.cddl"), StandardCharsets.UTF_8);
     assertTrue(
-        w49.contains("bls_pubkey : bytes .size 192"), "uncompressed BLS public key, got: "
+        w49.contains("bls_pubkey : bytes .size 192"),
+        "uncompressed BLS public key, got: "
             + w49.lines().filter(l -> l.contains("bls_pubkey")).toList());
   }
 

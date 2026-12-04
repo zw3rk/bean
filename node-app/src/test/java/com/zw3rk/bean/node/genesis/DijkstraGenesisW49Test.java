@@ -27,12 +27,12 @@ import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 
 /**
- * The rc-2026w49 generation is picked from the dijkstra-genesis content: the Musashi respin
- * renamed {@code refInputsCostPerMultiAssetPolicy} to {@code refInputsCostPerMultiAssetByte}
+ * The rc-2026w49 generation is picked from the dijkstra-genesis content: the Musashi respin renamed
+ * {@code refInputsCostPerMultiAssetPolicy} to {@code refInputsCostPerMultiAssetByte}
  * (cardano-ledger #6290, cardano-cli #1490; ouroboros-leios {@code b7e5a9447}), and only the key
- * name differs — a 24-key document carrying the {@code Byte} key declares {@link LeiosPrototype#W49},
- * carrying the {@code Policy} key declares {@link LeiosPrototype#W42}. Carrying both, or neither
- * of the w41 group, is refused.
+ * name (and the PlutusV4 cost model length, 369 since the re-tag) differs — a 24-key document
+ * carrying the {@code Byte} key declares {@link LeiosPrototype#W49}, carrying the {@code Policy}
+ * key declares {@link LeiosPrototype#W42}. Carrying both, or neither of the w41 group, is refused.
  */
 final class DijkstraGenesisW49Test {
 
@@ -57,7 +57,8 @@ final class DijkstraGenesisW49Test {
         resource("/genesis/synthetic-dijkstra-genesis-w41.json")
             .replace(
                 "\"refInputsCostPerMultiAssetPolicy\": 0,",
-                "\"refInputsCostPerMultiAssetPolicy\": 0,\n  \"refInputsCostPerMultiAssetByte\": 0,");
+                "\"refInputsCostPerMultiAssetPolicy\": 0,\n"
+                    + "  \"refInputsCostPerMultiAssetByte\": 0,");
     assertThrows(IllegalArgumentException.class, () -> DijkstraGenesis.parse(both));
   }
 
@@ -96,11 +97,10 @@ final class DijkstraGenesisW49Test {
     assertEquals(LeiosPrototype.W42, LeiosPrototype.forDijkstraKeyCount(24));
   }
 
-  /** The w41 fixture with only the multi-asset key renamed — the whole W49/W42 difference. */
+  /** The w41 fixture with the multi-asset key renamed and the 369-value PlutusV4 cost model. */
   private static String w49Json() throws IOException {
-    return resource("/genesis/synthetic-dijkstra-genesis-w41.json")
-        .replace(
-            "\"refInputsCostPerMultiAssetPolicy\"", "\"refInputsCostPerMultiAssetByte\"");
+    return W49GenesisFixtures.fromW42Synthetic(
+        resource("/genesis/synthetic-dijkstra-genesis-w41.json"));
   }
 
   private static String resource(String name) throws IOException {

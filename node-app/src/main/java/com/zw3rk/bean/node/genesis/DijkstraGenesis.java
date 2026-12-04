@@ -151,7 +151,8 @@ public record DijkstraGenesis(
    *     rename and from {@code refInputsCostPerMultiAssetByte} after; the component keeps the
    *     pre-rename name so its readers do not churn with the genesis key
    * @param plutusV4CostModel the {@code plutusV4CostModel} vector: exactly {@link
-   *     #PLUTUS_V4_COST_MODEL_PARAMS} {@code Int64} values, in PlutusV3's parameter-name order
+   *     #plutusV4CostModelParams} {@code Int64} values for the document's generation (251 under
+   *     rc-2026w42, 369 under rc-2026w49), in PlutusV4's parameter-name order, which is PlutusV3's
    */
   public record W41GenesisParams(
       long perasMinCandidateBlockAge,
@@ -165,23 +166,50 @@ public record DijkstraGenesis(
       List<Long> plutusV4CostModel) {
 
     /**
-     * {@code costModelInitParamCount PlutusV4}: the number of values a genesis {@code
-     * plutusV4CostModel} must carry, 251 at cardano-ledger {@code 505fa722}, {@code d93c6546}, the
-     * pin {@code a8202cd7f3} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
-     * CostModels.hs:233-241}) and the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code
+     * {@code costModelInitParamCount PlutusV4} of the rc-2026w42 ledger: the number of values a
+     * genesis {@code plutusV4CostModel} must carry, 251 at cardano-ledger {@code 505fa722}, {@code
+     * d93c6546}, the pin {@code a8202cd7f3} ({@code libs/cardano-ledger-core/src/Cardano/Ledger/
+     * Plutus/CostModels.hs:233-241}) and the relays' {@code cardano-ledger-conway-1.22.1.0} ({@code
      * :231-239}). Upstream's comment says it will change until the Dijkstra hard fork.
      */
     public static final int PLUTUS_V4_COST_MODEL_PARAMS = 251;
 
-    /** Keeps the cost-model vector immutable and checks its length. */
+    /**
+     * {@code costModelInitParamCount PlutusV4} of the re-tagged rc-2026w49 ledger: 369, every
+     * parameter of plutus 1.73's {@code PlutusLedgerApi.V4.ParamName} (cardano-ledger {@code
+     * fa5547e6f}, "PlutusV4 genesis cost models take all 369 parameters of plutus 1.73", in the pin
+     * {@code 7e72138b4}; {@code CostModels.hs:239-242}). The first {@value
+     * #PLUTUS_V4_COST_MODEL_PARAMS} are the old vector and the rest append the PlutusV3 growth and
+     * the batch-7 builtins.
+     */
+    public static final int PLUTUS_V4_COST_MODEL_PARAMS_W49 = 369;
+
+    /**
+     * How many values the genesis {@code plutusV4CostModel} of a generation carries: {@value
+     * #PLUTUS_V4_COST_MODEL_PARAMS_W49} under rc-2026w49, {@value #PLUTUS_V4_COST_MODEL_PARAMS}
+     * before it. The rc-2026w49 ledger parses the array strictly, so the previous 251-value
+     * document is refused there, just as the 369-value one is below it.
+     */
+    public static int plutusV4CostModelParams(boolean w49) {
+      return w49 ? PLUTUS_V4_COST_MODEL_PARAMS_W49 : PLUTUS_V4_COST_MODEL_PARAMS;
+    }
+
+    /**
+     * Keeps the cost-model vector immutable and checks its length is a known generation's. The
+     * exact length for the document's generation is enforced by the parser ({@link
+     * #plutusV4CostModelParams}).
+     */
     public W41GenesisParams {
       plutusV4CostModel = List.copyOf(plutusV4CostModel);
-      if (plutusV4CostModel.size() != PLUTUS_V4_COST_MODEL_PARAMS) {
+      int n = plutusV4CostModel.size();
+      if (n != PLUTUS_V4_COST_MODEL_PARAMS && n != PLUTUS_V4_COST_MODEL_PARAMS_W49) {
         throw new IllegalArgumentException(
             "plutusV4CostModel must carry "
                 + PLUTUS_V4_COST_MODEL_PARAMS
-                + " values, got "
-                + plutusV4CostModel.size());
+                + " (rc-2026w42) or "
+                + PLUTUS_V4_COST_MODEL_PARAMS_W49
+                + " (rc-2026w49) values, got "
+                + n);
       }
     }
 
@@ -541,7 +569,10 @@ public record DijkstraGenesis(
         unitRatio(m, "perasQuorumThresholdSafetyMargin"),
         word(m, multiAssetKey, Long.MAX_VALUE),
         word(m, "refInputsCostPerDatumByte", Long.MAX_VALUE),
-        plutusV4CostModel(m));
+        plutusV4CostModel(
+            m,
+            multiAssetKey.equals(
+                com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY)));
   }
 
   /**
@@ -550,11 +581,12 @@ public record DijkstraGenesis(
    * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:450}). The key is required; the value
    * is a JSON array (the {@code Array} the parser takes, never the object form) of {@code Int64}
    * values, an integral JSON number within that range ({@code parseJSON :: [Int64]}); and since the
-   * parse is not lenient, exactly {@link W41GenesisParams#PLUTUS_V4_COST_MODEL_PARAMS} of them
-   * ({@code guardNumberOfParameters}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
+   * parse is not lenient, exactly {@link W41GenesisParams#plutusV4CostModelParams} of them ({@code
+   * guardNumberOfParameters}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/
    * CostModels.hs:188-203}).
    */
-  private static List<Long> plutusV4CostModel(Map<?, ?> m) {
+  private static List<Long> plutusV4CostModel(Map<?, ?> m, boolean w49) {
+    int expected = W41GenesisParams.plutusV4CostModelParams(w49);
     String key = "plutusV4CostModel";
     if (!m.containsKey(key)) {
       throw new IllegalArgumentException(
@@ -564,13 +596,15 @@ public record DijkstraGenesis(
       throw new IllegalArgumentException(
           "dijkstra-genesis: expected a JSON array for '" + key + "', got " + m.get(key));
     }
-    if (values.size() != W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS) {
+    if (values.size() != expected) {
       throw new IllegalArgumentException(
           "dijkstra-genesis: '"
               + key
               + "' must carry exactly "
-              + W41GenesisParams.PLUTUS_V4_COST_MODEL_PARAMS
-              + " parameters (costModelInitParamCount PlutusV4), got "
+              + expected
+              + " parameters (costModelInitParamCount PlutusV4"
+              + (w49 ? ", rc-2026w49" : ", rc-2026w42")
+              + "), got "
               + values.size());
     }
     List<Long> out = new java.util.ArrayList<>(values.size());

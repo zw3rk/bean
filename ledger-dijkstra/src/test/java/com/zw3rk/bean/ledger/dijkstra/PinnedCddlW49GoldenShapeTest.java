@@ -84,7 +84,7 @@ final class PinnedCddlW49GoldenShapeTest {
         954, new String(cddl, StandardCharsets.UTF_8).split("\n", -1).length - 1, "954 lines");
     assertEquals(UPSTREAM_W49_CDDL_SHA256, PinnedCddl.W49_CDDL_SHA256);
     assertEquals(PinnedCddl.W49_CDDL_SHA256, PinnedCddl.cddlSha256(LeiosPrototype.W49));
-    assertEquals("cf400247eedcc2d442e89bbdd48ac3e79c977f66", PinnedCddl.commit(LeiosPrototype.W49));
+    assertEquals("7e72138b4b4979d6b3159ea5c3adcd2c290f9e7f", PinnedCddl.commit(LeiosPrototype.W49));
     assertTrue(PinnedCddl.matchesCddl(cddl, LeiosPrototype.W49));
   }
 

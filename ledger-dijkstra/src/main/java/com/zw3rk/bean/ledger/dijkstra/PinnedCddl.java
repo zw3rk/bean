@@ -131,16 +131,18 @@ public final class PinnedCddl {
 
   /**
    * {@code IntersectMBO/cardano-ledger} commit of the {@code rc-2026w49} leios-main line ({@code
-   * cf400247}, "Pin cardano-base leios-main: master with #707"; ouroboros-leios {@code b7e5a9447}
-   * carries the matching wire and certificate formats). The {@link LeiosPrototype#W49} generation
-   * is read against it. {@link LeiosPrototype#W42} keeps {@link #W41_COMMIT}.
+   * 7e72138b4}, "Follow #6226 in POOLUPDATE and its tests", the pin of cardano-node {@code
+   * 2d43d1c55} that the re-tagged rc-2026w49, ouroboros-leios {@code f29ddfb0e}, builds; it
+   * replaced {@code cf400247}, whose {@code dijkstra.cddl} and golden {@code tx.cbor} it leaves
+   * byte for byte unchanged). The {@link LeiosPrototype#W49} generation is read against it. {@link
+   * LeiosPrototype#W42} keeps {@link #W41_COMMIT}.
    *
    * <p>Against the W42 CDDL it uncompresses the BLS key material ({@code dijkstra.cddl:488} {@code
    * bls_key = [bls_pubkey : bytes .size 192, bls_possession_proof : bytes .size 96]},
    * cardano-ledger #6290) and resolves the type-level proof of possession (#6226). The W42 vendored
    * files stay as they are.
    */
-  public static final String W49_COMMIT = "cf400247eedcc2d442e89bbdd48ac3e79c977f66";
+  public static final String W49_COMMIT = "7e72138b4b4979d6b3159ea5c3adcd2c290f9e7f";
 
   /**
    * Lower-case hex sha-256 of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at {@link
@@ -173,8 +175,8 @@ public final class PinnedCddl {
   }
 
   /**
-   * The pinned CDDL sha-256 of {@code prototype}: {@link #CDDL_SHA256}, {@link
-   * #W41_CDDL_SHA256} or {@link #W49_CDDL_SHA256}.
+   * The pinned CDDL sha-256 of {@code prototype}: {@link #CDDL_SHA256}, {@link #W41_CDDL_SHA256} or
+   * {@link #W49_CDDL_SHA256}.
    */
   public static String cddlSha256(LeiosPrototype prototype) {
     return switch (prototype) {

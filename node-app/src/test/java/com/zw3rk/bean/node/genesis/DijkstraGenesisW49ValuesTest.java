@@ -46,7 +46,7 @@ final class DijkstraGenesisW49ValuesTest {
   }
 
   private static String w49() throws IOException {
-    return w41().replace("refInputsCostPerMultiAssetPolicy", "refInputsCostPerMultiAssetByte");
+    return W49GenesisFixtures.fromW42Synthetic(w41());
   }
 
   /** (+) The renamed document is W49 and the value is preserved. */
