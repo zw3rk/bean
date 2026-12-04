@@ -32,9 +32,39 @@ public final class HandshakeClient {
    * never the block wire — but it stops a v16 peer negotiating <em>down</em> to v14. V_15 adds SRV
    * support; V_16 adds an (experimental) {@code perasSupport} versionData field that bean encodes
    * {@code false} (no Peras), so no Peras mini-protocol is ever negotiated on. Both the initiator
-   * ({@link #negotiate}) and responder ({@link HandshakeServer#respond}) default to this ceiling.
+   * ({@link #negotiate}) and responder ({@link HandshakeServer#respond}) default to {@link
+   * #maxNegotiableVersion()}, which a W49 boot raises to 17 for {@code NodeToNodeV_17}.
    */
   public static final int MAX_VERSION = 16;
+
+  /**
+   * Highest N2N version this process offers or accepts. Defaults to {@link #MAX_VERSION}; a {@code
+   * --leios} boot for the rc-2026w49 generation raises it to 17 ({@link #useMaxNegotiableVersion})
+   * so bean offers and accepts the {@code NodeToNodeV_17} the respin negotiates Leios over. All
+   * other generations stay on 16, byte-for-byte as before. Volatile: the boot writes it once
+   * before any handshake runs; tests set and reset it around the W49 cases.
+   */
+  private static volatile int maxNegotiableVersion = MAX_VERSION;
+
+  /**
+   * The highest N2N version this process offers ({@code proposeVersions}) or accepts ({@code
+   * Handshake.knownVersion}): 17 once a W49 boot raised it, else {@link #MAX_VERSION}.
+   */
+  public static int maxNegotiableVersion() {
+    return maxNegotiableVersion;
+  }
+
+  /**
+   * Composition-root setter for {@link #maxNegotiableVersion()}: a {@code --leios} boot calls it
+   * once with 17 for the W49 generation and 16 otherwise. Tests only: reset to {@link
+   * #MAX_VERSION} afterwards.
+   */
+  public static void useMaxNegotiableVersion(int version) {
+    if (version < Handshake.MIN_VERSION) {
+      throw new IllegalArgumentException("max negotiable N2N version below MIN_VERSION: " + version);
+    }
+    maxNegotiableVersion = version;
+  }
 
   /**
    * BEAN-AR2-20260818-15 — <b>total wall-clock budget for the peer's reply to our proposal</b>,

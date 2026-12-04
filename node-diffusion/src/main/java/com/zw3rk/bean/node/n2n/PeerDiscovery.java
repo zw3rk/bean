@@ -210,7 +210,7 @@ public final class PeerDiscovery {
               mux.channel(MiniProtocolId.HANDSHAKE),
               networkMagic,
               Handshake.MIN_VERSION,
-              HandshakeClient.MAX_VERSION,
+              HandshakeClient.maxNegotiableVersion(),
               true,
               1,
               remainingNanos(deadlineNanos));

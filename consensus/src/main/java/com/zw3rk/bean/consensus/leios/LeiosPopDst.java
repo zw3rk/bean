@@ -80,6 +80,10 @@ public final class LeiosPopDst {
       // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
       // "_XMD:SHA-256_SSWU_RO_POP_".
       case W42 -> BlsVote.PopDst.POP_SUITE;
+      // W49 keeps the same proof-of-possession ciphersuite: the rc-2026w49 pin's cardano-base
+      // still fixes the DSTs internally to the BLS12381 MinSig POP scheme (cardano-keys #14
+      // constructs proofs against that same API), so the IETF POP tag is unchanged.
+      case W49 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

@@ -1652,7 +1652,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // own capacity), so unlike the Refused branch below it is only counted, never recorded
         // against the peer.
         List<Integer> supported = new ArrayList<>();
-        for (int v = Handshake.MIN_VERSION; v <= HandshakeClient.MAX_VERSION; v++) {
+        for (int v = Handshake.MIN_VERSION; v <= HandshakeClient.maxNegotiableVersion(); v++) {
           supported.add(v);
         }
         handshakeChannel.send(Handshake.refuseVersionMismatch(supported));
@@ -1680,7 +1680,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                 proposal,
                 b.magic(),
                 Handshake.MIN_VERSION,
-                HandshakeClient.MAX_VERSION,
+                HandshakeClient.maxNegotiableVersion(),
                 sharing != null ? 1 : 0,
                 multiNetwork);
         if (!(handshake instanceof HandshakeResult.Accepted)) {

@@ -238,9 +238,10 @@ final class BootConfigStage {
     refuseMalformedSchedule(nodeConfig.keys(), nodeConfig.loaded(), shelleyGenesis);
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
-    // 24 top-level keys is W42, and any other count is refused.
+    // A 24-key document is W42 with refInputsCostPerMultiAssetPolicy and W49 with
+    // refInputsCostPerMultiAssetByte (the rc-2026w49 rename); any other count is refused.
     // -Dcardano.bean.leios.prototype
-    // may only assert that count; a contradiction refuses boot.
+    // may only assert that reading; a contradiction refuses boot.
     //
     // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
     // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
@@ -276,18 +277,28 @@ final class BootConfigStage {
                   () ->
                       new IllegalArgumentException(
                           "--leios requires dijkstra-genesis.json beside the shelley genesis:"
-                              + " 24 top-level keys is W42"));
+                              + " a 24-key document is W42 (refInputsCostPerMultiAssetPolicy)"
+                              + " or W49 (refInputsCostPerMultiAssetByte)"));
       LeiosPrototype.requireAssertionAgrees(leiosPrototype);
-      // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
-      // A v1 mode that contradicts it stops the boot here.
+      // Under W42+ the era decides the forged header shape (the 12-field header w42 left
+      // unchanged, which W49 keeps). A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42. arm() accepts it.
+      // A 24-key genesis is W42 or W49. arm() accepts either.
       LeiosPrototype.arm(leiosPrototype);
+      // The N2N handshake ceiling follows the generation: W49 offers and accepts
+      // NodeToNodeV_17 with the peras version-data field at V17 (the rc-2026w49 pin's
+      // minPerasVersion); every other generation stays on 16 with the field at V16.
+      boolean w49 = leiosPrototype == LeiosPrototype.W49;
+      com.zw3rk.bean.network.protocols.handshake.HandshakeClient.useMaxNegotiableVersion(
+          w49 ? 17 : 16);
+      com.zw3rk.bean.network.protocols.handshake.Handshake.usePerasSupportFromVersion(
+          w49 ? 17 : 16);
       if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
         // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
+        // The W49 rename changed only the genesis key, so the served entries are identical.
         com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
-            dijkstraGenesis.orElseThrow().w42ParameterEntries());
+            dijkstraGenesis.orElseThrow().parameterEntries());
       }
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
           leiosPrototype.atLeast(LeiosPrototype.W42)

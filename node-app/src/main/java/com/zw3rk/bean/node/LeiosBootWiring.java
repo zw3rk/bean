@@ -221,10 +221,14 @@ final class LeiosBootWiring {
   /**
    * The one {@link LeiosPrototype} → {@link WireGeneration} mapping. {@link LeiosPrototype#NONE}
    * speaks {@link WireGeneration#W36}. {@link LeiosPrototype#W42} speaks {@link
-   * WireGeneration#W42}, which shares the rc-2026w41 tag tables until a later batch splits {@code
-   * MsgLeiosBlockTxs}. The protocols package does not read {@link LeiosPrototype}.
+   * WireGeneration#W42}, which shares the rc-2026w41 tag tables. {@link LeiosPrototype#W49}
+   * speaks {@link WireGeneration#W49}, the frozen {@code leios-main} shapes on the same tags.
+   * The protocols package does not read {@link LeiosPrototype}.
    */
   static WireGeneration wireOf(LeiosPrototype prototype) {
+    if (prototype != null && prototype.atLeast(LeiosPrototype.W49)) {
+      return WireGeneration.W49;
+    }
     if (prototype != null && prototype.atLeast(LeiosPrototype.W42)) {
       return WireGeneration.W42;
     }
@@ -761,7 +765,9 @@ final class LeiosBootWiring {
                   }
                 },
                 leiosParamsForEpoch,
-                com.zw3rk.bean.ledger.conway.LeiosPrototype.active()));
+                com.zw3rk.bean.ledger.conway.LeiosPrototype.active()),
+            // The W49 LeiosCertTooEarly gate reads the certifying epoch's minCertificationGap.
+            leiosParamsForEpoch);
     // WS89: leiosCommitteeDistributionForEpoch(E) answers only while the ledger is IN E-1
     // (preview, the mark) or E itself (the set) — once the fold moves past E that epoch's
     // committee is gone for good, not merely stale. The periodic 30s warmer

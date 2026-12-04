@@ -158,6 +158,13 @@ public final class LeiosCertVerifier {
         return LeiosVoteTally.verify(
             committee, committeeKeys, parentAnnounceHash, cert, tauNum, tauDen);
       } else if (arity == 5) {
+        // The 5-element CIP-0164 certificate has no leios-main encoding (upstream dijkstra.cddl
+        // leios_certificate is the 2-element form only). Under W49 it is refused outright; the
+        // pre-freeze wire keeps decoding it.
+        if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+          return false;
+        }
         LeiosCertificate cert = LeiosCertificate.decode(certBytes);
         byte[] expected = expectedElectionId != null ? expectedElectionId : cert.electionId();
         return EbCertVerifier.verify(

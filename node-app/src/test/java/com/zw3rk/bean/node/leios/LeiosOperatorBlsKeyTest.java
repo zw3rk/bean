@@ -126,6 +126,37 @@ final class LeiosOperatorBlsKeyTest {
     assertTrue(BlsVote.verifyPossessionProof(vkey, pop));
   }
 
+  /**
+   * (+) Under W49 the on-chain slot carries the key uncompressed ({@code [bstr192, bstr48]},
+   * dijkstra.cddl {@code bls_key}, cardano-ledger #6304): the serialized form compresses back to
+   * the verification key, and the proof verifies against it.
+   */
+  @Test
+  void producesTheUncompressedOnChainSlotUnderW49() {
+    com.zw3rk.bean.ledger.conway.LeiosPrototype.arm(
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
+    try {
+      LeiosOperatorBlsKey key = new LeiosOperatorBlsKey(BigInteger.valueOf(0x5eed_1234L));
+      byte[] slot = key.leiosKeyRegistrationSlot();
+
+      CborReader r = new CborReader(MemorySegment.ofArray(slot));
+      assertEquals(2, r.readArrayHeader(), "leios_key is a 2-field group");
+      byte[] vkey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      byte[] pop = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+
+      assertEquals(192, vkey.length, "W49 carries the key uncompressed");
+      assertArrayEquals(
+          key.verificationKey(), BlsVote.compressG2PublicKey(vkey), "round-trips to the key");
+      // The operator signs under the generation's PoP tag (POP_SUITE on W49): the no-argument
+      // overload pins the pre-#695 default tag, so verify with the explicit one.
+      assertTrue(
+          BlsVote.verifyPossessionProof(
+              BlsVote.compressG2PublicKey(vkey), pop, BlsVote.PopDst.POP_SUITE));
+    } finally {
+      com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
+    }
+  }
+
   // ---- BEAN-ADR-20260817-26: a signing key is not written with the bare umask
   // -----------------
 

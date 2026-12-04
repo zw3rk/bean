@@ -100,6 +100,24 @@ public final class BlsVote {
     /** The 96-byte compressed G2 public key for a secret key: {@code pk = sk · g2}. */
     byte[] publicKey(BigInteger secretKey);
 
+    /**
+     * Compress a 192-byte uncompressed G2 public key, checking subgroup membership. A backend
+     * without curve arithmetic cannot answer.
+     */
+    default byte[] compressG2PublicKey(byte[] uncompressed) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G2 point");
+    }
+
+    /**
+     * Serialize a 96-byte compressed G2 public key to its 192-byte uncompressed form. A backend
+     * without curve arithmetic cannot answer.
+     */
+    default byte[] serializeG2PublicKey(byte[] compressed) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G2 point");
+    }
+
     /** {@code sigma = sk · H_{"Leios"}(aug ‖ message)} (48-byte G1). */
     byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message);
 
@@ -377,6 +395,29 @@ public final class BlsVote {
   /** The public key (96-byte compressed G2) for a secret key: {@code pk = sk · g2}. */
   public static byte[] publicKey(BigInteger secretKey) {
     return use().publicKey(secretKey);
+  }
+
+  /** Uncompressed G2 public-key size (bytes): {@code x ‖ y} over Fp2, big-endian. */
+  public static final int UNCOMPRESSED_PUBLIC_KEY_SIZE = 192;
+
+  /**
+   * Compress a 192-byte uncompressed G2 public key to its 96-byte compressed form, checking
+   * subgroup membership as cardano-base {@code blsUncompress} does. The rc-2026w49 ledger carries
+   * pool keys uncompressed (dijkstra.cddl {@code bls_key = [bytes .size 192, bytes .size 96]},
+   * cardano-ledger #6304); everything downstream of ingestion uses the compressed form. Throws
+   * {@link IllegalArgumentException} on a non-point or off-subgroup input.
+   */
+  public static byte[] compressG2PublicKey(byte[] uncompressed) {
+    return use().compressG2PublicKey(uncompressed);
+  }
+
+  /**
+   * Serialize a 96-byte compressed G2 public key to its 192-byte uncompressed form ({@code x ‖ y}
+   * over Fp2, big-endian) — the form the rc-2026w49 pool registration carries and the form the
+   * proof of possession signs over.
+   */
+  public static byte[] serializeG2PublicKey(byte[] compressed) {
+    return use().serializeG2PublicKey(compressed);
   }
 
   // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----

@@ -386,13 +386,25 @@ public sealed interface DemoLeiosFetch {
       BlockTxsShape shape,
       WireGeneration wire) {
     requireCollectionSize(txs.size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
+    if (wire.atLeast(WireGeneration.W49)) {
+      // Same frozen-shape gates as BlockTxs.encode: tag pin only, non-empty.
+      if (shape != BlockTxsShape.TAG_PIN) {
+        throw new IllegalArgumentException(
+            "LeiosFetch MsgLeiosBlockTxs on the W49 wire has the tag-pin shape only");
+      }
+      if (txs.isEmpty()) {
+        throw new IllegalArgumentException(
+            "LeiosFetch MsgLeiosBlockTxs on the W49 wire carries at least one transaction");
+      }
+    }
     int key = wire == WireGeneration.W36 ? 3 : 4;
     int total = 64 + bitmaps.size() * 16;
     for (byte[] tx : txs) {
       total += tx.length + 8;
     }
     CborWriter w = new CborWriter(total);
-    if (wire == WireGeneration.W42 && shape == BlockTxsShape.TAG_PIN) {
+    if ((wire == WireGeneration.W42 || wire.atLeast(WireGeneration.W49))
+        && shape == BlockTxsShape.TAG_PIN) {
       // 840e789b: definite list of #6.24(bytes), no echoed point or bitmaps.
       w.writeArrayHeader(2).writeUInt(key);
       w.writeArrayHeader(txs.size());
@@ -600,16 +612,40 @@ public sealed interface DemoLeiosFetch {
       case Block m -> {
         requireReferenceCount(m.references().size(), wire);
         w.writeArrayHeader(2).writeUInt(key);
-        w.writeEncoded(m.ebBytes()); // verbatim eb map — preserves the hashable bytes
+        if (wire.atLeast(WireGeneration.W49)) {
+          // Frozen shape (leiosfetch.cddl): the EB travels CBOR-in-CBOR, so a server can serve
+          // it without decoding. The verbatim map bytes stay the hashable bytes.
+          w.writeCborInCbor(m.ebBytes());
+        } else {
+          w.writeEncoded(m.ebBytes()); // verbatim eb map — preserves the hashable bytes
+        }
       }
       case BlockTxsRequest m -> {
+        if (wire.atLeast(WireGeneration.W49) && m.bitmaps().isEmpty()) {
+          // leiosfetch.cddl: 'txs_bitmap' MUST name at least one transaction offset.
+          throw new IllegalArgumentException(
+              "LeiosFetch MsgLeiosBlockTxsRequest on the W49 wire must name a transaction");
+        }
         w.writeArrayHeader(3).writeUInt(key);
         m.point().encode(w);
         encodeBitmaps(w, m.bitmaps(), wire);
       }
       case BlockTxs m -> {
         requireCollectionSize(m.txs().size(), wire.maxTxsPerEb(), "LeiosFetch transaction");
-        if (wire == WireGeneration.W42 && m.shape() == BlockTxsShape.TAG_PIN) {
+        if (wire.atLeast(WireGeneration.W49)) {
+          // Frozen shape: the tag pin only ([4, [* #6.24(bytes)]]), non-empty (leiosfetch.cddl
+          // txs = [+tx]). The published-binary echo shape has no W49 encoding.
+          if (m.shape() != BlockTxsShape.TAG_PIN) {
+            throw new IllegalArgumentException(
+                "LeiosFetch MsgLeiosBlockTxs on the W49 wire has the tag-pin shape only");
+          }
+          if (m.txs().isEmpty()) {
+            throw new IllegalArgumentException(
+                "LeiosFetch MsgLeiosBlockTxs on the W49 wire carries at least one transaction");
+          }
+        }
+        if ((wire == WireGeneration.W42 || wire.atLeast(WireGeneration.W49))
+            && m.shape() == BlockTxsShape.TAG_PIN) {
           // 840e789b LeiosDemoOnlyTestFetch.hs:319-323. Definite list; the decoder also
           // accepts indefinite. Each tx is #6.24(bytes) (encodeLeiosTx :1220-1222).
           w.writeArrayHeader(2).writeUInt(key);
@@ -641,7 +677,8 @@ public sealed interface DemoLeiosFetch {
   /**
    * {@code m}'s tag on {@code wire}'s table: W36 = ouroboros-consensus {@code 7db3f7c0} {@code
    * LeiosDemoOnlyTestFetch.hs:262-285} (kept at {@code cbd10033} {@code :275-298}); W41 = {@code
-   * 5cc95f4c} {@code :305-328}.
+   * 5cc95f4c} {@code :305-328}; W49 keeps the W41 numbers (leiosfetch.cddl at ouroboros-consensus
+   * {@code b7e5a9447}: {@code msgDone = 0} … {@code msgLeiosBlockTxs = 4}).
    */
   private static int key(DemoLeiosFetch m, WireGeneration wire) {
     return switch (wire) {
@@ -653,7 +690,7 @@ public sealed interface DemoLeiosFetch {
             case BlockTxs ignored -> 3;
             case Done ignored -> 9;
           };
-      case W41, W42 ->
+      case W41, W42, W49 ->
           switch (m) {
             case Done ignored -> 0;
             case BlockRequest ignored -> 1;
@@ -691,9 +728,78 @@ public sealed interface DemoLeiosFetch {
           case W36 -> decodeW36(r);
           case W41 -> decodeW41(r);
           case W42 -> decodeW42(r);
+          case W49 -> decodeW49(r);
         };
     requireMessageBytes(message, r.position() - start, wire);
     return message;
+  }
+
+  /**
+   * W49 LeiosFetch (ouroboros-leios {@code b7e5a9447}, leiosfetch.cddl): the W41 tag table with
+   * the frozen shapes. {@code MsgLeiosBlock} is {@code [2, #6.24(eb)]}; the request bitmap maps
+   * chunk index to 8-byte bitstring and must name a transaction; {@code MsgLeiosBlockTxs} is the
+   * non-empty tag pin only — the published-binary echo shape is refused.
+   */
+  private static DemoLeiosFetch decodeW49(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (key == 4) {
+      // leiosfetch.cddl: MsgLeiosBlockTxs is the tag pin [4, [* #6.24(bytes)]] only; the
+      // published-binary echo shape [4, point, bitmaps, txs] has no W49 decoding.
+      if (length != 2) {
+        throw new IllegalStateException(
+            "unexpected LeiosFetch key (4, length " + length + ") on the W49 wire");
+      }
+      return readBlockTxsW49(r);
+    }
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosFetch key (" + key + ", length " + length + ") on the W49 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new BlockRequest(DemoPoint.decode(r));
+      case 2 -> readBlockW49(r);
+      case 3 ->
+          new BlockTxsRequest(
+              DemoPoint.decode(r), decodeBitmaps(r, WireGeneration.W49));
+      default -> throw new IllegalStateException("unexpected LeiosFetch key " + key);
+    };
+  }
+
+  /**
+   * The frozen {@code MsgLeiosBlock}: {@code [2, #6.24(eb)]}. The tag-24 payload is the verbatim
+   * EB map bytes (they are what the hash is taken over); the references are validated out of
+   * those bytes exactly as the ledger's {@code deserialiseEndorserBlock} validates them: at most
+   * {@code maxEndorserBlockBytesSize} bytes, a non-empty map, no transaction named twice.
+   */
+  private static Block readBlockW49(DemoCbor r) {
+    long tag = r.readTag();
+    if (tag != 24) {
+      throw new IllegalStateException(
+          "LeiosFetch MsgLeiosBlock must be #6.24(eb), found tag " + tag);
+    }
+    byte[] ebBytes = r.readBytes();
+    if (ebBytes.length > LeiosResourceLimits.W41_MAX_EB_BYTES) {
+      throw new IllegalStateException(
+          "LeiosFetch endorser block of "
+              + ebBytes.length
+              + " bytes exceeds "
+              + LeiosResourceLimits.W41_MAX_EB_BYTES);
+    }
+    return readBlockBytes(ebBytes, WireGeneration.W49);
+  }
+
+  /**
+   * The frozen {@code MsgLeiosBlockTxs}: the tag pin only ({@code [4, [* #6.24(bytes)]]}) and
+   * non-empty (leiosfetch.cddl {@code txs = [+tx]}).
+   */
+  private static BlockTxs readBlockTxsW49(DemoCbor r) {
+    BlockTxs txs = readBlockTxsTagPin(r, WireGeneration.W49);
+    if (txs.txs().isEmpty()) {
+      throw new IllegalStateException("LeiosFetch MsgLeiosBlockTxs carries no transactions");
+    }
+    return txs;
   }
 
   /** The W36 decoder, unchanged: it reads the tag and ignores the list length. */
@@ -753,7 +859,7 @@ public sealed interface DemoLeiosFetch {
         throw new IllegalStateException(
             "unexpected LeiosFetch key (4, length " + length + ") on the W42 wire");
       }
-      return readBlockTxsW42(r);
+      return readBlockTxsTagPin(r, WireGeneration.W42);
     }
     if (length != w41Length(key)) {
       throw new IllegalStateException(
@@ -769,13 +875,12 @@ public sealed interface DemoLeiosFetch {
   }
 
   /**
-   * {@code [* #6.24(bytes)]}. A definite count above {@link WireGeneration#W42}'s {@code
-   * maxTxsPerEb} is refused before any transaction is read. An indefinite list is refused on the
-   * item that would pass that limit, also before that item is read ({@code 840e789b} {@code
-   * LeiosDemoOnlyTestFetch.hs:364-380}).
+   * {@code [* #6.24(bytes)]}. A definite count above {@code wire}'s {@code maxTxsPerEb} is refused
+   * before any transaction is read. An indefinite list is refused on the item that would pass that
+   * limit, also before that item is read ({@code 840e789b} {@code LeiosDemoOnlyTestFetch.hs:364-380}).
    */
-  private static BlockTxs readBlockTxsW42(DemoCbor r) {
-    int max = WireGeneration.W42.maxTxsPerEb();
+  private static BlockTxs readBlockTxsTagPin(DemoCbor r, WireGeneration wire) {
+    int max = wire.maxTxsPerEb();
     long n = r.readArrayLen();
     List<byte[]> txs;
     if (n < 0) {
@@ -848,6 +953,16 @@ public sealed interface DemoLeiosFetch {
   /** The {@code eb} payload of {@code MsgLeiosBlock}: {@code { txHash => size }}, verbatim. */
   private static Block readBlock(DemoCbor r, WireGeneration wire) {
     int ebStart = r.position(); // capture the verbatim eb-map bytes for hashing
+    Block block = readBlockBytes(r, wire);
+    return new Block(block.references(), r.slice(ebStart, r.position()));
+  }
+
+  /**
+   * Parse EB references out of {@code r} (positioned at the map) or out of the verbatim {@code
+   * ebBytes}. From W49 a transaction named twice is refused, as the ledger's {@code
+   * deserialiseEndorserBlock} refuses it (the pre-freeze wire left that to the ledger rule).
+   */
+  private static Block readBlockBytes(DemoCbor r, WireGeneration wire) {
     long n = r.readMapLen(); // eb = map { txHash => size }
     requireDeclaredCount(n, wire.maxTxsPerEb(), "LeiosFetch EB reference");
     if (n < wire.minTxsPerEb()) {
@@ -860,12 +975,18 @@ public sealed interface DemoLeiosFetch {
               + wire.maxTxsPerEb()
               + "]");
     }
+    boolean frozen = wire.atLeast(WireGeneration.W49);
     List<TxRef> refs = new ArrayList<>((int) Math.min(n, 1 << 16));
+    java.util.Set<com.zw3rk.bean.crypto.BytesKey> seen =
+        frozen ? new java.util.HashSet<>((int) Math.min(n, 1 << 16)) : null;
     for (long i = 0; i < n; i++) {
       byte[] hash = r.readBytes();
       if (hash.length != 32) {
         throw new IllegalStateException(
             "LeiosFetch transaction id must be exactly 32 bytes, got " + hash.length);
+      }
+      if (frozen && !seen.add(com.zw3rk.bean.crypto.BytesKey.of(hash))) {
+        throw new IllegalStateException("LeiosFetch EB names a transaction twice");
       }
       long size = r.readUInt();
       if (size < 0 || size > 0xFFFF_FFFFL) {
@@ -874,7 +995,13 @@ public sealed interface DemoLeiosFetch {
       }
       refs.add(new TxRef(hash, size));
     }
-    return new Block(refs, r.slice(ebStart, r.position()));
+    return new Block(refs, new byte[0]);
+  }
+
+  /** {@link #readBlockBytes(DemoCbor, WireGeneration)} over the verbatim EB map bytes. */
+  private static Block readBlockBytes(byte[] ebBytes, WireGeneration wire) {
+    Block parsed = readBlockBytes(new DemoCbor(ebBytes), wire);
+    return new Block(parsed.references(), ebBytes);
   }
 
   /** The {@code point, bitmaps, [* tx]} payload of {@code MsgLeiosBlockTxs}. */
@@ -930,22 +1057,58 @@ public sealed interface DemoLeiosFetch {
     }
   }
 
-  /** Encode TxBitmaps as an indefinite CBOR map {@code { word16 chunk => word64 bitmap }}. */
+  /**
+   * Encode TxBitmaps as an indefinite CBOR map. Chunk indices stay {@code word16} on every wire;
+   * values are {@code word64} before W49 and the frozen 8-byte bitstring from W49 ({@code
+   * txs_bitmap = {+ uint .size 2 => bytes .size 8}}, leiosfetch.cddl; consensus #2541). The map
+   * stays indefinite-length, exactly as upstream's {@code encodeCbor} writes it.
+   */
   private static void encodeBitmaps(CborWriter w, List<ChunkBitmap> bitmaps, WireGeneration wire) {
     validateBitmaps(bitmaps, wire.maxBitmapEntries());
+    boolean frozen = wire.atLeast(WireGeneration.W49);
     w.beginIndefiniteMap();
     for (ChunkBitmap cb : bitmaps) {
-      w.writeUInt(cb.chunk()).writeUInt(cb.bitmap());
+      w.writeUInt(cb.chunk());
+      if (frozen) {
+        w.writeBytes(bitmapToBytes(cb.bitmap()));
+      } else {
+        w.writeUInt(cb.bitmap());
+      }
     }
     w.writeBreak();
   }
 
+  /** A chunk bitmap as the frozen 8 raw bytes, MSB-first (bit 63-j names offset chunk*64+j). */
+  static byte[] bitmapToBytes(long bitmap) {
+    byte[] out = new byte[8];
+    for (int i = 0; i < 8; i++) {
+      out[i] = (byte) (bitmap >>> (56 - 8 * i));
+    }
+    return out;
+  }
+
+  /** The inverse of {@link #bitmapToBytes}: exactly 8 bytes, big-endian. */
+  static long bitmapFromBytes(byte[] bytes) {
+    if (bytes.length != 8) {
+      throw new IllegalStateException(
+          "LeiosFetch bitmap chunk must be 8 bytes, got " + bytes.length);
+    }
+    long bitmap = 0;
+    for (byte b : bytes) {
+      bitmap = (bitmap << 8) | (b & 0xFFL);
+    }
+    return bitmap;
+  }
+
   /**
-   * Decode an indefinite (or definite) {@code { word16 => word64 }} TxBitmaps map in {@code wire}'s
-   * domain.
+   * Decode an indefinite (or definite) TxBitmaps map in {@code wire}'s domain: {@code { word16 =>
+   * word64 }} before W49, {@code { word16 => bytes .size 8 }} from W49 (both map framings are
+   * accepted on every wire, as upstream's {@code decodeCbor} accepts both). W49 additionally
+   * refuses the empty map: a request MUST name at least one transaction offset.
    */
   private static List<ChunkBitmap> decodeBitmaps(DemoCbor r, WireGeneration wire) {
     int maxEntries = wire.maxBitmapEntries();
+    boolean frozen = wire.atLeast(WireGeneration.W49);
     List<ChunkBitmap> out = new ArrayList<>();
     long n = r.readMapLen();
     if (n < 0) { // indefinite
@@ -954,15 +1117,27 @@ public sealed interface DemoLeiosFetch {
           throw new IllegalStateException(
               "LeiosFetch bitmap limit exceeded: more than " + maxEntries);
         }
-        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt(), maxEntries);
+        addValidatedBitmap(
+            out, Math.toIntExact(r.readUInt()), readBitmapValue(r, frozen), maxEntries);
       }
     } else {
       requireDeclaredCount(n, maxEntries, "LeiosFetch bitmap");
       for (long i = 0; i < n; i++) {
-        addValidatedBitmap(out, Math.toIntExact(r.readUInt()), r.readUInt(), maxEntries);
+        addValidatedBitmap(
+            out, Math.toIntExact(r.readUInt()), readBitmapValue(r, frozen), maxEntries);
       }
     }
+    if (frozen && out.isEmpty()) {
+      // leiosfetch.cddl: 'txs_bitmap' MUST name at least one transaction offset (upstream
+      // decodeCbor's NoEntries for the empty map).
+      throw new IllegalStateException("LeiosFetch bitmap must name at least one chunk");
+    }
     return out;
+  }
+
+  /** One bitmap value: a {@code word64} uint before W49, an 8-byte bitstring from W49. */
+  private static long readBitmapValue(DemoCbor r, boolean frozen) {
+    return frozen ? bitmapFromBytes(r.readBytes()) : r.readUInt();
   }
 
   private static void requireDeclaredCount(long count, int max, String label) {

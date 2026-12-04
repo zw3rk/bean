@@ -171,7 +171,9 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    *
    * @param leiosPubKey the 96-byte compressed G2 verification key to register
    * @param leiosPossessionProof the 48-byte {@code createPossessionProofDSIGN} proof for it
-   * @return the verbatim {@code [bstr96, bstr48]} slot
+   * @return the verbatim slot: {@code [bstr96, bstr48]} — or, on a W49 boot, {@code [bstr192,
+   *     bstr48]} with the key serialized uncompressed, the form the rc-2026w49 ledger carries
+   *     (dijkstra.cddl {@code bls_key}, cardano-ledger #6304)
    * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
    *     not verify against the key
    */
@@ -184,6 +186,13 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
               + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
               + " key's own compressed bytes. Registering an unverifiable proof leaves the pool's"
               + " committee seat KEYLESS — seated, silently unable to vote");
+    }
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+      // The proof verifies against the compressed form, whose serialization is exactly the
+      // uncompressed form — so the checks above already prove this slot.
+      return PoolParameters.encodeUncompressedLeiosKey(
+          BlsVote.serializeG2PublicKey(leiosPubKey), leiosPossessionProof);
     }
     return slot;
   }

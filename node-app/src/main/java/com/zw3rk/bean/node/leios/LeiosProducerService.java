@@ -6043,7 +6043,7 @@ public final class LeiosProducerService {
                       new DemoLeiosNotify.Vote(
                           ctx.rbHash,
                           voterId,
-                          BlsVote.signDemoVote(secret, LeiosVoteTally.preimage(ctx.rbHash)));
+                          BlsVote.signDemoVote(secret, LeiosVoteTally.signableMessage(ctx.rbHash)));
                   if (signNanos != null) {
                     signNanos[0] += System.nanoTime() - signStart;
                   }

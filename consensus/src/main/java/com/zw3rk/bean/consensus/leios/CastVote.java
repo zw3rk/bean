@@ -21,7 +21,7 @@ import java.util.Arrays;
 /**
  * One committee vote as {@link LeiosVoteTally} consumes it: the announcing RB header hash the vote
  * binds, the {@code voter_id} seat it claims in the <b>network's</b> committee ordering, and the
- * 48-byte BLS signature over {@link LeiosVoteTally#preimage(byte[])}.
+ * 48-byte BLS signature over {@link LeiosVoteTally#signableMessage(byte[])}.
  *
  * <p><b>Why consensus owns this record.</b> The bytes arrive as {@code DemoLeiosNotify.Vote}, a
  * <em>pre-freeze</em> record from the network layer's Leios demo-wire package: that package

@@ -93,6 +93,34 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return Bls12381.g2ScalarMul(G2_GENERATOR, reduce(secretKey));
   }
 
+  @Override
+  public byte[] compressG2PublicKey(byte[] uncompressed) {
+    Objects.requireNonNull(uncompressed, "uncompressed");
+    if (uncompressed.length != BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException(
+          "uncompressed G2 public key must be "
+              + BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE
+              + " bytes, got "
+              + uncompressed.length);
+    }
+    // g2CompressSerialized deserializes x ‖ y, checks the subgroup, and returns the
+    // compressed point.
+    return Bls12381.g2CompressSerialized(uncompressed.clone());
+  }
+
+  @Override
+  public byte[] serializeG2PublicKey(byte[] compressed) {
+    Objects.requireNonNull(compressed, "compressed");
+    if (compressed.length != BlsVote.PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException(
+          "compressed G2 public key must be "
+              + BlsVote.PUBLIC_KEY_SIZE
+              + " bytes, got "
+              + compressed.length);
+    }
+    return Bls12381.g2Serialize(compressed.clone());
+  }
+
   // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----
   //
   // A vote signs under DST "Leios" with the election id (eid) as the hash-to-curve AUGMENTATION:

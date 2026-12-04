@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.OperationalCert;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
@@ -32,6 +33,7 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /** Tests for {@link LeiosCertVerifier} and {@link DijkstraBlock#extractLeiosCert}. */
@@ -100,6 +102,58 @@ final class LeiosCertVerifierTest {
     }
     byte[] agg = BlsVote.aggregateSignatures(sigs);
     return new LeiosCertificate(eid, parentHash, signers, List.of(), agg).encode();
+  }
+
+  /** A 2-element certificate signed over the raw announcing hash (the W49 message). */
+  private static byte[] createRawMessageCert(
+      LeiosCommittee c, List<Integer> signers, byte[] parentHash) {
+    List<byte[]> sigs = new ArrayList<>();
+    for (int id : signers) {
+      BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(c.member(id).orElseThrow().poolId());
+      sigs.add(BlsVote.signDemoVote(sk, parentHash));
+    }
+    byte[] agg = BlsVote.aggregateSignatures(sigs);
+    byte[] bitfield = LeiosCert.bitfield(c.size(), signers);
+    return new LeiosCert(bitfield, agg).encode();
+  }
+
+  @AfterEach
+  void resetPrototype() {
+    LeiosPrototype.resetForTesting();
+  }
+
+  @Test
+  void w49RefusesTheArity5Certificate() {
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    byte[] parentHash = rbHash(30);
+    byte[] cert = createCip164Cert(c, List.of(1, 2), eid(3), parentHash);
+    // Off W49 the 5-element CIP-0164 form verifies (the pre-freeze behaviour).
+    assertTrue(LeiosCertVerifier.verify(cert, parentHash, c, k, TAU_NUM, TAU_DEN));
+    // Under W49 it is refused: leios-main carries the 2-element form only.
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    assertFalse(LeiosCertVerifier.verify(cert, parentHash, c, k, TAU_NUM, TAU_DEN));
+  }
+
+  @Test
+  void w49VerifiesTheRawMessageCertificate() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    byte[] parentHash = rbHash(31);
+    // Seats {1, 2} = 500 >= 450, signed over the raw hash as upstream does.
+    byte[] cert = createRawMessageCert(c, List.of(1, 2), parentHash);
+    assertTrue(LeiosCertVerifier.verify(cert, parentHash, c, k, TAU_NUM, TAU_DEN));
+  }
+
+  @Test
+  void rawMessageCertificateDoesNotVerifyOffW49() {
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    byte[] parentHash = rbHash(32);
+    byte[] cert = createRawMessageCert(c, List.of(1, 2), parentHash);
+    // Unarmed the verifier expects the 34-byte preimage signature.
+    assertFalse(LeiosCertVerifier.verify(cert, parentHash, c, k, TAU_NUM, TAU_DEN));
   }
 
   @Test

@@ -148,7 +148,7 @@ public record LeiosBlsStake(
    *
    * @param rawLeiosKey the captured slot, or empty for a pool that registered no key
    * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not {@code [bstr96,
-   *     bstr48]}
+   *     bstr48]} — or, on a W49 boot, {@code [bstr192, bstr48]}
    */
   public static LeiosBlsStake fromRegistration(
       byte[] poolId,
@@ -169,6 +169,21 @@ public record LeiosBlsStake(
     byte[] proof = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
+    }
+    if (pubKey.length == com.zw3rk.bean.crypto.BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE) {
+      // The rc-2026w49 ledger carries pool keys uncompressed. Compress before committee use;
+      // anything downstream of here speaks the 96-byte form. Off W49 a 192-byte slot is
+      // malformed (the decode boundary refused it).
+      if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+          != com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+        throw new CborException(
+            "leios_key verification key must be 96 bytes but found 192");
+      }
+      try {
+        pubKey = com.zw3rk.bean.crypto.BlsVote.compressG2PublicKey(pubKey);
+      } catch (IllegalArgumentException notAPoint) {
+        throw new CborException("leios_key verification key is not a G2 subgroup point");
+      }
     }
     return new LeiosBlsStake(poolId, stake, sigmaNumerator, sigmaDenominator, pubKey, proof);
   }

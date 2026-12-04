@@ -270,6 +270,15 @@ public record PoolParameters(
   public static final int LEIOS_PUBKEY_SIZE = 96;
 
   /**
+   * {@code leios_pubkey} in its uncompressed form — {@code x ‖ y} over Fp2, big-endian. The
+   * rc-2026w49 ledger carries pool keys this way (dijkstra.cddl {@code bls_key = [bytes .size
+   * 192, bytes .size 96]}, cardano-ledger #6304); everything downstream of ingestion uses the
+   * {@link #LEIOS_PUBKEY_SIZE} compressed form (see {@link
+   * com.zw3rk.bean.crypto.BlsVote#compressG2PublicKey}).
+   */
+  public static final int LEIOS_UNCOMPRESSED_PUBKEY_SIZE = 192;
+
+  /**
    * {@code leios_possessionproof} — a <b>single</b> compressed G1 point: cardano-base's {@code
    * createPossessionProofDSIGN minSigPoPDST sk = signDSIGN minSigPoPDST (rawEncodeFixedSized vk)
    * sk}. This is <em>not</em> the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof.
@@ -341,6 +350,41 @@ public record PoolParameters(
   }
 
   /**
+   * Encode a {@code leios_key} slot carrying the key uncompressed ({@code [bstr192, bstr48]}) —
+   * the form the rc-2026w49 ledger carries (dijkstra.cddl {@code bls_key}, cardano-ledger #6304).
+   * The proof half is unchanged (still 48 bytes). The caller proves the key first ({@link
+   * com.zw3rk.bean.node.leios.LeiosOperatorBlsKey#verifiedRegistrationSlot} verifies the proof
+   * against the compressed form, whose serialization is this form).
+   */
+  public static byte[] encodeUncompressedLeiosKey(
+      byte[] leiosUncompressedPubKey, byte[] leiosPossessionProof) {
+    java.util.Objects.requireNonNull(leiosUncompressedPubKey, "leiosUncompressedPubKey");
+    java.util.Objects.requireNonNull(leiosPossessionProof, "leiosPossessionProof");
+    if (leiosUncompressedPubKey.length != LEIOS_UNCOMPRESSED_PUBKEY_SIZE) {
+      throw new IllegalArgumentException(
+          "leios_pubkey must be "
+              + LEIOS_UNCOMPRESSED_PUBKEY_SIZE
+              + " bytes (uncompressed G2) but found "
+              + leiosUncompressedPubKey.length);
+    }
+    if (leiosPossessionProof.length != LEIOS_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "leios_possessionproof must be "
+              + LEIOS_POSSESSION_PROOF_SIZE
+              + " bytes (compressed G1) but found "
+              + leiosPossessionProof.length);
+    }
+    byte[] slot =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(leiosUncompressedPubKey)
+            .writeBytes(leiosPossessionProof)
+            .toByteArray();
+    requireWellFormedLeiosKey(slot); // encoder and decoder share one structural gate
+    return slot;
+  }
+
+  /**
    * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} — <b>one</b>
    * complete CBOR item and nothing after it.
    *
@@ -360,13 +404,38 @@ public record PoolParameters(
     if (fields != 2 && fields != -1) {
       throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
     }
-    requireLeiosKeyBytes(r, LEIOS_PUBKEY_SIZE, "verification key");
+    requireLeiosPubKeyBytes(r);
     requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
     if (r.hasRemaining()) {
       throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
+    }
+  }
+
+  /**
+   * Require the {@code leios_key} verification key: 96 compressed bytes — or, on a W49 boot, the
+   * 192 uncompressed bytes the rc-2026w49 ledger carries (dijkstra.cddl {@code bls_key},
+   * cardano-ledger #6304). The verbatim capture is unchanged either way; extraction compresses
+   * the 192-byte form before committee use.
+   */
+  private static void requireLeiosPubKeyBytes(CborReader r) {
+    long actual = r.readByteString().byteSize();
+    boolean compressed = actual == LEIOS_PUBKEY_SIZE;
+    boolean uncompressed =
+        actual == LEIOS_UNCOMPRESSED_PUBKEY_SIZE
+            && LeiosPrototype.active() == LeiosPrototype.W49;
+    if (!compressed && !uncompressed) {
+      throw new CborException(
+          "leios_key verification key must be "
+              + LEIOS_PUBKEY_SIZE
+              + " bytes"
+              + (LeiosPrototype.active() == LeiosPrototype.W49
+                  ? " or " + LEIOS_UNCOMPRESSED_PUBKEY_SIZE
+                  : "")
+              + " but found "
+              + actual);
     }
   }
 

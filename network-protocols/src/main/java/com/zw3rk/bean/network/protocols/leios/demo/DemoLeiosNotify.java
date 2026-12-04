@@ -94,6 +94,13 @@ public sealed interface DemoLeiosNotify {
   int MAX_VOTES = LeiosResourceLimits.MAX_VOTES_PER_MESSAGE;
 
   /**
+   * Frozen per-batch vote cap: {@code maxLeiosVotesPerMessage = 16} (leiosnotify.cddl {@code
+   * msgLeiosVotes = [7, [1*16 vote]]} at ouroboros-consensus {@code b7e5a9447}). A batch carries
+   * at least one vote.
+   */
+  int MAX_VOTES_W49 = 16;
+
+  /**
    * The 12-field Dijkstra {@code header_body}: the 10 Praos fields + {@code leios_certified} and
    * {@code leios_announcement}. Mirrors {@code BlockHeader}'s own (private) constant — an interface
    * cannot hold a private field, hence the exported name.
@@ -320,6 +327,14 @@ public sealed interface DemoLeiosNotify {
         m.point().encode(w);
       }
       case Votes m -> {
+        if (wire.atLeast(WireGeneration.W49)
+            && (m.votes().isEmpty() || m.votes().size() > MAX_VOTES_W49)) {
+          // Frozen shape: [1*16 vote]. The pre-freeze wire also encoded the empty and
+          // oversized batches.
+          throw new IllegalArgumentException(
+              "LeiosNotify MsgLeiosVotes on the W49 wire carries 1..16 votes, got "
+                  + m.votes().size());
+        }
         w.writeArrayHeader(2).writeUInt(key);
         w.writeArrayHeader(m.votes().size());
         for (Vote v : m.votes()) {
@@ -371,7 +386,8 @@ public sealed interface DemoLeiosNotify {
             case Canceled ignored ->
                 throw new IllegalArgumentException("LeiosNotify MsgCanceled has no W36 encoding");
           };
-      case W41, W42 ->
+      // W49 keeps the W41 numbers (leiosnotify.cddl at ouroboros-consensus b7e5a9447).
+      case W41, W42, W49 ->
           switch (m) {
             case Done ignored -> 0;
             case Quit ignored -> 1;
@@ -405,6 +421,37 @@ public sealed interface DemoLeiosNotify {
     return switch (wire) {
       case W36 -> decodeW36(r);
       case W41, W42 -> decodeW41(r);
+      case W49 -> decodeW49(r);
+    };
+  }
+
+  /**
+   * W49 LeiosNotify (ouroboros-leios {@code b7e5a9447}, leiosnotify.cddl): the W41 tag table with
+   * one frozen gate — {@code MsgLeiosVotes} carries 1..16 votes ({@code [1*16 vote]}, {@code
+   * maxLeiosVotesPerMessage = 16}). The empty and oversized batches the pre-freeze wire decoded
+   * are refused.
+   */
+  private static DemoLeiosNotify decodeW49(DemoCbor r) {
+    long length = r.readArrayLen();
+    long key = r.readUInt();
+    if (length != w41Length(key)) {
+      throw new IllegalStateException(
+          "unexpected LeiosNotify key (" + key + ", length " + length + ") on the W49 wire");
+    }
+    return switch ((int) key) {
+      case 0 -> new Done();
+      case 1 -> new Quit();
+      case 2 -> new Canceled();
+      case 3 -> new RequestNext();
+      case 4 -> readAnnouncement(r, false);
+      case 5 -> {
+        DemoPoint p = DemoPoint.decode(r);
+        long sz = r.readUInt();
+        yield new BlockOffer(p, requireWord32EbSize(sz));
+      }
+      case 6 -> new BlockTxsOffer(DemoPoint.decode(r));
+      case 7 -> readVotes(r, MAX_VOTES_W49);
+      default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
     };
   }
 
@@ -508,7 +555,15 @@ public sealed interface DemoLeiosNotify {
 
   /** The {@code [* vote]} payload of {@code MsgLeiosVotes}, the same at every generation. */
   private static Votes readVotes(DemoCbor r) {
-    long n = requireDeclaredCount(r.readArrayLen(), MAX_VOTES, "LeiosNotify vote");
+    return readVotes(r, MAX_VOTES);
+  }
+
+  /** {@link #readVotes(DemoCbor)} with an explicit per-batch cap (1..cap, both enforced). */
+  private static Votes readVotes(DemoCbor r, int maxVotes) {
+    long n = requireDeclaredCount(r.readArrayLen(), maxVotes, "LeiosNotify vote");
+    if (n < 1) {
+      throw new IllegalStateException("LeiosNotify MsgLeiosVotes carries no votes");
+    }
     List<Vote> votes = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
       long arity = r.readArrayLen();

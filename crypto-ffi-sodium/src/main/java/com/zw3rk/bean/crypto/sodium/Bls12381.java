@@ -104,6 +104,7 @@ public final class Bls12381 {
       HASH_TO_G1;
   private static final MethodHandle P2_UNCOMPRESS,
       P2_COMPRESS,
+      P2_DESERIALIZE,
       P2_AFFINE_COMPRESS,
       P2_AFFINE_SERIALIZE,
       P2_FROM_AFFINE,
@@ -192,6 +193,11 @@ public final class Bls12381 {
               FunctionDescriptor.of(
                   ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
       P2_COMPRESS = bindVoid("blst_p2_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P2_DESERIALIZE =
+          bind(
+              "blst_p2_deserialize",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
       P2_AFFINE_COMPRESS =
           bindVoid("blst_p2_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P2_AFFINE_SERIALIZE =
@@ -604,6 +610,35 @@ public final class Bls12381 {
       return compressed;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G2_uncompress", t);
+    }
+  }
+
+  /**
+   * Compress a 192-byte uncompressed G2 point ({@code blst_p2_affine_serialize} output — {@code x
+   * ‖ y} over Fp2, big-endian, the form the rc-2026w49 ledger carries pool keys in) to the
+   * canonical 96-byte compressed point. Deserialization checks the encoding names an on-curve
+   * point; subgroup membership is then checked explicitly, exactly as {@link #g2Uncompress}
+   * validates the 96-byte form.
+   */
+  public static byte[] g2CompressSerialized(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = bytesIn(arena, bytes, UNCOMP_G2, "G2 serialized");
+      MemorySegment affine = arena.allocate(P2_AFFINE);
+      int err = (int) P2_DESERIALIZE.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G2 deserialize failed (blst error " + err + ")");
+      }
+      if (!(boolean) P2_AFFINE_IN_G2.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G2_deserialize: point not in subgroup G2");
+      }
+      MemorySegment out = arena.allocate(COMP_G2);
+      P2_AFFINE_COMPRESS.invokeExact(out, affine);
+      byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+      cacheG2Affine(compressed, affine);
+      return compressed;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G2_compress_serialized", t);
     }
   }
 

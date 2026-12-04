@@ -298,6 +298,9 @@ public final class LeiosSeatCommittee {
       case NONE -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // W42 keeps the w36 cutoff: seatedLeiosCandidates is unchanged from the live line.
       case W42 -> selectTopByCount(distribution, params.committeeSize());
+      // W49 keeps the same cutoff: selectLeiosCommittee is unchanged at the rc-2026w49 pin
+      // (cardano-ledger State/Leios.hs: top committeeSize by stake, ties by ascending pool id).
+      case W49 -> selectTopByCount(distribution, params.committeeSize());
     };
   }
 

@@ -129,23 +129,50 @@ public final class PinnedCddl {
       "0d0161f67a79e7270ef41bd3f0f7c28f33ba604238d083dc8e67e322f58df595";
 
   /**
-   * The ledger commit {@code prototype} is read against: {@link #COMMIT} or {@link #W41_COMMIT}.
+   * {@code IntersectMBO/cardano-ledger} commit of the {@code rc-2026w49} Musashi respin
+   * (cardano-node {@code 2570ee81}, {@code cabal.project}; {@code PINS.md}, "Pin comments").
+   * Wire artifact {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl}, vendored verbatim at {@code
+   * ledger-dijkstra/src/test/resources/golden/dijkstra-w49.cddl}; {@code PinnedCddlW49DriftTest}
+   * asserts the two agree. The {@link LeiosPrototype#W49} generation is read against it.
+   */
+  public static final String W49_COMMIT = "cf400247eedcc2d44289bbdd48ac3e79c977f66";
+
+  /**
+   * Lower-case hex sha-256 of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at {@link
+   * #W49_COMMIT} (954 lines, 29,721 bytes).
+   */
+  public static final String W49_CDDL_SHA256 =
+      "2d143bcb6763aa6d7512e9102df769ab3fc1f11549e553f568bab31741867c78";
+
+  /**
+   * Lower-case hex sha-256 of {@code eras/dijkstra/impl/golden/tx.cbor} at {@link #W49_COMMIT},
+   * vendored at {@code ledger-dijkstra/src/test/resources/golden/dijkstra-tx-w49.cbor}.
+   */
+  public static final String W49_GOLDEN_TX_SHA256 =
+      "1c3b62fdcaa22f0d19f49773d26b9861a44a51b80bbd6c6b646323b79767d98f";
+
+  /**
+   * The ledger commit {@code prototype} is read against: {@link #COMMIT}, {@link #W41_COMMIT} or
+   * {@link #W49_COMMIT}.
    */
   public static String commit(LeiosPrototype prototype) {
     return switch (prototype) {
       case NONE -> COMMIT;
       // W42's base is the rc-2026w41 pin. A later batch vendors the w42 CDDL.
       case W42 -> W41_COMMIT;
+      case W49 -> W49_COMMIT;
     };
   }
 
   /**
-   * The pinned CDDL sha-256 of {@code prototype}: {@link #CDDL_SHA256} or {@link #W41_CDDL_SHA256}.
+   * The pinned CDDL sha-256 of {@code prototype}: {@link #CDDL_SHA256}, {@link
+   * #W41_CDDL_SHA256} or {@link #W49_CDDL_SHA256}.
    */
   public static String cddlSha256(LeiosPrototype prototype) {
     return switch (prototype) {
       case NONE -> CDDL_SHA256;
       case W42 -> W41_CDDL_SHA256;
+      case W49 -> W49_CDDL_SHA256;
     };
   }
 
@@ -154,6 +181,7 @@ public final class PinnedCddl {
     return switch (prototype) {
       case NONE -> GOLDEN_TX_SHA256;
       case W42 -> W41_GOLDEN_TX_SHA256;
+      case W49 -> W49_GOLDEN_TX_SHA256;
     };
   }
 
