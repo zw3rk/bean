@@ -118,25 +118,19 @@ final class DijkstraGenesisW49PlutusV4CostModelTest {
         () -> CostModel.fromFlatList(CostModelParamOrder.PlutusLanguage.PLUTUS_V3, v4, template));
   }
 
-  /** (+/−) The object form of a V4 model follows the armed generation (369 vs 251 names). */
+  /** (+/−) The object form of a V4 model follows the document's generation (369 vs 251 names). */
   @Test
-  void theNamedFormOfTheV4ModelFollowsTheArmedGeneration() {
+  void theNamedFormOfTheV4ModelFollowsTheDocumentsGeneration() {
     List<String> names = CostModelParamOrder.names(CostModelParamOrder.PlutusLanguage.PLUTUS_V3);
     String full = named(names, 369);
     String old = named(names, 251);
-    try {
-      LeiosPrototype.resetForTesting();
-      assertEquals(251, GenesisParamInputs.extraCostModels(extra(old)).get(3).length);
-      assertThrows(
-          IllegalArgumentException.class, () -> GenesisParamInputs.extraCostModels(extra(full)));
-      LeiosPrototype.resetForTesting();
-      LeiosPrototype.arm(LeiosPrototype.W49);
-      assertEquals(369, GenesisParamInputs.extraCostModels(extra(full)).get(3).length);
-      assertThrows(
-          IllegalArgumentException.class, () -> GenesisParamInputs.extraCostModels(extra(old)));
-    } finally {
-      LeiosPrototype.resetForTesting();
-    }
+    assertEquals(251, GenesisParamInputs.extraCostModels(extra(old), false).get(3).length);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> GenesisParamInputs.extraCostModels(extra(full), false));
+    assertEquals(369, GenesisParamInputs.extraCostModels(extra(full), true).get(3).length);
+    assertThrows(
+        IllegalArgumentException.class, () -> GenesisParamInputs.extraCostModels(extra(old), true));
   }
 
   private static String extra(String v4Object) {

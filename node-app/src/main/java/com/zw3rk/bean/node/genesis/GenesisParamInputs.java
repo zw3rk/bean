@@ -97,7 +97,8 @@ public final class GenesisParamInputs {
     return new GenesisPParams.Inputs(
         shelleyFields(shelley),
         alonzoParams(alonzoJson),
-        extraCostModels(alonzoJson),
+        extraCostModels(
+            alonzoJson, DijkstraGenesis.parse(dijkstraJson).prototype() == LeiosPrototype.W49),
         conwayParams(conwayJson),
         conwayExtras(conwayJson),
         dijkstra(dijkstraJson));
@@ -114,7 +115,7 @@ public final class GenesisParamInputs {
     return new GenesisPParams.Inputs(
         shelleyFields(shelley),
         alonzoParams(alonzoJson),
-        extraCostModels(alonzoJson),
+        extraCostModels(alonzoJson, false),
         conwayParams(conwayJson),
         conwayExtras(conwayJson),
         null);
@@ -160,7 +161,8 @@ public final class GenesisParamInputs {
     Map<?, ?> tx = object(require(g, "maxTxExUnits"), "maxTxExUnits");
     Map<?, ?> block = object(require(g, "maxBlockExUnits"), "maxBlockExUnits");
     Map<?, ?> models = object(require(g, "costModels"), "costModels");
-    long[] v1 = costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1");
+    long[] v1 =
+        costModel(require(models, "PlutusV1"), CostModels.PLUTUS_V1, "costModels.PlutusV1", false);
     byte[] v1Map = new CostModels(Map.of(CostModels.PLUTUS_V1, v1)).encodeCbor();
     return new HardForkPParams.AlonzoGenesisParams(
         uint(require(g, "lovelacePerUTxOWord"), "lovelacePerUTxOWord"),
@@ -177,7 +179,7 @@ public final class GenesisParamInputs {
   }
 
   /** {@code extraConfig.costModels}: language to vector; empty when the file has none. */
-  static Map<Integer, long[]> extraCostModels(String json) {
+  static Map<Integer, long[]> extraCostModels(String json, boolean w49) {
     Map<?, ?> g = object(DiagnosticsJson.parse(json), "alonzo-genesis");
     Map<Integer, long[]> out = new TreeMap<>();
     if (g.get("extraConfig") instanceof Map<?, ?> extra
@@ -194,7 +196,8 @@ public final class GenesisParamInputs {
                       "alonzo-genesis extraConfig.costModels: unknown language " + e.getKey());
             };
         out.put(
-            language, costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey()));
+            language,
+            costModel(e.getValue(), language, "extraConfig.costModels." + e.getKey(), w49));
       }
     }
     return out;
@@ -290,27 +293,27 @@ public final class GenesisParamInputs {
     throw new IllegalArgumentException(what + " must be a non-negative integer, got " + o);
   }
 
-  private static long[] costModel(Object o, int language, String what) {
+  private static long[] costModel(Object o, int language, String what, boolean w49) {
     if (o instanceof List<?>) {
       return vector(o, what);
     }
     if (o instanceof Map<?, ?> m) {
-      return namedCostModel(m, language, what);
+      return namedCostModel(m, language, what, w49);
     }
     throw new IllegalArgumentException(what + " must be an array or object of integers, got " + o);
   }
 
-  private static long[] namedCostModel(Map<?, ?> m, int language, String what) {
+  private static long[] namedCostModel(Map<?, ?> m, int language, String what, boolean w49) {
     int expectedCount =
         switch (language) {
           case CostModels.PLUTUS_V1 -> 166;
           case CostModels.PLUTUS_V2 -> 175;
           case CostModels.PLUTUS_V3 -> 251;
           // costModelInitParamCount PlutusV4: 251 below rc-2026w49, 369 from the re-tagged
-          // ledger (cardano-ledger 7e72138b4). The armed generation decides; unarmed is 251.
+          // ledger (cardano-ledger 7e72138b4). The dijkstra-genesis document's generation
+          // decides, the same source as the array form.
           case CostModels.PLUTUS_V4 ->
-              DijkstraGenesis.W41GenesisParams.plutusV4CostModelParams(
-                  LeiosPrototype.active().atLeast(LeiosPrototype.W49));
+              DijkstraGenesis.W41GenesisParams.plutusV4CostModelParams(w49);
           default ->
               throw new IllegalArgumentException(
                   what + ": unknown cost-model language " + language);

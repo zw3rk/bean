@@ -1981,21 +1981,27 @@ public final class LedgerState implements RewardAccountView {
    * POOLREAP. Each removal records its inverse so a reorg across the boundary restores the pool
    * bit-for-bit. {@link #activateFutureStakePools} runs first, so a pool that both re-registers and
    * retires refunds to the reward account in the future parameters. From {@link LeiosPrototype#W49}
-   * it activates the retiring pools' rows only.
+   * it activates the retiring pools' rows only when {@code dijkstraEpochRule}; Conway's EPOCH rule
+   * (the W35 arm, also at Conway-era boundaries of a W49 network) activates every staged row.
+   *
+   * @param dijkstraEpochRule {@code true} from {@link #tickEpochW36}, {@code false} from {@link
+   *     #tickEpochW35}
    */
-  private void reapRetiredPools(long newEpoch) {
+  private void reapRetiredPools(long newEpoch, boolean dijkstraEpochRule) {
     List<String> due = new ArrayList<>();
     for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
       if (e.getValue() <= newEpoch) {
         due.add(e.getKey());
       }
     }
-    // W49 (#6310): only the retiring pools adopt their future parameters here, to refund and retire
-    // under them. The rest stay pending until POOLUPDATE, after SNAP (updatePoolsAfterSnap), so the
-    // mark this boundary freezes still holds their old parameters, VRF key and voting key. Below
-    // W49 every staged row activates here.
-    activateFutureStakePools(
-        newEpoch, leiosPrototype().atLeast(LeiosPrototype.W49) ? Set.copyOf(due) : null);
+    // W49 (#6310): in Dijkstra's EPOCH only the retiring pools adopt their future parameters here,
+    // to refund and retire under them. The rest stay pending until POOLUPDATE, after SNAP
+    // (updatePoolsAfterSnap), so the mark this boundary freezes still holds their old parameters,
+    // VRF key and voting key. Conway's EPOCH has no POOLUPDATE and its POOLREAP activates every
+    // staged row, so the restriction needs the Dijkstra rule as well as the generation: a W49
+    // network is Conway-era for its first epochs (magic-164: epochs 0-3).
+    boolean splitActivation = dijkstraEpochRule && leiosPrototype().atLeast(LeiosPrototype.W49);
+    activateFutureStakePools(newEpoch, splitActivation ? Set.copyOf(due) : null);
     for (String hex : due) {
       recordPoolPrior(hex);
       for (JField f :
@@ -4765,7 +4771,8 @@ public final class LedgerState implements RewardAccountView {
     // the prior snapshot bit-for-bit, like the stake snapshots themselves.
     freezeRewardFeeSnapshot();
     rotateBlocks(); // this epoch's block counts become nesBprev for the next reward calculation
-    reapRetiredPools(snapshots.currentEpoch()); // POOLREAP: drop pools retiring at ≤ the new epoch
+    reapRetiredPools(
+        snapshots.currentEpoch(), false); // POOLREAP: drop pools retiring at ≤ the new epoch
     // #158: return expired gov-action deposits to their return accounts (the EPOCH rule runs this
     // AFTER SNAP, so the credit lands in the NEXT mark — not the one just frozen above).
     //
@@ -4825,7 +4832,7 @@ public final class LedgerState implements RewardAccountView {
     // Epoch.hs:169 — POOLREAP. PRE-rotate: rotate() is what increments currentEpoch, so the epoch
     // being entered is currentEpoch() + 1 here, where the W35 arm (post-rotate) reads it straight
     // off currentEpoch(). Both arms reap at the same entered epoch; only the freeze moved.
-    reapRetiredPools(snapshots.currentEpoch() + 1);
+    reapRetiredPools(snapshots.currentEpoch() + 1, true);
     // Epoch.hs:176-177 — applyEnactedWithdrawals (WS58), before the returns and before SNAP.
     applyEnactedWithdrawals(enactedWithdrawals);
     // Epoch.hs:195 — returnProposalDeposits, enacted half then expiry half.

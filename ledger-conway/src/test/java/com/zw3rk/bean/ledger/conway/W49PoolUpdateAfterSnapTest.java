@@ -146,6 +146,72 @@ final class W49PoolUpdateAfterSnapTest {
     assertEquals(301L, s.w42BlsStamp(POOL_HEX).orElseThrow().registeredIn() + 1L);
   }
 
+  /**
+   * (+) A Conway-rule boundary of a W49 network (magic-164 is Conway for its first epochs) has no
+   * POOLUPDATE: Conway's POOLREAP activates every staged row, exactly as under W42.
+   */
+  @Test
+  void aConwayRuleBoundaryOfAW49NetworkActivatesEveryStagedRow() {
+    for (LeiosPrototype generation : List.of(LeiosPrototype.W49, LeiosPrototype.W42)) {
+      LedgerState s = armed(generation);
+      register(s, POOL, VRF_A, params(0x01, OLD_COST));
+      s.tickEpoch(null, Map.of(), List.of(), false);
+      register(s, POOL, VRF_B, params(0x02, NEW_COST));
+      assertEquals(1, s.futureStakePools().size());
+      s.tickEpoch(null, Map.of(), List.of(), false);
+      assertTrue(s.futureStakePools().isEmpty(), generation + ": nothing stays staged");
+      assertEquals(NEW_COST, s.currentPoolParametersOf(POOL_HEX).orElseThrow().cost());
+      assertArrayEquals(VRF_B, s.poolVrfKeyHash(POOL_HEX).orElseThrow());
+      // Conway order: SNAP before POOLREAP, so the mark still holds the old vrf, for both.
+      assertArrayEquals(VRF_A, markVrf(s));
+      // stamped with the entered epoch (POOLREAP's e), not succ e
+      assertEquals(302L, s.w42BlsStamp(POOL_HEX).orElseThrow().registeredIn());
+    }
+  }
+
+  /** (+) A W49 network's Dijkstra boundary after Conway ones still splits POOLREAP/POOLUPDATE. */
+  @Test
+  void theFirstDijkstraBoundaryAfterConwayOnesStillRunsPoolUpdate() {
+    LedgerState s = armed(LeiosPrototype.W49);
+    register(s, POOL, VRF_A, params(0x01, OLD_COST));
+    s.tickEpoch(null, Map.of(), List.of(), false);
+    register(s, POOL, VRF_B, params(0x02, NEW_COST));
+    s.tickEpoch(null, Map.of(), List.of(), true);
+    assertArrayEquals(VRF_A, markVrf(s));
+    assertArrayEquals(VRF_B, s.poolVrfKeyHash(POOL_HEX).orElseThrow());
+    assertEquals(303L, s.w42BlsStamp(POOL_HEX).orElseThrow().registeredIn());
+  }
+
+  /** (+) A pool that re-registers then retires is refunded to the NEW reward account (W49). */
+  @Test
+  void aReRegisteredThenRetiredPoolRefundsToTheNewRewardAccount() {
+    LedgerState s = armed(LeiosPrototype.W49);
+    Credential oldReward = Credential.keyHash(filled(28, 0x95));
+    Credential newReward = Credential.keyHash(filled(28, 0x96));
+    s.seedPots(new Pots(0L, 0L, 0L));
+    s.seedPoolDeposit(500L);
+    for (Credential c : List.of(oldReward, newReward)) {
+      s.applyStakeCerts(new TxStakeCerts(List.of(), List.of(c), List.of(), List.of(), List.of()));
+    }
+    register(s, POOL, VRF_A, params(0x01, OLD_COST));
+    s.tickEpoch();
+    PoolParameters moved =
+        new PoolParameters(1_000L, NEW_COST, Ratio.of(1, 50), newReward, List.of())
+            .withLeiosKey(params(0x02, NEW_COST).rawLeiosKey());
+    register(s, POOL, VRF_B, moved);
+    s.applyStakeCerts(
+        new TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(),
+            List.of(new StakeDelegationCerts.PoolRetirement(POOL, EPOCH + 2))));
+    s.tickEpoch();
+    assertTrue(s.poolVrfKeyHash(POOL_HEX).isEmpty());
+    assertEquals(500L, s.rewardBalanceOf(newReward), "refund follows the staged reward account");
+    assertEquals(0L, s.rewardBalanceOf(oldReward));
+  }
+
   /** Register (A, key1, old cost) at 300, enter 301, re-register (B, key2, new cost), enter 302. */
   private static void registerThenReRegisterAndCross(LedgerState s) {
     register(s, POOL, VRF_A, params(0x01, OLD_COST));
