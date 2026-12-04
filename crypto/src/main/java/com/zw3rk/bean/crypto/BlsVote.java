@@ -75,6 +75,15 @@ public final class BlsVote {
   public static final int POSSESSION_PROOF_SIZE = SIGNATURE_SIZE;
 
   /**
+   * The uncompressed registered-key proof-of-possession size (bytes): {@code x ‖ y} over Fp,
+   * big-endian. The rc-2026w49 ledger carries pool proofs this way (dijkstra.cddl {@code bls_key
+   * = [bytes .size 192, bytes .size 96]}, cardano-ledger #6290); like the key, the message it
+   * proves is still the 96-byte <em>compressed</em> key (cardano-base {@code
+   * verKeyToCompressedByteString}).
+   */
+  public static final int UNCOMPRESSED_POSSESSION_PROOF_SIZE = 2 * SIGNATURE_SIZE;
+
+  /**
    * Order of the prime-order subgroups (the BLS12-381 scalar field). Public because the backend
    * reduces secret scalars against exactly this modulus and a second copy of a consensus constant
    * is precisely the kind of drift this seam must not introduce.
@@ -160,6 +169,37 @@ public final class BlsVote {
 
     /** cardano-base {@code verifyPossessionProofDSIGN} under an explicit PoP tag. */
     boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst);
+
+    /**
+     * Serialize a 48-byte compressed G1 point to its 96-byte uncompressed form. A backend without
+     * curve arithmetic cannot answer.
+     */
+    default byte[] serializeG1Point(byte[] compressed) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G1 point");
+    }
+
+    /**
+     * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the
+     * point at infinity and checking subgroup membership — the decode half of cardano-base's
+     * {@code rawDecodeFixedSized} for {@code PossessionProofDSIGN} plus the check verification
+     * performs. A backend without curve arithmetic cannot answer.
+     */
+    default byte[] compressG1Point(byte[] uncompressed) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G1 point");
+    }
+
+    /**
+     * cardano-base {@code verifyPossessionProofDSIGN} over a 96-byte <em>uncompressed</em> proof
+     * against the 96-byte <em>compressed</em> key — the rc-2026w49 wire form (the proof still signs
+     * the compressed key bytes). A backend without curve arithmetic cannot answer.
+     */
+    default boolean verifyUncompressedPossessionProof(
+        byte[] compressedPublicKey, byte[] uncompressedProof, PopDst dst) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot decode a BLS12-381 G1 point");
+    }
 
     /** Reference {@code verify_cert_fa_pure}: the aggregate check under {@code Σ pk}. */
     boolean fastAggregateVerifyLeios(
@@ -413,8 +453,8 @@ public final class BlsVote {
 
   /**
    * Serialize a 96-byte compressed G2 public key to its 192-byte uncompressed form ({@code x ‖ y}
-   * over Fp2, big-endian) — the form the rc-2026w49 pool registration carries and the form the
-   * proof of possession signs over.
+   * over Fp2, big-endian) — the form the rc-2026w49 pool registration carries the key in. The
+   * proof of possession still signs the 96-byte <em>compressed</em> key.
    */
   public static byte[] serializeG2PublicKey(byte[] compressed) {
     return use().serializeG2PublicKey(compressed);
@@ -728,6 +768,54 @@ public final class BlsVote {
       return false;
     }
     return use().verifyPossessionProof(publicKey, proof, dst);
+  }
+
+  /**
+   * Serialize a 48-byte compressed G1 point to its 96-byte uncompressed form ({@code x ‖ y} over
+   * Fp, big-endian) — the form the rc-2026w49 pool registration carries the proof of possession
+   * in. The message the proof signs stays the 96-byte <em>compressed</em> key.
+   */
+  public static byte[] serializeG1Point(byte[] compressed) {
+    Objects.requireNonNull(compressed, "compressed");
+    if (compressed.length != SIGNATURE_SIZE) {
+      throw new IllegalArgumentException(
+          "G1 point must be " + SIGNATURE_SIZE + " bytes, got " + compressed.length);
+    }
+    return use().serializeG1Point(compressed.clone());
+  }
+
+  /**
+   * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the point
+   * at infinity and checking subgroup membership.
+   */
+  public static byte[] compressG1Point(byte[] uncompressed) {
+    Objects.requireNonNull(uncompressed, "uncompressed");
+    if (uncompressed.length != UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "uncompressed G1 point must be "
+              + UNCOMPRESSED_POSSESSION_PROOF_SIZE
+              + " bytes, got "
+              + uncompressed.length);
+    }
+    return use().compressG1Point(uncompressed.clone());
+  }
+
+  /**
+   * Verify a 96-byte <em>uncompressed</em> proof of possession against the 96-byte
+   * <em>compressed</em> key under an explicit PoP tag — the rc-2026w49 wire form. Returns {@code
+   * false} (never throws) on malformed input.
+   */
+  public static boolean verifyUncompressedPossessionProof(
+      byte[] compressedPublicKey, byte[] uncompressedProof, PopDst dst) {
+    if (compressedPublicKey == null
+        || uncompressedProof == null
+        || compressedPublicKey.length != PUBLIC_KEY_SIZE
+        || uncompressedProof.length != UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
+      return false;
+    }
+    return use()
+        .verifyUncompressedPossessionProof(
+            compressedPublicKey.clone(), uncompressedProof.clone(), dst);
   }
 
   /**

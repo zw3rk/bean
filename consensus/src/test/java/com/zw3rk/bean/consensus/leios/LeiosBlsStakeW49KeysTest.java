@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.leios;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,8 +33,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Under {@link LeiosPrototype#W49} the ledger carries pool BLS keys uncompressed ({@code
- * [bstr192, bstr48]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6304). Committee construction
- * compresses the 192-byte form back to the 96-byte point before any key use; off W49 a 192-byte
+ * [bstr192, bstr96]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6290). Committee construction
+ * compresses the 192-byte key back to the 96-byte point before any key use; off W49 a 192-byte
  * slot is malformed, and a 192-byte non-point stays malformed under W49.
  */
 final class LeiosBlsStakeW49KeysTest {
@@ -58,20 +59,50 @@ final class LeiosBlsStakeW49KeysTest {
   }
 
   @Test
+  void serializeAndCompressProofRoundTrip() {
+    byte[] proof = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] uncompressed = BlsVote.serializeG1Point(proof);
+    assertEquals(BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE, uncompressed.length);
+    assertArrayEquals(proof, BlsVote.compressG1Point(uncompressed));
+    assertTrue(
+        BlsVote.verifyUncompressedPossessionProof(
+            BlsVote.publicKey(SECRET), uncompressed, BlsVote.activePopDst()));
+  }
+
+  @Test
   void uncompressedSlotBecomesTheCompressedCommitteeKeyUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] compressed = BlsVote.publicKey(SECRET);
     byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
     LeiosBlsStake stake =
         LeiosBlsStake.fromRegistration(
-            new byte[28], 100, 1, 1,
-            Optional.of(slot(BlsVote.serializeG2PublicKey(compressed), pop)));
+            new byte[28],
+            100,
+            1,
+            1,
+            Optional.of(
+                slot(
+                    BlsVote.serializeG2PublicKey(compressed),
+                    BlsVote.serializeG1Point(pop))));
     assertTrue(stake.hasRegisteredKey());
     assertArrayEquals(compressed, stake.blsPublicKey());
   }
 
   @Test
   void uncompressedSlotIsMalformedOffW49() {
+    byte[] compressed = BlsVote.publicKey(SECRET);
+    byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] raw =
+        slot(
+            BlsVote.serializeG2PublicKey(compressed), BlsVote.serializeG1Point(pop));
+    assertThrows(
+        CborException.class,
+        () -> LeiosBlsStake.fromRegistration(new byte[28], 100, 1, 1, Optional.of(raw)));
+  }
+
+  @Test
+  void compressedProofIsMalformedUnderW49() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] compressed = BlsVote.publicKey(SECRET);
     byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
     byte[] raw = slot(BlsVote.serializeG2PublicKey(compressed), pop);
@@ -83,10 +114,37 @@ final class LeiosBlsStakeW49KeysTest {
   @Test
   void uncompressedNonPointIsMalformedUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
-    byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
+    byte[] pop = BlsVote.serializeG1Point(BlsVote.possessionProof(SECRET, BlsVote.activePopDst()));
     byte[] raw = slot(new byte[192], pop);
     assertThrows(
         CborException.class,
         () -> LeiosBlsStake.fromRegistration(new byte[28], 100, 1, 1, Optional.of(raw)));
+  }
+
+  @Test
+  void infinityProofIsRejected() {
+    // The compressed infinity serializes; compressing it back must refuse it — upstream's
+    // rawDecodeFixedSized rejects the point at infinity, and it would verify against anything.
+    byte[] inf48 = new byte[BlsVote.SIGNATURE_SIZE];
+    inf48[0] = (byte) 0xC0;
+    byte[] inf96 = BlsVote.serializeG1Point(inf48);
+    assertEquals(BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE, inf96.length);
+    assertThrows(IllegalArgumentException.class, () -> BlsVote.compressG1Point(inf96));
+  }
+
+  @Test
+  void uncompressedProofVerificationRejectsGarbage() {
+    BlsVote.PopDst dst = BlsVote.activePopDst();
+    byte[] key = BlsVote.publicKey(SECRET);
+    // Wrong sizes.
+    assertFalse(BlsVote.verifyUncompressedPossessionProof(key, new byte[48], dst));
+    assertFalse(
+        BlsVote.verifyUncompressedPossessionProof(new byte[192], new byte[96], dst));
+    // Not a point.
+    assertFalse(BlsVote.verifyUncompressedPossessionProof(key, new byte[96], dst));
+    // A proof for another key.
+    byte[] other =
+        BlsVote.serializeG1Point(BlsVote.possessionProof(BigInteger.valueOf(7), dst));
+    assertFalse(BlsVote.verifyUncompressedPossessionProof(key, other, dst));
   }
 }

@@ -47,6 +47,25 @@ public final class LeiosPopVerifier {
    * -Dcardano.bean.leios.pop.dst=pop} is set, so on the W36 chain every valid proof failed.
    */
   public static boolean verifies(byte[] blsPubKey, byte[] blsPop) {
+    if (LeiosPrototype.active() == LeiosPrototype.W49) {
+      // The W49 wire form is the 192-byte key with the 96-byte uncompressed proof (dijkstra.cddl
+      // bls_key, cardano-ledger #6290); the proof still signs the compressed key
+      // (verKeyToCompressedByteString). Anything else is malformed, never valid — and false,
+      // not an exception, per the upstream mkLeiosCommittee contract.
+      if (blsPubKey == null
+          || blsPubKey.length != BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE
+          || blsPop == null
+          || blsPop.length != BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
+        return false;
+      }
+      final byte[] compressed;
+      try {
+        compressed = BlsVote.compressG2PublicKey(blsPubKey.clone());
+      } catch (IllegalArgumentException notAPoint) {
+        return false;
+      }
+      return BlsVote.verifyUncompressedPossessionProof(compressed, blsPop, activePopDst());
+    }
     return BlsVote.verifyPossessionProof(blsPubKey, blsPop, activePopDst());
   }
 
@@ -102,6 +121,13 @@ public final class LeiosPopVerifier {
         BlsVote.publicKey(probe), BlsVote.possessionProof(probe, dst), dst)) {
       throw new IllegalStateException(
           "the BLS backend failed a proof-of-possession round trip under " + dst);
+    }
+    if (LeiosPrototype.active() == LeiosPrototype.W49
+        && !verifies(
+            BlsVote.serializeG2PublicKey(BlsVote.publicKey(probe)),
+            BlsVote.serializeG1Point(BlsVote.possessionProof(probe, dst)))) {
+      throw new IllegalStateException(
+          "the BLS backend failed an uncompressed proof-of-possession round trip under " + dst);
     }
     LeiosKeyRegistrationRule.install(LeiosPopVerifier::verifies);
     if (LeiosKeyRegistrationRule.installed() == null) {

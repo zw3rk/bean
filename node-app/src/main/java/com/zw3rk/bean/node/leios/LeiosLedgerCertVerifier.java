@@ -212,8 +212,10 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       return EbFoldingBlockSink.CertVerdict.INVALID;
     }
     if (paramsForEpoch != null) {
-      long gap = paramsForEpoch.apply(slotToEpoch.applyAsLong(certifyingSlot)).minCertificationGap();
-      if (certifyingSlot < parentSlot + gap) {
+      LeiosParams params = paramsForEpoch.apply(slotToEpoch.applyAsLong(certifyingSlot));
+      // A missing schedule entry judges nothing: fail-open, as when the schedule itself is null.
+      if (params != null
+          && certifyingSlot < parentSlot + params.minCertificationGap()) {
         return EbFoldingBlockSink.CertVerdict.INVALID;
       }
     }

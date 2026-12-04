@@ -127,9 +127,10 @@ final class LeiosOperatorBlsKeyTest {
   }
 
   /**
-   * (+) Under W49 the on-chain slot carries the key uncompressed ({@code [bstr192, bstr48]},
-   * dijkstra.cddl {@code bls_key}, cardano-ledger #6304): the serialized form compresses back to
-   * the verification key, and the proof verifies against it.
+   * (+) Under W49 the on-chain slot carries the key and the proof uncompressed ({@code
+   * [bstr192, bstr96]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6290): both halves
+   * compress back to the verification key and the proof, and the proof verifies against the key
+   * — through the operator and through the process-wide verifier the ledger binds.
    */
   @Test
   void producesTheUncompressedOnChainSlotUnderW49() {
@@ -145,13 +146,19 @@ final class LeiosOperatorBlsKeyTest {
       byte[] pop = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
 
       assertEquals(192, vkey.length, "W49 carries the key uncompressed");
+      assertEquals(96, pop.length, "W49 carries the proof uncompressed");
+      byte[] compressed = BlsVote.compressG2PublicKey(vkey);
+      assertArrayEquals(key.verificationKey(), compressed, "key round-trips");
       assertArrayEquals(
-          key.verificationKey(), BlsVote.compressG2PublicKey(vkey), "round-trips to the key");
+          key.possessionProof(), BlsVote.compressG1Point(pop), "proof round-trips");
       // The operator signs under the generation's PoP tag (POP_SUITE on W49): the no-argument
       // overload pins the pre-#695 default tag, so verify with the explicit one.
       assertTrue(
-          BlsVote.verifyPossessionProof(
-              BlsVote.compressG2PublicKey(vkey), pop, BlsVote.PopDst.POP_SUITE));
+          BlsVote.verifyUncompressedPossessionProof(
+              compressed, pop, BlsVote.PopDst.POP_SUITE));
+      assertTrue(LeiosPopVerifier.verifies(vkey, pop), "ledger verifier accepts the slot");
+      assertFalse(
+          LeiosPopVerifier.verifies(compressed, pop), "the compressed form is not the wire form");
     } finally {
       com.zw3rk.bean.ledger.conway.LeiosPrototype.resetForTesting();
     }

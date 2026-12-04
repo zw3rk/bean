@@ -90,8 +90,10 @@ public final class Bls12381 {
 
   private static final MethodHandle P1_UNCOMPRESS,
       P1_COMPRESS,
+      P1_DESERIALIZE,
       P1_AFFINE_COMPRESS,
       P1_AFFINE_SERIALIZE,
+      P1_AFFINE_IS_INF,
       P1_FROM_AFFINE,
       P1_TO_AFFINE,
       P1_ADD,
@@ -145,6 +147,15 @@ public final class Bls12381 {
           bindVoid("blst_p1_affine_compress", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_AFFINE_SERIALIZE =
           bindVoid("blst_p1_affine_serialize", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      P1_DESERIALIZE =
+          bind(
+              "blst_p1_deserialize",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      P1_AFFINE_IS_INF =
+          bind(
+              "blst_p1_affine_is_inf",
+              FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS));
       P1_FROM_AFFINE = bindVoid("blst_p1_from_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_TO_AFFINE = bindVoid("blst_p1_to_affine", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
       P1_ADD =
@@ -399,6 +410,39 @@ public final class Bls12381 {
       return compressed;
     } catch (Throwable t) {
       throw rethrow("bls12_381_G1_uncompress", t);
+    }
+  }
+
+  /**
+   * Compress a 96-byte uncompressed G1 point ({@code blst_p1_affine_serialize} output — {@code x
+   * ‖ y}, big-endian, the form the rc-2026w49 ledger carries pool proofs of possession in) to the
+   * canonical 48-byte compressed point. Deserialization checks the encoding names an on-curve
+   * point; the point at infinity is rejected and subgroup membership is then checked explicitly —
+   * the decode half of cardano-base's {@code rawDecodeFixedSized} for {@code
+   * PossessionProofDSIGN} (infinity rejection) plus the subgroup check verification performs.
+   */
+  public static byte[] g1CompressSerialized(byte[] bytes) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment in = bytesIn(arena, bytes, UNCOMP_G1, "G1 serialized");
+      MemorySegment affine = arena.allocate(P1_AFFINE);
+      int err = (int) P1_DESERIALIZE.invokeExact(affine, in);
+      if (err != BLST_SUCCESS) {
+        throw new IllegalArgumentException(
+            "bls12_381 G1 deserialize failed (blst error " + err + ")");
+      }
+      if ((boolean) P1_AFFINE_IS_INF.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G1_deserialize: point at infinity");
+      }
+      if (!(boolean) P1_AFFINE_IN_G1.invokeExact(affine)) {
+        throw new IllegalArgumentException("bls12_381_G1_deserialize: point not in subgroup G1");
+      }
+      MemorySegment out = arena.allocate(COMP_G1);
+      P1_AFFINE_COMPRESS.invokeExact(out, affine);
+      byte[] compressed = out.toArray(ValueLayout.JAVA_BYTE);
+      cacheG1Affine(compressed, affine);
+      return compressed;
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_G1_compress_serialized", t);
     }
   }
 

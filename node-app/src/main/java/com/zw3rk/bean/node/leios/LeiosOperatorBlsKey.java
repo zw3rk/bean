@@ -172,12 +172,36 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * @param leiosPubKey the 96-byte compressed G2 verification key to register
    * @param leiosPossessionProof the 48-byte {@code createPossessionProofDSIGN} proof for it
    * @return the verbatim slot: {@code [bstr96, bstr48]} — or, on a W49 boot, {@code [bstr192,
-   *     bstr48]} with the key serialized uncompressed, the form the rc-2026w49 ledger carries
-   *     (dijkstra.cddl {@code bls_key}, cardano-ledger #6304)
+   *     bstr96]} with the key and the proof serialized uncompressed, the form the rc-2026w49
+   *     ledger carries (dijkstra.cddl {@code bls_key}, cardano-ledger #6290)
    * @throws IllegalArgumentException if either component is the wrong length, or if the proof does
    *     not verify against the key
    */
   public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
+      // Structural gate first, so a wrong-sized half reports its size, not a failed proof.
+      if (leiosPubKey == null
+          || leiosPubKey.length != BlsVote.PUBLIC_KEY_SIZE
+          || leiosPossessionProof == null
+          || leiosPossessionProof.length != BlsVote.POSSESSION_PROOF_SIZE) {
+        throw new IllegalArgumentException(
+            "leios_key must be the 96-byte compressed key and the 48-byte compressed proof"
+                + " before serialization for the W49 slot");
+      }
+      if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
+        throw new IllegalArgumentException(
+            "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
+                + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
+                + " key's own compressed bytes. Registering an unverifiable proof leaves the pool's"
+                + " committee seat KEYLESS — seated, silently unable to vote");
+      }
+      // The proof verifies against the compressed key, whose serialization is exactly the
+      // uncompressed form — so the checks above already prove this slot.
+      return PoolParameters.encodeUncompressedLeiosKey(
+          BlsVote.serializeG2PublicKey(leiosPubKey),
+          BlsVote.serializeG1Point(leiosPossessionProof));
+    }
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
     if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
@@ -186,13 +210,6 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
               + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
               + " key's own compressed bytes. Registering an unverifiable proof leaves the pool's"
               + " committee seat KEYLESS — seated, silently unable to vote");
-    }
-    if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-        == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
-      // The proof verifies against the compressed form, whose serialization is exactly the
-      // uncompressed form — so the checks above already prove this slot.
-      return PoolParameters.encodeUncompressedLeiosKey(
-          BlsVote.serializeG2PublicKey(leiosPubKey), leiosPossessionProof);
     }
     return slot;
   }

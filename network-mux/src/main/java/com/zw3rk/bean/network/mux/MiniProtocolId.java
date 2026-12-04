@@ -33,11 +33,12 @@ public enum MiniProtocolId {
   // 9 = LocalTxMonitor (Node-to-Client)
   PEER_SHARING(10),
 
-  // Ouroboros Leios N2N mini-protocols. The rc-2026w49 pin fixed the shared numbers (network
-  // #5473): LeiosNotify = 18, LeiosFetch = 19 (ouroboros-consensus b7e5a9447,
-  // leiosFetchMiniProtocolNum / leiosNotifyMiniProtocolNum). LEIOS_ANNOUNCE (16) and
-  // LEIOS_BLOCK_NOTIFY (17) stay bean-local for the pre-freeze W36..W42 notify split; they are not
-  // upstream numbers and nothing outside the N2N path may depend on them.
+  // Bean-local Leios N2N split (both ends are bean): announce (16), block notify (17), fetch
+  // (18), votes (19). These numbers are NOT upstream's: the upstream-compatible wire is the demo
+  // pair {@code DemoLeiosNotify.MINI_PROTOCOL_ID} (18) / {@code DemoLeiosFetch.MINI_PROTOCOL_ID}
+  // (19), which match the rc-2026w49 pin exactly (ouroboros-consensus
+  // leiosNotifyMiniProtocolNum = 18, leiosFetchMiniProtocolNum = 19, network #5473). Nothing
+  // outside the N2N path may depend on the bean-local numbers.
   LEIOS_ANNOUNCE(16),
   LEIOS_BLOCK_NOTIFY(17),
   LEIOS_FETCH(18),

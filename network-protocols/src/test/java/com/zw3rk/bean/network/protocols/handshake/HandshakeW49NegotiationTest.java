@@ -140,6 +140,32 @@ final class HandshakeW49NegotiationTest {
   }
 
   @Test
+  @Timeout(15)
+  void convenienceNegotiateOffersThroughV17UnderW49() throws IOException, InterruptedException {
+    useW49(true);
+    connect();
+    AtomicReference<HandshakeResult> clientResult = new AtomicReference<>();
+    Thread client =
+        Thread.ofVirtual()
+            .start(
+                () ->
+                    clientResult.set(
+                        HandshakeClient.negotiate(
+                            clientMux.channel(MiniProtocolId.HANDSHAKE), MAGIC, true)));
+    // Read the client's raw proposal: the offered versions must span through v17, or two W49
+    // nodes would agree on v16 and never send perasSupport.
+    MuxChannel server = serverMux.responderChannel(MiniProtocolId.HANDSHAKE);
+    NavigableMap<Integer, VersionData> offered =
+        Handshake.decodeOffers(readerOf(server.receiveItem()));
+    assertEquals(17, offered.lastKey(), "outbound offers reach v17 under W49");
+    server.send(Handshake.acceptVersion(17, VersionData.server(MAGIC)));
+    client.join();
+    HandshakeResult.Accepted accepted =
+        assertInstanceOf(HandshakeResult.Accepted.class, clientResult.get());
+    assertEquals(17, accepted.version());
+  }
+
+  @Test
   void v16AcceptDataIsArity4AndV17Arity5UnderW49() {
     useW49(true);
     byte[] accept16 = Handshake.acceptVersion(16, VersionData.server(MAGIC));

@@ -181,6 +181,27 @@ final class DemoLeiosFetchW49Test {
   }
 
   @Test
+  void paddedFinalChunkBitsAreRefusedOnW49() {
+    // Upstream SparseBitmap.decodeCbor checks the final chunk at its remaining width: chunk 267
+    // has 54 valid txs, so its low 10 bits must be clear. All 64 set names [17088, 17151].
+    String allSet = "8303" + POINT_HEX + "bf" + "19010b" + "48ffffffffffffffff" + "ff";
+    assertThrows(
+        IllegalStateException.class, () -> DemoLeiosFetch.decode(HEX.parseHex(allSet), W49));
+    // The low 6 bits alone (0xff…ffc0) are still padding.
+    String lowSix = "8303" + POINT_HEX + "bf" + "19010b" + "48ffffffffffffffc0" + "ff";
+    assertThrows(
+        IllegalStateException.class, () -> DemoLeiosFetch.decode(HEX.parseHex(lowSix), W49));
+    // The CDDL's own 0xff_ff_ff_ff_ff_ff_fc_00 (low 10 clear) decodes to the 54 valid indices.
+    String clean = "8303" + POINT_HEX + "bf" + "19010b" + "48fffffffffffffc00" + "ff";
+    assertEquals(
+        54,
+        DemoLeiosFetch.selectedIndices(
+                ((DemoLeiosFetch.BlockTxsRequest) DemoLeiosFetch.decode(HEX.parseHex(clean), W49))
+                    .bitmaps())
+            .size());
+  }
+
+  @Test
   void legacyEncodingsAreRefusedOnW49() {
     // The published-binary echo shape has no W49 encoding.
     assertThrows(

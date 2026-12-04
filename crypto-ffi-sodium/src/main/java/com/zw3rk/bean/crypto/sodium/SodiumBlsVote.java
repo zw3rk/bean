@@ -268,6 +268,50 @@ public final class SodiumBlsVote implements BlsVote.Backend {
   }
 
   @Override
+  public byte[] serializeG1Point(byte[] compressed) {
+    Objects.requireNonNull(compressed, "compressed");
+    if (compressed.length != BlsVote.SIGNATURE_SIZE) {
+      throw new IllegalArgumentException(
+          "G1 point must be " + BlsVote.SIGNATURE_SIZE + " bytes, got " + compressed.length);
+    }
+    return Bls12381.g1Serialize(compressed.clone());
+  }
+
+  @Override
+  public byte[] compressG1Point(byte[] uncompressed) {
+    Objects.requireNonNull(uncompressed, "uncompressed");
+    if (uncompressed.length != BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "uncompressed G1 point must be "
+              + BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE
+              + " bytes, got "
+              + uncompressed.length);
+    }
+    return Bls12381.g1CompressSerialized(uncompressed.clone());
+  }
+
+  @Override
+  public boolean verifyUncompressedPossessionProof(
+      byte[] compressedPublicKey, byte[] uncompressedProof, BlsVote.PopDst dst) {
+    if (compressedPublicKey == null
+        || uncompressedProof == null
+        || compressedPublicKey.length != PUBLIC_KEY_SIZE
+        || uncompressedProof.length != BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
+      return false;
+    }
+    // The message is the compressed key (cardano-base verKeyToCompressedByteString); the 96-byte
+    // proof deserializes to one compressed point first — rejecting a non-point, the point at
+    // infinity, and an off-subgroup point exactly where upstream's decode refuses them.
+    final byte[] proof;
+    try {
+      proof = Bls12381.g1CompressSerialized(uncompressedProof.clone());
+    } catch (IllegalArgumentException notAPoint) {
+      return false;
+    }
+    return verifyPossessionProof(compressedPublicKey, proof, dst);
+  }
+
+  @Override
   public boolean fastAggregateVerifyLeios(
       List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
     if (publicKeys.isEmpty()) {

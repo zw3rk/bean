@@ -450,7 +450,7 @@ public sealed interface DemoLeiosNotify {
         yield new BlockOffer(p, requireWord32EbSize(sz));
       }
       case 6 -> new BlockTxsOffer(DemoPoint.decode(r));
-      case 7 -> readVotes(r, MAX_VOTES_W49);
+      case 7 -> readVotesW49(r);
       default -> throw new IllegalStateException("unexpected LeiosNotify key " + key);
     };
   }
@@ -558,12 +558,22 @@ public sealed interface DemoLeiosNotify {
     return readVotes(r, MAX_VOTES);
   }
 
-  /** {@link #readVotes(DemoCbor)} with an explicit per-batch cap (1..cap, both enforced). */
-  private static Votes readVotes(DemoCbor r, int maxVotes) {
-    long n = requireDeclaredCount(r.readArrayLen(), maxVotes, "LeiosNotify vote");
-    if (n < 1) {
+  /**
+   * The frozen W49 {@code MsgLeiosVotes}: {@code [7, [1*16 vote]]} (leiosnotify.cddl) — the batch
+   * is non-empty here, while the pre-freeze decoders below keep accepting the empty batch they
+   * always decoded.
+   */
+  private static Votes readVotesW49(DemoCbor r) {
+    Votes votes = readVotes(r, MAX_VOTES_W49);
+    if (votes.votes().isEmpty()) {
       throw new IllegalStateException("LeiosNotify MsgLeiosVotes carries no votes");
     }
+    return votes;
+  }
+
+  /** {@link #readVotes(DemoCbor)} with an explicit per-batch cap (0..cap). */
+  private static Votes readVotes(DemoCbor r, int maxVotes) {
+    long n = requireDeclaredCount(r.readArrayLen(), maxVotes, "LeiosNotify vote");
     List<Vote> votes = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
       long arity = r.readArrayLen();

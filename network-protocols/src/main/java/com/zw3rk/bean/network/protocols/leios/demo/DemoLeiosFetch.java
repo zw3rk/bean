@@ -1132,7 +1132,26 @@ public sealed interface DemoLeiosFetch {
       // decodeCbor's NoEntries for the empty map).
       throw new IllegalStateException("LeiosFetch bitmap must name at least one chunk");
     }
+    if (frozen) {
+      requireNoPaddingBits(out, wire.maxTxsPerEb());
+    }
     return out;
+  }
+
+  /**
+   * Upstream {@code SparseBitmap.decodeCbor} checks the final chunk at its remaining width,
+   * including that its padding bits are clear: a bit naming an index at or past {@code maxTxs}
+   * refuses the request. Bit {@code b} (0 = LSB) of chunk {@code c} names index {@code c * 64 + 63
+   * - b}, so the low {@code 64 - valid} bits must be zero once fewer than 64 indices remain.
+   */
+  private static void requireNoPaddingBits(List<ChunkBitmap> bitmaps, int maxTxs) {
+    for (ChunkBitmap cb : bitmaps) {
+      long valid = (long) maxTxs - (long) cb.chunk() * 64L;
+      if (valid <= 0 || (valid < 64 && (cb.bitmap() & ((1L << (64 - valid)) - 1L)) != 0)) {
+        throw new IllegalStateException(
+            "LeiosFetch bitmap chunk " + cb.chunk() + " names an index past " + maxTxs);
+      }
+    }
   }
 
   /** One bitmap value: a {@code word64} uint before W49, an 8-byte bitstring from W49. */

@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The rc-2026w49 Dijkstra CDDL is a third vendored file with its own pin: the Musashi respin
- * (cardano-ledger {@code cf400247eedcc2d44289bbdd48ac3e79c977f66}, cardano-node {@code 2570ee81}
+ * (cardano-ledger {@code cf400247eedcc2d442e89bbdd48ac3e79c977f66}, cardano-node {@code 2570ee81}
  * {@code cabal.project}) renamed {@code refInputsCostPerMultiAssetPolicy} to {@code
  * refInputsCostPerMultiAssetByte} (cardano-ledger #6290), froze {@code leios_certificate} to the
  * 2-element form, and carries the uncompressed 192-byte BLS keys (cardano-ledger #6304).
@@ -87,7 +87,7 @@ final class PinnedCddlW49DriftTest {
         954, new String(cddl, StandardCharsets.UTF_8).split("\n", -1).length - 1, "954 lines");
     assertEquals(UPSTREAM_W49_CDDL_SHA256, PinnedCddl.W49_CDDL_SHA256);
     assertEquals(PinnedCddl.W49_CDDL_SHA256, PinnedCddl.cddlSha256(LeiosPrototype.W49));
-    assertEquals("cf400247eedcc2d44289bbdd48ac3e79c977f66", PinnedCddl.commit(LeiosPrototype.W49));
+    assertEquals("cf400247eedcc2d442e89bbdd48ac3e79c977f66", PinnedCddl.commit(LeiosPrototype.W49));
     assertTrue(PinnedCddl.matchesCddl(cddl, LeiosPrototype.W49));
   }
 

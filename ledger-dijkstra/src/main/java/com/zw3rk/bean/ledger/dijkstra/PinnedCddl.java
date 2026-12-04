@@ -135,7 +135,7 @@ public final class PinnedCddl {
    * ledger-dijkstra/src/test/resources/golden/dijkstra-w49.cddl}; {@code PinnedCddlW49DriftTest}
    * asserts the two agree. The {@link LeiosPrototype#W49} generation is read against it.
    */
-  public static final String W49_COMMIT = "cf400247eedcc2d44289bbdd48ac3e79c977f66";
+  public static final String W49_COMMIT = "cf400247eedcc2d442e89bbdd48ac3e79c977f66";
 
   /**
    * Lower-case hex sha-256 of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl} at {@link

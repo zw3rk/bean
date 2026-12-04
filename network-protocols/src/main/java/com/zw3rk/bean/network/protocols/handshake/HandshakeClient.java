@@ -105,7 +105,11 @@ public final class HandshakeClient {
   public static HandshakeResult negotiate(
       MuxChannel handshakeChannel, long networkMagic, boolean initiatorOnly) {
     return negotiate(
-        handshakeChannel, networkMagic, Handshake.MIN_VERSION, MAX_VERSION, initiatorOnly);
+        handshakeChannel,
+        networkMagic,
+        Handshake.MIN_VERSION,
+        maxNegotiableVersion(),
+        initiatorOnly);
   }
 
   /** Negotiate proposing versions {@code [minVersion, maxVersion]} as a pure initiator. */
@@ -173,7 +177,8 @@ public final class HandshakeClient {
   /** Convenience: negotiate as a pure initiator requesting peer sharing. */
   public static HandshakeResult negotiateWithPeerSharing(
       MuxChannel handshakeChannel, long networkMagic) {
-    return negotiate(handshakeChannel, networkMagic, Handshake.MIN_VERSION, MAX_VERSION, true, 1);
+    return negotiate(
+        handshakeChannel, networkMagic, Handshake.MIN_VERSION, maxNegotiableVersion(), true, 1);
   }
 
   /**
@@ -190,7 +195,7 @@ public final class HandshakeClient {
         handshakeChannel,
         networkMagic,
         Handshake.MIN_VERSION,
-        MAX_VERSION,
+        maxNegotiableVersion(),
         initiatorOnly,
         peerSharing);
   }

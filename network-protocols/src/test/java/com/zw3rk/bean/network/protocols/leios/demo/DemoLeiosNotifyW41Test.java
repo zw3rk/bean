@@ -155,6 +155,15 @@ final class DemoLeiosNotifyW41Test {
   }
 
   @Test
+  @DisplayName("(+) W41 keeps decoding the empty vote batch the pre-freeze wire always decoded")
+  void w41DecoderStillAcceptsTheEmptyVoteBatch() {
+    // [7, []]: the frozen W49 wire refuses this (leiosnotify.cddl [1*16 vote]); W41 does not.
+    assertEquals(
+        new DemoLeiosNotify.Votes(List.of()),
+        DemoLeiosNotify.decode(HEX.parseHex("8207" + "80"), WireGeneration.W41));
+  }
+
+  @Test
   @DisplayName("(-) W41: the decoder refuses a (tag, length) pair the table does not have")
   void w41DecoderRefusesAWrongTagLengthPair() {
     for (String bad :

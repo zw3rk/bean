@@ -101,12 +101,14 @@ public record LeiosBlsStake(
       throw new IllegalArgumentException(
           "leios_pubkey must be " + BlsVote.PUBLIC_KEY_SIZE + " bytes, got " + blsPublicKey.length);
     }
-    if (blsPossessionProof != null && blsPossessionProof.length != BlsVote.POSSESSION_PROOF_SIZE) {
+    boolean w49 =
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49;
+    int wantProof =
+        w49 ? BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE : BlsVote.POSSESSION_PROOF_SIZE;
+    if (blsPossessionProof != null && blsPossessionProof.length != wantProof) {
       throw new IllegalArgumentException(
-          "leios_possessionproof must be "
-              + BlsVote.POSSESSION_PROOF_SIZE
-              + " bytes, got "
-              + blsPossessionProof.length);
+          "leios_possessionproof must be " + wantProof + " bytes, got " + blsPossessionProof.length);
     }
     poolId = poolId.clone();
     blsPublicKey = blsPublicKey == null ? null : blsPublicKey.clone();
@@ -147,8 +149,9 @@ public record LeiosBlsStake(
    * upstream is shown to reject the form.
    *
    * @param rawLeiosKey the captured slot, or empty for a pool that registered no key
-   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not {@code [bstr96,
-   *     bstr48]} — or, on a W49 boot, {@code [bstr192, bstr48]}
+   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not the armed generation's
+   *     {@code leios_key}: {@code [bstr96, bstr48]} before W49, {@code [bstr192, bstr96]} on a W49
+   *     boot (dijkstra.cddl {@code bls_key}, cardano-ledger #6290)
    */
   public static LeiosBlsStake fromRegistration(
       byte[] poolId,
@@ -170,15 +173,22 @@ public record LeiosBlsStake(
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
-    if (pubKey.length == com.zw3rk.bean.crypto.BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE) {
-      // The rc-2026w49 ledger carries pool keys uncompressed. Compress before committee use;
-      // anything downstream of here speaks the 96-byte form. Off W49 a 192-byte slot is
-      // malformed (the decode boundary refused it).
-      if (com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-          != com.zw3rk.bean.ledger.conway.LeiosPrototype.W49) {
-        throw new CborException(
-            "leios_key verification key must be 96 bytes but found 192");
-      }
+    boolean w49 =
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            == com.zw3rk.bean.ledger.conway.LeiosPrototype.W49;
+    int wantKey = w49 ? com.zw3rk.bean.crypto.BlsVote.UNCOMPRESSED_PUBLIC_KEY_SIZE : 96;
+    int wantProof = w49 ? com.zw3rk.bean.crypto.BlsVote.UNCOMPRESSED_POSSESSION_PROOF_SIZE : 48;
+    if (pubKey.length != wantKey) {
+      throw new CborException(
+          "leios_key verification key must be " + wantKey + " bytes but found " + pubKey.length);
+    }
+    if (proof.length != wantProof) {
+      throw new CborException(
+          "leios_key possession proof must be " + wantProof + " bytes but found " + proof.length);
+    }
+    if (w49) {
+      // Compress before committee use; anything downstream of here speaks the 96-byte form.
+      // The proof stays 96 bytes: verification deserializes it (LeiosPopVerifier).
       try {
         pubKey = com.zw3rk.bean.crypto.BlsVote.compressG2PublicKey(pubKey);
       } catch (IllegalArgumentException notAPoint) {
