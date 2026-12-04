@@ -72,8 +72,8 @@ public final class Enact {
    * window ({@link #SKIP_WINDOW_NANOS}). One enacted update is applied to the RATIFY monitor's own
    * working copy by several recomputations of the same boundary ({@code
    * RatifyMonitor.candidateForEpoch}, called by each consumer of the candidate) within
-   * milliseconds, and each skips the same key; they must not multiply the count. The same update
-   * at a later boundary, or a different update for the same key, counts again.
+   * milliseconds, and each skips the same key; they must not multiply the count. The same update at
+   * a later boundary, or a different update for the same key, counts again.
    *
    * <p>This counts what the array handed to {@link #applyParameterChange} could not hold. It is
    * <em>not</em> a measure of network divergence: components registered through {@link
@@ -202,12 +202,29 @@ public final class Enact {
     "perasTargetCommitteeSize", // 52
     "perasBootstrapRound", // 53
     "perasQuorumThresholdSafetyMargin", // 54
-    "refInputsCostPerMultiAssetPolicy", // 55
+    "refInputsCostPerMultiAssetPolicy", // 55 (W42; W49 renames it, see below)
     "refInputsCostPerDatumByte" // 56
   };
 
-  /** The parameter name of Dijkstra update key {@code key} (34..56), or {@code null}. */
+  /**
+   * The parameter name of Dijkstra update key {@code key} (34..56), or {@code null}. Reads the
+   * armed process generation, so key 55 labels correctly on both lines.
+   */
   static String updateKeyName(long key) {
+    return updateKeyName(key, LeiosPrototype.active());
+  }
+
+  /**
+   * The parameter name of Dijkstra update key {@code key} under {@code generation}, or {@code
+   * null}. Key 55 is {@code refInputsCostPerMultiAssetPolicy} on W42 and {@code
+   * refInputsCostPerMultiAssetByte} from W49 (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a> renamed it); every
+   * other key is generation-independent.
+   */
+  static String updateKeyName(long key, LeiosPrototype generation) {
+    if (key == 55 && generation != null && generation.atLeast(LeiosPrototype.W49)) {
+      return "refInputsCostPerMultiAssetByte";
+    }
     int i = (int) key - 34;
     return key >= 34 && i < UPDATE_KEY_NAMES.length ? UPDATE_KEY_NAMES[i] : null;
   }
@@ -288,12 +305,12 @@ public final class Enact {
    * {@code protocolVersion} occupies in the array, 49–56 unless {@link LeiosPrototype#W42} is
    * armed, and anything else out of range).
    *
-   * <p>The window runs to <b>48</b> (56 under W42, see below), not 33: Dijkstra adds the
-   * ref-script fee tiers (34–37), max pledge leverage (38) and min pool margin (39), and
-   * cardano-ledger#6002 adds the nine Leios parameters (40–48). {@code applyParameterChange}
-   * treats an unmapped key as a malformed proposal and throws, so leaving them out meant that
-   * ratifying any Dijkstra-era parameter change aborted the whole epoch boundary's enactment and
-   * left bean serving stale parameters.
+   * <p>The window runs to <b>48</b> (56 under W42, see below), not 33: Dijkstra adds the ref-script
+   * fee tiers (34–37), max pledge leverage (38) and min pool margin (39), and cardano-ledger#6002
+   * adds the nine Leios parameters (40–48). {@code applyParameterChange} treats an unmapped key as
+   * a malformed proposal and throws, so leaving them out meant that ratifying any Dijkstra-era
+   * parameter change aborted the whole epoch boundary's enactment and left bean serving stale
+   * parameters.
    *
    * <p><b>[inferred]</b> The index mapping simply continues past 33 ({@code key - 3}), which
    * assumes the served Dijkstra parameters array appends 34–48 in tag order after Conway's 31

@@ -219,9 +219,7 @@ final class BootConfigStage {
     GenesisInjectionHolder genesisInjection =
         GenesisInjectionHolder.forBoot(
             shelleyGenesisJson,
-            shelleyGenesisFile == null
-                ? null
-                : shelleyGenesisFile.toAbsolutePath().getParent());
+            shelleyGenesisFile == null ? null : shelleyGenesisFile.toAbsolutePath().getParent());
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
@@ -238,9 +236,10 @@ final class BootConfigStage {
     refuseMalformedSchedule(nodeConfig.keys(), nodeConfig.loaded(), shelleyGenesis);
     // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
     // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis.
-    // 24 top-level keys is W42, and any other count is refused.
+    // A 24-key document is W42 (per-policy cost basis) or W49 (per-multi-asset-byte basis),
+    // told apart by the key names; any other shape is refused.
     // -Dcardano.bean.leios.prototype
-    // may only assert that count; a contradiction refuses boot.
+    // may only assert that document; a contradiction refuses boot.
     //
     // LF2 (gate G4): only a process that runs the Dijkstra era (--leios) reads it. Without the flag
     // nothing is taken from it: readers see NONE, and the reference-script caps stay Conway's
@@ -276,14 +275,21 @@ final class BootConfigStage {
                   () ->
                       new IllegalArgumentException(
                           "--leios requires dijkstra-genesis.json beside the shelley genesis:"
-                              + " 24 top-level keys is W42"));
+                              + " a 24-key document is W42 or W49"));
       LeiosPrototype.requireAssertionAgrees(leiosPrototype);
       // Under W42 the era decides the forged header shape (the 12-field header w42 left unchanged).
       // A v1 mode that contradicts it stops the boot here.
       cfg.leiosHeaderMode().requireConsistentWith(leiosPrototype);
-      // A 24-key genesis is W42. arm() accepts it.
+      // A 24-key genesis is W42 (per-policy cost basis) or W49 (per-multi-asset-byte basis,
+      // told apart by the key names, not the count). arm() accepts either.
       LeiosPrototype.arm(leiosPrototype);
-      if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
+      if (leiosPrototype.atLeast(LeiosPrototype.W49)) {
+        // Entries 46-53 from the genesis (the per-multi-asset-byte basis at entry 52). Not
+        // spliced into the served array: a from-genesis boot still serves its Conway parameters,
+        // and a 46-entry array stays 46 entries.
+        com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
+            dijkstraGenesis.orElseThrow().w49ParameterEntries());
+      } else if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
         // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
         com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
