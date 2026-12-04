@@ -51,3 +51,9 @@ node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api
 node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:82
 node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:99
 node-app/src/test/resources/genesis/wb11-major8/genesis.shelley.json:generic-api-key:116
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:4
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:7
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:16
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:82
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:85
+node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:122
