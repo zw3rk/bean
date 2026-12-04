@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
+import com.zw3rk.bean.node.genesis.W49GenesisFixtures;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -84,8 +85,7 @@ final class W49RulesBootHarnessTest {
       dijkstra = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
     }
     if (w49) {
-      dijkstra =
-          dijkstra.replace("refInputsCostPerMultiAssetPolicy", "refInputsCostPerMultiAssetByte");
+      dijkstra = W49GenesisFixtures.fromW42Synthetic(dijkstra);
     }
     Path dijkstraFile = dir.resolve("dijkstra-genesis.json");
     Files.writeString(dijkstraFile, dijkstra);
