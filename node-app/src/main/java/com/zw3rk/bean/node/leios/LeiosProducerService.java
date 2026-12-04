@@ -6100,7 +6100,11 @@ public final class LeiosProducerService {
       // Diffuse over the demo wire (one MsgLeiosVotes batch) and apply the batch to our own tally
       // AT ITS PUBLISHED POSITION — see applyOwnVotes.
       long generation = reservedGeneration;
-      if (splitVoteBatches && reserved.size() > 1) {
+      // W49: one vote per message, as upstream sends them (leiosNotifyServer, "One vote per
+      // message", ouroboros-consensus a65b396b NodeToNode/LeiosNotify.hs:217-219). The frozen
+      // wire caps a batch at 16 (msgLeiosVotes = [7, [1*16 vote]]), so a multi-pool producer's
+      // single batch could not even be encoded for a W49 peer.
+      if ((splitVoteBatches || demoWire.atLeast(WireGeneration.W49)) && reserved.size() > 1) {
         // The batch-position experiment: one published batch per vote. Each append is still an
         // ordered node in the same log and each carries its own ordered delivery, so the tally
         // still sees them at their published positions — the ordering contract applyOwnVotes
