@@ -168,6 +168,25 @@ public final class LeiosRelayStore implements LeiosServable {
     return offersHeldByLead.get();
   }
 
+  /**
+   * W49: votes withheld from a connection because their announcement did not go out on it
+   * (upstream's receiver disconnects on such a vote, {@code ExnLeiosVoteWithoutAnnouncement}).
+   */
+  public long votesWithheldUnannounced() {
+    return votesWithheldUnannounced.get();
+  }
+
+  /**
+   * W49: votes withheld from a connection because a vote of the same seat in the same slot went
+   * out on it already (upstream: {@code ExnLeiosRepeatedVote}).
+   */
+  public long votesWithheldRepeated() {
+    return votesWithheldRepeated.get();
+  }
+
+  private final AtomicLong votesWithheldUnannounced = new AtomicLong();
+  private final AtomicLong votesWithheldRepeated = new AtomicLong();
+
   /** The newest slot of any EB body ever stored here (monotonic); see {@link #bodyMayArriveSoon}. */
   private volatile long newestEbSlot = Long.MIN_VALUE;
   private final Map<DemoPoint, List<byte[]>> ebTxs = new ConcurrentHashMap<>();
@@ -1814,6 +1833,89 @@ public final class LeiosRelayStore implements LeiosServable {
    * subscription is the only thing holding its cursor, and the log behind the slowest live cursor
    * is collectable.
    */
+  /**
+   * W49: one connection's record of what its LeiosNotify receiver has seen from us — the announcing
+   * RBs (hash to slot, upstream {@code lnpsAnnouncedRbHashes}) and the (slot, seat) of every vote
+   * ({@code lnpsVotes}). Pruned to the immutable tip, as upstream prunes its peer state ({@code
+   * pruneLeiosNotifyToImmTip}, {@code Network/NodeToNode/LeiosNotify.hs:242-255}), and bounded.
+   * Not thread-safe: the serving thread owns it.
+   */
+  static final class W49VoteDiscipline {
+    /** What to do with one vote on this connection. */
+    enum Verdict {
+      SEND,
+      UNANNOUNCED,
+      REPEATED
+    }
+
+    /** Most announcing slots tracked; far above what one immutable-tip window holds. */
+    static final int MAX_SLOTS = LeiosOfferDiscipline.MAX_TRACKED_POINTS;
+
+    private final java.util.HashMap<java.nio.ByteBuffer, Long> slotOfRb = new java.util.HashMap<>();
+    private final TreeMap<Long, java.util.Set<java.nio.ByteBuffer>> rbsBySlot = new TreeMap<>();
+    private final TreeMap<Long, java.util.Set<Integer>> seatsBySlot = new TreeMap<>();
+
+    /** Record an announcement that goes out; one that names no parsable RB header is ignored. */
+    void announced(DemoLeiosNotify.BlockAnnouncement announcement, long immutableTipSlot) {
+      if (!announcement.hasRbHeader()) {
+        return;
+      }
+      long slot;
+      java.nio.ByteBuffer rb;
+      try {
+        com.zw3rk.bean.network.protocols.chainsync.BlockHeader header =
+            com.zw3rk.bean.network.protocols.chainsync.BlockHeader.decode(
+                announcement.rbHeader());
+        if (!header.isParsed()) {
+          return;
+        }
+        slot = header.slot();
+        // The hash votes name (BlockHeader#headerHash: the W49 Dijkstra rule when armed).
+        rb = java.nio.ByteBuffer.wrap(header.headerHash());
+      } catch (RuntimeException malformed) {
+        return;
+      }
+      prune(immutableTipSlot);
+      if (slotOfRb.putIfAbsent(rb, slot) == null) {
+        rbsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(rb);
+        while (rbsBySlot.size() > MAX_SLOTS) {
+          forget(rbsBySlot.firstKey());
+        }
+      }
+    }
+
+    /** Whether {@code vote} may go out now, recording it when it may. */
+    Verdict admit(DemoLeiosNotify.Vote vote, long immutableTipSlot) {
+      prune(immutableTipSlot);
+      Long slot = slotOfRb.get(java.nio.ByteBuffer.wrap(vote.rbHash()));
+      if (slot == null) {
+        return Verdict.UNANNOUNCED;
+      }
+      if (!seatsBySlot.computeIfAbsent(slot, k -> new java.util.HashSet<>()).add(vote.voterId())) {
+        return Verdict.REPEATED;
+      }
+      return Verdict.SEND;
+    }
+
+    /** Forget what lies below the immutable tip: upstream judges a vote there too late anyway. */
+    private void prune(long immutableTipSlot) {
+      while (!rbsBySlot.isEmpty() && rbsBySlot.firstKey() < immutableTipSlot) {
+        forget(rbsBySlot.firstKey());
+      }
+      seatsBySlot.headMap(immutableTipSlot).clear();
+    }
+
+    private void forget(long slot) {
+      java.util.Set<java.nio.ByteBuffer> rbs = rbsBySlot.remove(slot);
+      if (rbs != null) {
+        for (java.nio.ByteBuffer rb : rbs) {
+          slotOfRb.remove(rb);
+        }
+      }
+      seatsBySlot.remove(slot);
+    }
+  }
+
   private final class Subscription implements DemoLeiosNotifyServer.Source, AutoCloseable {
     private final Queue<DemoLeiosNotify> seed;
     private volatile NotificationNode cursor;
@@ -1847,6 +1949,12 @@ public final class LeiosRelayStore implements LeiosServable {
 
     /** W41+: vote batches passed over by {@link #nextEbClassOrDeferredVotes}, oldest first. */
     private final ArrayDeque<NotificationNode> deferredVotes = new ArrayDeque<>();
+
+    /**
+     * W49: the vote discipline of this connection's receiver. Serving thread only. See {@link
+     * #disciplineW49}.
+     */
+    private final W49VoteDiscipline w49Votes = new W49VoteDiscipline();
 
     /** W41+: EB-class messages sent since the last vote batch (see {@link #MAX_EB_RUN}). */
     private int ebRun;
@@ -1896,6 +2004,55 @@ public final class LeiosRelayStore implements LeiosServable {
 
     @Override
     public DemoLeiosNotify next() throws InterruptedException {
+      while (true) {
+        DemoLeiosNotify message = nextUndisciplined();
+        if (!wire.atLeast(WireGeneration.W49)) {
+          return message;
+        }
+        DemoLeiosNotify kept = disciplineW49(message);
+        if (kept != null) {
+          return kept;
+        }
+      }
+    }
+
+    /**
+     * W49: hold what goes out on this connection to the rules its receiver enforces per connection
+     * ({@code checkLeiosVotes}, ouroboros-consensus {@code a65b396b} {@code
+     * MiniProtocol/LeiosNotify/Client/State.hs:469-480}). A vote must name an RB whose announcement
+     * went out on THIS connection ({@code lnpsAnnouncedRbHashes}, {@code :337-340}), and at most one
+     * vote per (election slot, seat) goes out on it ({@code lnpsVotes}); either violation makes the
+     * receiver throw and drop the whole connection. Bean's vote seed (votes only), its backhaul
+     * replay, and the echo of its own vote coming back from a peer could each break one of them
+     * (w49devnet run 20261204-214052: 27 cardano-node disconnects, {@code ExnLeiosRepeatedVote} and
+     * {@code ExnLeiosVoteWithoutAnnouncement}). Upstream's server never does: it relays one log in
+     * which an announcement precedes its votes and each vote appears once. Returns {@code message}
+     * itself, a batch holding only the votes that may go out, or {@code null} when none may.
+     */
+    private DemoLeiosNotify disciplineW49(DemoLeiosNotify message) {
+      long immutableTip = offerLead.immutableTipSlot().getAsLong();
+      if (message instanceof DemoLeiosNotify.BlockAnnouncement announcement) {
+        w49Votes.announced(announcement, immutableTip);
+        return message;
+      }
+      if (!(message instanceof DemoLeiosNotify.Votes votes)) {
+        return message;
+      }
+      List<DemoLeiosNotify.Vote> kept = new ArrayList<>(votes.votes().size());
+      for (DemoLeiosNotify.Vote vote : votes.votes()) {
+        switch (w49Votes.admit(vote, immutableTip)) {
+          case SEND -> kept.add(vote);
+          case UNANNOUNCED -> votesWithheldUnannounced.incrementAndGet();
+          case REPEATED -> votesWithheldRepeated.incrementAndGet();
+        }
+      }
+      if (kept.size() == votes.votes().size()) {
+        return message;
+      }
+      return kept.isEmpty() ? null : new DemoLeiosNotify.Votes(kept);
+    }
+
+    private DemoLeiosNotify nextUndisciplined() throws InterruptedException {
       if (replaying) {
         DemoLeiosNotify replayed = nextReplaying();
         if (replayed != null) {
