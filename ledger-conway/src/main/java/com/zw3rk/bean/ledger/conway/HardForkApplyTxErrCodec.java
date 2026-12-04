@@ -217,6 +217,14 @@ public final class HardForkApplyTxErrCodec {
    * level. Returns {@link Optional#empty()} for any other shape so the caller falls back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
+    return decodeFirst(bytes, LeiosPrototype.W42);
+  }
+
+  /**
+   * {@link #decodeFirst(byte[])} reading the W49 {@code BlsKey} sizes ({@code [vk192, proof96]},
+   * and tag 8) when {@code generation} is {@link LeiosPrototype#W49} or later.
+   */
+  public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes, LeiosPrototype generation) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(bytes));
       if (r.readArrayHeader() != 1) {
@@ -237,7 +245,7 @@ public final class HardForkApplyTxErrCodec {
         return Optional.empty(); // empty failure list
       }
       if (eraIndex == DIJKSTRA_ERA_INDEX) {
-        return decodeFirstDijkstra(r);
+        return decodeFirstDijkstra(r, generation.atLeast(LeiosPrototype.W49));
       }
       r.readArrayHeader(); // ConwayLedgerPredFailure  [ledgerTag, …]
       long ledgerTag = r.readUInt();
@@ -1013,11 +1021,16 @@ public final class HardForkApplyTxErrCodec {
           encodeUtxowTwoSets(w, 12, nsd.notAllowed(), nsd.allowed());
       case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf -> {
         beginPoolFailure(w);
-        writePoolFailure(w, vrf, false);
+        writePoolFailure(w, vrf, false, false);
       }
       case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession pop ->
           throw new IllegalArgumentException(
-              "BlsKeyInvalidProofOfPossession exists only in rc-2026w41's DijkstraPoolPredFailure"
+              "BlsKeyInvalidProofOfPossession exists only in the Dijkstra DijkstraPoolPredFailure"
+                  + " (rc-2026w41 on, tag 7) and has no Conway POOL encoding: see"
+                  + " encodePoolFailure");
+      case ConwayApplyTxErr.BlsKeyAlreadyRegistered dup ->
+          throw new IllegalArgumentException(
+              "BlsKeyAlreadyRegistered exists only in the W49 DijkstraPoolPredFailure (tag 8)"
                   + " and has no Conway POOL encoding: see encodePoolFailure");
       case ConwayApplyTxErr.MissingScripts ms -> encodeUtxowHashSet(w, 3, ms.scriptHashes());
       case ConwayApplyTxErr.FailingNativeScripts fns ->
@@ -1124,7 +1137,7 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.WrongNetworkPool wnp -> {
         beginPoolFailure(w);
-        writePoolFailure(w, wnp, false);
+        writePoolFailure(w, wnp, false, false);
       }
       case ConwayApplyTxErr.ProposalCantFollow pcf -> {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
@@ -1153,7 +1166,8 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
         w.writeArrayHeader(2).writeUInt(8); // InvalidPrevGovActionId [8, ProposalProcedure]
         w.writeArrayHeader(4); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
-        // ZD33: deposit, returnAddr and the govAction body are not kept (bean's decoder skips them),
+        // ZD33: deposit, returnAddr and the govAction body are not kept (bean's decoder skips
+        // them),
         // but stock decoders read them, so they are written as a value that decodes: a reward
         // account whose header is 0xe0 (key credential, network 0; Address.hs checks the header's
         // account bits), and a govAction of the kept type whose body is the empty/null form of each
@@ -1230,19 +1244,19 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginPoolFailure(w);
-        writePoolFailure(w, pnr, false);
+        writePoolFailure(w, pnr, false, false);
       }
       case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
         beginPoolFailure(w);
-        writePoolFailure(w, sct, false);
+        writePoolFailure(w, sct, false, false);
       }
       case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
         beginPoolFailure(w);
-        writePoolFailure(w, re, false);
+        writePoolFailure(w, re, false, false);
       }
       case ConwayApplyTxErr.PoolMetadataHashTooBig mh -> {
         beginPoolFailure(w);
-        writePoolFailure(w, mh, false);
+        writePoolFailure(w, mh, false, false);
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeGovCertCred(w, 1, dnr.drep());
@@ -1884,11 +1898,13 @@ public final class HardForkApplyTxErrCodec {
    * still wraps every failure in the Conway envelope, and the Dijkstra one is a separate step.
    *
    * @throws IllegalArgumentException when {@code failure} is not a POOL failure, or has no encoding
-   *     in {@code generation}'s shape ({@code BlsKeyInvalidProofOfPossession} before W41)
+   *     in {@code generation}'s shape ({@code BlsKeyInvalidProofOfPossession} before W41, {@code
+   *     BlsKeyAlreadyRegistered} before W49)
    */
   public static byte[] encodePoolFailure(ConwayApplyTxErr failure, LeiosPrototype generation) {
     CborWriter w = new CborWriter();
-    writePoolFailure(w, failure, generation.atLeast(LeiosPrototype.W42));
+    writePoolFailure(
+        w, failure, generation.atLeast(LeiosPrototype.W42), generation.atLeast(LeiosPrototype.W49));
     return w.toByteArray();
   }
 
@@ -1902,7 +1918,8 @@ public final class HardForkApplyTxErrCodec {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(bytes));
       Optional<ConwayApplyTxErr> failure =
-          readPoolFailure(r, generation.atLeast(LeiosPrototype.W42));
+          readPoolFailure(
+              r, generation.atLeast(LeiosPrototype.W42), generation.atLeast(LeiosPrototype.W49));
       return r.hasRemaining() ? Optional.empty() : failure;
     } catch (RuntimeException malformed) {
       return Optional.empty();
@@ -1911,9 +1928,18 @@ public final class HardForkApplyTxErrCodec {
 
   /**
    * Write one POOL failure array: the Shelley flat shape, or, when {@code dijkstraW41}, the
-   * rc-2026w41 {@code DijkstraPoolPredFailure} shape (see {@link #encodePoolFailure}).
+   * Dijkstra {@code DijkstraPoolPredFailure} shape (see {@link #encodePoolFailure}). Tag 8
+   * additionally needs {@code w49}: it exists only in the W49 pin. The generation-blind Dijkstra
+   * envelope passes both true and stays permissive — a below-W49 decoder drops the tag on read (see
+   * {@link #decodeFirst(byte[], LeiosPrototype)}).
+   *
+   * <p>Tags 7 and 8 write the caller's {@code BlsKey} bytes verbatim — {@code [vk96, proof48]}
+   * below W49, {@code [vk192, proof96]} at W49 (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>); decode validates
+   * the sizes for the generation.
    */
-  private static void writePoolFailure(CborWriter w, ConwayApplyTxErr f, boolean dijkstraW41) {
+  private static void writePoolFailure(
+      CborWriter w, ConwayApplyTxErr f, boolean dijkstraW41, boolean w49) {
     switch (f) {
       case ConwayApplyTxErr.PoolNotRegistered pnr ->
           w.writeArrayHeader(2).writeUInt(0).writeBytes(pnr.poolKeyHash()); // [0, KeyHash]
@@ -1972,10 +1998,23 @@ public final class HardForkApplyTxErrCodec {
           throw new IllegalArgumentException(
               "BlsKeyInvalidProofOfPossession has no POOL encoding before rc-2026w41");
         }
-        // [7, pool, BlsKey] with EncCBOR BlsKey = [vk, proof] (Rules/Pool.hs:116-117;
-        // libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:517-521).
+        // [7, pool, BlsKey] with EncCBOR BlsKey = [vk, proof] (Rules/Pool.hs:116-117 at 505fa722,
+        // :139-140 at cf400247; libs/cardano-ledger-core/.../State/StakePool.hs:557-562): [vk96,
+        // proof48] below W49, [vk192, proof96] at W49 (#6290). The caller supplies the
+        // generation's sizes; decode validates them.
         w.writeArrayHeader(3).writeUInt(7).writeBytes(pop.poolKeyHash());
         w.writeArrayHeader(2).writeBytes(pop.blsPubKey()).writeBytes(pop.possessionProof());
+      }
+      case ConwayApplyTxErr.BlsKeyAlreadyRegistered dup -> {
+        if (!dijkstraW41 || !w49) {
+          throw new IllegalArgumentException(
+              "BlsKeyAlreadyRegistered exists only in the W49 DijkstraPoolPredFailure (tag 8):"
+                  + " it has no POOL encoding before rc-2026w49");
+        }
+        // [8, pool, BlsKey] (Rules/Pool.hs:117-118, :141-142 at cf400247): only the W49 pin
+        // carries the rule, so the W49 sizes apply whenever this failure exists.
+        w.writeArrayHeader(3).writeUInt(8).writeBytes(dup.poolKeyHash());
+        w.writeArrayHeader(2).writeBytes(dup.blsPubKey()).writeBytes(dup.possessionProof());
       }
       default -> throw new IllegalArgumentException("not a POOL predicate failure: " + f);
     }
@@ -1988,6 +2027,17 @@ public final class HardForkApplyTxErrCodec {
    * 505fa722}). Empty for a tag or a length the shape does not have.
    */
   private static Optional<ConwayApplyTxErr> readPoolFailure(CborReader r, boolean dijkstraW41) {
+    return readPoolFailure(r, dijkstraW41, false);
+  }
+
+  /**
+   * {@link #readPoolFailure(CborReader, boolean)} with the W49 {@code BlsKey} sizes when {@code
+   * w49}: tags 7 and 8 must carry {@code [vk192, proof96]}, {@code [vk96, proof48]} otherwise — the
+   * {@code decodeFixedSized} gate ({@code Rules/Pool.hs:119-148} at {@code 505fa722} and {@code
+   * cf400247}).
+   */
+  private static Optional<ConwayApplyTxErr> readPoolFailure(
+      CborReader r, boolean dijkstraW41, boolean w49) {
     long poolLen = r.readArrayHeader();
     long poolTag = r.readUInt();
     if (poolTag == 0 && poolLen == 2) { // StakePoolNotRegisteredOnKeyPOOL [0, KeyHash]
@@ -2006,7 +2056,7 @@ public final class HardForkApplyTxErrCodec {
           new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(poolKeyHash, vrfKeyHash));
     }
     return dijkstraW41
-        ? readDijkstraPoolFailure(r, poolTag, poolLen)
+        ? readDijkstraPoolFailure(r, poolTag, poolLen, w49)
         : readShelleyPool(r, poolTag, poolLen);
   }
 
@@ -2037,14 +2087,23 @@ public final class HardForkApplyTxErrCodec {
   }
 
   /**
-   * Tags 1, 3, 4 and 7 of {@code DijkstraPoolPredFailure} (cardano-ledger {@code 505fa722}, {@code
-   * Rules/Pool.hs:125-147}). A retirement failure whose two mismatches supply different epochs has
-   * no {@link ConwayApplyTxErr.StakePoolRetirementWrongEpoch}, which carries one declared epoch, so
-   * it reads as unmodelled (empty); the rule itself always supplies the same epoch twice ({@code
-   * :316-326}).
+   * Tags 1, 3, 4, 7 and 8 of {@code DijkstraPoolPredFailure} (cardano-ledger {@code 505fa722},
+   * {@code Rules/Pool.hs:125-147}; tag 8 and the W49 sizes at {@code cf400247} {@code :119-148}). A
+   * retirement failure whose two mismatches supply different epochs has no {@link
+   * ConwayApplyTxErr.StakePoolRetirementWrongEpoch}, which carries one declared epoch, so it reads
+   * as unmodelled (empty); the rule itself always supplies the same epoch twice ({@code :316-326}).
+   *
+   * <p>Tag 8 ({@code BlsKeyAlreadyRegistered}) exists only in the W49 pin and reads only there; a
+   * tag-8 array on an earlier generation is unmodelled (empty), as is a {@code BlsKey} of the wrong
+   * generation's sizes.
    */
   private static Optional<ConwayApplyTxErr> readDijkstraPoolFailure(
       CborReader r, long poolTag, long poolLen) {
+    return readDijkstraPoolFailure(r, poolTag, poolLen, false);
+  }
+
+  private static Optional<ConwayApplyTxErr> readDijkstraPoolFailure(
+      CborReader r, long poolTag, long poolLen, boolean w49) {
     if (poolTag == 1 && poolLen == 3) { // [1, [declared, current], [declared, limit]]
       long[] gt = readMismatch(r);
       long[] lt = readMismatch(r);
@@ -2069,13 +2128,31 @@ public final class HardForkApplyTxErrCodec {
       }
       byte[] blsPubKey = CborSegments.bytes(r.readByteString());
       byte[] possessionProof = CborSegments.bytes(r.readByteString());
-      if (blsPubKey.length != PoolParameters.LEIOS_PUBKEY_SIZE
-          || possessionProof.length != PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
-        return Optional.empty(); // decodeFixedSized: 96 and 48 bytes exactly
+      int vkSize = w49 ? PoolParameters.W49_BLS_PUBKEY_SIZE : PoolParameters.LEIOS_PUBKEY_SIZE;
+      int proofSize =
+          w49
+              ? PoolParameters.W49_BLS_POSSESSION_PROOF_SIZE
+              : PoolParameters.LEIOS_POSSESSION_PROOF_SIZE;
+      if (blsPubKey.length != vkSize || possessionProof.length != proofSize) {
+        return Optional.empty(); // decodeFixedSized: the generation's exact sizes
       }
       return Optional.of(
           new ConwayApplyTxErr.BlsKeyInvalidProofOfPossession(
               poolKeyHash, blsPubKey, possessionProof));
+    }
+    if (w49 && poolTag == 8 && poolLen == 3) { // [8, pool, [blsPubKey, possessionProof]]
+      byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+      if (r.readArrayHeader() != 2) {
+        return Optional.empty(); // decodeRecordNamed "BlsKey" (const 2)
+      }
+      byte[] blsPubKey = CborSegments.bytes(r.readByteString());
+      byte[] possessionProof = CborSegments.bytes(r.readByteString());
+      if (blsPubKey.length != PoolParameters.W49_BLS_PUBKEY_SIZE
+          || possessionProof.length != PoolParameters.W49_BLS_POSSESSION_PROOF_SIZE) {
+        return Optional.empty(); // the rule exists only in the W49 pin, in the W49 sizes
+      }
+      return Optional.of(
+          new ConwayApplyTxErr.BlsKeyAlreadyRegistered(poolKeyHash, blsPubKey, possessionProof));
     }
     return Optional.empty();
   }
@@ -2217,6 +2294,10 @@ public final class HardForkApplyTxErrCodec {
    * eraIndex == 7}, cardano-ledger {@code 505fa722}).
    */
   private static Optional<ConwayApplyTxErr> decodeFirstDijkstra(CborReader r) {
+    return decodeFirstDijkstra(r, false);
+  }
+
+  private static Optional<ConwayApplyTxErr> decodeFirstDijkstra(CborReader r, boolean w49) {
     long mempoolLen = r.readArrayHeader(); // DijkstraMempoolPredFailure [mempoolTag, …]
     long mempoolTag = r.readUInt();
     if (mempoolTag != 1 || mempoolLen != 2) {
@@ -2378,7 +2459,7 @@ public final class HardForkApplyTxErrCodec {
           return decodeDelegFailure(r, delegTag, delegLen);
         }
         if (certTag == 2) { // PoolFailure → DijkstraPoolPredFailure
-          return readPoolFailure(r, true);
+          return readPoolFailure(r, true, w49);
         }
         if (certTag == 3) { // GovCertFailure → DijkstraGovCertPredFailure [govcertTag, …]
           long govcertLen = r.readArrayHeader();
@@ -2940,31 +3021,35 @@ public final class HardForkApplyTxErrCodec {
       }
       case ConwayApplyTxErr.PoolNotRegistered pnr -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, pnr, true);
+        writePoolFailure(w, pnr, true, true);
       }
       case ConwayApplyTxErr.StakePoolCostTooLow sct -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, sct, true);
+        writePoolFailure(w, sct, true, true);
       }
       case ConwayApplyTxErr.StakePoolRetirementWrongEpoch re -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, re, true);
+        writePoolFailure(w, re, true, true);
       }
       case ConwayApplyTxErr.WrongNetworkPool wnp -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, wnp, true);
+        writePoolFailure(w, wnp, true, true);
       }
       case ConwayApplyTxErr.PoolMetadataHashTooBig mh -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, mh, true);
+        writePoolFailure(w, mh, true, true);
       }
       case ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered vrf -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, vrf, true);
+        writePoolFailure(w, vrf, true, true);
       }
       case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession pop -> {
         beginDijkstraPoolFailure(w);
-        writePoolFailure(w, pop, true);
+        writePoolFailure(w, pop, true, true);
+      }
+      case ConwayApplyTxErr.BlsKeyAlreadyRegistered dup -> {
+        beginDijkstraPoolFailure(w);
+        writePoolFailure(w, dup, true, true);
       }
       case ConwayApplyTxErr.DRepAlreadyRegistered dar -> writeDijkstraGovCertCred(w, 0, dar.drep());
       case ConwayApplyTxErr.DRepNotRegistered dnr -> writeDijkstraGovCertCred(w, 1, dnr.drep());

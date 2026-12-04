@@ -57,8 +57,8 @@ import java.util.Optional;
  * <p><b>{@code stake} is quorum metadata, not a second σ.</b> Selection and truncation use σ and
  * only σ, exactly as above. {@code stake} is the pool's absolute active stake, carried alongside
  * purely so committee construction can weight {@link LeiosCommittee.Member} the way the downstream
- * tally already does (Σstake ≥ τ·total, which is the same predicate as Σσ ≥ τ since σ = stake/total).
- * It never participates in selection and never renormalises σ.
+ * tally already does (Σstake ≥ τ·total, which is the same predicate as Σσ ≥ τ since σ =
+ * stake/total). It never participates in selection and never renormalises σ.
  *
  * @param poolId the pool's key hash — the {@code Map} key whose ascending order breaks weight ties
  * @param stake the pool's absolute active stake, for quorum weights only (never for selection)
@@ -96,15 +96,22 @@ public record LeiosBlsStake(
     // Length is the ONLY structural check here. A wrong-but-well-formed proof must survive into
     // committee construction so it can be dropped to a keyless seat there, exactly as upstream's
     // mkLeiosCommittee does — rejecting it at the input would seat a different set than the
-    // network.
-    if (blsPublicKey != null && blsPublicKey.length != BlsVote.PUBLIC_KEY_SIZE) {
+    // network. From W49 the wire shapes are uncompressed (cardano-ledger #6290): 192-byte G2 keys
+    // and 96-byte G1 proofs. Vote verification still takes the compressed forms (the w49wire
+    // work owns that bridge); this record only carries the registration's bytes into the seats.
+    boolean w49 =
+        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
+            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
+    int keySize = w49 ? BlsVote.PUBLIC_KEY_SIZE_W49 : BlsVote.PUBLIC_KEY_SIZE;
+    int proofSize = w49 ? BlsVote.POSSESSION_PROOF_SIZE_W49 : BlsVote.POSSESSION_PROOF_SIZE;
+    if (blsPublicKey != null && blsPublicKey.length != keySize) {
       throw new IllegalArgumentException(
-          "leios_pubkey must be " + BlsVote.PUBLIC_KEY_SIZE + " bytes, got " + blsPublicKey.length);
+          "leios_pubkey must be " + keySize + " bytes, got " + blsPublicKey.length);
     }
-    if (blsPossessionProof != null && blsPossessionProof.length != BlsVote.POSSESSION_PROOF_SIZE) {
+    if (blsPossessionProof != null && blsPossessionProof.length != proofSize) {
       throw new IllegalArgumentException(
           "leios_possessionproof must be "
-              + BlsVote.POSSESSION_PROOF_SIZE
+              + proofSize
               + " bytes, got "
               + blsPossessionProof.length);
     }
@@ -136,19 +143,18 @@ public record LeiosBlsStake(
    * <p><b>Why the indefinite form stays accepted</b> (2026-08-17 review, A-LOW). cardano-ledger's
    * encoder emits a definite 2-element array, so it is tempting to demand exactly that here. The
    * indefinite form is nevertheless reachable on chain: upstream decodes records through {@code
-   * decodeRecordNamed}, which reads {@code decodeListLenOrIndef} and accepts the indefinite encoding
-   * as long as it is terminated by a break (cardano-ledger {@code
-   * Cardano/Ledger/Binary/Decoding/Decoder.hs}), so a submitter may register one and the network will
-   * take it. bean's own registration decoder ({@code PoolParameters.requireWellFormedLeiosKey}) takes
-   * it too, and this method reads the <em>verbatim bytes that decoder already stored</em> — so
-   * tightening only this side would let bean accept the registration into its ledger and then throw
-   * here while building the committee, which is strictly worse than accepting. If this is ever
-   * tightened it must be tightened at the ledger decode boundary, in lockstep, and only after
-   * upstream is shown to reject the form.
+   * decodeRecordNamed}, which reads {@code decodeListLenOrIndef} and accepts the indefinite
+   * encoding as long as it is terminated by a break (cardano-ledger {@code
+   * Cardano/Ledger/Binary/Decoding/Decoder.hs}), so a submitter may register one and the network
+   * will take it. bean's own registration decoder ({@code
+   * PoolParameters.requireWellFormedLeiosKey}) takes it too, and this method reads the <em>verbatim
+   * bytes that decoder already stored</em> — so tightening only this side would let bean accept the
+   * registration into its ledger and then throw here while building the committee, which is
+   * strictly worse than accepting. If this is ever tightened it must be tightened at the ledger
+   * decode boundary, in lockstep, and only after upstream is shown to reject the form.
    *
    * @param rawLeiosKey the captured slot, or empty for a pool that registered no key
-   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not {@code [bstr96,
-   *     bstr48]}
+   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not {@code [bstr96, bstr48]}
    */
   public static LeiosBlsStake fromRegistration(
       byte[] poolId,

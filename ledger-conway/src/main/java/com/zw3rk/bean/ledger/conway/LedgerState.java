@@ -130,13 +130,13 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * DEBUG-EPOCHSTATE gate 1: each registered DRep credential → its verbatim anchor item bytes
-   * (upstream's {@code DRepState.drepAnchor}, {@code [url, hash]}), or absent for {@code
-   * SNothing}. Folded from every followed {@code reg_drep_cert} (16) and {@code update_drep}
-   * (18); an explicit {@code null} clears a previously stored anchor; {@code unreg_drep_cert}
-   * (17) drops the entry with the deposit. Seeded from the bootstrap snapshot's {@code
-   * VState} ({@link #seedDRepAnchors}). Journaled like {@link #drepDeposits} so a reorg and a
-   * restart are exact. A DRep absent here has an unknown anchor; the DebugEpochState encoder
-   * must treat that as unavailable, never as {@code SNothing}.
+   * (upstream's {@code DRepState.drepAnchor}, {@code [url, hash]}), or absent for {@code SNothing}.
+   * Folded from every followed {@code reg_drep_cert} (16) and {@code update_drep} (18); an explicit
+   * {@code null} clears a previously stored anchor; {@code unreg_drep_cert} (17) drops the entry
+   * with the deposit. Seeded from the bootstrap snapshot's {@code VState} ({@link
+   * #seedDRepAnchors}). Journaled like {@link #drepDeposits} so a reorg and a restart are exact. A
+   * DRep absent here has an unknown anchor; the DebugEpochState encoder must treat that as
+   * unavailable, never as {@code SNothing}.
    */
   private Map<Credential, byte[]> drepAnchors = new HashMap<>();
 
@@ -306,8 +306,8 @@ public final class LedgerState implements RewardAccountView {
    * CKD-cred: the live tracker's state whose credential-keyed entries this one reuses when it folds
    * the same block (the settled checkpointer's tracker at boot). {@code null} (the default) folds
    * every entry afresh. The other state must already hold this one's seed point ({@link
-   * #shareCredentialMapsFrom}, called before either tracker folds): only instance identity
-   * changes, since a reused entry is {@code equals} to the one it replaces.
+   * #shareCredentialMapsFrom}, called before either tracker folds): only instance identity changes,
+   * since a reused entry is {@code equals} to the one it replaces.
    */
   private volatile LedgerState canonical;
 
@@ -427,8 +427,7 @@ public final class LedgerState implements RewardAccountView {
    * epoch against this map; {@link #tickEpoch} folds every entry no later update can need back into
    * {@link #rewardParams}. Empty unless a {@code ParameterChange} actually changed one of the five.
    */
-  private java.util.TreeMap<Long, RewardParams> stagedRewardParams =
-      new java.util.TreeMap<>();
+  private java.util.TreeMap<Long, RewardParams> stagedRewardParams = new java.util.TreeMap<>();
 
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
   private Map<Credential, Long> rewardBalances = new HashMap<>();
@@ -558,10 +557,9 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * DEBUG-EPOCHSTATE live assembly: a read-only view of every stake delegation (staking
-   * credential to the 28-byte pool-id hash it delegates to); do not retain across folds. A
-   * credential with no entry delegates to no pool (its {@code ConwayAccountState} carries
-   * {@code null}).
+   * DEBUG-EPOCHSTATE live assembly: a read-only view of every stake delegation (staking credential
+   * to the 28-byte pool-id hash it delegates to); do not retain across folds. A credential with no
+   * entry delegates to no pool (its {@code ConwayAccountState} carries {@code null}).
    */
   public Map<Credential, byte[]> delegationsView() {
     return java.util.Collections.unmodifiableMap(delegations);
@@ -733,8 +731,8 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * HC21: whether frames record typed priors. On by default (every journaled test and tool); the
-   * node switches it off, before following, when LocalStateQuery past points are neither served
-   * nor shadowed, so a default node pays nothing for them ({@link #recordTypedPriors}).
+   * node switches it off, before following, when LocalStateQuery past points are neither served nor
+   * shadowed, so a default node pays nothing for them ({@link #recordTypedPriors}).
    */
   private volatile boolean typedPriors = true;
 
@@ -1493,8 +1491,8 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Record DRep {@code c}'s verbatim anchor item bytes (journaling the prior value). {@code
-   * anchorCbor} empty clears a previously stored anchor (explicit {@code null} on
-   * re-registration); the stored arrays are never mutated after storing.
+   * anchorCbor} empty clears a previously stored anchor (explicit {@code null} on re-registration);
+   * the stored arrays are never mutated after storing.
    */
   private void putDRepAnchor(Credential c, Optional<byte[]> anchorCbor) {
     noteKey(JField.DREP_ANCHORS, c);
@@ -2659,13 +2657,12 @@ public final class LedgerState implements RewardAccountView {
    * four credential-keyed maps the settled checkpointer's fold thread probes on the live state
    * ({@link #canonicalLong}, {@link #canonicalDelegation}) for concurrent ones, so a live rotation
    * under a settled {@code get} cannot tear a bin and recurse without bound ({@code
-   * HashMap.TreeNode.find} → {@code StackOverflowError}, which escapes the {@code
-   * RuntimeException} guard and halts the node). Only the map implementations change; every key
-   * and value is kept. Safe: no write path stores a null key or value (keys are {@link Credential}
-   * records, values are boxed {@code long}s or 28-byte pool ids, so {@code ConcurrentHashMap}'s
-   * null rejection is unreachable), and neither checkpoint serialization (the codec sorts by
-   * {@code CRED_ORDER}) nor reward computation (per-credential sums and lookups) depends on
-   * iteration order.
+   * HashMap.TreeNode.find} → {@code StackOverflowError}, which escapes the {@code RuntimeException}
+   * guard and halts the node). Only the map implementations change; every key and value is kept.
+   * Safe: no write path stores a null key or value (keys are {@link Credential} records, values are
+   * boxed {@code long}s or 28-byte pool ids, so {@code ConcurrentHashMap}'s null rejection is
+   * unreachable), and neither checkpoint serialization (the codec sorts by {@code CRED_ORDER}) nor
+   * reward computation (per-credential sums and lookups) depends on iteration order.
    */
   public void makeIncrementalStakeIndexConcurrent() {
     stake.makeIndexConcurrent();
@@ -2801,8 +2798,8 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * CKD-cred: the canonical tracker's pool-delegation bytes for {@code key} when content-equal,
-   * else our own array. Stored arrays are only ever replaced, never mutated in place, so sharing
-   * a content-equal instance is invisible.
+   * else our own array. Stored arrays are only ever replaced, never mutated in place, so sharing a
+   * content-equal instance is invisible.
    */
   private byte[] canonicalDelegation(Credential key, byte[] pool) {
     LedgerState live = canonical;
@@ -3143,8 +3140,7 @@ public final class LedgerState implements RewardAccountView {
   /** A defensive copy of every recorded DRep deposit — the checkpoint's bulk read. */
   /**
    * DEBUG-EPOCHSTATE gate 1: the retained DRep anchors (verbatim item bytes; absent key = {@code
-   * SNothing}). Read-only view for the epoch-state encoder; mutate only through the fold and
-   * seeds.
+   * SNothing}). Read-only view for the epoch-state encoder; mutate only through the fold and seeds.
    */
   public java.util.Map<Credential, byte[]> drepAnchors() {
     return java.util.Collections.unmodifiableMap(drepAnchors);
@@ -3190,6 +3186,35 @@ public final class LedgerState implements RewardAccountView {
     return staged == null
         ? java.util.Optional.empty()
         : java.util.Optional.of(staged.vrfKeyHash().clone());
+  }
+
+  /**
+   * The pool's live BLS public key (the raw 192-byte {@code bls_pubkey}, canonical form is the
+   * rule's business), if the pool is registered with one — the W49 twin of {@link #poolVrfKeyHash},
+   * seeding {@code CertState#poolBlsKeys} for {@code
+   * LedgerValidator#requirePoolBlsKeyNotDuplicated}. Prefer the active key over any staged one (a
+   * staged re-registration must not hide the key the network currently verifies against). Returns a
+   * defensive copy.
+   */
+  public java.util.Optional<byte[]> poolBlsKey(String poolIdHex) {
+    PoolParameters p = currentPoolParams.get(poolIdHex);
+    if (p == null) {
+      return java.util.Optional.empty();
+    }
+    return p.blsKey().map(k -> k.publicKey().clone());
+  }
+
+  /**
+   * The BLS public key pool {@code poolIdHex} has STAGED in a pending re-registration ({@link
+   * #futureStakePools}), if any — the W49 twin of {@link #poolFutureVrfKeyHash}, seeding {@code
+   * CertState#poolFutureBlsKeys}. Returns a defensive copy.
+   */
+  public java.util.Optional<byte[]> poolFutureBlsKey(String poolIdHex) {
+    FutureStakePool staged = futureStakePools.get(poolIdHex);
+    if (staged == null) {
+      return java.util.Optional.empty();
+    }
+    return staged.params().blsKey().map(k -> k.publicKey().clone());
   }
 
   /**
@@ -4097,8 +4122,7 @@ public final class LedgerState implements RewardAccountView {
   /**
    * DEBUG-EPOCHSTATE gate 1: seed every pre-snapshot DRep's verbatim anchor item bytes from the
    * bootstrap snapshot's {@code VState} ({@code DRepState} field 1, {@link
-   * SnapshotGovStateLoader#decodeDRepAnchors}). Absent keys ({@code SNothing} anchors) stay
-   * absent.
+   * SnapshotGovStateLoader#decodeDRepAnchors}). Absent keys ({@code SNothing} anchors) stay absent.
    */
   public void seedDRepAnchors(Map<Credential, byte[]> anchorsByDRep) {
     anchorsByDRep.forEach((c, raw) -> drepAnchors.put(c, raw.clone()));
@@ -4323,9 +4347,7 @@ public final class LedgerState implements RewardAccountView {
     // them off only drops the typed overlays (dropPriors) — so the reconstruction works in the
     // default posture too. Pins stay impossible there: retainedPoints and pinAt still gate on
     // typed priors.
-    if (!found
-        && LedgerPoint.ORIGIN.equals(point)
-        && LedgerPoint.ORIGIN.equals(journalAnchor)) {
+    if (!found && LedgerPoint.ORIGIN.equals(point) && LedgerPoint.ORIGIN.equals(journalAnchor)) {
       found = true;
     }
     if (!found) {
@@ -4397,9 +4419,7 @@ public final class LedgerState implements RewardAccountView {
     // the genesis cert state; eviction-advanced anchors keep reading empty for the stale-pin
     // protocol, and snapshot boots (which never anchor ORIGIN) stay empty. As in lookupAt, no
     // typed-priors gate: the first-touch priors are recorded for every frame regardless.
-    if (!found
-        && LedgerPoint.ORIGIN.equals(point)
-        && LedgerPoint.ORIGIN.equals(journalAnchor)) {
+    if (!found && LedgerPoint.ORIGIN.equals(point) && LedgerPoint.ORIGIN.equals(journalAnchor)) {
       found = true;
     }
     if (!found) {
@@ -5268,8 +5288,8 @@ public final class LedgerState implements RewardAccountView {
    * poolDistributionForEpoch}/{@code nesPd}; {@code
    * State/SnapShots.hs:506-516,600-605,619-631,654}). The one source both the certificate verifier
    * and the producer's vote committee must build from ({@link
-   * com.zw3rk.bean.ledger.conway.StakeSnapshots#leiosCandidateDistributionOf}) — fixing it
-   * here fixes both call sites.
+   * com.zw3rk.bean.ledger.conway.StakeSnapshots#leiosCandidateDistributionOf}) — fixing it here
+   * fixes both call sites.
    */
   public Optional<PoolDistribution> leiosCommitteeDistributionForEpoch(long epoch) {
     if (snapshots == null) {
@@ -6210,7 +6230,8 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /** The stake-snapshot triple as a value (the live {@link StakeSnapshots} is mutable). */
-  private record SnapshotsValue(StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long epoch) {}
+  private record SnapshotsValue(
+      StakeSnapshot mark, StakeSnapshot set, StakeSnapshot go, long epoch) {}
 
   private void noteKey(JField f, Object key) {
     noteInto(current, f, key);
@@ -6287,8 +6308,7 @@ public final class LedgerState implements RewardAccountView {
   /** The live value of {@code key} in {@code f}, as an immutable value a frame can keep. */
   private Object currentOf(JField f, Object key) {
     return switch (f) {
-      case REGISTERED_STAKE ->
-          registeredStake.contains(key) ? Boolean.TRUE : JournalOverlay.ABSENT;
+      case REGISTERED_STAKE -> registeredStake.contains(key) ? Boolean.TRUE : JournalOverlay.ABSENT;
       case CLEARED_DREP_DELEGATION ->
           clearedDrepDelegation.contains(key) ? Boolean.TRUE : JournalOverlay.ABSENT;
       case DREP_DELEGATORS -> {
@@ -6374,9 +6394,9 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * HC21: name the point this state is at before its first journaled block (the snapshot or
-   * resume point), so a past-point acquire of the journal's anchor resolves from the first block
-   * on. Ignored once a block is journaled.
+   * HC21: name the point this state is at before its first journaled block (the snapshot or resume
+   * point), so a past-point acquire of the journal's anchor resolves from the first block on.
+   * Ignored once a block is journaled.
    */
   public void seedJournalAnchor(LedgerPoint point) {
     if (point != null && history.isEmpty() && current == null) {
@@ -6920,8 +6940,7 @@ public final class LedgerState implements RewardAccountView {
     blocksThisEpoch = o.map(live.blocksThisEpoch, JField.BLOCKS_THIS_EPOCH);
     blocksPrevEpoch = o.map(live.blocksPrevEpoch, JField.BLOCKS_PREV_EPOCH);
     proposalDeposits = o.map(live.proposalDeposits, JField.PROPOSAL_DEPOSITS);
-    pointerStakeActive =
-        (Boolean) o.scalar(Scalar.POINTER_STAKE_ACTIVE, live.pointerStakeActive);
+    pointerStakeActive = (Boolean) o.scalar(Scalar.POINTER_STAKE_ACTIVE, live.pointerStakeActive);
     drepDelegationMajor =
         (Integer) o.scalar(Scalar.DREP_DELEGATION_MAJOR, live.drepDelegationMajor);
     Object snaps = o.scalar(Scalar.SNAPSHOTS, live.scalarOf(Scalar.SNAPSHOTS));
@@ -6955,10 +6974,10 @@ public final class LedgerState implements RewardAccountView {
   /**
    * HC21 self-check, {@code -Dcardano.bean.ledger.pinSelfCheck=true} (default off; tests turn it
    * on). Before each journaled block it records the state the block starts from; after each commit
-   * it checks that a fresh pin at that point reads exactly that state (every mutation of a journaled
-   * field left its typed prior), and keeps a bounded set of pins whose views it re-checks after
-   * every commit and rollback (eviction, orphaning and cache revalidation). A mismatch is recorded
-   * in {@link #pinSelfCheckFailures} and thrown as an {@link AssertionError}.
+   * it checks that a fresh pin at that point reads exactly that state (every mutation of a
+   * journaled field left its typed prior), and keeps a bounded set of pins whose views it re-checks
+   * after every commit and rollback (eviction, orphaning and cache revalidation). A mismatch is
+   * recorded in {@link #pinSelfCheckFailures} and thrown as an {@link AssertionError}.
    */
   static volatile boolean pinSelfCheck = Boolean.getBoolean("cardano.bean.ledger.pinSelfCheck");
 
@@ -6967,13 +6986,13 @@ public final class LedgerState implements RewardAccountView {
 
   static final java.util.concurrent.atomic.AtomicLong pinSelfChecks =
       new java.util.concurrent.atomic.AtomicLong();
-  static final List<String> pinSelfCheckFailures =
-      Collections.synchronizedList(new ArrayList<>());
+  static final List<String> pinSelfCheckFailures = Collections.synchronizedList(new ArrayList<>());
 
   private static final int SELF_CHECK_PINS = 24;
 
   /** Self-check only: the anchor named for a journal whose first block's parent is unknown. */
-  private static final LedgerPoint SELF_CHECK_ANCHOR = new LedgerPoint(Long.MIN_VALUE, new byte[32]);
+  private static final LedgerPoint SELF_CHECK_ANCHOR =
+      new LedgerPoint(Long.MIN_VALUE, new byte[32]);
 
   private Map<LedgerPoint, Fingerprint> selfCheckRecorded;
   private ArrayDeque<Pin> selfCheckPins;
@@ -7017,7 +7036,9 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /** What a pin must reproduce: the checkpoint bytes and the stake maps the checkpoint omits. */
-  private record Fingerprint(String checkpoint, Map<Credential, Long> byCredential,
+  private record Fingerprint(
+      String checkpoint,
+      Map<Credential, Long> byCredential,
       Map<Addresses.StakePointer, Long> byPointer) {}
 
   private static Fingerprint fingerprint(LedgerState s) {
@@ -7025,8 +7046,8 @@ public final class LedgerState implements RewardAccountView {
     try {
       checkpoint = HEX.formatHex(LedgerStateCheckpointCodec.encode(s.snapshot()));
     } catch (RuntimeException unencodable) {
-      checkpoint = "unencodable: " + unencodable.getClass().getName() + ": "
-          + unencodable.getMessage();
+      checkpoint =
+          "unencodable: " + unencodable.getClass().getName() + ": " + unencodable.getMessage();
     }
     return new Fingerprint(
         checkpoint, new HashMap<>(s.stake.byCredential()), new HashMap<>(s.stake.byPointer()));
@@ -7112,8 +7133,13 @@ public final class LedgerState implements RewardAccountView {
     pinSelfChecks.incrementAndGet();
     Fingerprint actual = fingerprint(viewOf(pin));
     if (!expected.equals(actual)) {
-      selfCheckFail(what + ": the view at " + pin.point() + " differs from the state recorded"
-          + " there" + (expected.checkpoint().equals(actual.checkpoint()) ? " (stake maps)" : ""));
+      selfCheckFail(
+          what
+              + ": the view at "
+              + pin.point()
+              + " differs from the state recorded"
+              + " there"
+              + (expected.checkpoint().equals(actual.checkpoint()) ? " (stake maps)" : ""));
     }
   }
 
@@ -7121,7 +7147,6 @@ public final class LedgerState implements RewardAccountView {
     pinSelfCheckFailures.add(message);
     throw new AssertionError("HC21 pin self-check: " + message);
   }
-
 
   // ---- bounded per-block undo log (plan item 4) -----------------------------------------------
 
@@ -7199,7 +7224,10 @@ public final class LedgerState implements RewardAccountView {
       journalAnchor = parent;
       journalAnchorKnown = parent != null;
     }
-    if (pinSelfCheck && journalK > 0 && current == null && history.isEmpty()
+    if (pinSelfCheck
+        && journalK > 0
+        && current == null
+        && history.isEmpty()
         && !journalAnchorKnown) {
       // Self-check only: name the state before the first frame, so the first block is verified.
       journalAnchor = SELF_CHECK_ANCHOR;

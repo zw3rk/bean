@@ -165,6 +165,7 @@ final class Regression_ndc4_forge_recheck_carries_the_enacted_view {
             null,
             null,
             null,
+            null,
             -1L);
     assertNull(legacy.enactedGovView());
   }

@@ -2588,10 +2588,13 @@ public final class LeiosProducerService {
    * {@link #buildCommitteeState(long, LeiosBlsStakeDistribution, Map, List)} under an explicit
    * prototype generation. The generation chooses the committee CUTOFF — 99 %-stake coverage under
    * {@code prototype-2026w35}, {@code min(leiosCommitteeSize, n)} by count under {@code
-   * prototype-2026w36} — and with it the proof-of-possession tag each seat is keyed by. A different
-   * cutoff means a different membership, hence different seat INDICES, and a vote carries only an
-   * index: picking the wrong rule resolves every incoming vote to the wrong key. See {@link
-   * LeiosSeatCommittee#select(List, LeiosParams, LeiosPrototype)}.
+   * prototype-2026w36} — and with it how each seat is keyed: below W49 the seat is keyed iff its
+   * registered proof of possession verifies under the generation's tag; under W49 no proof is
+   * verified at seating (it was checked at registration) and the seat carries the compressed form
+   * of the registered 192-byte key. A different cutoff means a different membership, hence
+   * different seat INDICES, and a vote carries only an index: picking the wrong rule resolves every
+   * incoming vote to the wrong key. See {@link LeiosSeatCommittee#select(List, LeiosParams,
+   * LeiosPrototype)}.
    */
   static Optional<CommitteeState> buildCommitteeState(
       long sourceEpoch,

@@ -98,6 +98,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.NotAllowedSupplementalDatums,
         ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered,
         ConwayApplyTxErr.BlsKeyInvalidProofOfPossession,
+        ConwayApplyTxErr.BlsKeyAlreadyRegistered,
         ConwayApplyTxErr.TooManyCollateralInputs,
         ConwayApplyTxErr.BootstrapAddrAttrsTooBig,
         ConwayApplyTxErr.ExtraneousRedeemers,
@@ -892,14 +893,37 @@ public sealed interface ConwayApplyTxErr
    * cardano-ledger {@code 505fa722}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/
    * Pool.hs:92-96}) — a pool registration's {@code bls_key} carries a proof of possession that does
    * not verify against its key ({@code :252-261}). Carries the pool's 28-byte key hash and the
-   * registered {@code BlsKey}: the 96-byte compressed G2 key and the 48-byte G1 proof.
+   * registered {@code BlsKey}; sizes are the generation's (96/48 below W49, 192/96 at W49,
+   * cardano-ledger #6290).
    *
    * <p>It exists only in the Dijkstra POOL failure type, so it has no Shelley POOL encoding; {@link
-   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W42}.
+   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W42}, with W49
+   * sizes at {@link LeiosPrototype#W49}.
    */
   record BlsKeyInvalidProofOfPossession(
       byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements ConwayApplyTxErr {
     public BlsKeyInvalidProofOfPossession {
+      poolKeyHash = poolKeyHash.clone();
+      blsPubKey = blsPubKey.clone();
+      possessionProof = possessionProof.clone();
+    }
+  }
+
+  /**
+   * {@code DijkstraPoolPredFailure.BlsKeyAlreadyRegistered} (POOL Sum 8, cardano-ledger pin {@code
+   * cf400247}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Pool.hs:78-81}) — a pool
+   * registration reuses a BLS public key another pool already uses through its active or future
+   * parameters. Only the public key counts ({@code hashBlsKey}), so a different proof does not get
+   * around the check. Carries the pool's 28-byte key hash and the registered {@code BlsKey}; sizes
+   * are the generation's (96/48 below W49, 192/96 at W49).
+   *
+   * <p>It exists only in the Dijkstra POOL failure type, so it has no Shelley POOL encoding; {@link
+   * HardForkApplyTxErrCodec#encodePoolFailure} writes it under {@link LeiosPrototype#W42}, with W49
+   * sizes at {@link LeiosPrototype#W49}.
+   */
+  record BlsKeyAlreadyRegistered(byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof)
+      implements ConwayApplyTxErr {
+    public BlsKeyAlreadyRegistered {
       poolKeyHash = poolKeyHash.clone();
       blsPubKey = blsPubKey.clone();
       possessionProof = possessionProof.clone();

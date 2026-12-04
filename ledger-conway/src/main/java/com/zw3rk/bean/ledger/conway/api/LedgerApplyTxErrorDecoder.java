@@ -44,7 +44,12 @@ public final class LedgerApplyTxErrorDecoder {
   public static Optional<Failure> decodeFirst(byte[] hardForkApplyTxErrCbor) {
     byte[] snapshot =
         Objects.requireNonNull(hardForkApplyTxErrCbor, "hardForkApplyTxErrCbor").clone();
-    return HardForkApplyTxErrCodec.decodeFirst(snapshot).map(LedgerApplyTxErrorDecoder::project);
+    // The generation-parameterized overload gates tag 7's sizes and tag 8; the default reads W42
+    // and would drop W49 failures, so judge under the armed process generation (NONE on a
+    // non-Leios node, exactly the old default there).
+    return HardForkApplyTxErrCodec.decodeFirst(
+            snapshot, com.zw3rk.bean.ledger.conway.LeiosPrototype.active())
+        .map(LedgerApplyTxErrorDecoder::project);
   }
 
   /** A copied structured Conway transaction rejection. */
@@ -651,6 +656,35 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * W49's POOL tag 8: a pool registration reusing a BLS public key another pool already uses. It
+   * has no Conway encoding; {@link #decodeFirst} produces it from an era-7 (Dijkstra) envelope
+   * whose POOL failure is {@code [8, pool, [blsPubKey, possessionProof]]} (HC88).
+   */
+  public record BlsKeyAlreadyRegistered(
+      byte[] poolKeyHash, byte[] blsPubKey, byte[] possessionProof) implements Failure {
+    public BlsKeyAlreadyRegistered {
+      poolKeyHash = copy(poolKeyHash);
+      blsPubKey = copy(blsPubKey);
+      possessionProof = copy(possessionProof);
+    }
+
+    @Override
+    public byte[] poolKeyHash() {
+      return copy(poolKeyHash);
+    }
+
+    @Override
+    public byte[] blsPubKey() {
+      return copy(blsPubKey);
+    }
+
+    @Override
+    public byte[] possessionProof() {
+      return copy(possessionProof);
+    }
+  }
+
   public record TooManyCollateralInputs(long maximum, long counted) implements Failure {}
 
   public record BootstrapAddrAttrsTooBig(List<LedgerApplyTxErrorProjection.Output> outputs)
@@ -971,6 +1005,8 @@ public final class LedgerApplyTxErrorDecoder {
           new StakePoolVrfKeyAlreadyRegistered(f.poolKeyHash(), f.vrfKeyHash());
       case ConwayApplyTxErr.BlsKeyInvalidProofOfPossession f ->
           new BlsKeyInvalidProofOfPossession(f.poolKeyHash(), f.blsPubKey(), f.possessionProof());
+      case ConwayApplyTxErr.BlsKeyAlreadyRegistered f ->
+          new BlsKeyAlreadyRegistered(f.poolKeyHash(), f.blsPubKey(), f.possessionProof());
       case ConwayApplyTxErr.TooManyCollateralInputs f ->
           new TooManyCollateralInputs(f.maximum(), f.counted());
       case ConwayApplyTxErr.BootstrapAddrAttrsTooBig f ->

@@ -262,6 +262,7 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
         null,
         null,
         null,
+        null,
         -1L,
         null,
         -1L,

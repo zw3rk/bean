@@ -283,6 +283,10 @@ public final class MonitoredRuleSoakMain {
       // SOAK-WIRE: the live VRF-key-hash ownership source (StatefulValidationWiring wires the same
       // method). Without it POOL_VRF_DUPLICATE is inert and reports judged == 0, a vacuous pass.
       validator.setPoolVrfKeyHashSource(ledger::poolVrfKeyHashOwner);
+      // SOAK-WIRE: the live BLS-key ownership source (StatefulValidationWiring wires the same
+      // method). Without it POOL_BLS_DUPLICATE is inert and reports judged == 0 — and a
+      // canonicalisation perf regression in the duplicate rule would be invisible.
+      validator.setPoolBlsKeyHashSource(ledger.poolBlsKeyHashSource());
       // SOAK-WIRE (FS-J2): the ticked ledger StatefulValidationWiring wires. Without it
       // BlockValidator.legInStateEpoch is false for every leg, so setEnactedGovView(null) and
       // setHardForkBase(beforeBoundary()) reach the validator: GOV_PREV_ACTION's roots half and

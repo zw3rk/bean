@@ -181,6 +181,7 @@ public final class ForgeRetention {
       parentStateValidator.setEraFloorMajor(parentState.eraFloorMajor());
       parentStateValidator.setWithdrawalPrototype(activeGeneration);
       parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
+      parentStateValidator.setPoolBlsKeyHashSource(parentState.poolBlsKeyHashSource()); // W49
       if (parentState.forgeEpoch() >= 0) {
         long forgeEpoch = parentState.forgeEpoch();
         parentStateValidator.setEpochOfSlot(ignored -> forgeEpoch);

@@ -630,6 +630,9 @@ LIVE (read once per Babbage body), (ii). Babbage outputs at decoder version 7: a
 \fBcardano.bean.poolVrfDuplicate.blockEnforce\fR
 INSTANCE (mutable), (ii). WS47/WS53, upstream VRFKeyHashAlreadyRegistered (Shelley Pool.hs, protocol major ≥ 11) judged against the certificate fold; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture
 .TP
+\fBcardano.bean.poolBlsDuplicate.blockEnforce\fR
+INSTANCE (mutable), (ii). W49, upstream BlsKeyAlreadyRegistered (Dijkstra Pool.hs:250\-268, cardano\-ledger #6226) judged against the certificate fold's BLS\-key maps plus the live tip ownership source; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture
+.TP
 \fBcardano.bean.blockBodySize.blockEnforce\fR
 INSTANCE (mutable), (ii). D\-BSIZE, BBODY WrongBlockBodySizeBBODY: declared block_body_size vs the size of the body the header's hash commits; judged once per fetched block on the \-\-target and multi\-peer follow boundaries; off by default, counted and logged — enforcement rollout posture
 .TP

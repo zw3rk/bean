@@ -151,6 +151,8 @@ final class InitialLedgerState {
             voteDelegations,
             Map.of(),
             Map.of(),
+            Map.of(),
+            Map.of(),
             committee(st.committee()));
 
     Map<Credential, Set<Credential>> delegatorsByDrep = new HashMap<>();

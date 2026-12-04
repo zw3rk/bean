@@ -828,6 +828,7 @@ final class ProducerWiringTest {
             null,
             null,
             null,
+            null,
             0L,
             null,
             0L,
