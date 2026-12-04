@@ -341,4 +341,124 @@ final class GenesisParamInputsTest {
     var fromObject = GenesisParamInputs.alonzoParams(alonzoObjectJson);
     assertArrayEquals(fromArray.costModelsCbor(), fromObject.costModelsCbor());
   }
+
+  /**
+   * The v8-preview shape: {@code costModels.PlutusV1} names every parameter the build knows (the
+   * current enum length, canonical spellings) instead of the preview era's 166 legacy-spelled
+   * names. It parses to the flat vector in enum order — the map ci-bench-plutus failed to read,
+   * which left {@code GetCurrentPParams} with no PlutusV1 model.
+   */
+  @Test
+  void v8NamedPlutusV1AtOrderLengthParsesInEnumOrder() throws Exception {
+    String alonzoJson = LiveGenesisFiles.text("alonzo-genesis.json");
+    List<Number> values = extraConfigV1(alonzoJson);
+    List<String> names =
+        com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
+            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
+    assertEquals(values.size(), names.size());
+    StringBuilder obj = new StringBuilder("{");
+    for (int i = 0; i < names.size(); i++) {
+      if (i > 0) {
+        obj.append(", ");
+      }
+      obj.append('"').append(names.get(i)).append("\": ").append(values.get(i));
+    }
+    obj.append('}');
+    var parsed = GenesisParamInputs.alonzoParams(swapBaseV1(alonzoJson, obj.toString()));
+    long[] v1 =
+        CostModels.decode(new CborReader(MemorySegment.ofArray(parsed.costModelsCbor())))
+            .forLanguage(CostModels.PLUTUS_V1)
+            .orElseThrow();
+    assertEquals(values.size(), v1.length);
+    for (int i = 0; i < v1.length; i++) {
+      assertEquals(values.get(i).longValue(), v1[i], "param " + names.get(i));
+    }
+  }
+
+  /**
+   * The legacy length with the new spellings also parses: the six renamed builtins are looked up
+   * by either spelling, so a file mixing eras is still read positionally.
+   */
+  @Test
+  void namedPlutusV1AtLegacyLengthAcceptsCanonicalSpellings() throws Exception {
+    String alonzoJson = LiveGenesisFiles.text("alonzo-genesis.json");
+    var fromArray = GenesisParamInputs.alonzoParams(alonzoJson);
+    long[] expected =
+        CostModels.decode(new CborReader(MemorySegment.ofArray(fromArray.costModelsCbor())))
+            .forLanguage(CostModels.PLUTUS_V1)
+            .orElseThrow();
+    List<String> names =
+        com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
+                com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1)
+            .subList(0, expected.length);
+    StringBuilder obj = new StringBuilder("{");
+    for (int i = 0; i < names.size(); i++) {
+      if (i > 0) {
+        obj.append(", ");
+      }
+      obj.append('"').append(names.get(i)).append("\": ").append(expected[i]);
+    }
+    obj.append('}');
+    var fromObject = GenesisParamInputs.alonzoParams(swapBaseV1(alonzoJson, obj.toString()));
+    assertArrayEquals(fromArray.costModelsCbor(), fromObject.costModelsCbor());
+  }
+
+  /**
+   * Negative controls: a named map at any other length (a 175-entry PlutusV1 is a corrupt file,
+   * not a new shape) and a map missing one parameter are still refused — the count stays exact.
+   */
+  @Test
+  void namedPlutusV1AtUnknownLengthOrMissingKeyIsRefused() throws Exception {
+    String alonzoJson = LiveGenesisFiles.text("alonzo-genesis.json");
+    List<Number> values = extraConfigV1(alonzoJson);
+    List<String> names =
+        com.zw3rk.bean.plutus.uplc.CostModelParamOrder.names(
+            com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage.PLUTUS_V1);
+    // 175 entries: neither the legacy 166 nor the current enum length.
+    StringBuilder wrong = new StringBuilder("{");
+    for (int i = 0; i < 175; i++) {
+      if (i > 0) {
+        wrong.append(", ");
+      }
+      wrong.append('"').append(names.get(i)).append("\": ").append(values.get(i));
+    }
+    wrong.append('}');
+    String wrongJson = swapBaseV1(alonzoJson, wrong.toString());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> GenesisParamInputs.alonzoParams(wrongJson));
+    // Full length but one parameter doubled and another missing: 331 distinct keys, refused.
+    StringBuilder missing = new StringBuilder("{");
+    for (int i = 0; i < names.size(); i++) {
+      if (i > 0) {
+        missing.append(", ");
+      }
+      String key = i == 7 ? names.get(6) : names.get(i);
+      missing.append('"').append(key).append("\": ").append(values.get(i));
+    }
+    missing.append('}');
+    String missingJson = swapBaseV1(alonzoJson, missing.toString());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class, () -> GenesisParamInputs.alonzoParams(missingJson));
+  }
+
+  /** The fixture's {@code extraConfig.costModels.PlutusV1} flat values (the v8-length vector). */
+  private static List<Number> extraConfigV1(String alonzoJson) {
+    Map<?, ?> alonzo = (Map<?, ?>) DiagnosticsJson.parse(alonzoJson);
+    Map<?, ?> models = (Map<?, ?>) ((Map<?, ?>) alonzo.get("extraConfig")).get("costModels");
+    List<?> raw = (List<?>) models.get("PlutusV1");
+    List<Number> out = new java.util.ArrayList<>(raw.size());
+    for (Object o : raw) {
+      out.add((Number) o);
+    }
+    return out;
+  }
+
+  /** {@code alonzoJson} with its base (first) {@code "PlutusV1"} value replaced by {@code json}. */
+  private static String swapBaseV1(String alonzoJson, String json) {
+    int costModelsAt = alonzoJson.indexOf("\"costModels\"");
+    int v1At = alonzoJson.indexOf("\"PlutusV1\"", costModelsAt);
+    int arrStart = alonzoJson.indexOf('[', v1At);
+    int arrEnd = alonzoJson.indexOf(']', arrStart);
+    return alonzoJson.substring(0, arrStart) + json + alonzoJson.substring(arrEnd + 1);
+  }
 }

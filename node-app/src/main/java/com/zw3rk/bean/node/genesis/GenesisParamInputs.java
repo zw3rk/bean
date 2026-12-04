@@ -280,7 +280,7 @@ public final class GenesisParamInputs {
   }
 
   private static long[] namedCostModel(Map<?, ?> m, int language, String what) {
-    int expectedCount =
+    int legacyCount =
         switch (language) {
           case CostModels.PLUTUS_V1 -> 166;
           case CostModels.PLUTUS_V2 -> 175;
@@ -289,37 +289,61 @@ public final class GenesisParamInputs {
               throw new IllegalArgumentException(
                   what + ": unknown cost-model language " + language);
         };
-    if (m.size() != expectedCount) {
-      throw new IllegalArgumentException(
-          what
-              + ": Number of parameters supplied "
-              + m.size()
-              + " does not match the expected number of "
-              + expectedCount);
-    }
     PlutusLanguage plutusLang =
         switch (language) {
           case CostModels.PLUTUS_V1 -> PlutusLanguage.PLUTUS_V1;
           case CostModels.PLUTUS_V2 -> PlutusLanguage.PLUTUS_V2;
           default -> PlutusLanguage.PLUTUS_V3;
         };
-    List<String> names = CostModelParamOrder.names(plutusLang).subList(0, expectedCount);
-    long[] out = new long[expectedCount];
-    for (int i = 0; i < expectedCount; i++) {
-      String key =
-          language == CostModels.PLUTUS_V1 ? alonzoV1ParamName(names.get(i)) : names.get(i);
-      Object val = m.get(key);
+    // The legacy on-chain lengths (166/175/251, every file up to the preview era) and the current
+    // enum lengths (the v8-preview files name every parameter the build knows): a named map is
+    // exactly one of the two, never anything in between. A 175-entry PlutusV1 map is a corrupt
+    // file, not a new shape — the count pins the flat vector order, so it stays exact.
+    int orderCount = CostModelParamOrder.names(plutusLang).size();
+    int count;
+    if (m.size() == legacyCount) {
+      count = legacyCount;
+    } else if (m.size() == orderCount) {
+      count = orderCount;
+    } else {
+      throw new IllegalArgumentException(
+          what
+              + ": Number of parameters supplied "
+              + m.size()
+              + " does not match the expected number of "
+              + legacyCount
+              + " or "
+              + orderCount);
+    }
+    List<String> names = CostModelParamOrder.names(plutusLang).subList(0, count);
+    long[] out = new long[count];
+    for (int i = 0; i < count; i++) {
+      String canonical = names.get(i);
+      Object val = language == CostModels.PLUTUS_V1 ? v1Value(m, canonical) : m.get(canonical);
       if (val == null) {
         throw new IllegalArgumentException(
-            what + ": Parameter name missing from cost model: " + key);
+            what + ": Parameter name missing from cost model: " + canonical);
       }
       if (!(val instanceof Number n)) {
-        throw new IllegalArgumentException(what + "." + key + " is not an integer");
+        throw new IllegalArgumentException(what + "." + canonical + " is not an integer");
       }
       // Upstream aeson reads an Int64: whole-valued 5.0 / 1e3 pass, 5.5 is refused (ZD219).
-      out[i] = wholeLong(n, what + "." + key);
+      out[i] = wholeLong(n, what + "." + canonical);
     }
     return out;
+  }
+
+  /**
+   * The V1 value for {@code canonical}: the legacy genesis spelling first (the preview-era files
+   * name six builtins the old way: {@code blake2b-*} / {@code verifySignature-*}), then the
+   * canonical one (the v8-preview files use the enum spellings throughout). Both spellings of one
+   * parameter can never alias another parameter's entry: the count above pins the map size, so a
+   * file carrying both spellings is still missing some other parameter and fails on it.
+   */
+  private static Object v1Value(Map<?, ?> m, String canonical) {
+    String legacy = alonzoV1ParamName(canonical);
+    Object val = m.get(legacy);
+    return val != null || legacy.equals(canonical) ? val : m.get(canonical);
   }
 
   private static String alonzoV1ParamName(String name) {

@@ -55,11 +55,7 @@ final class StorageWiring {
       LedgerPoint basePoint,
       LedgerPoint genesisPoint)
       throws Exception {
-    // F2 gate: seed and maintain the exact live count only when the locli trace is installed.
-    // StorageStage installs before the live store is built, so the holder is final here; the
-    // sampler start independently requires it. With the trace off at boot there is no seed walk
-    // and no per-block counting, and liveView.size() is the pre-F2 approximate, as on master.
-    boolean countLive = LocliTraceHookup.installed() != null;
+    // Newer-master F2 live-count gating is not on this line: the seed runs uncounted here.
     return BootTimers.global()
         .phase(
             "boot.utxo-seed",
@@ -105,7 +101,6 @@ final class StorageWiring {
                                     .initialFunds()),
                             utxoDir);
                       }
-                    },
-                    countLive));
+                    }));
   }
 }

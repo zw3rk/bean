@@ -132,9 +132,16 @@ public final class FromGenesisParamFollower {
     }
   }
 
-  /** Conway genesis boots, including the workbench's epoch-zero hard-fork profiles. */
+  /**
+   * Chains that complete the era translations to Conway at genesis: the workbench's epoch-zero
+   * hard-fork profiles, which start below Conway (the v8-preview bench-plutus overlay starts at
+   * shelley major 8) and are Conway from the first block. The gate is the Dijkstra era below, not
+   * a floor: the translations always walk from shelley, and a file without the conway-genesis
+   * sibling is refused when it is read ({@link GenesisParamInputs#readConwaySiblings}), never
+   * here — so a genuine Babbage-only chain still builds no state.
+   */
   static boolean bornInConway(ShelleyGenesis shelley) {
-    return shelley.protocolMajor() >= 9 && shelley.protocolMajor() <= 11;
+    return shelley.protocolMajor() < ASSUMED_MAJOR;
   }
 
   /** Build the Conway seed from the same files the workbench supplies. Never throws. */
