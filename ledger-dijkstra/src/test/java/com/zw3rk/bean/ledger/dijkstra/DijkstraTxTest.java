@@ -22,12 +22,20 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.leios.LeiosPopDst;
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -531,7 +539,13 @@ final class DijkstraTxTest {
   @Test
   void rejectsTrailingBytesAfterTransaction() {
     // Like Conway's standalone decode, a Dijkstra tx is decoded with no leftover bytes tolerated.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
+    byte[] rawBody =
+        conwayShapedBody(
+            filled(32, 0xAB),
+            0,
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+            1_000_000,
+            170_000);
     byte[] tx = standaloneTx(rawBody);
     byte[] withTrailer = Arrays.copyOf(tx, tx.length + 1); // one extra byte
     assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(withTrailer));
@@ -540,7 +554,13 @@ final class DijkstraTxTest {
   @Test
   void rejectsTruncatedTransaction() {
     // A truncated transaction (the body header promises more than the bytes carry) must throw.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
+    byte[] rawBody =
+        conwayShapedBody(
+            filled(32, 0xAB),
+            0,
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+            1_000_000,
+            170_000);
     byte[] tx = standaloneTx(rawBody);
     byte[] truncated = Arrays.copyOf(tx, tx.length - 5);
     assertThrows(RuntimeException.class, () -> DijkstraTx.decodeTransaction(truncated));
@@ -616,6 +636,133 @@ final class DijkstraTxTest {
   }
 
   @Test
+  void decodesUpstreamGoldenW49Transaction() {
+    // Authoritative positive vector: the Dijkstra golden tx at cardano-ledger cf400247
+    // (eras/dijkstra/impl/golden/tx.cbor, vendored byte-identical at
+    // /golden/dijkstra-tx-w49.cbor — see PinnedCddlW49DriftTest). It is the same 3-element
+    // standalone form, decoded here under W49: the envelope is unchanged between the generations.
+    // Reference values were computed independently (Python CBOR walk + blake2b over the body).
+    byte[] tx = resource("/golden/dijkstra-tx-w49.cbor");
+    // The bls_key slot gate reads the armed process generation
+    // (PoolParameters.requireWellFormedLeiosKeyForActiveGeneration), and the sub-transactions
+    // decode lazily under it too: stay armed for the whole test, then reset so the W42 tests in
+    // this class keep their generation.
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    try {
+      DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W49);
+      DijkstraTransaction body = d.body();
+
+      assertTrue(d.valid(), "a Dijkstra standalone tx defaults to valid");
+      assertEquals(
+          "10755b35d35bbec1b4a3aa5663dc7d70d1099027eac6c71af90480810767f1f7",
+          HexFormat.of().formatHex(body.txId()),
+          "txid = Blake2b-256 of the golden body bytes (independent reference)");
+      assertArrayEquals(Blake2b.hash256(d.rawBody()), body.txId());
+
+      assertEquals(3, body.fee(), "fee decoded through the reused Conway path");
+      assertEquals(1, body.inputs().size());
+      assertEquals(11, body.outputs().size());
+      assertEquals(17, body.certificates().certs().size());
+
+      // No tag-19 certificate survives on the leios-main line (cardano-ledger #6290 moved the BLS
+      // key into pool_params): the golden carries none, and the W49 decoder would refuse one.
+      assertTrue(
+          body.certificates().certs().stream().noneMatch(Cert.LeiosKeyRegister.class::isInstance),
+          "no bls_key_registration_cert on W49");
+
+      // A pool registration that carries a key carries the UNCOMPRESSED slot (dijkstra.cddl:488,
+      // cardano-ledger #6290): [bls_pubkey192, bls_possession_proof96]. The golden's first pool
+      // registers keyless (the 10-element form stays legal); the second carries the slot — and so
+      // does one sub-transaction's pool registration.
+      List<Cert.PoolRegister> pools =
+          body.certificates().certs().stream()
+              .filter(Cert.PoolRegister.class::isInstance)
+              .map(Cert.PoolRegister.class::cast)
+              .toList();
+      assertEquals(2, pools.size(), "the golden registers two pools");
+      assertEquals(1, pools.stream().filter(p -> p.leiosKeySlot().isPresent()).count());
+      for (Cert.PoolRegister pool : pools) {
+        pool.leiosKeySlot().ifPresent(DijkstraTxTest::requireUncompressedBlsSlot);
+      }
+      List<Cert.PoolRegister> subPools =
+          body.subTransactionsDecoded().orElseThrow().stream()
+              .flatMap(sub -> sub.body().certificates().certs().stream())
+              .filter(Cert.PoolRegister.class::isInstance)
+              .map(Cert.PoolRegister.class::cast)
+              .toList();
+      assertEquals(
+          1,
+          subPools.stream().filter(p -> p.leiosKeySlot().isPresent()).count(),
+          "one sub-transaction pool carries a bls_key slot");
+      for (Cert.PoolRegister pool : subPools) {
+        pool.leiosKeySlot().ifPresent(DijkstraTxTest::requireUncompressedBlsSlot);
+      }
+    } finally {
+      LeiosPrototype.resetForTesting();
+    }
+  }
+
+  /** The W49 {@code bls_key} slot shape: {@code [bstr192, bstr96]} (dijkstra.cddl:488). */
+  private static void requireUncompressedBlsSlot(byte[] slot) {
+    CborReader r = new CborReader(MemorySegment.ofArray(slot));
+    assertEquals(2, r.readArrayHeader(), "the bls_key slot is a pair");
+    assertEquals(
+        192, r.readByteString().toArray(ValueLayout.JAVA_BYTE).length, "uncompressed G2 key");
+    assertEquals(
+        96, r.readByteString().toArray(ValueLayout.JAVA_BYTE).length, "uncompressed G1 proof");
+  }
+
+  @Test
+  void verifiesUpstreamGoldenW49ProofsOfPossession() {
+    // Cross-implementation golden: the slots in dijkstra-tx-w49.cbor were created by the Haskell
+    // node (cardano-ledger cf400247, eras/dijkstra/impl/golden/tx.cbor) — this is the one W49
+    // proof test that does not round-trip bean's own bytes. Both slotted registrations (one
+    // top-level, one in the sub-transaction) must verify under bean's backend and the W49 PoP
+    // tag, or bean would drop the network's seats to keyless.
+    byte[] tx = resource("/golden/dijkstra-tx-w49.cbor");
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    try {
+      DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(tx, LeiosPrototype.W49);
+      DijkstraTransaction body = d.body();
+      List<byte[]> slots =
+          body.certificates().certs().stream()
+              .filter(Cert.PoolRegister.class::isInstance)
+              .map(Cert.PoolRegister.class::cast)
+              .flatMap(p -> p.leiosKeySlot().stream())
+              .collect(java.util.stream.Collectors.toCollection(java.util.ArrayList::new));
+      body.subTransactionsDecoded()
+          .orElseThrow()
+          .forEach(
+              sub ->
+                  sub.body().certificates().certs().stream()
+                      .filter(Cert.PoolRegister.class::isInstance)
+                      .map(Cert.PoolRegister.class::cast)
+                      .flatMap(p -> p.leiosKeySlot().stream())
+                      .forEach(slots::add));
+      assertEquals(2, slots.size(), "the golden slots two pool registrations");
+      for (byte[] slot : slots) {
+        byte[][] keyAndProof = splitBlsSlot(slot);
+        assertTrue(
+            BlsVote.verifyPossessionProofW49(
+                keyAndProof[0], keyAndProof[1], LeiosPopDst.forPrototype(LeiosPrototype.W49)),
+            "the Haskell-created proof verifies under bean's backend");
+      }
+    } finally {
+      LeiosPrototype.resetForTesting();
+    }
+  }
+
+  /** Split a {@code [bstr192, bstr96]} slot into its key and proof halves. */
+  private static byte[][] splitBlsSlot(byte[] slot) {
+    CborReader r = new CborReader(MemorySegment.ofArray(slot));
+    assertEquals(2, r.readArrayHeader(), "the bls_key slot is a pair");
+    return new byte[][] {
+      r.readByteString().toArray(ValueLayout.JAVA_BYTE),
+      r.readByteString().toArray(ValueLayout.JAVA_BYTE)
+    };
+  }
+
+  @Test
   void decodesGoldenSubTransaction() {
     // The golden's parent carries one sub_transaction (body key 23). It must now decode through the
     // typed SubTransaction path (increment 3): the sub_transaction_body is the strict subset
@@ -625,8 +772,7 @@ final class DijkstraTxTest {
     // later increment), so the DECODE reaches deeper than the former assert-absent.
     byte[] tx = resource("/golden/dijkstra-tx.cbor");
     DijkstraTransaction body =
-        DijkstraTx.decodeTransaction(tx, com.zw3rk.bean.ledger.conway.LeiosPrototype.W42)
-            .body();
+        DijkstraTx.decodeTransaction(tx, com.zw3rk.bean.ledger.conway.LeiosPrototype.W42).body();
     assertTrue(body.subTransactionsDecoded().isPresent(), "golden carries sub_transactions");
     var subs = body.subTransactionsDecoded().get();
     assertEquals(1, subs.size(), "golden has exactly one sub_transaction");
@@ -750,7 +896,13 @@ final class DijkstraTxTest {
     // cardano-cli); it is admissible when is_valid == true and normalizes to the SAME body/txid as
     // the native 3-element `transaction`. bean must accept it, not reject it as an over-strict
     // gate.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
+    byte[] rawBody =
+        conwayShapedBody(
+            filled(32, 0xAB),
+            0,
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+            1_000_000,
+            170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] four =
         new CborWriter()
@@ -775,7 +927,13 @@ final class DijkstraTxTest {
     // The 4-element is_valid == false shape is NOT in transaction_mempool: an invalid tx is carried
     // only at block level (invalid_transactions), never admitted to the mempool. Reject it, so bean
     // never admits a shape the Dijkstra network rejects at the mempool boundary.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
+    byte[] rawBody =
+        conwayShapedBody(
+            filled(32, 0xAB),
+            0,
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+            1_000_000,
+            170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
         new CborWriter()
@@ -791,7 +949,13 @@ final class DijkstraTxTest {
   @Test
   void rejectsTransactionArityOutsideThreeOrFour() {
     // Neither `transaction` (3) nor the mempool form (4) — a 5-element array is rejected outright.
-    byte[] rawBody = conwayShapedBody(filled(32, 0xAB), 0, com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00), 1_000_000, 170_000);
+    byte[] rawBody =
+        conwayShapedBody(
+            filled(32, 0xAB),
+            0,
+            com.zw3rk.bean.testkit.TestAddresses.enterprise(0x00),
+            1_000_000,
+            170_000);
     byte[] rawWits = new CborWriter().writeMapHeader(0).toByteArray();
     byte[] tx =
         new CborWriter()

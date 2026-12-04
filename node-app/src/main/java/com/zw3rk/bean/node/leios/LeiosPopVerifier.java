@@ -51,6 +51,44 @@ public final class LeiosPopVerifier {
   }
 
   /**
+   * The canonical 192-byte G2 encoding of a W49 {@code bls_pubkey} (decode then re-serialize). The
+   * duplicate-key rule hashes this, never the wire bytes — exactly as upstream's {@code hashBlsKey}
+   * hashes the re-serialized key (cardano-base {@code blsSerializeUnchecked}).
+   */
+  public static byte[] canonicalBlsPublicKeyW49(byte[] blsPubKey) {
+    return Bls12381.g2UnserializeUnchecked(blsPubKey.clone());
+  }
+
+  /**
+   * The canonical 96-byte G1 encoding of a W49 {@code bls_possession_proof} (decode then
+   * re-serialize), for the diagnostic proof bytes the duplicate-key error carries: upstream's
+   * {@code BlsKeyAlreadyRegistered} carries the re-serialized proof, never the wire bytes.
+   */
+  public static byte[] canonicalBlsProofW49(byte[] blsPop) {
+    return Bls12381.g1UnserializeUnchecked(blsPop.clone());
+  }
+
+  /**
+   * {@code hashBlsKey} (cardano-ledger {@code Rules/Pool.hs:250-268}): blake2b-256 over the
+   * canonical key, hex-encoded for the pass-local maps. Throws on undecodable input.
+   */
+  public static String blsKeyHashW49(byte[] blsPubKey) {
+    return java.util.HexFormat.of()
+        .formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonicalBlsPublicKeyW49(blsPubKey)));
+  }
+
+  /**
+   * Whether {@code blsPop} (96-byte uncompressed G1) is a valid proof of possession for {@code
+   * blsPubKey} (192-byte uncompressed G2) under the tag the running Leios generation uses
+   * (cardano-ledger #6290 keeps the PoP DST and message — the compressed key — and only the
+   * signature encoding goes uncompressed). The W49 arm of {@link
+   * com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule.PossessionProofVerifier}.
+   */
+  public static boolean verifiesW49(byte[] blsPubKey, byte[] blsPop) {
+    return BlsVote.verifyPossessionProofW49(blsPubKey, blsPop, activePopDst());
+  }
+
+  /**
    * Whether {@code compressed48} is a compressed BLS12-381 G1 point: encoding, curve and subgroup,
    * as cardano-base {@code blsUncompress} checks it. The identity is a point, as upstream admits it
    * ({@code SodiumBlsVote.validG1} would refuse it, so it is not used here).
@@ -82,6 +120,40 @@ public final class LeiosPopVerifier {
   }
 
   /**
+   * This verifier as a {@link
+   * com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator.LeiosPossessionProofVerifier}: the W42
+   * shapes through {@link #verifies}, the W49 shapes through {@link #verifiesW49}. The one value
+   * every ledger path installs, so the paths cannot disagree about which proofs verify on either
+   * generation. The Dijkstra subtype also satisfies the base {@link
+   * com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule.PossessionProofVerifier} setters.
+   */
+  public static com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator.LeiosPossessionProofVerifier
+      asVerifier() {
+    return new com.zw3rk.bean.ledger.dijkstra.DijkstraLedgerValidator
+        .LeiosPossessionProofVerifier() {
+      @Override
+      public boolean verifies(byte[] blsPubKey, byte[] blsPop) {
+        return LeiosPopVerifier.verifies(blsPubKey, blsPop);
+      }
+
+      @Override
+      public boolean verifiesW49(byte[] blsPubKey, byte[] blsPop) {
+        return LeiosPopVerifier.verifiesW49(blsPubKey, blsPop);
+      }
+
+      @Override
+      public byte[] canonicalBlsPublicKeyW49(byte[] blsPubKey) {
+        return LeiosPopVerifier.canonicalBlsPublicKeyW49(blsPubKey);
+      }
+
+      @Override
+      public byte[] canonicalBlsProofW49(byte[] blsPop) {
+        return LeiosPopVerifier.canonicalBlsProofW49(blsPop);
+      }
+    };
+  }
+
+  /**
    * Install {@link #verifies} as the process-wide verifier, and fail NOW if it could fail later.
    * Call once at boot, after the generation is armed.
    *
@@ -103,7 +175,13 @@ public final class LeiosPopVerifier {
       throw new IllegalStateException(
           "the BLS backend failed a proof-of-possession round trip under " + dst);
     }
-    LeiosKeyRegistrationRule.install(LeiosPopVerifier::verifies);
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        && !BlsVote.verifyPossessionProofW49(
+            BlsVote.publicKeyW49(probe), BlsVote.possessionProofW49(probe, dst), dst)) {
+      throw new IllegalStateException(
+          "the BLS backend failed a W49 proof-of-possession round trip under " + dst);
+    }
+    LeiosKeyRegistrationRule.install(asVerifier());
     if (LeiosKeyRegistrationRule.installed() == null) {
       throw new IllegalStateException("the tag-19 proof-of-possession verifier did not install");
     }

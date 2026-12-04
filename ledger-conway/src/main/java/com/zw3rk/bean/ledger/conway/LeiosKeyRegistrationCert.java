@@ -47,6 +47,14 @@ import java.util.Objects;
  *
  * <p><b>#6048 is still an open pull request.</b> The wire shape above is what bean emits; re-verify
  * it against the merged CDDL at the release pin before any registration goes out.
+ *
+ * <p><b>W42 only.</b> The {@code leios-main} line (rc-2026w49, {@link LeiosPrototype#W49}) has no
+ * tag-19 certificate: upstream registers the BLS key inside {@code pool_params} (a {@code
+ * pool_registration_cert} carrying {@code bls_key = [bstr192, bstr96]}, cardano-ledger <a
+ * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>, {@code
+ * dijkstra.cddl:488}), and checks the proof of possession in the POOL rule (cardano-ledger <a
+ * href="https://github.com/IntersectMBO/cardano-ledger/pull/6226">#6226</a>). Constructing this
+ * certificate while W49 is armed throws: use a pool re-registration instead.
  */
 public record LeiosKeyRegistrationCert(byte[] poolId, byte[] blsPubKey, byte[] blsPop) {
 
@@ -60,6 +68,11 @@ public record LeiosKeyRegistrationCert(byte[] poolId, byte[] blsPubKey, byte[] b
     Objects.requireNonNull(poolId, "poolId");
     Objects.requireNonNull(blsPubKey, "blsPubKey");
     Objects.requireNonNull(blsPop, "blsPop");
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      throw new IllegalArgumentException(
+          "bls_key_registration_cert (tag 19) does not exist on W49 networks: register the BLS"
+              + " key in pool_params (pool_registration_cert with bls_key [bstr192, bstr96])");
+    }
     if (poolId.length != POOL_KEYHASH_SIZE) {
       throw new IllegalArgumentException(
           "pool_keyhash must be " + POOL_KEYHASH_SIZE + " bytes but found " + poolId.length);

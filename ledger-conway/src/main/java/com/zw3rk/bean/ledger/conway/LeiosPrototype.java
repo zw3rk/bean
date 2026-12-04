@@ -24,21 +24,23 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Which Ouroboros Leios generation this node speaks.
  *
- * <p>The only kept generation is {@link #W42}. {@link #NONE} is not a generation: a mainnet,
- * preview or preprod node without {@code --leios} answers it from {@link #active()}, so {@code
- * atLeast(W42)} stays false.
+ * <p>The kept generations are {@link #W42} and {@link #W49}. {@link #NONE} is not a generation: a
+ * mainnet, preview or preprod node without {@code --leios} answers it from {@link #active()}, so
+ * {@code atLeast(W42)} stays false.
  *
- * <p>A {@code --leios} boot reads the generation from the top-level key count of {@code
- * dijkstra-genesis.json}: {@value #W42_GENESIS_KEYS} keys is {@link #W42}, and any other count
- * (including the retired 16-key {@code prototype-2026w36} shape) is refused. {@code
- * -Dcardano.bean.leios.prototype}, when set, may only assert that count. A contradiction refuses
- * boot. The property does not select a generation, and {@link #active()} does not read it.
+ * <p>A {@code --leios} boot reads the generation from {@code dijkstra-genesis.json}: a {@value
+ * #W42_GENESIS_KEYS}-key document carrying {@code refInputsCostPerMultiAssetPolicy} is {@link
+ * #W42}, carrying {@code refInputsCostPerMultiAssetByte} it is {@link #W49} (see {@link
+ * #forDijkstraDocument}); any other shape (including the retired 16-key {@code prototype-2026w36}
+ * shape) is refused. {@code -Dcardano.bean.leios.prototype}, when set, may only assert that
+ * document. A contradiction refuses boot. The property does not select a generation, and {@link
+ * #active()} does not read it.
  *
- * <p>{@link #W42} is supported. {@link #arm(LeiosPrototype)} accepts it. The boot banner names it
- * {@code rc-2026w42}.
+ * <p>{@link #W42} and {@link #W49} are supported. {@link #arm(LeiosPrototype)} accepts either. The
+ * boot banner names them {@code rc-2026w42} and {@code rc-2026w49}.
  *
- * <p>The constants are declared {@code NONE}, then {@code W42}. A rule a generation introduced and
- * its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
+ * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}. A rule a
+ * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
 
@@ -50,11 +52,22 @@ public enum LeiosPrototype {
   NONE,
 
   /**
-   * {@code rc-2026w42}, the 2026-10-18 Musashi generation. A dijkstra-genesis with {@value
-   * #W42_GENESIS_KEYS} top-level keys declares it. {@link #arm(LeiosPrototype)} accepts it. The
-   * boot banner names it {@code rc-2026w42}.
+   * {@code rc-2026w42}, the 2026-10-18 Musashi generation. A {@value #W42_GENESIS_KEYS}-key
+   * dijkstra-genesis carrying {@code refInputsCostPerMultiAssetPolicy} declares it (see {@link
+   * #forDijkstraDocument}). {@link #arm(LeiosPrototype)} accepts it. The boot banner names it
+   * {@code rc-2026w42}.
    */
-  W42;
+  W42,
+
+  /**
+   * {@code rc-2026w49}, the 2026-12-04 Musashi respin (ouroboros-leios {@code b7e5a9447}). The node
+   * drops the prototype wire and certificate formats for the {@code leios-main} ones and cannot
+   * talk to prototype nodes. A dijkstra-genesis with {@value #W42_GENESIS_KEYS} top-level keys
+   * whose ref-inputs cost basis is per-multi-asset-byte ({@code refInputsCostPerMultiAssetByte},
+   * cardano-ledger <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a>)
+   * declares it — see {@link #forDijkstraDocument}. {@link #arm(LeiosPrototype)} accepts it.
+   */
+  W49;
 
   /** Top-level keys in a W42 dijkstra-genesis (the 24-key document). */
   public static final int W42_GENESIS_KEYS = 24;
@@ -68,9 +81,10 @@ public enum LeiosPrototype {
   }
 
   /**
-   * Optional assertion. {@code w42}; unset lets the genesis decide. {@code w35}, {@code w36} and
-   * {@code w41} are retired generations of earlier builds. Anything else throws. This property does
-   * not arm {@link #W42}.
+   * Optional assertion. {@code w42} (or its {@code w43}/{@code w44}/{@code w45} aliases), or {@code
+   * w49}; unset lets the genesis decide. {@code w35}, {@code w36} and {@code w41} are retired
+   * generations of earlier builds. Anything else throws. This property does not arm {@link #W42} or
+   * {@link #W49}.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
 
@@ -89,8 +103,8 @@ public enum LeiosPrototype {
 
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm
-   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W42} from the
-   * dijkstra-genesis key count.
+   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W42} or
+   * {@link #W49} from the dijkstra-genesis document (see {@link #forDijkstraDocument}).
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
@@ -134,6 +148,10 @@ public enum LeiosPrototype {
    * #W42_GENESIS_KEYS} is {@link #W42}. Any other count — including the retired 16-key {@code
    * prototype-2026w36} shape — is refused: it is not {@link #NONE} (that state is a boot without
    * {@code --leios}).
+   *
+   * <p>Both W42 and W49 carry 24 keys, so the count alone cannot tell them apart: {@link
+   * #forDijkstraDocument} refines a 24-key document by its ref-inputs cost-basis key. This method
+   * stays for the count-only callers (tests, banners) and answers the older generation.
    */
   public static LeiosPrototype forDijkstraKeyCount(int topLevelKeys) {
     if (topLevelKeys == W42_GENESIS_KEYS) {
@@ -144,7 +162,32 @@ public enum LeiosPrototype {
             + topLevelKeys
             + " top-level keys declares no supported Leios generation: only the "
             + W42_GENESIS_KEYS
-            + "-key rc-2026w42 dijkstra-genesis.json is supported (W42)");
+            + "-key rc-2026w42/w49 dijkstra-genesis.json is supported (W42, W49)");
+  }
+
+  /**
+   * The generation a dijkstra-genesis document declares, from its top-level key <b>names</b>. A
+   * document with {@value #W42_GENESIS_KEYS} keys carrying {@code refInputsCostPerMultiAssetByte}
+   * is {@link #W49} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a> replaced the
+   * per-policy key with the per-multi-asset-byte one); carrying {@code
+   * refInputsCostPerMultiAssetPolicy} it is {@link #W42}. Any other shape — the wrong count, both
+   * keys, or neither — is refused.
+   */
+  public static LeiosPrototype forDijkstraDocument(java.util.Set<String> topLevelKeys) {
+    java.util.Objects.requireNonNull(topLevelKeys, "topLevelKeys");
+    if (topLevelKeys.size() != W42_GENESIS_KEYS) {
+      return forDijkstraKeyCount(topLevelKeys.size());
+    }
+    boolean perByte = topLevelKeys.contains("refInputsCostPerMultiAssetByte");
+    boolean perPolicy = topLevelKeys.contains("refInputsCostPerMultiAssetPolicy");
+    if (perByte == perPolicy) {
+      throw new IllegalArgumentException(
+          "a 24-key dijkstra-genesis declares no supported Leios generation: it must carry"
+              + " exactly one of refInputsCostPerMultiAssetByte (W49) and"
+              + " refInputsCostPerMultiAssetPolicy (W42)");
+    }
+    return perByte ? W49 : W42;
   }
 
   /**
@@ -163,16 +206,17 @@ public enum LeiosPrototype {
               + detected
               + " ("
               + W42_GENESIS_KEYS
-              + " top-level keys is W42). Refusing to start");
+              + " top-level keys with the matching cost-basis key). Refusing to start");
     }
   }
 
   /**
    * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w42} (any case,
    * surrounding blanks ignored) ⇒ that generation, where {@code w43}, {@code 2026w43}, {@code
-   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45}
-   * and {@code rc-2026w45} are aliases for the same W42 line; anything else, including the retired
-   * {@code w35}, {@code w36} and {@code w41} names, throws.
+   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45} and
+   * {@code rc-2026w45} are aliases for the same W42 line; {@code w49} (and {@code 2026w49}, {@code
+   * rc-2026w49}) ⇒ {@link #W49}; anything else, including the retired {@code w35}, {@code w36} and
+   * {@code w41} names, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {
@@ -198,11 +242,13 @@ public enum LeiosPrototype {
           "2026w45",
           "rc-2026w45" ->
           Optional.of(W42);
+      case "w49", "2026w49", "rc-2026w49" -> Optional.of(W49);
       default ->
           throw new IllegalArgumentException(
               "-D"
                   + PROPERTY
-                  + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\"), but was \""
+                  + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\") or"
+                  + " \"w49\", but was \""
                   + value
                   + "\"");
     };
