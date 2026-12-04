@@ -604,6 +604,128 @@ fi
 expect_reject "dijkstra-dangling-pointer" "DijkstraGenesisFile not found" \
   --config "$T/dij/config-dangling.json" --database-path "$T/dij/db2" --port 3001
 
+# 17b. rc-2026w49 interop (w49devnet run 20261204-194520): a Dijkstra-born
+# chain speaks the cardano-node Leios wire (--leios-wire demo; the bare
+# --leios default cip opened no Leios protocol to the cardano-nodes and tore
+# down their inbound links), a producer forges EBs and votes (--leios-produce),
+# and --shelley-bls-key is staged as leios-bls.skey beside the triple.
+PK="$T/wb/genesis/pools-keys/pool1"
+python3 - "$T" <<'EOF_BLS'
+import json, sys
+t = sys.argv[1]
+env = {"type": "BlsSigningKey_bls12-381-BLS-Signature-Minimal-Signature-Size",
+       "description": "BLS12-381 signing key", "cborHex": "5820" + "11" * 32}
+json.dump(env, open(t + "/bls.skey", "w"))
+json.dump([env], open(t + "/bls-array1.skey", "w"))
+json.dump([env, env], open(t + "/bls-array2.skey", "w"))
+json.dump({"no": "envelope"}, open(t + "/bls-garbage.skey", "w"))
+EOF_BLS
+w49_rc=0
+w49_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49db" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" \
+  --shelley-bls-key "$T/bls.skey" 2>"$T/stderr.log")" || w49_rc=$?
+w49_mode="$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' \
+  "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" 2>/dev/null || true)"
+if (( w49_rc == 0 )) && [[ "$w49_out" == *"--leios --leios-wire demo --leios-produce"* ]] \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" \
+  && [[ "$w49_mode" == "600" ]]; then
+  ok "w49-dijkstra-producer-demo-wire-votes (+ leios-bls.skey staged 0600)"
+else
+  bad "w49-dijkstra-producer-demo-wire-votes" "exit=$w49_rc mode=$w49_mode out=$w49_out err=$(cat "$T/stderr.log")"
+fi
+# A one-element JSON array (upstream's multi-key file form) stages its envelope.
+w49a_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49a" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" \
+  --shelley-bls-key "$T/bls-array1.skey" >/dev/null 2>"$T/stderr.log" || w49a_rc=$?
+if (( w49a_rc == 0 )) \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49a/bean/pool-keys/p0/leios-bls.skey"; then
+  ok "w49-bls-key-array-of-one-staged"
+else
+  bad "w49-bls-key-array-of-one-staged" "exit=$w49a_rc err=$(cat "$T/stderr.log")"
+fi
+# Regression: a rerun WITHOUT the flag must not keep the previous run's key
+# (the pool would vote with a key the operator no longer passes).
+w49s_rc=0
+w49s_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49db" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" 2>"$T/stderr.log")" || w49s_rc=$?
+if (( w49s_rc == 0 )) && [[ "$w49s_out" == *"--leios-produce"* ]] \
+  && [[ ! -e "$T/dij/w49db/bean/pool-keys/p0/leios-bls.skey" ]]; then
+  ok "w49-stale-bls-key-removed-without-flag (non-voting producer)"
+else
+  bad "w49-stale-bls-key-removed-without-flag" "exit=$w49s_rc out=$w49s_out"
+fi
+# A keyless (peerless) Dijkstra node speaks the demo wire but produces nothing.
+w49k_rc=0
+w49k_out="$(BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49k" --port 3001 2>"$T/stderr.log")" || w49k_rc=$?
+if (( w49k_rc == 0 )) && [[ "$w49k_out" == *"--leios --leios-wire demo"* ]] \
+  && [[ "$w49k_out" != *"--leios-produce"* ]]; then
+  ok "w49-keyless-demo-wire-no-produce"
+else
+  bad "w49-keyless-demo-wire-no-produce" "exit=$w49k_rc out=$w49k_out"
+fi
+# BEAN_COMPAT_LEIOS_WIRE overrides (cip for a bean-only net); garbage refuses.
+w49c_rc=0
+w49c_out="$(BEAN_COMPAT_LEIOS_WIRE=cip BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49c" --port 3001 2>"$T/stderr.log")" || w49c_rc=$?
+if (( w49c_rc == 0 )) && [[ "$w49c_out" == *"--leios --leios-wire cip"* ]]; then
+  ok "w49-leios-wire-override-cip"
+else
+  bad "w49-leios-wire-override-cip" "exit=$w49c_rc out=$w49c_out"
+fi
+w49g_err="$(BEAN_COMPAT_LEIOS_WIRE=w42 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49g" --port 3001 2>&1 >/dev/null)" && w49g_rc=0 || w49g_rc=$?
+if (( w49g_rc == 2 )) && [[ "$w49g_err" == *"BEAN_COMPAT_LEIOS_WIRE must be demo, cip or none"* ]]; then
+  ok "w49-leios-wire-override-garbage-refused"
+else
+  bad "w49-leios-wire-override-garbage-refused" "exit=$w49g_rc err=$w49g_err"
+fi
+expect_reject "w49-bls-key-two-keys-refused" "not one BLS text envelope" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r2" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/bls-array2.skey"
+expect_reject "w49-bls-key-garbage-refused" "not one BLS text envelope" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r3" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/bls-garbage.skey"
+expect_reject "w49-bls-key-missing-refused" "--shelley-bls-key not found" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49r4" --port 3001 \
+  --shelley-kes-key "$PK/kes.skey" --shelley-vrf-key "$PK/vrf.skey" \
+  --shelley-operational-certificate "$PK/opcert.cert" --shelley-bls-key "$T/nope.skey"
+# Bulk credentials take the BLS key as an optional fourth entry (upstream).
+python3 - "$T" "$PK" <<'EOF_BULK'
+import json, sys
+t, pk = sys.argv[1], sys.argv[2]
+env = json.load(open(t + "/bls.skey"))
+k = {"type": "x", "description": "", "cborHex": "00"}
+json.dump([[k, k, k, env], [k, k, k]], open(t + "/bulk-bls.json", "w"))
+json.dump([[k, k, k, [env, env]]], open(t + "/bulk-bls2.json", "w"))
+EOF_BULK
+w49b_rc=0
+BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=t1 "$WRAP" --config "$T/dij/config.json" \
+  --database-path "$T/dij/w49b" --port 3001 --bulk-credentials-file "$T/bulk-bls.json" \
+  >"$T/w49b.out" 2>"$T/stderr.log" || w49b_rc=$?
+if (( w49b_rc == 0 )) && [[ "$(cat "$T/w49b.out")" == *"--leios-produce"* ]] \
+  && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])) != json.load(open(sys.argv[2])))' \
+       "$T/bls.skey" "$T/dij/w49b/bean/pool-keys/p0/leios-bls.skey" \
+  && [[ ! -e "$T/dij/w49b/bean/pool-keys/p1/leios-bls.skey" ]]; then
+  ok "w49-bulk-fourth-entry-bls-staged"
+else
+  bad "w49-bulk-fourth-entry-bls-staged" "exit=$w49b_rc out=$(cat "$T/w49b.out") err=$(cat "$T/stderr.log")"
+fi
+expect_reject "w49-bulk-two-bls-keys-refused" "bean votes with exactly one key per pool" \
+  --config "$T/dij/config.json" --database-path "$T/dij/w49b2" --port 3001 \
+  --bulk-credentials-file "$T/bulk-bls2.json"
+
 # 18. the run manifest is valid JSON and records BEAN_COMPAT_RUN_ID (env,
 # never heredoc interpolation).
 BEAN_COMPAT_DRY_RUN=1 BEAN_COMPAT_RUN_ID=manifest-probe "$WRAP" \

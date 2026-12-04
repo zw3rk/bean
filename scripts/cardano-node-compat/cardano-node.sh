@@ -84,6 +84,22 @@
 #                               carry-over (WB-27). Any post-epoch-0 fork, or
 #                               a Byron file with no schedule to prove it
 #                               vestigial, is likewise exit 2.
+#   --shelley-bls-key FILE      the pool's Leios voting key (rc-2026w49: one
+#                               text envelope, or a JSON array holding exactly
+#                               one; bean votes with one key per pool) staged
+#                               as <pool-keys>/leios-bls.skey beside the
+#                               triple. Without it the pool forges but never
+#                               votes, as upstream. Bulk credentials take it
+#                               as an optional fourth entry, as upstream.
+#                               Ignored with a warning off a Dijkstra chain.
+#   Dijkstra-born chain         --leios --leios-wire demo (+ --leios-produce
+#                               for a producer): the demo wire (LeiosNotify 18
+#                               / LeiosFetch 19) is the wire cardano-node
+#                               speaks; bean's default --leios wire (cip) is
+#                               bean-to-bean only, opens no Leios protocol to
+#                               a cardano-node and refuses its LeiosNotify on
+#                               inbound links. BEAN_COMPAT_LEIOS_WIRE
+#                               overrides (demo|cip|none).
 #   --shelley-kes-agent-socket no bean equivalent: warned-and-ignored (bean
 #                               needs kes.skey on disk); a peered mapping is
 #                               refused as keyless (agent socket is not staged).
@@ -133,6 +149,8 @@
 #   BEAN_COMPAT_NETWORK    --network label for custom magics (default devnet).
 #   BEAN_COMPAT_LISTEN     override the --listen port.
 #   BEAN_COMPAT_TIP_POLL_SECONDS  N2C tip poll interval (default 5).
+#   BEAN_COMPAT_LEIOS_WIRE Leios wire on a Dijkstra chain (default demo, the
+#                          cardano-node wire; cip|none for bean-only nets).
 #   BEAN_COMPAT_DRY_RUN=1  print the bean argv instead of execing (self-test).
 #                          A +RTS -N<X> mapping shows as an `env
 #                          BEAN_JAVA_OPTS=...` prefix on the printed exec line.
@@ -213,7 +231,7 @@ if [[ "${1-}" == "run" ]]; then shift; fi
 CONFIG=""; TOPOLOGY=""; DBPATH=""; IMMUTABLE_DB=""; VOLATILE_DB=""
 SOCKPATH=""; PORT=""
 HOST_ADDR=""; HOST_IPV6=""
-KES=""; VRF=""; OPCERT=""; KES_AGENT=""; BULK=""
+KES=""; VRF=""; OPCERT=""; KES_AGENT=""; BULK=""; BLS=""
 BYRON_DEL=""; BYRON_SIGN=""
 NONPRODUCING=0; VALIDATE_DB=0
 SHUTDOWN_SLOT=""; SHUTDOWN_BLOCK=""; SHUTDOWN_IPC=""
@@ -236,6 +254,7 @@ while [[ $# -gt 0 ]]; do
     --shelley-vrf-key) VRF="$2"; shift 2 ;;
     --shelley-operational-certificate) OPCERT="$2"; shift 2 ;;
     --shelley-kes-agent-socket) KES_AGENT="$2"; shift 2 ;;
+    --shelley-bls-key) BLS="$2"; shift 2 ;;
     --bulk-credentials-file) BULK="$2"; shift 2 ;;
     --byron-delegation-certificate) BYRON_DEL="$2"; shift 2 ;;
     --byron-signing-key) BYRON_SIGN="$2"; shift 2 ;;
@@ -643,6 +662,7 @@ POOLKEY_DIRS=()
 if (( ! NONPRODUCING )); then
   if [[ -n "$BULK" ]]; then
     [[ -f "$BULK" ]] || fail "--bulk-credentials-file not found: $BULK"
+    [[ -z "$BLS" ]] || fail "--shelley-bls-key with --bulk-credentials-file: give each pool's BLS key as the fourth bulk entry instead"
     POOLKEY_COUNT="$(python3 - "$BULK" "$DB_DIR" <<'EOF'
 import json, os, sys
 triples = json.load(open(sys.argv[1]))
@@ -650,16 +670,32 @@ if not isinstance(triples, list) or not triples:
     raise SystemExit("bulk credentials: expected a non-empty JSON array of [opcert,VRF,KES] triples")
 base = os.path.join(sys.argv[2], "pool-keys")
 for i, t in enumerate(triples):
-    if not isinstance(t, (list, tuple)) or len(t) != 3:
-        raise SystemExit("bulk credentials entry %d: expected [opcert,VRF,KES], got %r" % (i, t))
+    # rc-2026w49: an optional fourth entry is the pool's BLS voting key (one
+    # envelope, or an array holding exactly one: bean votes with one key).
+    if not isinstance(t, (list, tuple)) or len(t) not in (3, 4):
+        raise SystemExit("bulk credentials entry %d: expected [opcert,VRF,KES] or [opcert,VRF,KES,BLS], got %r" % (i, t))
     d = os.path.join(base, "p%d" % i)
     os.makedirs(d, exist_ok=True)
     for env, name in zip(t, ("opcert.cert", "vrf.skey", "kes.skey")):
         with open(os.path.join(d, name), "w") as f:
             json.dump(env, f)
+    bls_path = os.path.join(d, "leios-bls.skey")
+    if len(t) == 4:
+        bls = t[3]
+        if isinstance(bls, list):
+            if len(bls) != 1:
+                raise SystemExit("bulk credentials entry %d: %d BLS keys; bean votes with exactly one key per pool" % (i, len(bls)))
+            bls = bls[0]
+        if not isinstance(bls, dict) or "cborHex" not in bls:
+            raise SystemExit("bulk credentials entry %d: the BLS entry is not a text envelope" % i)
+        fd = os.open(bls_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(bls, f)
+    elif os.path.exists(bls_path):
+        os.remove(bls_path)  # a previous run's key must not outlive its credentials
 print(len(triples))
 EOF
-)"
+)" || fail "--bulk-credentials-file $BULK: malformed credentials (see above)"
     base="$DB_DIR/pool-keys"
     i=0
     while (( i < POOLKEY_COUNT )); do
@@ -679,6 +715,27 @@ EOF
     cp "$KES" "$d/kes.skey"; cp "$VRF" "$d/vrf.skey"; cp "$OPCERT" "$d/opcert.cert"
     wb_check_pool_triple "$d" || fail "staged pool keys incomplete: $d"
     POOLKEY_DIRS+=("$d")
+    # rc-2026w49 --shelley-bls-key: the voting key beside the triple; without
+    # it the pool forges but never votes (upstream parity). A stale key from a
+    # previous run never outlives the flag.
+    if [[ -n "$BLS" ]]; then
+      [[ -f "$BLS" ]] || fail "--shelley-bls-key not found: $BLS"
+      python3 - "$BLS" "$d/leios-bls.skey" <<'EOF_BLS' || fail "--shelley-bls-key $BLS: not one BLS text envelope (bean votes with exactly one key per pool)"
+import json, os, sys
+doc = json.load(open(sys.argv[1]))
+if isinstance(doc, list):
+    if len(doc) != 1:
+        raise SystemExit("%d BLS keys" % len(doc))
+    doc = doc[0]
+if not isinstance(doc, dict) or "cborHex" not in doc:
+    raise SystemExit("not a text envelope")
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(doc, f)
+EOF_BLS
+    else
+      rm -f "$d/leios-bls.skey"
+    fi
   elif [[ -n "$KES_AGENT" ]]; then
     # Peered input cannot reach here: the role gate above refuses keyless
     # peered mappings, and file keys take the triple branch instead.
@@ -733,8 +790,25 @@ if (( ${#POOLKEY_DIRS[@]} > 0 )); then
   BEAN_ARGS+=(--producer --pool-keys "$joined")
 fi
 if [[ "${GEN_ERA-}" == "Dijkstra" ]]; then
-  warn "shelley genesis is Dijkstra (major $GEN_MAJOR): passing --leios (bean runs the Dijkstra era only under the flag)"
-  BEAN_ARGS+=(--leios)
+  # The demo wire (LeiosNotify 18 / LeiosFetch 19) is the one cardano-node
+  # speaks. Bean's bare --leios default (cip) is bean-to-bean: it opens no Leios
+  # protocol on a link to a cardano-node, so no endorser block is ever fetched
+  # (body-only folds diverge the ledger), and its inbound links tear down on the
+  # peer's first LeiosNotify SDU (w49devnet run 20261204-194520).
+  LEIOS_WIRE="${BEAN_COMPAT_LEIOS_WIRE:-demo}"
+  case "$LEIOS_WIRE" in
+    demo | cip | none) ;;
+    *) fail "BEAN_COMPAT_LEIOS_WIRE must be demo, cip or none, got: $LEIOS_WIRE" ;;
+  esac
+  warn "shelley genesis is Dijkstra (major $GEN_MAJOR): passing --leios --leios-wire $LEIOS_WIRE (bean runs the Dijkstra era only under the flag; demo is the cardano-node Leios wire)"
+  BEAN_ARGS+=(--leios --leios-wire "$LEIOS_WIRE")
+  # A producer forges endorser blocks and, with a staged BLS key, votes — what
+  # a cardano-node producer does on a Leios chain.
+  if (( ${#POOLKEY_DIRS[@]} > 0 )) && [[ "$LEIOS_WIRE" != none ]]; then
+    BEAN_ARGS+=(--leios-produce)
+  fi
+elif [[ -n "$BLS" ]]; then
+  warn "--shelley-bls-key ignored: the chain is not Dijkstra-born (no Leios voting)"
 fi
 if [[ -n "$MEMPOOL_OVERRIDE" ]]; then
   warn "--mempool-capacity-override is deprecated upstream (config key MempoolCapacityBytesOverride); mapping to --mempool-capacity-bytes $MEMPOOL_OVERRIDE"
