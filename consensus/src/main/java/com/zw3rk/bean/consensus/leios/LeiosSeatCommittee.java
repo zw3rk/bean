@@ -297,7 +297,9 @@ public final class LeiosSeatCommittee {
       // so a node without --leios does not change seats.
       case NONE -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // W42 keeps the w36 cutoff: seatedLeiosCandidates is unchanged from the live line.
-      case W42 -> selectTopByCount(distribution, params.committeeSize());
+      // W49 keeps it too (leios-main only renames that module, State.LeiosCommittee to
+      // State.Leios, without touching the rule).
+      case W42, W49 -> selectTopByCount(distribution, params.committeeSize());
     };
   }
 

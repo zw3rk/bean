@@ -28,17 +28,19 @@ import java.util.concurrent.atomic.AtomicReference;
  * preview or preprod node without {@code --leios} answers it from {@link #active()}, so {@code
  * atLeast(W42)} stays false.
  *
- * <p>A {@code --leios} boot reads the generation from the top-level key count of {@code
- * dijkstra-genesis.json}: {@value #W42_GENESIS_KEYS} keys is {@link #W42}, and any other count
- * (including the retired 16-key {@code prototype-2026w36} shape) is refused. {@code
- * -Dcardano.bean.leios.prototype}, when set, may only assert that count. A contradiction refuses
- * boot. The property does not select a generation, and {@link #active()} does not read it.
+ * <p>A {@code --leios} boot reads the generation from the {@code dijkstra-genesis.json} document: a
+ * 24-key document is {@link #W42}, unless it carries {@code refInputsCostPerMultiAssetByte} (which
+ * replaces {@code refInputsCostPerMultiAssetPolicy} in {@code rc-2026w49}) — that is {@link #W49}.
+ * Any other document (including the retired 16-key {@code prototype-2026w36} shape) is refused.
+ * {@code -Dcardano.bean.leios.prototype}, when set, may only assert that declaration. A
+ * contradiction refuses boot. The property does not select a generation, and {@link #active()} does
+ * not read it.
  *
- * <p>{@link #W42} is supported. {@link #arm(LeiosPrototype)} accepts it. The boot banner names it
- * {@code rc-2026w42}.
+ * <p>{@link #W42} and {@link #W49} are supported. {@link #arm(LeiosPrototype)} accepts both. The
+ * boot banner names them {@code rc-2026w42} and {@code rc-2026w49}.
  *
- * <p>The constants are declared {@code NONE}, then {@code W42}. A rule a generation introduced and
- * its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
+ * <p>The constants are declared {@code NONE}, then {@code W42}, then {@code W49}. A rule a
+ * generation introduced and its successors kept is tested with {@link #atLeast(LeiosPrototype)}.
  */
 public enum LeiosPrototype {
 
@@ -51,10 +53,21 @@ public enum LeiosPrototype {
 
   /**
    * {@code rc-2026w42}, the 2026-10-18 Musashi generation. A dijkstra-genesis with {@value
-   * #W42_GENESIS_KEYS} top-level keys declares it. {@link #arm(LeiosPrototype)} accepts it. The
-   * boot banner names it {@code rc-2026w42}.
+   * #W42_GENESIS_KEYS} top-level keys and {@code refInputsCostPerMultiAssetPolicy} declares it.
+   * {@link #arm(LeiosPrototype)} accepts it. The boot banner names it {@code rc-2026w42}.
    */
-  W42;
+  W42,
+
+  /**
+   * {@code rc-2026w49}, the 2026-12-04 Musashi respin (ouroboros-leios {@code b7e5a9447}). A
+   * dijkstra-genesis with {@value #W42_GENESIS_KEYS} top-level keys and {@code
+   * refInputsCostPerMultiAssetByte} declares it. The wire and certificate formats are the {@code
+   * leios-main} ones (uncompressed BLS keys, the body-and-signature header hash); the block, body
+   * and certificate shapes a follower parses are unchanged, so {@code rc-2026w41} header rules
+   * still decode them. {@link #arm(LeiosPrototype)} accepts it. The boot banner names it {@code
+   * rc-2026w49}.
+   */
+  W49;
 
   /** Top-level keys in a W42 dijkstra-genesis (the 24-key document). */
   public static final int W42_GENESIS_KEYS = 24;
@@ -68,9 +81,9 @@ public enum LeiosPrototype {
   }
 
   /**
-   * Optional assertion. {@code w42}; unset lets the genesis decide. {@code w35}, {@code w36} and
-   * {@code w41} are retired generations of earlier builds. Anything else throws. This property does
-   * not arm {@link #W42}.
+   * Optional assertion. {@code w42} or {@code w49}; unset lets the genesis decide. {@code w35},
+   * {@code w36} and {@code w41} are retired generations of earlier builds. Anything else throws.
+   * This property does not arm a generation.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
 
@@ -89,8 +102,8 @@ public enum LeiosPrototype {
 
   /**
    * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm
-   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W42} from the
-   * dijkstra-genesis key count.
+   * throws. {@link #NONE} may be armed by a test. A {@code --leios} boot arms {@link #W42} or
+   * {@link #W49} from the dijkstra-genesis document.
    */
   public static void arm(LeiosPrototype prototype) {
     if (prototype == null) {
@@ -134,17 +147,35 @@ public enum LeiosPrototype {
    * #W42_GENESIS_KEYS} is {@link #W42}. Any other count — including the retired 16-key {@code
    * prototype-2026w36} shape — is refused: it is not {@link #NONE} (that state is a boot without
    * {@code --leios}).
+   *
+   * <p>Kept for callers that only count keys; a 24-key document still needs its renamed-key check
+   * ({@link #forDijkstraDocument}) to tell {@link #W42} from {@link #W49}.
    */
   public static LeiosPrototype forDijkstraKeyCount(int topLevelKeys) {
+    return forDijkstraDocument(topLevelKeys, false);
+  }
+
+  /**
+   * The generation a dijkstra-genesis declares: {@value #W42_GENESIS_KEYS} top-level keys with
+   * {@code refInputsCostPerMultiAssetByte} is {@link #W49}, with {@code
+   * refInputsCostPerMultiAssetPolicy} (or neither key seen, e.g. a bare key count) is {@link #W42}.
+   * Any other key count is refused.
+   *
+   * @param hasMultiAssetByteKey whether the document carries {@code
+   *     refInputsCostPerMultiAssetByte}, the {@code rc-2026w49} rename of {@code
+   *     refInputsCostPerMultiAssetPolicy}
+   */
+  public static LeiosPrototype forDijkstraDocument(int topLevelKeys, boolean hasMultiAssetByteKey) {
     if (topLevelKeys == W42_GENESIS_KEYS) {
-      return W42;
+      return hasMultiAssetByteKey ? W49 : W42;
     }
     throw new IllegalArgumentException(
         "a dijkstra-genesis with "
             + topLevelKeys
             + " top-level keys declares no supported Leios generation: only the "
             + W42_GENESIS_KEYS
-            + "-key rc-2026w42 dijkstra-genesis.json is supported (W42)");
+            + "-key dijkstra-genesis.json is supported (W42 with refInputsCostPerMultiAssetPolicy,"
+            + " W49 with refInputsCostPerMultiAssetByte)");
   }
 
   /**
@@ -161,18 +192,20 @@ public enum LeiosPrototype {
               + asserted.get()
               + " but the dijkstra-genesis declares "
               + detected
-              + " ("
+              + " (a "
               + W42_GENESIS_KEYS
-              + " top-level keys is W42). Refusing to start");
+              + "-key document with refInputsCostPerMultiAssetPolicy is W42, with"
+              + " refInputsCostPerMultiAssetByte is W49). Refusing to start");
     }
   }
 
   /**
    * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w42} (any case,
    * surrounding blanks ignored) ⇒ that generation, where {@code w43}, {@code 2026w43}, {@code
-   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45}
-   * and {@code rc-2026w45} are aliases for the same W42 line; anything else, including the retired
-   * {@code w35}, {@code w36} and {@code w41} names, throws.
+   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45} and
+   * {@code rc-2026w45} are aliases for the same W42 line; {@code w49}, {@code 2026w49} and {@code
+   * rc-2026w49} assert the W49 line; anything else, including the retired {@code w35}, {@code w36}
+   * and {@code w41} names, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {
@@ -198,11 +231,13 @@ public enum LeiosPrototype {
           "2026w45",
           "rc-2026w45" ->
           Optional.of(W42);
+      case "w49", "2026w49", "rc-2026w49" -> Optional.of(W49);
       default ->
           throw new IllegalArgumentException(
               "-D"
                   + PROPERTY
-                  + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\"), but was \""
+                  + " may only assert \"w42\" (or its aliases \"w43\", \"w44\", \"w45\") or"
+                  + " \"w49\", but was \""
                   + value
                   + "\"");
     };

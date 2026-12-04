@@ -224,16 +224,45 @@ final class Regression_plt24_1_phase2_check_scope_before_cek {
   }
 
   /**
-   * (+) A dormant free variable inside a {@code Constr} subtree is NOT rejected: upstream's {@code
-   * checkScope} wildcard ({@code Scope.hs:55} {@code _ -> pure ()}) does not traverse {@code
-   * Constr}/{@code Case}, and neither do we. (The {@code Constr} sits inside an unforced {@code
-   * Delay} so the script still evaluates to {@code ()}: this CEK machine evaluates {@code Apply}
-   * arguments strictly.)
+   * (+) A dormant free variable inside a {@code Constr} subtree is NOT rejected below {@code
+   * dijkstraPV}: upstream's {@code NoCaseConstr} check does not traverse {@code Constr}/{@code
+   * Case}, and neither do we. (The {@code Constr} sits inside an unforced {@code Delay} so the
+   * script still evaluates to {@code ()}: this CEK machine evaluates {@code Apply} arguments
+   * strictly.) All three entries run at {@link Phase2Validator#DEFAULT_PROTOCOL_MAJOR} (11).
    */
   @Test
   void dormantFreeVariableInConstrSubtreeIsNotRejected() {
     WitnessSet.PlutusScript script =
         v3Script("1.1.0", "[(lam unused (con unit ())) (delay (constr 0 99))]");
     assertSucceedsAllThree(script, mintFixture(script));
+  }
+
+  /**
+   * (-) The same dormant variable IS rejected at protocol 12 under the W49 (plutus 1.73) rules:
+   * {@code Full} mode traverses the {@code Constr} field ({@code
+   * PlutusLedgerApi/Common/Eval.hs:130-134} at 1.73.0.0).
+   */
+  @Test
+  void dormantFreeVariableInConstrSubtreeFailsAtPv12UnderW49() {
+    WitnessSet.PlutusScript script =
+        v3Script("1.1.0", "[(lam unused (con unit ())) (delay (constr 0 99))]");
+    Phase2Validator.ScriptRun run =
+        Phase2Validator.evaluateWithArguments(
+            script, List.of(UNIT), BUDGET, BUDGET, deployedV3Params(), 12, LeiosPrototype.W49);
+    assertFalse(run.passed(), "Full scope mode must reject the hidden variable: " + run.error());
+  }
+
+  /**
+   * (+) ... while at protocol 11 even the W49 rules accept it ({@code NoCaseConstr} below {@code
+   * dijkstraPV}).
+   */
+  @Test
+  void dormantFreeVariableInConstrSubtreePassesAtPv11UnderW49() {
+    WitnessSet.PlutusScript script =
+        v3Script("1.1.0", "[(lam unused (con unit ())) (delay (constr 0 99))]");
+    Phase2Validator.ScriptRun run =
+        Phase2Validator.evaluateWithArguments(
+            script, List.of(UNIT), BUDGET, BUDGET, deployedV3Params(), 11, LeiosPrototype.W49);
+    assertTrue(run.passed(), "NoCaseConstr must accept the hidden variable: " + run.error());
   }
 }

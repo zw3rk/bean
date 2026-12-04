@@ -101,10 +101,11 @@ public record PoolParameters(
   }
 
   /**
-   * The verbatim {@code leios_key} slot CBOR ({@code [bstr96, bstr48]}) captured at registration,
-   * if the pool registered one. Empty both when the slot was absent and when it was an explicit
-   * {@code nil} — upstream models each as {@code SNothing} and its encoder emits neither. <b>The
-   * returned array is the stored reference, not a copy</b> — do not mutate it.
+   * The verbatim {@code leios_key} slot CBOR ({@code [bstr96, bstr48]} on W42, {@code [bstr192,
+   * bstr96]} on W49) captured at registration, if the pool registered one. Empty both when the slot
+   * was absent and when it was an explicit {@code nil} — upstream models each as {@code SNothing}
+   * and its encoder emits neither. <b>The returned array is the stored reference, not a copy</b> —
+   * do not mutate it.
    */
   @Override
   public Optional<byte[]> rawLeiosKey() {
@@ -112,8 +113,8 @@ public record PoolParameters(
   }
 
   /**
-   * A registered {@code bls_key}: the 96-byte compressed G2 verification key and the 48-byte G1
-   * proof of possession, upstream's {@code BlsKey} ({@code
+   * A registered {@code bls_key}: the W42 96-byte compressed G2 verification key and 48-byte G1
+   * proof of possession (the W49 form is 192/96 uncompressed), upstream's {@code BlsKey} ({@code
    * libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:475-478} at cardano-ledger
    * {@code 505fa722}). Both accessors return copies.
    */
@@ -136,7 +137,7 @@ public record PoolParameters(
 
   /**
    * The key of {@link #rawLeiosKey}, split into its two halves, or empty when the pool registered
-   * none. The slot was validated as {@code [bstr96, bstr48]} when it was captured ({@link
+   * none. The slot was validated against the generation's key form when it was captured ({@link
    * #readOptionalLeiosKey}, {@link #encodeLeiosKey}); this reads it again with the same gate.
    */
   public Optional<BlsKey> blsKey() {
@@ -208,8 +209,8 @@ public record PoolParameters(
    * or 1) and — when the slot held a real key — its verbatim bytes, for byte-exact re-emission.
    *
    * @param consumed items the slot occupied in the enclosing {@code pool_params} array
-   * @param rawKey the verbatim {@code [bstr96, bstr48]} CBOR, empty for an absent or {@code nil}
-   *     slot (both are upstream's {@code SNothing}). The accessor returns the stored reference.
+   * @param rawKey the verbatim key-slot CBOR, empty for an absent or {@code nil} slot (both are
+   *     upstream's {@code SNothing}). The accessor returns the stored reference.
    */
   record LeiosKeySlot(int consumed, Optional<byte[]> rawKey) {}
 
@@ -224,7 +225,7 @@ public record PoolParameters(
    * at this position; we do the same:
    *
    * <ul>
-   *   <li><b>array</b> (major type 4) ⇒ require exactly {@code [bstr96, bstr48]}, then consume it;
+   *   <li><b>array</b> (major type 4) ⇒ require exactly the generation's key form, then consume it;
    *   <li><b>null</b> (major type 7) ⇒ the slot is present but empty — consume it. Upstream's
    *       decoder accepts this even though its encoder never emits it;
    *   <li><b>anything else</b> (an unsigned integer ⇒ {@code pledge}) ⇒ the slot is absent; consume
@@ -266,21 +267,59 @@ public record PoolParameters(
     return new LeiosKeySlot(0, Optional.empty());
   }
 
-  /** {@code leios_pubkey} — a compressed BLS12-381 G2 point (min-sig verification key). */
+  /**
+   * {@code leios_pubkey} — a compressed BLS12-381 G2 point (min-sig verification key): the {@code
+   * bls_key} width on the W42 line.
+   */
   public static final int LEIOS_PUBKEY_SIZE = 96;
 
   /**
+   * {@code bls_pubkey} width from {@code rc-2026w49} on (cardano-ledger {@code #6290}: the CDDL
+   * {@code bls_key} becomes {@code [bls_pubkey : bytes .size 192, bls_possession_proof : bytes
+   * .size 96]}): an <em>uncompressed</em> G2 point.
+   */
+  public static final int W49_PUBKEY_SIZE = 192;
+
+  /**
+   * The {@code bls_pubkey} width this process accepts: {@link #W49_PUBKEY_SIZE} once W49 is armed,
+   * else the W42 {@link #LEIOS_PUBKEY_SIZE}. Both generations reject anything else, exactly like
+   * upstream's {@code bytes .size} gate.
+   */
+  public static int leiosPubkeySize() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? W49_PUBKEY_SIZE
+        : LEIOS_PUBKEY_SIZE;
+  }
+
+  /**
    * {@code leios_possessionproof} — a <b>single</b> compressed G1 point: cardano-base's {@code
-   * createPossessionProofDSIGN minSigPoPDST sk = signDSIGN minSigPoPDST (rawEncodeFixedSized vk)
-   * sk}. This is <em>not</em> the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof.
+   * createPossessionProofDSIGN} proof on the W42 line. This is <em>not</em> the 96-byte CIP-0164
+   * {@code mu1 ‖ mu2} proof.
    */
   public static final int LEIOS_POSSESSION_PROOF_SIZE = 48;
 
   /**
-   * Encode a {@code leios_key} slot — {@code [bstr96, bstr48]} — for a pool registration. The
+   * {@code bls_possession_proof} width from {@code rc-2026w49} on (cardano-ledger {@code #6290}):
+   * an <em>uncompressed</em> G1 proof of possession.
+   */
+  public static final int W49_POSSESSION_PROOF_SIZE = 96;
+
+  /**
+   * The {@code bls_possession_proof} width this process accepts: {@link #W49_POSSESSION_PROOF_SIZE}
+   * once W49 is armed, else the W42 {@link #LEIOS_POSSESSION_PROOF_SIZE}.
+   */
+  public static int leiosPossessionProofSize() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? W49_POSSESSION_PROOF_SIZE
+        : LEIOS_POSSESSION_PROOF_SIZE;
+  }
+
+  /**
+   * Encode a W42 {@code leios_key} slot — {@code [bstr96, bstr48]} — for a pool registration. The
    * inverse of {@link #readOptionalLeiosKey}, and the single encode boundary for the key: {@link
    * PoolRegistrationCert} routes every key it carries through here or through the shared validator
-   * below.
+   * below. Under W49 this throws (uncompressed points are not encodable yet) instead of emitting a
+   * form the network rejects.
    *
    * <p><b>The 48-byte proof is not a formality.</b> There are two incompatible proof-of-possession
    * forms in the Leios codebase: the CIP-0164 reference {@code make_pop} produces the 96-byte
@@ -307,6 +346,13 @@ public record PoolParameters(
   public static byte[] encodeLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     java.util.Objects.requireNonNull(leiosPubKey, "leiosPubKey");
     java.util.Objects.requireNonNull(leiosPossessionProof, "leiosPossessionProof");
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      // Fail closed: W49 needs the uncompressed [bstr192, bstr96] form (cardano-ledger #6290) and
+      // bean's crypto backend only produces compressed points. Emitting the W42 form would forge
+      // certificates the network rejects.
+      throw new IllegalStateException(
+          "encodeLeiosKey cannot encode for W49: uncompressed BLS points are not supported yet");
+    }
     if (leiosPubKey.length != LEIOS_PUBKEY_SIZE) {
       throw new IllegalArgumentException(
           "leios_pubkey must be "
@@ -341,18 +387,18 @@ public record PoolParameters(
   }
 
   /**
-   * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} — <b>one</b>
-   * complete CBOR item and nothing after it.
+   * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} (W42) or {@code
+   * [bstr192, bstr96]} (W49) — <b>one</b> complete CBOR item and nothing after it.
    *
    * <p>The trailing-byte check is not pedantry. {@link PoolRegistrationCert#writeTo} splices this
    * slot into the certificate with {@code writeEncoded} — verbatim — while the certificate's array
-   * header counts it as a single element. So a slot carrying a well-formed {@code [bstr96, bstr48]}
-   * followed by junk would produce a certificate whose header says 11 elements while the array
-   * actually holds 12: malformed on the wire, and traceable to nothing. The decode path cannot
-   * deliver such a slot ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which
-   * is exactly one item), so the reachable producer is {@link
-   * PoolRegistrationCert#withRawLeiosKey}. Mirrors {@code LeiosOperatorBlsKey.loadFile}, which
-   * already refuses trailing CBOR after the key's byte string.
+   * header counts it as a single element. So a slot carrying a well-formed key pair followed by
+   * junk would produce a certificate whose header says 11 elements while the array actually holds
+   * 12: malformed on the wire, and traceable to nothing. The decode path cannot deliver such a slot
+   * ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which is exactly one
+   * item), so the reachable producer is {@link PoolRegistrationCert#withRawLeiosKey}. Mirrors
+   * {@code LeiosOperatorBlsKey.loadFile}, which already refuses trailing CBOR after the key's byte
+   * string.
    */
   static void requireWellFormedLeiosKey(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
@@ -360,13 +406,20 @@ public record PoolParameters(
     if (fields != 2 && fields != -1) {
       throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
     }
-    requireLeiosKeyBytes(r, LEIOS_PUBKEY_SIZE, "verification key");
-    requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
+    int pubkeySize = leiosPubkeySize();
+    int proofSize = leiosPossessionProofSize();
+    requireLeiosKeyBytes(r, pubkeySize, "verification key");
+    requireLeiosKeyBytes(r, proofSize, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
     if (r.hasRemaining()) {
-      throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
+      throw new CborException(
+          "leios_key must be exactly [bstr"
+              + pubkeySize
+              + ", bstr"
+              + proofSize
+              + "] with no trailing bytes");
     }
   }
 

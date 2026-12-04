@@ -110,20 +110,19 @@ final class MultiPeerFollowBoot {
    * still serves η<sub>N</sub> while GetEpochNo (read off the live tip) already says N+1, and
    * {@code cardano-cli --current} then prints a WRONG slot list (before the checkpointer binding,
    * tag-13 answered NeutralNonce and the CLI refused — safe). The supplier serves the settled
-   * nonces only while the settled fold's epoch still matches the chain tip's epoch — the
-   * same {@code epochOf(chainDb tip slot)} quantity GetEpochNo computes; on a mismatch it answers
-   * {@code null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour) instead of a
-   * stale η. The comparison is against the chain tip, not the first adoption: between the
-   * stage-12 bind and the first adoption a restart in the first k blocks of an epoch would
-   * otherwise serve η<sub>N</sub> against GetEpochNo N+1 for those seconds. An unreadable tip
-   * (empty store, {@code Long.MIN_VALUE}) refuses too — fail-closed.
+   * nonces only while the settled fold's epoch still matches the chain tip's epoch — the same
+   * {@code epochOf(chainDb tip slot)} quantity GetEpochNo computes; on a mismatch it answers {@code
+   * null} (NeutralNonce ⇒ the CLI refuses, the pre-binding safe behaviour) instead of a stale η.
+   * The comparison is against the chain tip, not the first adoption: between the stage-12 bind and
+   * the first adoption a restart in the first k blocks of an epoch would otherwise serve
+   * η<sub>N</sub> against GetEpochNo N+1 for those seconds. An unreadable tip (empty store, {@code
+   * Long.MIN_VALUE}) refuses too — fail-closed.
    */
   static java.util.function.Supplier<PraosNonces> tipAlignedNonces(
       java.util.function.Supplier<PraosNonces> settledNonces,
       java.util.function.LongSupplier settledEpoch,
       java.util.function.LongSupplier tipEpoch) {
-    return () ->
-        settledEpoch.getAsLong() == tipEpoch.getAsLong() ? settledNonces.get() : null;
+    return () -> settledEpoch.getAsLong() == tipEpoch.getAsLong() ? settledNonces.get() : null;
   }
 
   /**
@@ -248,8 +247,8 @@ final class MultiPeerFollowBoot {
   /**
    * As above, with the snapshot-less boot's header-envelope sources (ZD58): when there is no
    * snapshot query state, K-OBSOLETE and HDR27-1 are armed from the sources the from-genesis
-   * parameter follower bound into {@code chainQueryState} ({@link
-   * LedgerStage#armHeaderEnvelope}); unbound, they stay unarmed, as before.
+   * parameter follower bound into {@code chainQueryState} ({@link LedgerStage#armHeaderEnvelope});
+   * unbound, they stay unarmed, as before.
    */
   static java.util.function.Supplier<PeerHeaderValidator> validatorFactory(
       PraosNonces seedNonces,
@@ -311,12 +310,12 @@ final class MultiPeerFollowBoot {
 
   /**
    * ZD58: give every per-peer header validator {@code blockValidator}'s per-slot {@code
-   * maxBlockHeaderSize} (the bound in force at the header's epoch, which follows enactments and
-   * the frozen pulser) in place of the flat bound of the live tip. The flat bound lags a
-   * governance increase: it changes only when the first block of the new epoch is folded, so a
-   * header in the first slots of that epoch, sized between the old and the new bound, was refused.
-   * {@link HeaderMonitor} already reads the per-slot view on a snapshot boot. Null validator: the
-   * factory is returned unchanged.
+   * maxBlockHeaderSize} (the bound in force at the header's epoch, which follows enactments and the
+   * frozen pulser) in place of the flat bound of the live tip. The flat bound lags a governance
+   * increase: it changes only when the first block of the new epoch is folded, so a header in the
+   * first slots of that epoch, sized between the old and the new bound, was refused. {@link
+   * HeaderMonitor} already reads the per-slot view on a snapshot boot. Null validator: the factory
+   * is returned unchanged.
    */
   static java.util.function.Supplier<PeerHeaderValidator> withPerSlotHeaderBound(
       java.util.function.Supplier<PeerHeaderValidator> factory, BlockValidator blockValidator) {
@@ -643,9 +642,9 @@ final class MultiPeerFollowBoot {
    */
   static void requireLeiosScheduleWhenW41HeadersAreJudged(
       LongFunction<LeiosParams> leiosParamsForEpoch) {
-    if (leiosParamsForEpoch == null && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W41) {
+    if (leiosParamsForEpoch == null && PraosHeaderCodec.isLeiosRules(PraosHeaderCodec.rules())) {
       throw new IllegalStateException(
-          "W41 Leios header rules are armed, but this follow has no Leios parameter schedule."
+          "W41/W49 Leios header rules are armed, but this follow has no Leios parameter schedule."
               + " That is this node's configuration, not a peer's header. Refusing to dial."
               + " Pass BootConfig.leiosParamsForEpoch() from dijkstra-genesis.json.");
     }
@@ -654,11 +653,11 @@ final class MultiPeerFollowBoot {
   /**
    * Experimental multi-peer follow ({@code --peers}): run bean's own Praos fork choice across N
    * peers' candidate chains via {@link MultiPeerFollower}, each peer's headers enforce-validated by
-   * its own {@link PeerHeaderValidator} seeded from the snapshot — or, on a snapshot-less net,
-   * from the genesis-derived nonce fold (producer or keyless relay). Requires one of the two seeds.
-   * Off the default path — gated on the fork-choice
-   * soak (F3). Stage 1: every peer connection now also diffuses (serves our chain + push/pull the
-   * shared mempool over the same mux via {@code N2nDuplex}).
+   * its own {@link PeerHeaderValidator} seeded from the snapshot — or, on a snapshot-less net, from
+   * the genesis-derived nonce fold (producer or keyless relay). Requires one of the two seeds. Off
+   * the default path — gated on the fork-choice soak (F3). Stage 1: every peer connection now also
+   * diffuses (serves our chain + push/pull the shared mempool over the same mux via {@code
+   * N2nDuplex}).
    */
   static void followMultiPeer(
       List<String> peers,
@@ -1223,7 +1222,8 @@ final class MultiPeerFollowBoot {
           });
     }
     // A1: install the ledger gate on every reorg executor this follower builds. Default posture is
-    // ENFORCE since C5 (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): a branch is judged
+    // ENFORCE since C5 (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): a branch is
+    // judged
     // before it is adopted, and a branch that fails phase-1 is refused. Monitor (explicit opt-in)
     // is persist-only and is deliberately NOT a claim that the branch was validated.
     // L-A1: the decision lives in MultiPeerBranchLedgerGate.configure so a test drives the same

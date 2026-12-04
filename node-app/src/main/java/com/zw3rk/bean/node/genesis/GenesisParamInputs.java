@@ -77,8 +77,8 @@ public final class GenesisParamInputs {
   }
 
   /**
-   * WB-11: read the alonzo + conway siblings of {@code shelleyGenesisFile} for a Conway-born
-   * chain (no dijkstra genesis staged).
+   * WB-11: read the alonzo + conway siblings of {@code shelleyGenesisFile} for a Conway-born chain
+   * (no dijkstra genesis staged).
    *
    * @throws IOException when a file is missing or unreadable
    * @throws IllegalArgumentException when a file does not hold what a Conway chain needs
@@ -86,7 +86,9 @@ public final class GenesisParamInputs {
   public static GenesisPParams.Inputs readConwaySiblings(
       Path shelleyGenesisFile, ShelleyGenesis shelley) throws IOException {
     return parseConway(
-        shelley, read(shelleyGenesisFile, ALONZO_FILE), read(shelleyGenesisFile, ConwayGenesis.FILE_NAME));
+        shelley,
+        read(shelleyGenesisFile, ALONZO_FILE),
+        read(shelleyGenesisFile, ConwayGenesis.FILE_NAME));
   }
 
   /** As {@link #readSiblings}, from the text of the files. */
@@ -102,10 +104,10 @@ public final class GenesisParamInputs {
   }
 
   /**
-   * WB-11: the inputs of a Conway-born chain (no dijkstra genesis staged): shelley plus the
-   * alonzo cost models plus the conway governance keys. The alonzo file is required here — the
-   * Alonzo translation seeds the PlutusV1 models from it — unlike {@link #readSiblings}, this
-   * never touches a dijkstra genesis.
+   * WB-11: the inputs of a Conway-born chain (no dijkstra genesis staged): shelley plus the alonzo
+   * cost models plus the conway governance keys. The alonzo file is required here — the Alonzo
+   * translation seeds the PlutusV1 models from it — unlike {@link #readSiblings}, this never
+   * touches a dijkstra genesis.
    */
   public static GenesisPParams.Inputs parseConway(
       ShelleyGenesis shelley, String alonzoJson, String conwayJson) {
@@ -227,9 +229,11 @@ public final class GenesisParamInputs {
 
   static GenesisPParams.Dijkstra dijkstra(String json) {
     DijkstraGenesis d = DijkstraGenesis.parse(json);
-    if (d.prototype() != LeiosPrototype.W42 || d.leios().isEmpty() || d.w41().isEmpty()) {
+    if ((d.prototype() != LeiosPrototype.W42 && d.prototype() != LeiosPrototype.W49)
+        || d.leios().isEmpty()
+        || d.w41().isEmpty()) {
       throw new IllegalArgumentException(
-          "dijkstra-genesis is not a 24-key W42 document (" + d.topLevelKeys() + " keys)");
+          "dijkstra-genesis is not a 24-key W42/W49 document (" + d.topLevelKeys() + " keys)");
     }
     Map<?, ?> m = object(DiagnosticsJson.parse(json), "dijkstra-genesis");
     DijkstraGenesis.LeiosGenesisParams l = d.leios().get();

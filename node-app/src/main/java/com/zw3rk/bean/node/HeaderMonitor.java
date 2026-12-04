@@ -18,12 +18,11 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.HeaderSlotBound;
 import com.zw3rk.bean.consensus.HeaderValidator;
-import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.VrfKeyBinding;
-import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.ledger.HeaderState;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
@@ -208,8 +207,8 @@ public final class HeaderMonitor {
 
   /**
    * ZD56: the (epoch, nonces, last folded slot) triple as ONE immutable value, republished by the
-   * follow thread after each group of writes. {@link #check} writes the nonces before the epoch,
-   * so a lock-free reader of the three separate volatiles (the producer, the schedule emitter) can
+   * follow thread after each group of writes. {@link #check} writes the nonces before the epoch, so
+   * a lock-free reader of the three separate volatiles (the producer, the schedule emitter) can
    * pair the new η with the old epoch; {@link #epochSnapshot()} reads this reference once.
    */
   private record Published(long epoch, PraosNonces nonces, long lastFoldedSlot) {}
@@ -764,18 +763,17 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Fold one settled header from the boot-time fast-restart replay into the Praos nonces — the
-   * same tick ({@link #tickToEpoch}) and {@link PraosNonces#applyBlock} contribution the live
-   * {@link #check} path folds, minus validation: disk-settled headers were validated when first
-   * followed (the ledger replay trusts them the same way), and the replay thread must not emit
-   * divergences, advance opcert counters, or touch Leios predecessor state.
+   * Fold one settled header from the boot-time fast-restart replay into the Praos nonces — the same
+   * tick ({@link #tickToEpoch}) and {@link PraosNonces#applyBlock} contribution the live {@link
+   * #check} path folds, minus validation: disk-settled headers were validated when first followed
+   * (the ledger replay trusts them the same way), and the replay thread must not emit divergences,
+   * advance opcert counters, or touch Leios predecessor state.
    *
    * <p>Without this the monitor only ever sees post-boot live headers: a boot from a pre-freeze
-   * snapshot after the randomness freeze leaves the candidate at its snapshot value forever, so
-   * the next epoch nonce η is wrong — the follow then VRF-rejects the canonical first block of
-   * the next epoch (enforce wedge) and every schedule derived from it is wrong. Folding the
-   * replayed range closes exactly that hole: the freeze is witnessed from local disk, no network
-   * re-follow needed.
+   * snapshot after the randomness freeze leaves the candidate at its snapshot value forever, so the
+   * next epoch nonce η is wrong — the follow then VRF-rejects the canonical first block of the next
+   * epoch (enforce wedge) and every schedule derived from it is wrong. Folding the replayed range
+   * closes exactly that hole: the freeze is witnessed from local disk, no network re-follow needed.
    *
    * <p>Boot-thread-confined like the replay sink (never concurrent with the follow thread), in
    * chain order. The idempotency guard mirrors {@link #check}: a header at or before the last
@@ -823,9 +821,9 @@ public final class HeaderMonitor {
    * boot-time replay then folds only (C, tip], and {@link SnapshotBoot}'s gap guard sees a
    * non-virgin monitor and stands down.
    *
-   * <p>Call only with a checkpoint the boot already validated for <em>this</em> resume (its point is
-   * the resume point, its state pairs with that point, it is on our chain): this method trusts its
-   * argument the way the constructor trusts the snapshot seed. Boot-thread-confined like {@link
+   * <p>Call only with a checkpoint the boot already validated for <em>this</em> resume (its point
+   * is the resume point, its state pairs with that point, it is on our chain): this method trusts
+   * its argument the way the constructor trusts the snapshot seed. Boot-thread-confined like {@link
    * #foldReplayedHeader} (never concurrent with the follow thread).
    */
   void seedFromCheckpoint(PraosNonceCheckpoint checkpoint) {
@@ -838,8 +836,7 @@ public final class HeaderMonitor {
     history.clear();
     publish();
     history.addLast(
-        new Checkpoint(
-            new LedgerPoint(checkpoint.slot(), checkpoint.hash()), validationState()));
+        new Checkpoint(new LedgerPoint(checkpoint.slot(), checkpoint.hash()), validationState()));
     trimHistory();
   }
 
@@ -904,7 +901,7 @@ public final class HeaderMonitor {
       byte[] foldedHash = foldedHeaderHashAt(slot);
       if (foldedHash != null && !Arrays.equals(foldedHash, header.headerHash())) {
         sameSlotConflicts++;
-        flagDivergentHeader(raw);
+        flagDivergentHeader(header);
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -1038,7 +1035,7 @@ public final class HeaderMonitor {
     boolean headerSizeValid = !(maxBhSize > 0 && raw != null && raw.length > maxBhSize);
     if (!headerSizeValid) {
       divergences++;
-      flagDivergentHeader(raw);
+      flagDivergentHeader(header);
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
@@ -1110,7 +1107,7 @@ public final class HeaderMonitor {
         }
       } else {
         leiosHeaderViolations++;
-        flagDivergentHeader(raw);
+        flagDivergentHeader(header);
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -1225,7 +1222,7 @@ public final class HeaderMonitor {
         ocertViolations++;
         // A bad opcert counter is also a header the producer must not build on (G3 enforce-prep) —
         // record its hash, the same as a crypto/leadership failure.
-        flagDivergentHeader(raw);
+        flagDivergentHeader(header);
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -1404,7 +1401,7 @@ public final class HeaderMonitor {
                 : "crypto-only";
     if (!ok) {
       divergences++;
-      flagDivergentHeader(raw);
+      flagDivergentHeader(header);
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
@@ -1527,15 +1524,15 @@ public final class HeaderMonitor {
 
   /**
    * S3 (fold-l0 M3): the header state folded at exactly {@code point}, for the tracker's
-   * point-keyed {@code LedgerView.header()} lookup. Read-only: it builds the public value from
-   * the retained checkpoint and never touches the live state (unlike {@link #rollbackTo}, which
-   * rewinds it). Empty when the point is not retained: evicted history, or a monitor that was
-   * never fed — as on {@code --peers} in L0, where the live monitor sees no headers.
+   * point-keyed {@code LedgerView.header()} lookup. Read-only: it builds the public value from the
+   * retained checkpoint and never touches the live state (unlike {@link #rollbackTo}, which rewinds
+   * it). Empty when the point is not retained: evicted history, or a monitor that was never fed —
+   * as on {@code --peers} in L0, where the live monitor sees no headers.
    *
-   * <p>Thread-safety: this takes the monitor, as do the replay fold and the rewind. The live
-   * {@code check} path folds without it (its own, single-threaded discipline), so S4 must
-   * synchronize production folds before moving single-peer readers onto the adapter — otherwise
-   * a follow-thread fold can race this iteration.
+   * <p>Thread-safety: this takes the monitor, as do the replay fold and the rewind. The live {@code
+   * check} path folds without it (its own, single-threaded discipline), so S4 must synchronize
+   * production folds before moving single-peer readers onto the adapter — otherwise a follow-thread
+   * fold can race this iteration.
    */
   synchronized Optional<HeaderState> headerStateAt(LedgerPoint point) {
     if (point == null) {
@@ -1800,16 +1797,16 @@ public final class HeaderMonitor {
   }
 
   /**
-   * Record a header bean's validation rejected — by its identity hash (Blake2b-256 of the Conway
-   * header, == {@code BlockHeader.headerHash} == the ChainDb tip hash) — so a block producer's
-   * {@link #headerDiverged} check refuses to build on it (G3 enforce-prep). Called for every class
-   * of divergence (Praos crypto/leadership, opcert counter, future protocol version), so the
+   * Record a header bean's validation rejected — by its identity hash ({@code
+   * BlockHeader.headerHash} == the ChainDb tip hash) — so a block producer's {@link
+   * #headerDiverged} check refuses to build on it (G3 enforce-prep). Called for every class of
+   * divergence (Praos crypto/leadership, opcert counter, future protocol version), so the
    * producer's view is consistent regardless of WHY the header is bad. Bounded: a healthy chain
    * records none.
    */
-  private void flagDivergentHeader(byte[] header) {
+  private void flagDivergentHeader(BlockHeader header) {
     if (divergentHeaderHashes.size() < MAX_TRACKED_DIVERGENT_HEADERS) {
-      divergentHeaderHashes.add(HexFormat.of().formatHex(Blake2b.hash256(header)));
+      divergentHeaderHashes.add(HexFormat.of().formatHex(header.headerHash()));
     }
   }
 
@@ -1831,8 +1828,8 @@ public final class HeaderMonitor {
 
   /**
    * Count a header the follow refused before adoption for an implausible slot (the single-peer
-   * path, {@link NodeFollower#checkHeaderThenAdopt}), so it shows in {@link #implausibleSlots}
-   * like the ones {@link #check} skips. Same writer discipline as that counter.
+   * path, {@link NodeFollower#checkHeaderThenAdopt}), so it shows in {@link #implausibleSlots} like
+   * the ones {@link #check} skips. Same writer discipline as that counter.
    */
   void noteImplausibleSlot() {
     implausibleSlots++;
@@ -1882,9 +1879,9 @@ public final class HeaderMonitor {
 
   /**
    * Whether {@link #nextEpochNonce()} is final: the candidate froze once a header with {@code slot
-   * + randomnessStabilisationWindow >= firstSlotOf(currentEpoch + 1)} was folded
-   * ({@code PraosNonces.applyContribution}). Before that the value still moves with every block
-   * and is not an η (the #201 rule {@link LiveEpochNonce} applies via its published triple).
+   * + randomnessStabilisationWindow >= firstSlotOf(currentEpoch + 1)} was folded ({@code
+   * PraosNonces.applyContribution}). Before that the value still moves with every block and is not
+   * an η (the #201 rule {@link LiveEpochNonce} applies via its published triple).
    */
   public boolean nextEpochNonceFrozen() {
     long folded = lastFoldedSlot;
@@ -1904,8 +1901,7 @@ public final class HeaderMonitor {
         p.epoch(),
         p.nonces().epoch().value(),
         p.nonces().nextEpochNonce().value(),
-        folded >= 0
-            && folded + randomnessStabilisationWindow >= epochs.firstSlotOf(p.epoch() + 1));
+        folded >= 0 && folded + randomnessStabilisationWindow >= epochs.firstSlotOf(p.epoch() + 1));
   }
 
   /** The epoch, its η, the next epoch's projected η and whether that is frozen — one instant. */

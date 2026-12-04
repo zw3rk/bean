@@ -1216,9 +1216,10 @@ public final class ConwayTx {
 
   /**
    * Whether a {@code required_signers} element may be a credential array (Q9): the verdict reader
-   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the re-read of an admitted or stored body ({@link
-   * Governance.Rules#LENIENT}), which takes the widest form of each field. The verdict reader below
-   * version 12 (Shelley to Conway) reads key hashes only.
+   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the
+   * re-read of an admitted or stored body ({@link Governance.Rules#LENIENT}), which takes the
+   * widest form of each field. The verdict reader below version 12 (Shelley to Conway) reads key
+   * hashes only.
    */
   private static boolean guardCredentials(Governance.Rules rules) {
     return !rules.verdict() || rules.word64RatioTerms(); // decoder version 12 and later
@@ -1834,8 +1835,8 @@ public final class ConwayTx {
       }
     }
     byte[] poolId = byteStringOfSize(fields, 0, 28);
-    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
-    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.leiosPubkeySize());
+    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.leiosPossessionProofSize());
     if (poolId != null) {
       // The pool cold key authorises, exactly as for tags 3/4: a bare 28-byte pool key-hash added
       // to `witnesses`, NOT addCredWitness — upstream's getScriptWitnessDijkstraTxCert returns

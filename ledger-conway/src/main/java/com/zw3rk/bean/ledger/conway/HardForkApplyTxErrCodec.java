@@ -1153,7 +1153,8 @@ public final class HardForkApplyTxErrCodec {
         w.writeArrayHeader(2).writeUInt(3); // ConwayGovFailure
         w.writeArrayHeader(2).writeUInt(8); // InvalidPrevGovActionId [8, ProposalProcedure]
         w.writeArrayHeader(4); // ProposalProcedure [deposit, returnAddr, govAction, anchor]
-        // ZD33: deposit, returnAddr and the govAction body are not kept (bean's decoder skips them),
+        // ZD33: deposit, returnAddr and the govAction body are not kept (bean's decoder skips
+        // them),
         // but stock decoders read them, so they are written as a value that decodes: a reward
         // account whose header is 0xe0 (key credential, network 0; Address.hs checks the header's
         // account bits), and a govAction of the kept type whose body is the empty/null form of each
@@ -2069,9 +2070,9 @@ public final class HardForkApplyTxErrCodec {
       }
       byte[] blsPubKey = CborSegments.bytes(r.readByteString());
       byte[] possessionProof = CborSegments.bytes(r.readByteString());
-      if (blsPubKey.length != PoolParameters.LEIOS_PUBKEY_SIZE
-          || possessionProof.length != PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
-        return Optional.empty(); // decodeFixedSized: 96 and 48 bytes exactly
+      if (blsPubKey.length != PoolParameters.leiosPubkeySize()
+          || possessionProof.length != PoolParameters.leiosPossessionProofSize()) {
+        return Optional.empty(); // decodeFixedSized: the generation's exact key widths
       }
       return Optional.of(
           new ConwayApplyTxErr.BlsKeyInvalidProofOfPossession(

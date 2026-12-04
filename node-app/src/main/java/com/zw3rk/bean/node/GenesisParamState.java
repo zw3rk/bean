@@ -124,6 +124,7 @@ public final class GenesisParamState {
     "perasBootstrapRound",
     "perasQuorumThresholdSafetyMargin",
     "refInputsCostPerMultiAssetPolicy",
+    "refInputsCostPerMultiAssetByte",
     "refInputsCostPerDatumByte"
   };
 

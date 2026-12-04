@@ -79,7 +79,11 @@ public final class LeiosPopDst {
       case NONE -> BlsVote.PopDst.SIGNING_SUITE;
       // W42 keeps the w36 tag: cardano-base builds "BLS_POP_" <> curveSchemeName <>
       // "_XMD:SHA-256_SSWU_RO_POP_".
-      case W42 -> BlsVote.PopDst.POP_SUITE;
+      // W49 keeps the same tag: cardano-ledger #6290 changes only the key/PoP point encoding
+      // (compressed to uncompressed) and selects the DST internally per curve, not the
+      // ciphersuite tag — the MinSig PoP DST is unchanged (cardano-base #707,
+      // BLS12381/Internal.hs popDST).
+      case W42, W49 -> BlsVote.PopDst.POP_SUITE;
     };
   }
 }

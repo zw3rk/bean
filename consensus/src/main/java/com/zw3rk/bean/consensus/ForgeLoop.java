@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
@@ -27,10 +28,13 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.chainsync.BlockSizeEstimate;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.lang.foreign.MemorySegment;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.HexFormat;
@@ -1454,6 +1458,24 @@ public final class ForgeLoop {
   }
 
   /**
+   * The identity hash of a freshly forged {@code [header_body, kes_signature]}: Blake2b-256 over
+   * the whole header — except a Dijkstra header forged under W49, which hashes body-and-signature
+   * (cardano-ledger {@code 40ab7c15}), the same distinction {@link BlockHeader#headerHash} makes
+   * for followed headers.
+   */
+  private static byte[] hashForgedHeader(byte[] header, boolean forgeDijkstra) {
+    if (forgeDijkstra && LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      PraosHeaderCodec.Header full =
+          PraosHeaderCodec.read(
+              new CborReader(MemorySegment.ofArray(header)),
+              BlockHeader.DIJKSTRA_ERA,
+              PraosHeaderCodec.Rules.W49);
+      return PraosHeaderCodec.w49DijkstraHeaderHash(full.bodyBytes(), full.kesSignature());
+    }
+    return Blake2b.hash256(header);
+  }
+
+  /**
    * Phase C of {@link #forgeSlot} ({@code synchronized}): re-check the KES window, evolve the key,
    * build the body, sign the header, append to the ChainDB, and publish — everything that ran after
    * the gate before the 2026-08-24 split, unchanged. The window RE-check is the one addition:
@@ -1827,10 +1849,12 @@ public final class ForgeLoop {
       // linkage expects (Praos Header.hs hashes the annotated header). Hashing only header_body
       // here
       // would keep our own chain self-consistent but trip a real node's UnexpectedPrevHash check.
+      // Under W49 a Dijkstra header instead hashes body-and-signature (cardano-ledger 40ab7c15);
+      // BlockHeader.headerHash makes the same distinction, so the forged hash keeps matching it.
       // Then wrap the header for ChainSync (ns8 telescope index for the forged era) and assemble
       // the
       // cardanoBlock union arm.
-      byte[] hash = Blake2b.hash256(header);
+      byte[] hash = hashForgedHeader(header, forgeDijkstra);
       int telescopeIndex = (forgeDijkstra ? Era.DIJKSTRA : Era.CONWAY).telescopeIndex();
       byte[] ns8Header =
           new CborWriter()

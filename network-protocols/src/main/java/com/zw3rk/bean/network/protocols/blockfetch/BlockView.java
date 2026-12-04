@@ -446,12 +446,14 @@ public record BlockView(
   }
 
   /**
-   * The block's identity: Blake2b-256 of the (Conway) header CBOR. Equals the chain-sync Point hash
-   * the relay uses to name this block.
+   * The block's identity: Blake2b-256 of the header CBOR — under {@link
+   * chainsync.PraosHeaderCodec.Rules#W49} the body-and-signature hash for a Dijkstra header (see
+   * {@link chainsync.BlockHeader#headerHash}). Equals the chain-sync Point hash the relay uses to
+   * name this block.
    */
   public byte[] headerHash() {
     requireParsed(); // an un-parsed era has empty headerCbor — refuse to hash nothing
-    return Blake2b.hash256(headerCbor);
+    return header.headerHash();
   }
 
   /**

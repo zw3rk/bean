@@ -23,6 +23,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
@@ -101,8 +102,9 @@ public final class PraosHeaderCodec {
 
   /**
    * Which Leios generation's header rules a read applies. The wire does not say which one it is
-   * (the w41 Dijkstra header bytes equal the w36 ones, {@code reports/leios-w41-delta.md} §3.1), so
-   * the rules follow the generation the node armed ({@link #useRules}).
+   * (the w41 Dijkstra header bytes equal the w36 ones, {@code reports/leios-w41-delta.md} §3.1; the
+   * w49 bytes equal the w41 ones, only the header hash and certificate formats change), so the
+   * rules follow the generation the node armed ({@link #useRules}).
    */
   public enum Rules {
     /**
@@ -116,7 +118,26 @@ public final class PraosHeaderCodec {
      * {@code rc-2026w41}: Conway headers of exactly 10 fields; Dijkstra headers are the ledger's
      * {@code Leios.Header} (see the class note).
      */
-    W41
+    W41,
+
+    /**
+     * {@code rc-2026w49} (ouroboros-leios {@code b7e5a9447}): the header <em>bytes</em> are the
+     * {@code rc-2026w41} ones, so decoding is identical ({@link #isLeiosRules}); only downstream
+     * identity differs — a Dijkstra header hashes as Blake2b-256 over the original {@code
+     * header_body} bytes followed by the raw KES signature (cardano-ledger {@code 40ab7c15} {@code
+     * Hash only header body and signature}, for the Leios header at protocol version 12+), not over
+     * the whole header. {@link BlockHeader#headerHash} and {@link blockfetch.BlockView#headerHash}
+     * apply that hash exactly under these rules.
+     */
+    W49
+  }
+
+  /**
+   * Whether {@code rules} decodes Dijkstra headers as the ledger's {@code Leios.Header}: {@link
+   * Rules#W41} and {@link Rules#W49}, whose header bytes are identical.
+   */
+  public static boolean isLeiosRules(Rules rules) {
+    return rules == Rules.W41 || rules == Rules.W49;
   }
 
   /**
@@ -279,17 +300,17 @@ public final class PraosHeaderCodec {
 
   private static Header read(CborReader source, int eraIndex, Rules headerRules, boolean summary) {
     boolean dijkstra = eraIndex == Era.DIJKSTRA.telescopeIndex();
-    boolean w41 = headerRules == Rules.W41;
+    boolean leiosRules = isLeiosRules(headerRules);
     // Under w41 a Dijkstra header is the ledger's Leios.Header (Leios/BlockHeader.hs:308-344 at
     // 505fa722), not the w36 consensus header type.
-    boolean leiosHeader = dijkstra && w41;
+    boolean leiosHeader = dijkstra && leiosRules;
     int v = decoderVersion(eraIndex);
     StrictCborReader s = new StrictCborReader(source);
     long headerStart = source.position();
 
     // The outer header.
     boolean headerIndefinite = false;
-    if (dijkstra && !w41) {
+    if (dijkstra && !leiosRules) {
       long n = source.readArrayHeader();
       if (n != 2 && !(n < 0 && source.tryReadBreak())) {
         throw new CborException("header must be [header_body, body_signature]");
@@ -302,7 +323,7 @@ public final class PraosHeaderCodec {
     boolean bodyIndefinite = false;
     boolean twelve = false;
     long bodyFields = source.readArrayHeader();
-    if (w41) {
+    if (leiosRules) {
       // decodeRecordNamed "HeaderBody": const 10 for Praos.Header (Conway), const 12 for
       // Leios.Header (Dijkstra). Definite with exactly that count, or indefinite and then exactly
       // that many items before the break (readRecordEnd below).
@@ -437,6 +458,22 @@ public final class PraosHeaderCodec {
         announcementRaw,
         signature,
         leiosHeader);
+  }
+
+  /**
+   * The leios-main Dijkstra header hash: Blake2b-256 over the original {@code header_body} bytes
+   * followed by the raw KES signature (cardano-ledger {@code 40ab7c15} {@code Hash only header body
+   * and signature}: {@code originalBytes (headerBody h) <> rawEncodeFixedSized (KES.getSig
+   * headerSig)}). The body's bytes are the verbatim {@link Header#bodyBytes} (memoised upstream,
+   * received as-is here); the signature is the decoded fixed-size bytes ({@link
+   * Header#kesSignature}), which is what {@code rawEncodeFixedSized} re-encodes. Applies to the
+   * Leios header at protocol version 12+, i.e. exactly under {@link Rules#W49}.
+   */
+  public static byte[] w49DijkstraHeaderHash(byte[] headerBodyBytes, byte[] kesSignature) {
+    byte[] preimage = new byte[headerBodyBytes.length + kesSignature.length];
+    System.arraycopy(headerBodyBytes, 0, preimage, 0, headerBodyBytes.length);
+    System.arraycopy(kesSignature, 0, preimage, headerBodyBytes.length, kesSignature.length);
+    return Blake2b.hash256(preimage);
   }
 
   /**

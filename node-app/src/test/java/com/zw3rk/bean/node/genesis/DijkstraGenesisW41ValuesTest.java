@@ -70,7 +70,7 @@ final class DijkstraGenesisW41ValuesTest {
     assertEquals(0, p.perasTargetCommitteeSize());
     assertEquals(OptionalLong.empty(), p.perasBootstrapRound());
     assertEquals(Ratio.ZERO, p.perasQuorumThresholdSafetyMargin());
-    assertEquals(0, p.refInputsCostPerMultiAssetPolicy());
+    assertEquals(0, p.refInputsCostPerMultiAsset());
     assertEquals(0, p.refInputsCostPerDatumByte());
     assertTrue(g.leios().isPresent(), "the nine Leios values are read as for w36");
   }
@@ -99,7 +99,7 @@ final class DijkstraGenesisW41ValuesTest {
     assertEquals(800, p.perasTargetCommitteeSize());
     assertEquals(OptionalLong.of(0), p.perasBootstrapRound());
     assertEquals(Ratio.of(1, 20), p.perasQuorumThresholdSafetyMargin());
-    assertEquals(7, p.refInputsCostPerMultiAssetPolicy());
+    assertEquals(7, p.refInputsCostPerMultiAsset());
     assertEquals(3, p.refInputsCostPerDatumByte());
   }
 

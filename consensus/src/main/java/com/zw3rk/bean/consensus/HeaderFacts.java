@@ -19,6 +19,8 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Nonce;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.Objects;
@@ -51,8 +53,8 @@ public record HeaderFacts(
    * Praos-family eras identified by their HFC telescope index and cardanoBlock wire arm.
    *
    * <p>This is a JDK-only projection of the canonical era registry ({@link
-   * com.zw3rk.bean.network.protocols.era.Era}), not a second source of truth (A-ERA): each
-   * constant names a registry era, and its telescope index, block arm and header family (via {@link
+   * com.zw3rk.bean.network.protocols.era.Era}), not a second source of truth (A-ERA): each constant
+   * names a registry era, and its telescope index, block arm and header family (via {@link
    * ConsensusProtocol#forEra}) are read from there. A constant without a registry counterpart fails
    * class initialisation.
    */
@@ -236,11 +238,30 @@ public record HeaderFacts(
   public static HeaderFacts decode(Era era, byte[] headerCbor) {
     Objects.requireNonNull(era, "era");
     byte[] ownedHeader = ownedHeader(headerCbor);
-    byte[] headerHash = Blake2b.hash256(ownedHeader);
+    byte[] headerHash = headerHash(era, ownedHeader);
     return switch (era.family) {
       case TPRAOS -> fromTPraos(era, headerHash, TPraosHeader.decode(ownedHeader));
       case PRAOS -> fromPraos(era, headerHash, PraosHeader.decode(ownedHeader));
     };
+  }
+
+  /**
+   * The block's identity hash for {@code era}: Blake2b-256 of the header bytes — except a Dijkstra
+   * header under {@link PraosHeaderCodec.Rules#W49}, which hashes as Blake2b-256 over the original
+   * {@code header_body} bytes followed by the raw KES signature (cardano-ledger {@code 40ab7c15},
+   * for the Leios header at protocol version 12+). The bytes are re-read with the full codec, as in
+   * {@link BlockHeader#headerHash}.
+   */
+  private static byte[] headerHash(Era era, byte[] ownedHeader) {
+    if (era == Era.DIJKSTRA && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W49) {
+      PraosHeaderCodec.Header full =
+          PraosHeaderCodec.read(
+              new CborReader(MemorySegment.ofArray(ownedHeader)),
+              BlockHeader.DIJKSTRA_ERA,
+              PraosHeaderCodec.Rules.W49);
+      return PraosHeaderCodec.w49DijkstraHeaderHash(full.bodyBytes(), full.kesSignature());
+    }
+    return Blake2b.hash256(ownedHeader);
   }
 
   private static byte[] ownedHeader(byte[] headerCbor) {

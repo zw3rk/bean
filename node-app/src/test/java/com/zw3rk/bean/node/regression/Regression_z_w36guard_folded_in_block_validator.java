@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.diagnostics.phase2.AuthoritativeCostModels;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -44,8 +45,6 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.node.BlockValidator;
-import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
-import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
 import com.zw3rk.bean.testkit.DijkstraSubTxWire;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -461,9 +460,10 @@ final class Regression_z_w36guard_folded_in_block_validator {
   }
 
   private static ProtocolParams pparams() {
-    long[] v3 =
-        CostModelFromFlat.flatten(
-            PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    // The fixtures declare script-data hashes computed under the deployed W42 (plutus 1.71)
+    // models: use the frozen deployed vectors, not a live-template flatten (whose 1.73 values and
+    // batch-7 leaves do not match the declared hashes).
+    long[] v3 = AuthoritativeCostModels.VAN_ROSSEM_V3.clone();
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
     // No V4 param-order resource exists: V4 shares the variant-E V3 vector (j4 pattern).
@@ -744,9 +744,8 @@ final class Regression_z_w36guard_folded_in_block_validator {
   }
 
   private static ProtocolParams conservedParams(Ratio exUnitPrice) {
-    long[] v3 =
-        CostModelFromFlat.flatten(
-            PlutusLanguage.PLUTUS_V3, CostModelFromFlat.CostModelTemplate.VARIANT_E);
+    // Frozen deployed models, as in pparams() above: the conserved-fee fixtures predate 1.73.
+    long[] v3 = AuthoritativeCostModels.VAN_ROSSEM_V3.clone();
     Map<Integer, long[]> models = new HashMap<>();
     models.put(CostModels.PLUTUS_V3, v3);
     return new ProtocolParams(
