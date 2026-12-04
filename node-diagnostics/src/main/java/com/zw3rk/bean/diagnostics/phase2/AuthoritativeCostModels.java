@@ -152,32 +152,78 @@ public final class AuthoritativeCostModels {
   // ── semantics-variant flattens (current deployed / vanRossem defaults) ───────
 
   /**
-   * PlutusV1 vanRossem (PV11) — the variant-D flatten in the canonical V1 order (332). Upstream's
-   * {@code defaultCostModelParamsForVariant DefaultFunSemanticsVariantD} for V1.
+   * PlutusV1 vanRossem (PV11) — the deployed 332-coefficient on-chain vector (frozen history, not
+   * the live template): plutus 1.71.0.0 variant-D values in the canonical V1 ParamName order.
+   * Upstream's {@code defaultCostModelParamsForVariant DefaultFunSemanticsVariantD} for V1.
+   *
+   * <p>Read from the vendored {@code vanrossem-v1.json} flat vector rather than flattened from the
+   * live template: plutus 1.73.0.0 changed 15 old-builtin coefficients and appended 19 batch-7
+   * leaves, so the current template flattens to a 351-vector that does not match the deployed
+   * chain. History must not follow the live template.
    *
    * <p>Public: {@code node-app}'s {@code ChainDerivedCostModels} reads this field directly as the
    * from-genesis V1 seed.
    */
-  public static final long[] VAN_ROSSEM_V1 =
-      CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V1, CostModelTemplate.VARIANT_D);
+  public static final long[] VAN_ROSSEM_V1 = readDeployedVector("vanrossem-v1.json", 332);
 
   /**
-   * PlutusV2 vanRossem (PV11) — the variant-D flatten in the canonical V2 order (332).
+   * PlutusV2 vanRossem (PV11) — the deployed 332-coefficient on-chain vector (frozen history):
+   * plutus 1.71.0.0 variant-D values in the canonical V2 ParamName order. Read from the vendored
+   * {@code vanrossem-v2.json} flat vector, for the same reason as {@link #VAN_ROSSEM_V1}.
    *
    * <p>Public for the same reason as {@link #VAN_ROSSEM_V1}.
    */
-  public static final long[] VAN_ROSSEM_V2 =
-      CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V2, CostModelTemplate.VARIANT_D);
+  public static final long[] VAN_ROSSEM_V2 = readDeployedVector("vanrossem-v2.json", 332);
 
   /**
-   * PlutusV3 vanRossem (PV11) — the variant-E flatten in the canonical V3 order (350). Upstream's
-   * {@code defaultCostModelParamsForVariant DefaultFunSemanticsVariantE} for V3 (the conformance
-   * default). Package-visible: resolved only through {@link #forRef} internally / by {@link
-   * EpochCostModelTable} (same package) — unlike V1/V2, node-app has no from-genesis V3 path that
-   * needs it directly.
+   * PlutusV3 vanRossem (PV11) — the deployed 350-coefficient on-chain vector (frozen history):
+   * plutus 1.71.0.0 variant-E values in the canonical V3 ParamName order. Read from the vendored
+   * {@code vanrossem-v3.json} flat vector, for the same reason as {@link #VAN_ROSSEM_V1}.
+   *
+   * <p>Public like V1/V2: {@code node-app} W42 fixture tests pin script-data hashes computed under
+   * these deployed models, so they build their synthetic pparams from this field directly.
    */
-  static final long[] VAN_ROSSEM_V3 =
-      CostModelFromFlat.flatten(PlutusLanguage.PLUTUS_V3, CostModelTemplate.VARIANT_E);
+  public static final long[] VAN_ROSSEM_V3 = readDeployedVector("vanrossem-v3.json", 350);
+
+  /**
+   * Read a vendored frozen deployed vector ({@code {"params": [...]}}) from the {@code cost-model}
+   * resources, asserting its exact length — a corrupt or regenerated file fails fast instead of
+   * silently serving the wrong history.
+   */
+  private static long[] readDeployedVector(String name, int expectedLength) {
+    String resource = "/cost-model/" + name;
+    Object root;
+    try (InputStream in = AuthoritativeCostModels.class.getResourceAsStream(resource)) {
+      if (in == null) {
+        throw new IllegalStateException("vendored deployed vector not found: " + resource);
+      }
+      root = DiagnosticsJson.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      throw new UncheckedIOException("reading vendored deployed vector " + resource, e);
+    }
+    if (!(root instanceof Map<?, ?> doc) || !(doc.get("params") instanceof List<?> params)) {
+      throw new IllegalStateException(
+          "vendored deployed vector " + resource + " is not a {\"params\": [...]} document");
+    }
+    if (params.size() != expectedLength) {
+      throw new IllegalStateException(
+          "vendored deployed vector "
+              + resource
+              + " has "
+              + params.size()
+              + " params, expected "
+              + expectedLength);
+    }
+    long[] out = new long[params.size()];
+    for (int i = 0; i < out.length; i++) {
+      if (!(params.get(i) instanceof Number n)) {
+        throw new IllegalStateException(
+            "vendored deployed vector " + resource + ": non-integer entry at " + i);
+      }
+      out[i] = CostModelNumbers.exactLong(n, resource + " entry " + i);
+    }
+    return out;
+  }
 
   /**
    * The variant-E V3 flatten — the structural source for the {@link #v3Growth297ForNetwork} tail

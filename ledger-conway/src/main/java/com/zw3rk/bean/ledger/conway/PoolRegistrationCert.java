@@ -46,6 +46,7 @@ import java.util.Optional;
  *                 ,   pool_metadata  : pool_metadata/ nil
  *                 )
  *   leios_key = [leios_pubkey : bytes .size 96, leios_possessionproof : bytes .size 48]
+ *   (W42; from W49 on, cardano-ledger #6290 widens both to bytes .size 192 and .size 96)
  * </pre>
  *
  * The flattened certificate array is therefore <b>10</b> elements, or <b>11</b> when a Leios key is
@@ -94,15 +95,15 @@ import java.util.Optional;
  * as CBOR major type 1), and {@code pool_owners} as a real <em>set</em> (no duplicate key hash;
  * {@link #writeOwnerSet} sorts but cannot deduplicate).
  *
- * <p>Any {@code leios_key} this record carries has been validated as exactly {@code [bstr96,
- * bstr48]} by the same {@link PoolParameters} validator the decoder uses — so the 96-byte CIP-0164
- * {@code mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be written into a registration.
+ * <p>Any {@code leios_key} this record carries has been validated against the generation's key form
+ * by the same {@link PoolParameters} validator the decoder uses — so the 96-byte CIP-0164 {@code
+ * mu1 ‖ mu2} proof ({@code BlsVote.makeLeiosPop}) can never be written into a registration.
  * Registering that form would leave the pool seated but <b>keyless</b> upstream: it would look
  * registered and never cast a verifiable vote, with no error anywhere.
  *
  * @param poolId {@code operator} — the 28-byte cold-key hash
  * @param vrfKeyHash the 32-byte VRF key hash
- * @param leiosKey the verbatim {@code [bstr96, bstr48]} slot, or empty for no key
+ * @param leiosKey the verbatim key slot, or empty for no key
  * @param pledge {@code pledge} in lovelace
  * @param cost the fixed {@code cost} in lovelace
  * @param margin the operator's cut, a unit interval

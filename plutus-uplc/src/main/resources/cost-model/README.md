@@ -1,8 +1,13 @@
 # Plutus cost-model parameters (vendored)
 
-Vendored verbatim from upstream **`IntersectMBO/plutus`** (Apache-2.0), commit
-`252301cbb76fab8b764f26338e9c0682275b05a4` — the same commit the UPLC
-conformance corpus (`plutus-uplc/conformance/`) is pinned to.
+Vendored verbatim from upstream **`IntersectMBO/plutus`** (Apache-2.0): the
+`builtinCostModel{A,B,C,D,E}.json` files match release **`1.73.0.0`** exactly
+(`insertCoin`/`scaleValue`/`unValueData`/`unionValue` bench refits plus the
+batch-7 builtins). The UPLC conformance corpus (`plutus-uplc/conformance/`)
+stays pinned to `252301cbb76fab8b764f26338e9c0682275b05a4` for the pre-1.73
+budget goldens, with its own vendored `plutus-1.71.0.0` cost model; the
+1.73-refit goldens it needed were re-baselined against 1.73 (see the w49n2c
+report).
 
 - `cekMachineCostsE.json` — CEK machine step costs (`cekStartupCost`,
   `cekVarCost`, …). Source: `plutus-core/cost-model/data/cekMachineCostsE.json`.
@@ -41,7 +46,7 @@ dependent** (upstream `PlutusLedgerApi.V{1,2}.EvaluationContext.toSemVar`):
 | `pv < vanRossemPV (11)` | **C** | Conway PV9 / PV10 |
 | `pv ≥ vanRossemPV (11)` | **E** | Conway PV11 (the conformance / default oracle shape) |
 
-Both V3 variants share the **same 350-name `ParamName` order** — a total bijection
+Both V3 variants share the **same 369-name `ParamName` order** — a total bijection
 with both the variant-C and variant-E JSON leaves (C and E carry the identical leaf
 names; they differ only in the division / `equalsByteString` cost-function shapes
 below). So the on-chain V3 flat vector folds onto either with **no `maxBound`

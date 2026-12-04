@@ -123,7 +123,7 @@ public final class GenesisParamState {
     "perasTargetCommitteeSize",
     "perasBootstrapRound",
     "perasQuorumThresholdSafetyMargin",
-    "refInputsCostPerMultiAssetPolicy",
+    "refInputsCostPerMultiAssetPolicy", // 55 on W42; nameOfKey names it per generation
     "refInputsCostPerDatumByte"
   };
 

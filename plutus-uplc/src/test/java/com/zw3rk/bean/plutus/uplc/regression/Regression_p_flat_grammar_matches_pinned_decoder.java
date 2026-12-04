@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.plutus.uplc.CostModelParamOrder.PlutusLanguage;
+import com.zw3rk.bean.plutus.uplc.PlutusRules;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import com.zw3rk.bean.plutus.uplc.UplcFlatDecoder;
 import com.zw3rk.bean.plutus.uplc.UplcFlatEncoder;
@@ -42,10 +43,12 @@ import org.junit.jupiter.api.Test;
  *       filler that runs over a byte boundary.
  *   <li><b>UTF-8.</b> {@code Decoder/Strict.hs dUTF8} fails on invalid UTF-8 ({@code decodeUtf8'});
  *       bean substituted U+FFFD.
- *   <li><b>vanRossem bounds.</b> {@code PlutusLedgerApi/Common/Versions.hs maxBoundsByPV} gives
- *       {@code mbConstr = 1024} and {@code mbHeader = 32} from protocol 11; {@code
- *       SerialisedScript.hs scriptCBORDecoder} rejects a constr with more fields or a constant
- *       whose type ({@code defaultUniSize}) is larger. bean checked neither.
+ *   <li><b>ledger decode bounds.</b> plutus 1.71.0.0 ({@code
+ *       PlutusLedgerApi/Common/Versions.hs:397-401} {@code maxBoundsByPV}) applies the constr-field
+ *       and constant-type bounds from protocol 11 ({@code SerialisedScript.hs scriptCBORDecoder});
+ *       plutus 1.73.0.0 drops the gate (unconditional {@code maxHeaderSize = 32}, {@code
+ *       maxConstrFields = 1024}), so the bounds hold at every protocol version — but only under the
+ *       1.73 rules. Older rules keep the pre-vanRossem replay behaviour.
  *   <li><b>Integer literals.</b> Upstream's {@code dUnsigned} has no width bound for {@code
  *       Integer}; bean's former 4096-bit cap is gone (owner decision 2026-09-26), so a 4096-bit RSA
  *       modulus and a 20 000-bit literal both decode, bounded only by the script's own bytes.
@@ -174,7 +177,7 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
         IllegalArgumentException.class, () -> UplcFlatDecoder.decode(stringConstant(0xff)));
   }
 
-  // ---- vanRossem bounds -------------------------------------------------------------------------
+  // ---- ledger decode bounds (gated: vanRossem floor, or every PV under the 1.73 rules) ---------
 
   private static byte[] constrWithFields(int n) {
     List<UplcAst.Term> fields =
@@ -199,9 +202,36 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   }
 
   @Test
-  void aConstrWith1025FieldsDecodesBeforeVanRossem() {
+  void aConstrWith1025FieldsIsAcceptedBeforeVanRossemUnderOlderRules() {
+    // plutus 1.71 maxBoundsByPV: no limit below protocol 11. The 3-arg decode uses the legacy
+    // rules, so the pre-vanRossem replay behaviour is preserved. (At protocol 5 the version gate
+    // still refuses: Constr needs PLC 1.1.0, unavailable below Chang — pinned below.)
     assertDoesNotThrow(
         () -> UplcFlatDecoder.decode(constrWithFields(1025), PlutusLanguage.PLUTUS_V3, 10));
+    assertThrows(
+        UplcFlatDecoder.PlcVersionUnavailableException.class,
+        () -> UplcFlatDecoder.decode(constrWithFields(1025), PlutusLanguage.PLUTUS_V3, 5));
+  }
+
+  @Test
+  void aConstrWith1025FieldsIsRejectedBeforeVanRossemUnder173Rules() {
+    // plutus 1.73.0.0 dropped the maxBoundsByPV gate: the 1024-field limit holds at every
+    // protocol version on the ledger (gated) path.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            UplcFlatDecoder.decode(
+                constrWithFields(1025), PlutusLanguage.PLUTUS_V3, 10, PlutusRules.DIJKSTRA_1_73));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            UplcFlatDecoder.decode(
+                constrWithFields(1025), PlutusLanguage.PLUTUS_V3, 5, PlutusRules.DIJKSTRA_1_73));
+  }
+
+  @Test
+  void aConstrWith1025FieldsDecodesOnTheUngatedPath() {
+    assertDoesNotThrow(() -> UplcFlatDecoder.decode(constrWithFields(1025)));
   }
 
   /** An empty constant of type {@code list^depth integer}: {@code 2*depth + 1} type tags. */
@@ -239,9 +269,26 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   }
 
   @Test
-  void aConstantTypeOf33TagsDecodesBeforeVanRossem() {
+  void aConstantTypeOf33TagsIsAcceptedBeforeVanRossemUnderOlderRules() {
+    // plutus 1.71 maxBoundsByPV: no limit below protocol 11.
     assertDoesNotThrow(
         () -> UplcFlatDecoder.decode(nestedEmptyList(16), PlutusLanguage.PLUTUS_V3, 10));
+  }
+
+  @Test
+  void aConstantTypeOf33TagsIsRejectedBeforeVanRossemUnder173Rules() {
+    // plutus 1.73.0.0 dropped the maxBoundsByPV gate: the 32-tag limit holds at every protocol
+    // version on the ledger (gated) path.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            UplcFlatDecoder.decode(
+                nestedEmptyList(16), PlutusLanguage.PLUTUS_V3, 10, PlutusRules.DIJKSTRA_1_73));
+  }
+
+  @Test
+  void aConstantTypeOf33TagsDecodesOnTheUngatedPath() {
+    assertDoesNotThrow(() -> UplcFlatDecoder.decode(nestedEmptyList(16)));
   }
 
   // ---- integer literal --------------------------------------------------------------------------

@@ -299,10 +299,20 @@ final class BootConfigStage {
         com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
             dijkstraGenesis.orElseThrow().parameterEntries());
       }
+      // W42 and W49 share the header bytes (the leios-main respin changes the header hash and
+      // the BLS certificate formats, not the header encoding), so both decode identically under
+      // the rc-2026w41 rules ({@code isLeiosRules}); the armed rules still name the exact
+      // generation, because a Dijkstra header's identity hash differs: whole-header under W41,
+      // body-and-signature under W49. Arming W49 (and only W49) flips {@code
+      // BlockHeader#headerHash},
+      // {@code HeaderFacts} and {@code EraHeaderPoint#fromSegwitHeader} to the W49 identity
+      // together.
       com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.useRules(
-          leiosPrototype.atLeast(LeiosPrototype.W42)
-              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
-              : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
+          leiosPrototype.atLeast(LeiosPrototype.W49)
+              ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W49
+              : leiosPrototype.atLeast(LeiosPrototype.W42)
+                  ? com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.W41
+                  : com.zw3rk.bean.network.protocols.chainsync.PraosHeaderCodec.Rules.UP_TO_W36);
       // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
       // mempool admission, block apply, forge retention, dry-run — and every
       // DijkstraLedgerValidator without its own. ledger-conway cannot depend on the BLS binding, so

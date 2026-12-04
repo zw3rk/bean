@@ -121,14 +121,13 @@ public final class StakeDelegationCerts {
   }
 
   /**
-   * A DRep anchor update ({@code reg_drep_cert}, tag 16, or {@code update_drep}, tag 18):
-   * upstream stores the {@code StrictMaybe Anchor} in the DRep's {@code DRepState}
-   * ({@code Conway/Rules/GovCert.hs:213-232, 281-295}), so the fold records it in the
-   * canonical {@code 82 url hash} form cardano-ledger re-emits (see classifyAnchor below).
-   * {@code anchorCbor} holds the canonical anchor item bytes ({@code [url, hash]}) or is empty for
-   * an explicit {@code null} ({@code SNothing}, which clears a previously stored anchor on
-   * re-registration). An absent update (a 2-arg registration shorthand, never the wire)
-   * carries no anchor information at all.
+   * A DRep anchor update ({@code reg_drep_cert}, tag 16, or {@code update_drep}, tag 18): upstream
+   * stores the {@code StrictMaybe Anchor} in the DRep's {@code DRepState} ({@code
+   * Conway/Rules/GovCert.hs:213-232, 281-295}), so the fold records it in the canonical {@code 82
+   * url hash} form cardano-ledger re-emits (see classifyAnchor below). {@code anchorCbor} holds the
+   * canonical anchor item bytes ({@code [url, hash]}) or is empty for an explicit {@code null}
+   * ({@code SNothing}, which clears a previously stored anchor on re-registration). An absent
+   * update (a 2-arg registration shorthand, never the wire) carries no anchor information at all.
    */
   public record DRepAnchorUpdate(Credential drep, Optional<byte[]> anchorCbor)
       implements StakeCert {
@@ -741,8 +740,8 @@ public final class StakeDelegationCerts {
                 read = 0;
               }
               byte[] poolId = byteStringOfSize(raw, 0, 28);
-              byte[] blsPubKey = byteStringOfSize(raw, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
-              byte[] blsPop = byteStringOfSize(raw, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+              byte[] blsPubKey = byteStringOfSize(raw, 1, PoolParameters.leiosPubkeySize());
+              byte[] blsPop = byteStringOfSize(raw, 2, PoolParameters.leiosPossessionProofSize());
               if (raw.size() == 3 && poolId != null && blsPubKey != null && blsPop != null) {
                 ordered.add(new LeiosKeyRegistration(poolId, blsPubKey, blsPop));
               }
@@ -816,18 +815,17 @@ public final class StakeDelegationCerts {
   }
 
   /**
-   * The canonical anchor of a tag-16/18 DRep certificate, already consumed as a raw item:
-   * the canonical {@code [url, hash]} bytes, or empty for CBOR {@code null} ({@code
-   * SNothing}).
+   * The canonical anchor of a tag-16/18 DRep certificate, already consumed as a raw item: the
+   * canonical {@code [url, hash]} bytes, or empty for CBOR {@code null} ({@code SNothing}).
    *
    * <p>The item is re-encoded canonically ({@code 82 url hash}, exactly what cardano-ledger's
    * {@code Rec}-based {@code EncCBOR Anchor} emits) rather than retained verbatim, because {@link
    * #fromTxBody} decodes the {@link TxPartGrammar}-normalised body: a header-first anchor ({@code
    * 9fff url hash} on the wire) reaches this site already normalised to the definite {@code 9802}
    * form, while its definite twin stays {@code 82} — verbatim retention would make the two framings
-   * compare (and re-emit) differently. Anything that does not parse as {@code [text, bytes]}
-   * passes through verbatim — the DebugEpochState encoder re-emits these bytes, so the fold never
-   * wedges on an unexpected shape.
+   * compare (and re-emit) differently. Anything that does not parse as {@code [text, bytes]} passes
+   * through verbatim — the DebugEpochState encoder re-emits these bytes, so the fold never wedges
+   * on an unexpected shape.
    */
   private static Optional<byte[]> classifyAnchor(MemorySegment rawItem) {
     return ConwayCbor.canonicalAnchorItem(CborSegments.bytes(rawItem));

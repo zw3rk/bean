@@ -97,9 +97,10 @@ final class NdcUplcCostModelCheckTest {
   }
 
   /**
-   * The real shape: bean builds 350 leaves for PlutusV3 at protocol version 10 and amaru's vector
-   * has 297. The 53 leaves past it belong to 14 builtins, none of which a PlutusV3 script can use
-   * at protocol version 10, so the gate refuses them there and their cost is unreachable.
+   * The real shape: bean builds 369 leaves for PlutusV3 at protocol version 10 and amaru's vector
+   * has 297. The 72 leaves past it belong to 19 builtins, none of which a PlutusV3 script can use
+   * at protocol version 10, so the gate refuses them there and their cost is unreachable. The
+   * batch-7 five stay unreachable at 11 too (introduced at {@code dijkstraPV} 12).
    */
   @Test
   void theV3Protocol10TailIsUnreachableThere() {
@@ -107,18 +108,24 @@ final class NdcUplcCostModelCheckTest {
     CostModelTemplate template = CostModelTemplate.forLanguageAndProtocol(v3, 10);
     assertEquals(CostModelTemplate.VARIANT_C, template);
     long[] flat = CostModelFromFlat.flatten(v3, template);
-    assertEquals(350, flat.length);
+    assertEquals(369, flat.length);
     var c =
         NdcUplcCostModelCheck.compare(
             CostModelParamOrder.names(v3), flat, Arrays.copyOf(flat, 297));
     assertTrue(c.differences().isEmpty());
-    assertEquals(53, c.notCompared().size());
+    assertEquals(72, c.notCompared().size());
     assertEquals("expModInteger-cpu-arguments-coefficient00", c.notCompared().get(0));
-    assertEquals("scaleValue-memory-arguments-slope", c.notCompared().get(52));
+    assertEquals("dropPolicies-memory-arguments-slope", c.notCompared().get(71));
     List<String> builtins = NdcUplcCostModelCheck.builtinsOf(c.notCompared());
-    assertEquals(14, builtins.size(), String.valueOf(builtins));
+    assertEquals(19, builtins.size(), String.valueOf(builtins));
     assertEquals(List.of(), NdcUplcCostModelCheck.reachable(builtins, v3, 10));
-    // ...while at protocol version 11 every one of them is reachable.
-    assertEquals(builtins, NdcUplcCostModelCheck.reachable(builtins, v3, 11));
+    // ...at protocol version 11 every one of them is reachable except the batch-7 five...
+    List<String> batch7 =
+        List.of("multiIndexArray", "policies", "assetCount", "keepPolicies", "dropPolicies");
+    assertEquals(
+        builtins.stream().filter(b -> !batch7.contains(b)).toList(),
+        NdcUplcCostModelCheck.reachable(builtins, v3, 11));
+    // ...which join at protocol version 12.
+    assertEquals(builtins, NdcUplcCostModelCheck.reachable(builtins, v3, 12));
   }
 }

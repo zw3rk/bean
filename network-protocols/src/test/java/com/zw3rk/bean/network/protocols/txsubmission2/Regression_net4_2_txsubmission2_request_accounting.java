@@ -32,6 +32,7 @@ import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.io.IOException;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
@@ -99,10 +100,30 @@ final class Regression_net4_2_txsubmission2_request_accounting {
     return (fromIndex, max) -> fromIndex == 0 && max > 0 ? List.of(entry) : List.of();
   }
 
+  /** A mempool holding the same txid at indexes 0 and 1 (a re-admitted tx). */
+  private static TxProvider twiceAnnouncedMempool() {
+    TxProvider.Entry entry = new TxProvider.Entry(TX_ID, TX_BODY.length, TX_BODY);
+    return (fromIndex, max) -> {
+      List<TxProvider.Entry> out = new ArrayList<>();
+      for (int i = fromIndex; i < 2 && out.size() < max; i++) {
+        out.add(entry);
+      }
+      return out;
+    };
+  }
+
   /**
    * Starts the provider loop and hands back the scripted consumer end plus the provider outcome.
    */
   private Peer startProvider() throws IOException {
+    return startProviderWith(singleTxMempool());
+  }
+
+  /**
+   * Starts the provider loop over {@code mempool} and hands back the scripted consumer end plus the
+   * provider outcome.
+   */
+  private Peer startProviderWith(TxProvider mempool) throws IOException {
     PipedInputStream providerIn = new PipedInputStream(1 << 16);
     PipedInputStream consumerIn = new PipedInputStream(1 << 16);
     providerOut = new PipedOutputStream(consumerIn);
@@ -119,7 +140,7 @@ final class Regression_net4_2_txsubmission2_request_accounting {
                 () -> {
                   try {
                     new TxSubmission2Client(
-                            providerMux.channel(MiniProtocolId.TX_SUBMISSION2), singleTxMempool())
+                            providerMux.channel(MiniProtocolId.TX_SUBMISSION2), mempool)
                         .run();
                   } catch (Throwable t) {
                     end.set(t);
@@ -134,13 +155,17 @@ final class Regression_net4_2_txsubmission2_request_accounting {
   private record Peer(MuxChannel consumer, Thread providerThread, AtomicReference<Throwable> end) {
     /** Announce the single mempool tx and return its id. */
     byte[] announceOne() {
-      consumer.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 0, 1)));
+      return announce(1).get(0);
+    }
+
+    /** Announce {@code n} mempool txs and return their ids in order. */
+    List<byte[]> announce(int n) {
+      consumer.send(TxSubmission2.encode(new TxSubmission2Message.RequestTxIds(true, 0, n)));
       TxSubmission2Message reply = consumer.receive(TxSubmission2::decode);
       TxSubmission2Message.ReplyTxIds announced =
           assertInstanceOf(TxSubmission2Message.ReplyTxIds.class, reply);
-      assertEquals(1, announced.txIds().size());
-      assertArrayEquals(TX_ID, announced.txIds().get(0).txId());
-      return announced.txIds().get(0).txId();
+      assertEquals(n, announced.txIds().size());
+      return announced.txIds().stream().map(TxSubmission2Message.TxIdAndSize::txId).toList();
     }
 
     Throwable awaitProviderEnd() throws InterruptedException {
@@ -197,6 +222,26 @@ final class Regression_net4_2_txsubmission2_request_accounting {
     Throwable end = peer.awaitProviderEnd();
     assertNotNull(end, "requesting one announcement twice must fail the provider loop");
     assertInstanceOf(ProtocolException.class, end, "an over-count duplicate is a violation");
+  }
+
+  @Test
+  @Timeout(20)
+  void duplicateRequestForTwiceAnnouncedTxIdIsAProtocolViolation() throws Exception {
+    // #5458 (ouroboros-network 7732e7ec5, Outbound.hs recvMsgRequestTxs): a txid twice in one
+    // RequestTxs is a protocol violation even when two announcement slots exist for it (the old
+    // multiplicity rule served both). Answering it would put a duplicate body in our own
+    // MsgReplyTxs, for which a #5458 peer bans us (ProtocolErrorTxNotRequested).
+    Peer peer = startProviderWith(twiceAnnouncedMempool());
+    List<byte[]> announced = peer.announce(2);
+    assertArrayEquals(TX_ID, announced.get(0));
+    assertArrayEquals(TX_ID, announced.get(1), "both slots announce the same txid");
+
+    peer.consumer.send(
+        TxSubmission2.encode(new TxSubmission2Message.RequestTxs(List.of(TX_ID, TX_ID))));
+    Throwable end = peer.awaitProviderEnd();
+    assertNotNull(end, "requesting one txid twice in one message must fail the provider loop");
+    assertInstanceOf(ProtocolException.class, end, "an in-message duplicate is a violation");
+    assertTrue(providerMux.isClosed(), "a protocol violation must close the mux");
   }
 
   @Test

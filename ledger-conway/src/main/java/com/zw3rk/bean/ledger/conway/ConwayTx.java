@@ -1861,8 +1861,8 @@ public final class ConwayTx {
       return;
     }
     byte[] poolId = byteStringOfSize(fields, 0, 28);
-    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
-    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.leiosPubkeySize());
+    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.leiosPossessionProofSize());
     if (poolId != null) {
       // The pool cold key authorises, exactly as for tags 3/4: a bare 28-byte pool key-hash added
       // to `witnesses`, NOT addCredWitness — upstream's getScriptWitnessDijkstraTxCert returns

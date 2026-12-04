@@ -17,9 +17,9 @@ Conway protocol parameter 18 (`cost_models`) is a CBOR map keyed by language id:
 
 | language id | language  | flat-list length (this commit) |
 |------------:|-----------|-------------------------------:|
-| `0`         | PlutusV1  | 332 |
-| `1`         | PlutusV2  | 332 |
-| `2`         | PlutusV3  | 350 |
+| `0`         | PlutusV1  | 351 |
+| `1`         | PlutusV2  | 351 |
+| `2`         | PlutusV3  | 369 |
 
 Each value is a list of `Int64` cost-model parameter **values** with **no names**.
 The meaning of position *i* is fixed entirely by upstream's per-version parameter
@@ -33,12 +33,13 @@ The order is the data-constructor order of the per-version `ParamName` enumerati
 in `IntersectMBO/plutus` (Apache-2.0), each marked *"IMPORTANT: The order of
 appearance of the data constructors here matters. DO NOT REORDER."*
 
-Vendored verbatim from **commit `252301cbb76fab8b764f26338e9c0682275b05a4`** (the
-same commit the UPLC conformance corpus + variant-E cost model are pinned to):
+Vendored verbatim from **plutus `1.73.0.0`** (the batch-7 builtins append 19
+constructors to each language's list; the UPLC conformance corpus stays pinned to
+commit `252301cbb76fab8b764f26338e9c0682275b05a4`):
 
-- `plutus-ledger-api/src/PlutusLedgerApi/V1/ParamName.hs` — 332 constructors
-- `plutus-ledger-api/src/PlutusLedgerApi/V2/ParamName.hs` — 332 constructors
-- `plutus-ledger-api/src/PlutusLedgerApi/V3/ParamName.hs` — 350 constructors
+- `plutus-ledger-api/src/PlutusLedgerApi/V1/ParamName.hs` — 351 constructors
+- `plutus-ledger-api/src/PlutusLedgerApi/V2/ParamName.hs` — 351 constructors
+- `plutus-ledger-api/src/PlutusLedgerApi/V3/ParamName.hs` — 369 constructors
 - `plutus-ledger-api/src/PlutusLedgerApi/Common/ParamName.hs` — the `IsParamName`
   prettyprint (`lower-Kebab`) + `tagWithParamNames` (the zip).
 
@@ -100,7 +101,7 @@ the **inverse of the A2 leaf decomposition**:
    parse path — no second cost-shape encoder.
 
 **Correctness gate (`CostModelFromFlatTest`):** `flattenVariantE(V3)` →
-`fromFlatList(V3, …)` rebuilds the variant-E model **byte-exactly** — all 350 leaves
+`fromFlatList(V3, …)` rebuilds the variant-E model **byte-exactly** — all 369 leaves
 (every builtin cpu/memory coefficient + every CEK machine step cost) verified both
 structurally (nested-object equality vs the parsed template) and behaviourally (the
 rebuilt `BuiltinCostModel` produces the same cost as the static variant-E model over
@@ -134,7 +135,7 @@ cost-model JSON uses — a CEK key `cekStartupCost` → `cekStartupCost-exBudget
 walked from its `arguments` shape — and checks both directions:
 
 - **PlutusV3 reconciles EXACTLY** with bean's variant-E JSON
-  (`builtinCostModelE.json` + `cekMachineCostsE.json`): 350 names ↔ 350 leaves, a
+  (`builtinCostModelE.json` + `cekMachineCostsE.json`): 369 names ↔ 369 leaves, a
   bijection, **0 missing, 0 orphans**. This is sound by construction — the
   variant-E JSON *is* the PV11 PlutusV3 model bean evaluates under.
 - **PlutusV1 / V2 reconcile except for exactly 10 legacy integer-division leaves.**

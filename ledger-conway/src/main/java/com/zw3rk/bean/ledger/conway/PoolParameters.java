@@ -298,6 +298,27 @@ public record PoolParameters(
   public static final int W49_BLS_POSSESSION_PROOF_SIZE = 96;
 
   /**
+   * The {@code bls_pubkey} width of the armed generation: {@link #W49_BLS_PUBKEY_SIZE} from {@link
+   * LeiosPrototype#W49}, {@link #LEIOS_PUBKEY_SIZE} below it.
+   */
+  public static int leiosPubkeySize() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? W49_BLS_PUBKEY_SIZE
+        : LEIOS_PUBKEY_SIZE;
+  }
+
+  /**
+   * The {@code bls_possession_proof} width of the armed generation: {@link
+   * #W49_BLS_POSSESSION_PROOF_SIZE} from {@link LeiosPrototype#W49}, {@link
+   * #LEIOS_POSSESSION_PROOF_SIZE} below it.
+   */
+  public static int leiosPossessionProofSize() {
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? W49_BLS_POSSESSION_PROOF_SIZE
+        : LEIOS_POSSESSION_PROOF_SIZE;
+  }
+
+  /**
    * {@code leios_possessionproof} — a <b>single</b> compressed G1 point: cardano-base's {@code
    * createPossessionProofDSIGN minSigPoPDST sk = signDSIGN minSigPoPDST (rawEncodeFixedSized vk)
    * sk}. This is <em>not</em> the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof.

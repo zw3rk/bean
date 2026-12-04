@@ -89,9 +89,9 @@ public final class HeaderValidator {
 
   /**
    * The sink for one header's sub-check timings. Implemented by the validation-timers facility
-   * (which owns the window accumulators); kept here, in {@code consensus}, so this static
-   * validator needs no dependency on the node driver that owns the timers. Implementations must
-   * be thread-safe: peer validators run one per peer thread.
+   * (which owns the window accumulators); kept here, in {@code consensus}, so this static validator
+   * needs no dependency on the node driver that owns the timers. Implementations must be
+   * thread-safe: peer validators run one per peer thread.
    */
   public interface Probe {
     /** Attribute {@code nanos} of {@code phase} work. */
@@ -100,9 +100,9 @@ public final class HeaderValidator {
 
   /**
    * The installed header probe, or {@code null}. A single process-wide slot (like {@link
-   * com.zw3rk.bean.crypto.Vrf}'s backend): a measurement driver installs its probe around a run
-   * and clears it after. While {@code null}, {@link #verify} pays one volatile read per header and
-   * no clock.
+   * com.zw3rk.bean.crypto.Vrf}'s backend): a measurement driver installs its probe around a run and
+   * clears it after. While {@code null}, {@link #verify} pays one volatile read per header and no
+   * clock.
    */
   private static volatile Probe probe;
 
@@ -1087,8 +1087,8 @@ public final class HeaderValidator {
         + headerEpoch;
   }
 
-  /** Whether the Leios header checks judge {@code header}: Dijkstra, under the w41 rules. */
+  /** Whether the Leios header checks judge {@code header}: Dijkstra, under w41/w49 rules. */
   private static boolean leiosHeaderChecksApply(BlockHeader header) {
-    return header.isDijkstra() && PraosHeaderCodec.rules() == PraosHeaderCodec.Rules.W41;
+    return header.isDijkstra() && PraosHeaderCodec.isLeiosRules(PraosHeaderCodec.rules());
   }
 }

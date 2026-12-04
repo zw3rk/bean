@@ -26,8 +26,8 @@ import java.util.Objects;
  *
  * <pre>{@code
  * bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
- * bls_pubkey                = bytes .size 96
- * bls_possession_proof      = bytes .size 48
+ * bls_pubkey                = bytes .size 96   (W42; 192 uncompressed from W49, #6290)
+ * bls_possession_proof      = bytes .size 48   (W42; 96 uncompressed from W49, #6290)
  * }</pre>
  *
  * <p>This replaces {@link PoolRegistrationCert#withLeiosKey}: the key is no longer squeezed into
@@ -36,14 +36,14 @@ import java.util.Objects;
  * is its only witness — a script credential cannot authorise one.
  *
  * <p><b>The proof is not verified here, and length is not enough.</b> This class applies the same
- * structural gate as {@link PoolParameters#encodeLeiosKey} — 28/96/48 bytes, and an explicit
- * refusal of the 96-byte CIP-0164 {@code mu1 ‖ mu2} form — but it cannot check that the 48 bytes
- * are a proof at all: {@code BlsVote} lives in {@code crypto-ffi-sodium} and {@code ledger-conway}
- * deliberately does not depend on it. Under #6048 an unverifiable proof is worse than before: it no
- * longer produces a keyless seat, it makes the whole <em>transaction</em> invalid ({@code
- * BlsKeyPossessionProofInvalidPOOL}). Assemble a real registration through {@code
- * LeiosOperatorBlsKey.verifiedRegistrationCert} (node-app), which applies this gate and then
- * verifies the proof cryptographically.
+ * structural gate as {@link PoolParameters#encodeLeiosKey} — 28/96/48 bytes on W42 (28/192/96 on
+ * W49), and an explicit refusal of the 96-byte CIP-0164 {@code mu1 ‖ mu2} form — but it cannot
+ * check that the proof bytes are a proof at all: {@code BlsVote} lives in {@code crypto-ffi-sodium}
+ * and {@code ledger-conway} deliberately does not depend on it. Under #6048 an unverifiable proof
+ * is worse than before: it no longer produces a keyless seat, it makes the whole
+ * <em>transaction</em> invalid ({@code BlsKeyPossessionProofInvalidPOOL}). Assemble a real
+ * registration through {@code LeiosOperatorBlsKey.verifiedRegistrationCert} (node-app), which
+ * applies this gate and then verifies the proof cryptographically.
  *
  * <p><b>#6048 is still an open pull request.</b> The wire shape above is what bean emits; re-verify
  * it against the merged CDDL at the release pin before any registration goes out.
@@ -77,14 +77,14 @@ public record LeiosKeyRegistrationCert(byte[] poolId, byte[] blsPubKey, byte[] b
       throw new IllegalArgumentException(
           "pool_keyhash must be " + POOL_KEYHASH_SIZE + " bytes but found " + poolId.length);
     }
-    if (blsPubKey.length != PoolParameters.LEIOS_PUBKEY_SIZE) {
+    int pubkeySize = PoolParameters.leiosPubkeySize();
+    int proofSize = PoolParameters.leiosPossessionProofSize();
+    if (blsPubKey.length != pubkeySize) {
       throw new IllegalArgumentException(
-          "bls_pubkey must be "
-              + PoolParameters.LEIOS_PUBKEY_SIZE
-              + " bytes (compressed G2) but found "
-              + blsPubKey.length);
+          "bls_pubkey must be " + pubkeySize + " bytes but found " + blsPubKey.length);
     }
-    if (blsPop.length == 2 * PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
+    if (proofSize == PoolParameters.LEIOS_POSSESSION_PROOF_SIZE
+        && blsPop.length == 2 * PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
       throw new IllegalArgumentException(
           "bls_possession_proof must be the "
               + PoolParameters.LEIOS_POSSESSION_PROOF_SIZE
@@ -92,12 +92,9 @@ public record LeiosKeyRegistrationCert(byte[] poolId, byte[] blsPubKey, byte[] b
               + " the 96-byte CIP-0164 mu1||mu2 proof (BlsVote.makeLeiosPop): the ledger rejects"
               + " the whole transaction for an invalid proof");
     }
-    if (blsPop.length != PoolParameters.LEIOS_POSSESSION_PROOF_SIZE) {
+    if (blsPop.length != proofSize) {
       throw new IllegalArgumentException(
-          "bls_possession_proof must be "
-              + PoolParameters.LEIOS_POSSESSION_PROOF_SIZE
-              + " bytes (compressed G1) but found "
-              + blsPop.length);
+          "bls_possession_proof must be " + proofSize + " bytes but found " + blsPop.length);
     }
     poolId = poolId.clone();
     blsPubKey = blsPubKey.clone();

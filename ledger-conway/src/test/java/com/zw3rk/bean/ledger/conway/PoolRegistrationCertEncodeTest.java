@@ -29,6 +29,8 @@ import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -37,15 +39,15 @@ import org.junit.jupiter.api.Test;
  * boundary for the optional Leios {@code leios_key}.
  *
  * <p>bean has decoded the on-chain key since the {@code prototype-2026w30} wedge ({@link
- * com.zw3rk.bean.ledger.conway.regression.Regression_w30_pool_params_leios_key}); producing
- * one is the other half. The spec these tests hold the encoder to is the round trip: every
- * assertion about what was written is made by driving the bytes back through the
- * <em>production</em> decoder ({@link StakeDelegationCerts#decodeCertificates}, {@link
- * PoolParameters#readOptionalLeiosKey}), never by reading the encoder's own output structurally.
+ * com.zw3rk.bean.ledger.conway.regression.Regression_w30_pool_params_leios_key}); producing one is
+ * the other half. The spec these tests hold the encoder to is the round trip: every assertion about
+ * what was written is made by driving the bytes back through the <em>production</em> decoder
+ * ({@link StakeDelegationCerts#decodeCertificates}, {@link PoolParameters#readOptionalLeiosKey}),
+ * never by reading the encoder's own output structurally.
  *
- * <p><b>Ground truth by construction</b> (no oracle): the golden bytes
- * below are hand-written in CDDL field order, so "byte-identical" means identical to a certificate
- * spelled out independently of the encoder, not to the encoder's own idea of itself.
+ * <p><b>Ground truth by construction</b> (no oracle): the golden bytes below are hand-written in
+ * CDDL field order, so "byte-identical" means identical to a certificate spelled out independently
+ * of the encoder, not to the encoder's own idea of itself.
  */
 final class PoolRegistrationCertEncodeTest {
 
@@ -599,5 +601,71 @@ final class PoolRegistrationCertEncodeTest {
     PoolRegistrationCert keyed = baseRegistration().withLeiosKey(LEIOS_PUBKEY, LEIOS_POP);
     assertArrayEquals(
         baseRegistration().encode(), keyed.withRawLeiosKey(Optional.empty()).encode());
+  }
+
+  // ---- rc-2026w49: uncompressed BLS keys (cardano-ledger #6290) -------------------------------
+
+  /**
+   * The W49 tests arm a process-global generation: reset it before and after every test, the
+   * established {@code LeiosPrototype} test pattern.
+   */
+  @BeforeEach
+  @AfterEach
+  void resetArmedGeneration() {
+    LeiosPrototype.resetForTesting();
+  }
+
+  /** A {@code [bstr192, bstr96]} slot: the W49 {@code bls_key} form (uncompressed points). */
+  private static byte[] w49KeySlot() {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeBytes(filled(192, 0xC1))
+        .writeBytes(filled(96, 0xD2))
+        .toByteArray();
+  }
+
+  @Test
+  @DisplayName("(+) W49 accepts the uncompressed [bstr192, bstr96] key form")
+  void w49AcceptsTheUncompressedKeyForm() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    assertEquals(192, PoolParameters.leiosPubkeySize());
+    assertEquals(96, PoolParameters.leiosPossessionProofSize());
+    PoolParameters.LeiosKeySlot parsed = PoolParameters.readOptionalLeiosKey(reader(w49KeySlot()));
+    assertEquals(1, parsed.consumed());
+    assertTrue(parsed.rawKey().isPresent(), "the W49 slot must be captured verbatim");
+  }
+
+  @Test
+  @DisplayName("(-) W49 refuses the compressed [bstr96, bstr48] key form")
+  void w49RefusesTheCompressedKeyForm() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> PoolParameters.readOptionalLeiosKey(reader(leiosKeySlot())),
+        "a W42 slot on a W49 chain is malformed (CDDL bytes .size 192/96)");
+  }
+
+  @Test
+  @DisplayName("(-) W42 refuses the uncompressed [bstr192, bstr96] key form")
+  void w42RefusesTheUncompressedKeyForm() {
+    LeiosPrototype.arm(LeiosPrototype.W42);
+    assertEquals(96, PoolParameters.leiosPubkeySize());
+    assertEquals(48, PoolParameters.leiosPossessionProofSize());
+    assertThrows(
+        com.zw3rk.bean.cbor.CborException.class,
+        () -> PoolParameters.readOptionalLeiosKey(reader(w49KeySlot())),
+        "a W49 slot on a W42 chain is malformed (CDDL bytes .size 96/48)");
+  }
+
+  @Test
+  @DisplayName("(-) W49 cannot encode: uncompressed points are not producible yet")
+  void w49EncodeFailsClosed() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    IllegalStateException e =
+        assertThrows(
+            IllegalStateException.class,
+            () -> PoolParameters.encodeLeiosKey(filled(192, 0xC1), filled(96, 0xD2)),
+            "emitting the W42 form would forge certificates the network rejects");
+    assertTrue(e.getMessage().contains("uncompressed"), e.getMessage());
   }
 }

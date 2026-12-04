@@ -235,6 +235,11 @@ final class Regression_x1_mkcons_checks_every_list_element_type {
         UplcFlatDecoder.decode(flat, language, 10).term(), BUDGET);
   }
 
+  /** Decode through the ungated tooling path (no 32-tag type bound), then evaluate. */
+  private static CekMachine.EvalResult evalUngated(byte[] flat) {
+    return CekMachine.evaluateWithinBudget(UplcFlatDecoder.decode(flat).term(), BUDGET);
+  }
+
   private static void assertFailsInMkCons(Runnable evaluation) {
     var e = assertThrows(CekMachine.CekException.class, evaluation::run);
     assertTrue(
@@ -304,9 +309,11 @@ final class Regression_x1_mkcons_checks_every_list_element_type {
 
   /**
    * How many lists deep the types of the next two tests nest. A script chooses the types of its
-   * constants; before protocol version 11 bounds a type to 32 tags, the decoder reads up to 100 000
-   * of them, and a type this deep has 2 × 45 000 + 1. Comparing two such types must neither
-   * overflow the evaluator's stack nor print them whole into the failure.
+   * constants; the gated ledger decoder bounds a type to 32 tags (at every protocol version under
+   * the 1.73 rules, from protocol 11 under older ones), so these two tests decode through the
+   * ungated tooling path, which still reads up to 100 000 tags. A type this deep has 2 × 45 000 + 1
+   * tags. Comparing two such types must neither overflow the evaluator's stack nor print them whole
+   * into the failure.
    */
   private static final int DEEP = 45_000;
 
@@ -335,7 +342,7 @@ final class Regression_x1_mkcons_checks_every_list_element_type {
   @DisplayName("(+) a head whose type nests 45 000 lists deep conses onto the list of that type")
   void deeplyNestedHeadOfTheElementTypeSucceeds() {
     byte[] flat = emptyListOntoEmptyList(nestedLists(DEEP - 1, "0000"), nestedLists(DEEP, "0000"));
-    assertEquals(1, listResult(evalAtProtocolVersion10(flat, PlutusLanguage.PLUTUS_V3)).size());
+    assertEquals(1, listResult(evalUngated(flat)).size());
   }
 
   @Test
@@ -343,10 +350,7 @@ final class Regression_x1_mkcons_checks_every_list_element_type {
   void deeplyNestedHeadOfAnotherTypeFails() {
     // list (… (list bytestring)) onto a list of list (… (list integer)): only the leaves differ.
     byte[] flat = emptyListOntoEmptyList(nestedLists(DEEP - 1, "0001"), nestedLists(DEEP, "0000"));
-    var e =
-        assertThrows(
-            CekMachine.CekException.class,
-            () -> evalAtProtocolVersion10(flat, PlutusLanguage.PLUTUS_V3));
+    var e = assertThrows(CekMachine.CekException.class, () -> evalUngated(flat));
     assertTrue(
         e.getMessage().contains("element type mismatch"),
         "evaluation must fail in mkCons on the element type, got: " + e.getMessage());

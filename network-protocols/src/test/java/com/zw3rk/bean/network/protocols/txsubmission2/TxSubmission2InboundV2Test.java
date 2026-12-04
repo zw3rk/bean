@@ -343,16 +343,16 @@ final class TxSubmission2InboundV2Test {
   // ----- body checks -------------------------------------------------------------------------
 
   /**
-   * RV4: upstream builds {@code received = Map.fromList [(txId tx, tx) | tx <- txs]} and checks
-   * only {@code Map.keysSet received `Set.isSubsetOf` Map.keysSet requested} (ouroboros-network
-   * {@code 34831d6} {@code Inbound/V2.hs:386-391}); a repeated txid collapses into one entry, and
-   * {@code handleReceivedTxs} re-buffers the same key without a penalty ({@code
-   * V2/State.hs:1146-1155}). This test used to expect {@code ProtocolErrorTxNotRequested}.
+   * #5458: a txid twice in one {@code MsgReplyTxs} is invalid (ouroboros-network {@code 7732e7ec5}
+   * {@code handleReceivedTxs}: {@code invalidTxs | not (null invalidTxs) = throwError
+   * (ProtocolErrorTxNotRequested ...)}). This replaces the RV4 rule ({@code Map.fromList} collapsed
+   * the pair and kept the last body with no violation); the V1 loop still tolerates a repeated body
+   * (see {@code Regression_rv4_capture_consumer_tolerates_a_repeated_body}).
    */
   @Test
   @Timeout(30)
-  @DisplayName("(+) a txid twice in MsgReplyTxs is deduplicated, admitted once, no violation")
-  void aDuplicateBodyIsDeduplicated() throws Exception {
+  @DisplayName("(-) a txid twice in MsgReplyTxs is ProtocolErrorTxNotRequested")
+  void aDuplicateBodyIsTxNotRequested() throws Exception {
     Pool pool = new Pool();
     Session s = start(v2(fast(), l -> false), pool, "p");
     expectTxIds(s.provider());
@@ -361,16 +361,15 @@ final class TxSubmission2InboundV2Test {
     offer(s.provider(), ad(a), ad(b));
     expectTxs(s.provider());
     bodies(s.provider(), a, a, b);
-    assertEquals(2, expectTxIds(s.provider()).ackNo(), "the session continues and acknowledges");
-    assertEquals(List.of(hex(a), hex(b)), hexes(pool.admitted), "each txid admitted once");
-    assertEquals(0, s.flagged().size());
+    assertEnded(s, "ProtocolErrorTxNotRequested");
+    assertEquals(0, pool.admitted.size(), "the reply is checked before any of it is admitted");
   }
 
-  /** RV4: {@code Map.fromList} keeps the LAST body of a repeated txid. */
+  /** #5458: same-txid different bytes is still a repeated txid, and still invalid. */
   @Test
   @Timeout(30)
-  @DisplayName("(+) of two bodies with one txid the last is the one taken")
-  void ofTwoBodiesWithOneTxIdTheLastIsTaken() throws Exception {
+  @DisplayName("(-) of two bodies with one txid the reply is ProtocolErrorTxNotRequested")
+  void ofTwoBodiesWithOneTxIdIsTxNotRequested() throws Exception {
     Pool pool = new Pool();
     Session s = start(v2(fast(), l -> false), pool, "p");
     expectTxIds(s.provider());
@@ -380,9 +379,8 @@ final class TxSubmission2InboundV2Test {
     offer(s.provider(), ad(a));
     expectTxs(s.provider());
     bodies(s.provider(), a, aVariant);
-    assertEquals(1, expectTxIds(s.provider()).ackNo());
-    assertEquals(List.of(hex(aVariant)), hexes(pool.admitted), "the last body wins");
-    assertEquals(0, s.flagged().size());
+    assertEnded(s, "ProtocolErrorTxNotRequested");
+    assertEquals(0, pool.admitted.size(), "the reply is checked before any of it is admitted");
   }
 
   /** RV4: deduplication does not relax the subset rule; a repeat beside a stranger still fails. */
@@ -806,5 +804,103 @@ final class TxSubmission2InboundV2Test {
         expectTxs(s.provider()).txIds().size(),
         "the 33 kB left take one more, soft (State.hs:554-557); the 10th waits");
     expectSilence(s.provider(), 300 * MS); // in flight ≥ the limit: nothing until bodies arrive
+  }
+
+  // ----- #5458 window bound ---------------------------------------------------------------
+
+  /**
+   * #5458 {@code txIdsToRequest}: {@code 0} while txids sit unacknowledged with nothing ackable.
+   * Ten txids claimed by peer one are unackable for peer two, so two sends no txid request — never
+   * an ack-0 request in between — until one's deliveries make them ackable: what one advertises but
+   * never delivers stays bounded by the window instead of growing the queue. Two then acknowledges
+   * the ackable prefix (in one request, or split over several as admissions land — both are
+   * upstream's {@code pickRequestTxIdsAction} behaviour) and re-asks exactly the freed window.
+   */
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a full window of unackable txids asks for nothing until the ack frees it")
+  void aFullWindowOfUnackableTxidsAsksForNothingUntilAcked() throws Exception {
+    Pool pool = new Pool();
+    TxInboundLogic logic = v2(fast(), l -> false);
+    Session one = start(logic, pool, "one");
+    Session two = start(logic, pool, "two");
+    expectTxIds(one.provider());
+    expectTxIds(two.provider());
+    List<byte[]> txs = new ArrayList<>();
+    List<TxSubmission2Message.TxIdAndSize> ids = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      txs.add(tx(100 + i));
+      ids.add(ad(txs.get(i)));
+    }
+    // One claims all ten first, so every one of two's copies is unackable from the start.
+    one.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(ids)));
+    assertEquals(10, expectTxs(one.provider()).txIds().size(), "one fetches all ten");
+    two.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(ids)));
+    // One delivers: two's ten become ackable as the admissions land, and two acknowledges the
+    // ackable prefix and re-asks exactly the freed window. Admissions land one by one while two's
+    // loop runs concurrently, so the ack may arrive split over several requests; accumulate them.
+    // (A request that has not yet acked everything is non-blocking, so answering it empty to free
+    // the next one is legal — an empty reply to a blocking request would be a protocol violation,
+    // but a blocking request acks the whole remainder.)
+    bodies(one.provider(), txs.toArray(new byte[0][]));
+    assertEquals(10, expectTxIds(one.provider()).ackNo());
+    int acked = 0;
+    while (acked < 10) {
+      TxSubmission2Message.RequestTxIds twoNext = expectTxIds(two.provider());
+      acked += twoNext.ackNo();
+      // Each request re-asks exactly the window freed so far: room = min(maxReq, maxUnacked -
+      // remaining) with a 10-window, so reqNo equals the cumulative ack count.
+      assertEquals(acked, twoNext.reqNo(), "request re-asks exactly the window freed so far");
+      if (acked < 10) {
+        two.provider().send(TxSubmission2.encode(new TxSubmission2Message.ReplyTxIds(List.of())));
+      }
+    }
+    assertEquals(10, acked, "nothing asked while nothing was ackable");
+    assertEquals(10, pool.admitted.size(), "fetched and admitted once");
+  }
+
+  /**
+   * #5458 {@code txIdsToRequest = min(maxUnacked - unackedReq + acked, maxReq - requested)}: a
+   * window of 3 caps even the first (blocking) request at 3, and the next request after the ack
+   * asks for 3 again.
+   */
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a window of 3 caps the blocking request at 3, then asks for 3 again")
+  void aWindowOfThreeCapsRequestsAtThree() throws Exception {
+    TxInboundV2Policy d = TxInboundV2Policy.defaults();
+    TxInboundV2Policy narrow =
+        new TxInboundV2Policy(
+            d.maxNumTxIdsToRequest(),
+            3,
+            d.txsSizeInflightPerPeer(),
+            d.txInflightMultiplicity(),
+            d.bufferedTxsMinLifetimeNanos(),
+            d.scoreRate(),
+            d.scoreMax(),
+            d.scoreAcceptDecrement(),
+            d.interTxSpaceNanos(),
+            d.inflightTimeoutNanos(),
+            d.maxPeerClaimDelayNanos(),
+            d.txFastPeers(),
+            d.txSlowCadenceNanos(),
+            d.txSlowJitter(),
+            d.txTierRotationNanos(),
+            d.txSourceRate(),
+            d.txSourceWindowNanos(),
+            0);
+    Pool pool = new Pool();
+    Session s = start(v2(narrow, l -> false), pool, "narrow");
+    assertEquals(3, expectTxIds(s.provider()).reqNo(), "min(maxReq, window)");
+    byte[] a = tx(201);
+    byte[] b = tx(202);
+    byte[] c = tx(203);
+    offer(s.provider(), ad(a), ad(b), ad(c));
+    expectTxs(s.provider());
+    bodies(s.provider(), a);
+    TxSubmission2Message.RequestTxIds next = expectTxIds(s.provider());
+    assertEquals(3, next.ackNo(), "the omitted two release at once");
+    assertEquals(3, next.reqNo(), "room is the whole window again");
+    assertEquals(1, pool.admitted.size());
   }
 }

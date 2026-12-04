@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
  * param order or a wrong flat↔nested mapping silently diverges every script's execution budget — a
  * consensus fault — so the round-trip below is the load-bearing test.
  *
- * <p>The PlutusV3 order is a total bijection with the variant-E JSON leaves (350 ↔ 350; see {@code
+ * <p>The PlutusV3 order is a total bijection with the variant-E JSON leaves (369 ↔ 369; see {@code
  * cost-model-param-order.md}), so flattening variant-E into a V3-ordered vector and rebuilding from
  * it must return exactly variant-E. The <em>real-data</em> leg — loading the local preview
  * snapshot's deployed V3 vector and asserting it rebuilds to variant-E — is deferred to A4, which
@@ -53,7 +53,7 @@ final class CostModelFromFlatTest {
     // Flatten variant-E into a V3-ordered vector, then rebuild the nested objects from it. Because
     // PlutusV3 ↔ variant-E is a bijection, the rebuilt nested form must be structurally identical
     // to
-    // the parsed template — i.e. every one of the 350 leaves (each builtin cpu/memory coefficient +
+    // the parsed template — i.e. every one of the 369 leaves (each builtin cpu/memory coefficient +
     // every CEK machine step cost) round-trips.
     long[] v3Vector = CostModelFromFlat.flattenVariantE(PlutusLanguage.PLUTUS_V3);
     assertEquals(
@@ -111,7 +111,7 @@ final class CostModelFromFlatTest {
 
   @Test
   void v3RoundTripRebuildsVariantCNestedObjectsByteExact() {
-    // Variant C (the deployed pre-vanRossem PlutusV3 shape) carries the IDENTICAL 350 leaf names as
+    // Variant C (the deployed pre-vanRossem PlutusV3 shape) carries the IDENTICAL 369 leaf names as
     // variant E — it differs only in the division / equalsByteString cost-function type tags +
     // coefficients — so the V3 ParamName ↔ leaf bijection holds for C too. Flattening variant C
     // into

@@ -473,7 +473,7 @@ public final class Phase2Validator {
             throw new IllegalArgumentException(cachedScopeFailure.message());
           }
           try {
-            checkScope(applied);
+            checkScope(applied, rules, plutusMajor);
           } catch (RuntimeException e) {
             if (cacheKey != null) {
               PlutusProgramCache.install(
@@ -735,22 +735,31 @@ public final class Phase2Validator {
     throw new InvalidReturnValue();
   }
 
+  /** plutus {@code dijkstraPV} ({@code PlutusLedgerApi/Common/ProtocolVersions.hs:90-91}). */
+  private static final int DIJKSTRA_PV = 12;
+
   /**
-   * Upstream's scope check ({@code UntypedPlutusCore/Check/Scope.hs:28-55}), run by {@code
-   * mkTermToEvaluate} ({@code PlutusLedgerApi/Common/Eval.hs:270-275}) before the CEK machine runs:
-   * every de Bruijn variable must resolve to an enclosing lambda, and every lambda binder must
-   * carry index 0. A dormant free variable inside an unevaluated {@code Delay} (or an unused
-   * argument) must still fail: the CEK machine would never look it up, so without this check such a
-   * script would wrongly succeed.
+   * Upstream's scope check ({@code UntypedPlutusCore/Check/Scope.hs}), run by {@code
+   * mkTermToEvaluate} ({@code PlutusLedgerApi/Common/Eval.hs:127-134} at 1.73.0.0) before the CEK
+   * machine runs: every de Bruijn variable must resolve to an enclosing lambda, and every lambda
+   * binder must carry index 0. A dormant free variable inside an unevaluated {@code Delay} (or an
+   * unused argument) must still fail: the CEK machine would never look it up, so without this check
+   * such a script would wrongly succeed.
+   *
+   * <p>Upstream checks the <em>applied</em> term in one of two modes: {@code NoCaseConstr} below
+   * {@code dijkstraPV} (the {@code Constr}/{@code Case} subtrees are not traversed) and {@code
+   * Full} from {@code dijkstraPV} on (fields, scrutinee and branches are traversed too). Only the
+   * 1.73 rules know {@code Full} (1.68 and 1.71 predate {@code ScopeCheckMode}), so the full walk
+   * applies exactly under {@code DIJKSTRA_1_73} at protocol 12 on.
    *
    * <p>Iterative over an explicit work stack so even a 100,000-deep term cannot overflow the call
-   * stack. {@code Constr} and {@code Case} subtrees are not traversed (upstream's {@code _ -> pure
-   * ()} wildcard), so this is never stricter than {@code cardano-node} there.
+   * stack.
    *
    * @throws IllegalArgumentException {@code DeBruijnError: FreeIndex i} on the first out-of-scope
    *     variable or non-zero binder
    */
-  static void checkScope(UplcAst.Term root) {
+  static void checkScope(UplcAst.Term root, PlutusRules rules, int plutusMajor) {
+    boolean full = rules.isDijkstra173() && plutusMajor >= DIJKSTRA_PV;
     record Frame(UplcAst.Term term, int level) {}
     ArrayDeque<Frame> stack = new ArrayDeque<>();
     stack.push(new Frame(root, 0));
@@ -777,8 +786,27 @@ public final class Phase2Validator {
         }
         case UplcAst.Term.Force(var body) -> stack.push(new Frame(body, level));
         case UplcAst.Term.Delay(var body) -> stack.push(new Frame(body, level));
+        case UplcAst.Term.Constr(var tag, var fields) -> {
+          // Full (dijkstraPV on): a free variable in a field fails even when never forced.
+          if (full) {
+            for (UplcAst.Term field : fields) {
+              stack.push(new Frame(field, level));
+            }
+          }
+        }
+        case UplcAst.Term.Case(var scrutinee, var branches) -> {
+          // Full (dijkstraPV on): the scrutinee and every branch body are in scope too, at the
+          // case's own level — a branch's leading lambdas bind its fields as usual, exactly as
+          // upstream's {@code go lvl} per branch (the {@code bindings} list binds nothing).
+          if (full) {
+            stack.push(new Frame(scrutinee, level));
+            for (UplcAst.Term.Branch branch : branches) {
+              stack.push(new Frame(branch.body(), level));
+            }
+          }
+        }
         default -> {
-          // Constant, Builtin, Error, Constr, Case: nothing to check (upstream wildcard).
+          // Constant, Builtin, Error: nothing to check (upstream wildcard).
         }
       }
     }
@@ -898,7 +926,7 @@ public final class Phase2Validator {
         }
         if (freshDecode) {
           try {
-            checkScope(applied);
+            checkScope(applied, rules, plutusMajor);
           } catch (RuntimeException e) {
             PlutusProgramCache.install(
                 cacheKey, new PlutusProgramCache.ScopeFailed(flat, program, e.getMessage()));
@@ -1075,7 +1103,7 @@ public final class Phase2Validator {
           throw new IllegalArgumentException(cachedScopeFailure.message());
         }
         try {
-          checkScope(applied);
+          checkScope(applied, rules, plutusMajor);
         } catch (RuntimeException e) {
           if (cacheKey != null) {
             PlutusProgramCache.install(
@@ -1231,6 +1259,9 @@ public final class Phase2Validator {
    * protocol version alone, selects them.
    */
   static PlutusRules plutusRules(LeiosPrototype generation) {
+    if (generation.atLeast(LeiosPrototype.W49)) {
+      return PlutusRules.DIJKSTRA_1_73;
+    }
     return generation.atLeast(LeiosPrototype.W42)
         ? PlutusRules.DIJKSTRA_1_71
         : PlutusRules.LEGACY_1_68;
