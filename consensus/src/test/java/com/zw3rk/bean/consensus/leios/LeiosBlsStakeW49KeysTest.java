@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -32,10 +31,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Under {@link LeiosPrototype#W49} the ledger carries pool BLS keys uncompressed ({@code
- * [bstr192, bstr96]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6290). Committee construction
- * compresses the 192-byte key back to the 96-byte point before any key use; off W49 a 192-byte
- * slot is malformed, and a 192-byte non-point stays malformed under W49.
+ * Under {@link LeiosPrototype#W49} the ledger carries pool BLS keys uncompressed ({@code [bstr192,
+ * bstr96]}, dijkstra.cddl {@code bls_key}, cardano-ledger #6290). The stake entry carries the
+ * registered 192-byte key; committee seating compresses it to the 96-byte vote form ({@link
+ * LeiosSeatCommittee#selectTopByCount(java.util.List, long, LeiosPrototype)}), and a 192-byte
+ * non-point seats keyless there, as upstream's {@code mkLeiosCommittee} drops a bad key to {@code
+ * SNothing} without shifting the seats. Off W49 a 192-byte slot is the wrong size.
  */
 final class LeiosBlsStakeW49KeysTest {
 
@@ -73,6 +74,7 @@ final class LeiosBlsStakeW49KeysTest {
   void uncompressedSlotBecomesTheCompressedCommitteeKeyUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] compressed = BlsVote.publicKey(SECRET);
+    byte[] uncompressed = BlsVote.serializeG2PublicKey(compressed);
     byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
     LeiosBlsStake stake =
         LeiosBlsStake.fromRegistration(
@@ -80,23 +82,23 @@ final class LeiosBlsStakeW49KeysTest {
             100,
             1,
             1,
-            Optional.of(
-                slot(
-                    BlsVote.serializeG2PublicKey(compressed),
-                    BlsVote.serializeG1Point(pop))));
+            Optional.of(slot(uncompressed, BlsVote.serializeG1Point(pop))));
     assertTrue(stake.hasRegisteredKey());
-    assertArrayEquals(compressed, stake.blsPublicKey());
+    assertArrayEquals(uncompressed, stake.blsPublicKey(), "the entry carries the registered key");
+    LeiosSeatCommittee committee =
+        LeiosSeatCommittee.selectTopByCount(java.util.List.of(stake), 1, LeiosPrototype.W49);
+    assertTrue(committee.seats().get(0).keyed());
+    assertArrayEquals(
+        compressed, committee.seats().get(0).verificationKey(), "the seat is the vote form");
   }
 
   @Test
   void uncompressedSlotIsMalformedOffW49() {
     byte[] compressed = BlsVote.publicKey(SECRET);
     byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
-    byte[] raw =
-        slot(
-            BlsVote.serializeG2PublicKey(compressed), BlsVote.serializeG1Point(pop));
+    byte[] raw = slot(BlsVote.serializeG2PublicKey(compressed), BlsVote.serializeG1Point(pop));
     assertThrows(
-        CborException.class,
+        IllegalArgumentException.class,
         () -> LeiosBlsStake.fromRegistration(new byte[28], 100, 1, 1, Optional.of(raw)));
   }
 
@@ -107,18 +109,21 @@ final class LeiosBlsStakeW49KeysTest {
     byte[] pop = BlsVote.possessionProof(SECRET, BlsVote.activePopDst());
     byte[] raw = slot(BlsVote.serializeG2PublicKey(compressed), pop);
     assertThrows(
-        CborException.class,
+        IllegalArgumentException.class,
         () -> LeiosBlsStake.fromRegistration(new byte[28], 100, 1, 1, Optional.of(raw)));
   }
 
   @Test
-  void uncompressedNonPointIsMalformedUnderW49() {
+  void uncompressedNonPointSeatsKeylessUnderW49() {
     LeiosPrototype.arm(LeiosPrototype.W49);
     byte[] pop = BlsVote.serializeG1Point(BlsVote.possessionProof(SECRET, BlsVote.activePopDst()));
-    byte[] raw = slot(new byte[192], pop);
-    assertThrows(
-        CborException.class,
-        () -> LeiosBlsStake.fromRegistration(new byte[28], 100, 1, 1, Optional.of(raw)));
+    LeiosBlsStake stake =
+        LeiosBlsStake.fromRegistration(
+            new byte[28], 100, 1, 1, Optional.of(slot(new byte[192], pop)));
+    LeiosSeatCommittee committee =
+        LeiosSeatCommittee.selectTopByCount(java.util.List.of(stake), 1, LeiosPrototype.W49);
+    assertEquals(1, committee.size(), "a bad key never removes a seat");
+    assertFalse(committee.seats().get(0).keyed(), "a non-point key seats keyless");
   }
 
   @Test
@@ -138,13 +143,11 @@ final class LeiosBlsStakeW49KeysTest {
     byte[] key = BlsVote.publicKey(SECRET);
     // Wrong sizes.
     assertFalse(BlsVote.verifyUncompressedPossessionProof(key, new byte[48], dst));
-    assertFalse(
-        BlsVote.verifyUncompressedPossessionProof(new byte[192], new byte[96], dst));
+    assertFalse(BlsVote.verifyUncompressedPossessionProof(new byte[192], new byte[96], dst));
     // Not a point.
     assertFalse(BlsVote.verifyUncompressedPossessionProof(key, new byte[96], dst));
     // A proof for another key.
-    byte[] other =
-        BlsVote.serializeG1Point(BlsVote.possessionProof(BigInteger.valueOf(7), dst));
+    byte[] other = BlsVote.serializeG1Point(BlsVote.possessionProof(BigInteger.valueOf(7), dst));
     assertFalse(BlsVote.verifyUncompressedPossessionProof(key, other, dst));
   }
 }

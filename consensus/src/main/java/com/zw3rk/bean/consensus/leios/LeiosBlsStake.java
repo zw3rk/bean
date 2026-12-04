@@ -154,9 +154,11 @@ public record LeiosBlsStake(
    * decode boundary, in lockstep, and only after upstream is shown to reject the form.
    *
    * @param rawLeiosKey the captured slot, or empty for a pool that registered no key
-   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not the armed generation's
-   *     {@code leios_key}: {@code [bstr96, bstr48]} before W49, {@code [bstr192, bstr96]} on a W49
-   *     boot (dijkstra.cddl {@code bls_key}, cardano-ledger #6290)
+   * @throws com.zw3rk.bean.cbor.CborException if the captured slot is not a 2-element array of byte
+   *     strings
+   * @throws IllegalArgumentException if a half is not the armed generation's size: {@code [96, 48]}
+   *     before W49, {@code [192, 96]} on a W49 boot (dijkstra.cddl {@code bls_key}, cardano-ledger
+   *     #6290)
    */
   public static LeiosBlsStake fromRegistration(
       byte[] poolId,
@@ -178,23 +180,10 @@ public record LeiosBlsStake(
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
-    // The armed generation's slot sizes: [bstr96, bstr48] before W49, [bstr192, bstr96] from W49
-    // (dijkstra.cddl bls_key, cardano-ledger #6290). The W49 key is carried as registered — the
-    // seat compresses it (LeiosSeatCommittee.seatForW49), and an undecodable key seats keyless
-    // there, as upstream's mkLeiosCommittee does, instead of failing the whole committee here.
-    boolean w49 =
-        com.zw3rk.bean.ledger.conway.LeiosPrototype.active()
-            .atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49);
-    int wantKey = w49 ? BlsVote.PUBLIC_KEY_SIZE_W49 : BlsVote.PUBLIC_KEY_SIZE;
-    int wantProof = w49 ? BlsVote.POSSESSION_PROOF_SIZE_W49 : BlsVote.POSSESSION_PROOF_SIZE;
-    if (pubKey.length != wantKey) {
-      throw new CborException(
-          "leios_key verification key must be " + wantKey + " bytes but found " + pubKey.length);
-    }
-    if (proof.length != wantProof) {
-      throw new CborException(
-          "leios_key possession proof must be " + wantProof + " bytes but found " + proof.length);
-    }
+    // The constructor holds the halves to the armed generation's sizes ([96, 48] before W49,
+    // [192, 96] from W49). The W49 key is carried as registered: the seat compresses it
+    // (LeiosSeatCommittee.seatForW49), and an undecodable key seats keyless there, as upstream's
+    // mkLeiosCommittee does, instead of failing the whole committee here.
     return new LeiosBlsStake(poolId, stake, sigmaNumerator, sigmaDenominator, pubKey, proof);
   }
 

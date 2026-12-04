@@ -356,6 +356,13 @@ public record PoolParameters(
   public static byte[] encodeLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     java.util.Objects.requireNonNull(leiosPubKey, "leiosPubKey");
     java.util.Objects.requireNonNull(leiosPossessionProof, "leiosPossessionProof");
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      // Fail closed: a W49 network refuses this form (dijkstra.cddl bls_key [192, 96]), so a W49
+      // process must not emit it — the uncompressed slot is encodeBlsKeyW49's.
+      throw new IllegalStateException(
+          "encodeLeiosKey writes the W42 [bstr96, bstr48] form, which a W49 network refuses: the"
+              + " W49 bls_key is the uncompressed [bstr192, bstr96] slot (encodeBlsKeyW49)");
+    }
     if (leiosPubKey.length != LEIOS_PUBKEY_SIZE) {
       throw new IllegalArgumentException(
           "leios_pubkey must be "
@@ -417,6 +424,25 @@ public record PoolParameters(
     if (r.hasRemaining()) {
       throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
     }
+  }
+
+  /**
+   * Encode a genesis {@code blsKey} ({@code staking.pools[].blsKey}, upstream {@code FromJSON
+   * BlsKey}: {@code rawDecodeFixedSized} of each half) as its on-chain slot. The raw size names the
+   * form: a 192-byte key with a 96-byte proof is the rc-2026w49 uncompressed form (cardano-ledger
+   * #6290) and goes through {@link #encodeBlsKeyW49}; anything else is held to the W42 {@link
+   * #encodeLeiosKey} gate. Genesis is parsed before or after the generation is armed, so the bytes
+   * decide here; the per-generation decode gate still refuses a slot of the other generation when
+   * the ledger reads it back.
+   */
+  public static byte[] encodeGenesisBlsKey(byte[] blsPubKey, byte[] blsPossessionProof) {
+    java.util.Objects.requireNonNull(blsPubKey, "blsPubKey");
+    java.util.Objects.requireNonNull(blsPossessionProof, "blsPossessionProof");
+    if (blsPubKey.length == W49_BLS_PUBKEY_SIZE
+        && blsPossessionProof.length == W49_BLS_POSSESSION_PROOF_SIZE) {
+      return encodeBlsKeyW49(blsPubKey, blsPossessionProof);
+    }
+    return encodeLeiosKey(blsPubKey, blsPossessionProof);
   }
 
   /**

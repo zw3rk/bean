@@ -290,8 +290,9 @@ public record ShelleyGenesisInjection(
   }
 
   /**
-   * The genesis {@code blsKey} object as the on-chain slot {@code [bstr96, bstr48]}, or empty when
-   * the field is absent or JSON {@code null}.
+   * The genesis {@code blsKey} object as the on-chain slot — {@code [bstr96, bstr48]}, or the
+   * rc-2026w49 uncompressed {@code [bstr192, bstr96]} (cardano-ledger #6290) — or empty when the
+   * field is absent or JSON {@code null}.
    *
    * <p>Shape: {@code instance ToJSON BlsKey} at cardano-ledger {@code 9df9f98c} {@code
    * StakePool.hs:505-515} ({@code blsPubKey}, {@code blsPossessionProof}).
@@ -309,7 +310,7 @@ public record ShelleyGenesisInjection(
           "shelley-genesis: blsKey needs string blsPubKey and blsPossessionProof");
     }
     return Optional.of(
-        PoolParameters.encodeLeiosKey(
+        PoolParameters.encodeGenesisBlsKey(
             HexFormat.of().parseHex(pubHex), HexFormat.of().parseHex(proofHex)));
   }
 

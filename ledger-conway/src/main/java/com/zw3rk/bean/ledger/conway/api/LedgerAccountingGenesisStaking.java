@@ -268,6 +268,6 @@ final class LedgerAccountingGenesisStaking {
           "shelley-genesis: blsKey needs string blsPubKey and blsPossessionProof");
     }
     return Optional.of(
-        PoolParameters.encodeLeiosKey(HEX.parseHex(pubHex), HEX.parseHex(proofHex)));
+        PoolParameters.encodeGenesisBlsKey(HEX.parseHex(pubHex), HEX.parseHex(proofHex)));
   }
 }
