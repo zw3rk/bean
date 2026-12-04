@@ -212,6 +212,12 @@ public final class DijkstraLedgerValidator {
   private GovState govState;
   private boolean certStateRequired;
   private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
+
+  /**
+   * null => the inner validators judge {@code BlsKeyAlreadyRegistered} as unknown (not a mismatch).
+   */
+  private LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource;
+
   private boolean govStateRequired;
   private java.util.function.LongUnaryOperator epochOfSlot;
   private LedgerValidator.TreasuryView treasury;
@@ -228,6 +234,7 @@ public final class DijkstraLedgerValidator {
    * this class (the Leios sub-transaction path, W42) is a different meaning of "block path".
    */
   private boolean wellFormedCountOnly;
+
   private boolean wellFormedAlwaysCounted;
 
   /**
@@ -336,6 +343,15 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * The live BLS-ownership source: forwarded to the inner per-level conway validators exactly where
+   * the VRF source is, since {@code BlsKeyAlreadyRegistered} is judged there ({@link
+   * LedgerValidator#requirePoolBlsKeyNotDuplicated}). {@code null} leaves it inert.
+   */
+  public void setPoolBlsKeyHashSource(LedgerValidator.PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
+  }
+
+  /**
    * Verifies a Leios {@code bls_possession_proof} against its {@code bls_pubkey} — cardano-base's
    * {@code verifyPossessionProofDSIGN}. Injected rather than called directly because {@code
    * ledger-conway}/{@code ledger-dijkstra} deliberately do not depend on {@code crypto-ffi-sodium}
@@ -438,13 +454,14 @@ public final class DijkstraLedgerValidator {
 
   /**
    * Leios Gate B (a certified, followed EB closure): count {@code MonitoredRule.SCRIPT_WELL_FORMED}
-   * and never enforce it, whatever {@code -Dcardano.bean.scriptWellFormed.blockEnforce} says.
-   * OWNER DECISION 2026-11-09. Upstream folds a certified closure with {@code ruleApplyTxValidation
-   * @"LEDGER" ValidateNone} (Shelley/Ledger/Leios.hs {@code applyLeiosClosure}), so a bean-only
-   * verdict must never decide whether a certified closure applies. Each Conway delegate built
-   * afterwards gets {@code setBlockEnforce(SCRIPT_WELL_FORMED, false)}; the count-only route is
-   * kept (it is what {@link #setWellFormedCountOnly} selects). The followed-block path and the
-   * hierarchy judge do not set this and keep the rule's configured posture.
+   * and never enforce it, whatever {@code -Dcardano.bean.scriptWellFormed.blockEnforce} says. OWNER
+   * DECISION 2026-11-09. Upstream folds a certified closure with {@code
+   * ruleApplyTxValidation @"LEDGER" ValidateNone} (Shelley/Ledger/Leios.hs {@code
+   * applyLeiosClosure}), so a bean-only verdict must never decide whether a certified closure
+   * applies. Each Conway delegate built afterwards gets {@code setBlockEnforce(SCRIPT_WELL_FORMED,
+   * false)}; the count-only route is kept (it is what {@link #setWellFormedCountOnly} selects). The
+   * followed-block path and the hierarchy judge do not set this and keep the rule's configured
+   * posture.
    */
   public void setWellFormedAlwaysCounted(boolean wellFormedAlwaysCounted) {
     this.wellFormedAlwaysCounted = wellFormedAlwaysCounted;
@@ -699,6 +716,7 @@ public final class DijkstraLedgerValidator {
       validator.requireGovState();
     }
     validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47
+    validator.setPoolBlsKeyHashSource(poolBlsKeyHashSource);
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury);
     validator.setDRepDelegations(drepDelegations);
@@ -1016,9 +1034,8 @@ public final class DijkstraLedgerValidator {
    * Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition} (:232), each reading the one slot
    * of its environment ({@code UtxoEnv slot …} / {@code SubUtxoEnv slot …}); the same is true at
    * the older {@code 9edd1c66} pin (SubUtxo.hs:238), so this is not generation-dependent and is not
-   * gated on {@link com.zw3rk.bean.ledger.conway.LeiosPrototype}. A negative {@code slot}
-   * means "unknown" and makes the rule a no-op — see {@link
-   * #validate(DijkstraTx.DecodedTransaction)}.
+   * gated on {@link com.zw3rk.bean.ledger.conway.LeiosPrototype}. A negative {@code slot} means
+   * "unknown" and makes the rule a no-op — see {@link #validate(DijkstraTx.DecodedTransaction)}.
    */
   public void validate(DijkstraTx.DecodedTransaction decoded, long slot) {
     validate(decoded, slot, decoded.valid());
@@ -1941,8 +1958,7 @@ public final class DijkstraLedgerValidator {
     for (Transaction level : allLevels(parentConway, subConways)) {
       for (Transaction.DirectDeposit deposit : level.directDeposits()) {
         com.zw3rk.bean.ledger.conway.Credential c =
-            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
-                deposit.rewardAccount());
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(deposit.rewardAccount());
         if (c != null) {
           credentials.add(c);
         }
@@ -1968,8 +1984,7 @@ public final class DijkstraLedgerValidator {
       current.applyValidated(level);
       for (Transaction.DirectDeposit deposit : level.directDeposits()) {
         com.zw3rk.bean.ledger.conway.Credential c =
-            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
-                deposit.rewardAccount());
+            com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(deposit.rewardAccount());
         if (c != null && !current.covers(c)) {
           throw new IllegalStateException(
               "reward-account snapshot does not cover an account paid a direct deposit by tx "
@@ -2183,8 +2198,7 @@ public final class DijkstraLedgerValidator {
    */
   private static void requireBatchWithinOriginalBalances(
       List<Transaction> levels, RewardAccountView.AccountFacts original, Transaction parentConway) {
-    Map<com.zw3rk.bean.ledger.conway.Credential, BigInteger> sums =
-        new java.util.LinkedHashMap<>();
+    Map<com.zw3rk.bean.ledger.conway.Credential, BigInteger> sums = new java.util.LinkedHashMap<>();
     for (Transaction level : levels) {
       for (Transaction.Withdrawal w : level.withdrawalEntries()) {
         com.zw3rk.bean.ledger.conway.Credential c =
@@ -2944,10 +2958,9 @@ public final class DijkstraLedgerValidator {
     }
     Set<WitnessSet.PlutusScript.Language> languages =
         levelPlutusLanguagesUsed(levelConway, levelResolved, providedPlutusScripts);
-    Optional<com.zw3rk.bean.ledger.conway.ConwayApplyTxErr.ScriptIntegrityHashMismatch>
-        mismatch =
-            LedgerValidator.scriptIntegrityMismatch(
-                rawBody, rawWitnessSet, languages, pparams.costModels(), DIJKSTRA_PROTOCOL_MAJOR);
+    Optional<com.zw3rk.bean.ledger.conway.ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch =
+        LedgerValidator.scriptIntegrityMismatch(
+            rawBody, rawWitnessSet, languages, pparams.costModels(), DIJKSTRA_PROTOCOL_MAJOR);
     if (mismatch.isPresent()) {
       throw new ValidationException(
           LedgerValidator.scriptIntegrityMessage(mismatch.get())

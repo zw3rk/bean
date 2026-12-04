@@ -34,8 +34,8 @@ import java.util.Objects;
  * PopDst} tag selection, the seed/pool-id scalar derivations, the Fait-Accompli index scalar —
  * lives in {@link BlsVote} in {@code :crypto}, so the ledger and consensus modules can name the
  * scheme with no native library present. Before that split the entire class lived here under
- * package {@code com.zw3rk.bean.crypto}, split-packaging the native leaf with {@code :crypto}
- * and hiding a native-reaching type from the ADR-0008 consumer manifest (ADR-0037 ADR8-DEV-1).
+ * package {@code com.zw3rk.bean.crypto}, split-packaging the native leaf with {@code :crypto} and
+ * hiding a native-reaching type from the ADR-0008 consumer manifest (ADR-0037 ADR8-DEV-1).
  *
  * <p>Registered as a {@link java.util.ServiceLoader} provider ({@code
  * META-INF/services/com.zw3rk.bean.crypto.BlsVote$Backend}), so putting this module on the
@@ -265,6 +265,57 @@ public final class SodiumBlsVote implements BlsVote.Backend {
       return false;
     }
     return verifyUnderDst(publicKey, publicKey, proof, dst.tag());
+  }
+
+  // ---- W49 uncompressed keys and proofs (cardano-ledger #6290) ------------------------------
+  //
+  // Upstream's PoP message is the COMPRESSED key (`verKeyToCompressedByteString`), independently
+  // of the wire encoding (`Internal.hs`): so creation signs the 96-byte compressed key and
+  // serializes the signature uncompressed, and verification compresses both inputs (fully
+  // validating: on-curve, non-infinity, subgroup) before running the unchanged compressed
+  // pairing path. The key hash (`hashVerKeyDSIGN`) is over the 192 uncompressed bytes.
+
+  @Override
+  public byte[] publicKeyUncompressed(BigInteger secretKey) {
+    return Bls12381.g2Serialize(publicKey(secretKey));
+  }
+
+  @Override
+  public byte[] possessionProofUncompressed(BigInteger secretKey, BlsVote.PopDst dst) {
+    return Bls12381.g1Serialize(signUnderDst(secretKey, publicKey(secretKey), dst.tag()));
+  }
+
+  @Override
+  public byte[] canonicalBlsPublicKeyW49(byte[] key) {
+    // g2UnserializeUnchecked decodes then re-serializes: the output is the point's canonical
+    // encoding whatever non-canonical-but-decodable form the input used. Throws
+    // IllegalArgumentException on undecodable input (wrong curve, infinity, bad encoding).
+    return Bls12381.g2UnserializeUnchecked(key.clone());
+  }
+
+  @Override
+  public byte[] compressedBlsPublicKeyW49(byte[] key) {
+    // g2CompressUnserialized decodes (on-curve, non-infinity) AND subgroup-checks, then
+    // compresses: the seat key is exactly what the vote path verifies. Throws
+    // IllegalArgumentException on undecodable input.
+    return Bls12381.g2CompressUnserialized(key.clone());
+  }
+
+  @Override
+  public boolean verifyPossessionProofUncompressed(byte[] key, byte[] proof, BlsVote.PopDst dst) {
+    if (key == null
+        || proof == null
+        || key.length != BlsVote.PUBLIC_KEY_SIZE_W49
+        || proof.length != BlsVote.POSSESSION_PROOF_SIZE_W49) {
+      return false;
+    }
+    try {
+      byte[] compressedKey = Bls12381.g2CompressUnserialized(key);
+      byte[] compressedProof = Bls12381.g1CompressUnserialized(proof);
+      return verifyUnderDst(compressedKey, compressedKey, compressedProof, dst.tag());
+    } catch (RuntimeException malformed) {
+      return false;
+    }
   }
 
   @Override

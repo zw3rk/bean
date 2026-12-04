@@ -1017,6 +1017,7 @@ public final class Mempool {
       LedgerValidator.DRepDelegationView drepDelegations,
       int protocolMajor,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
       RegistrationRefusals registrationRefusals,
       LedgerValidator.HardForkBase hardForkBase,
       long forgeEpoch,
@@ -1057,6 +1058,7 @@ public final class Mempool {
         LedgerValidator.DRepDelegationView drepDelegations,
         int protocolMajor,
         LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
         RegistrationRefusals registrationRefusals,
         LedgerValidator.HardForkBase hardForkBase,
         long forgeEpoch,
@@ -1074,6 +1076,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource,
           registrationRefusals,
           hardForkBase,
           forgeEpoch,
@@ -1098,6 +1101,7 @@ public final class Mempool {
         LedgerValidator.DRepDelegationView drepDelegations,
         int protocolMajor,
         LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
         RegistrationRefusals registrationRefusals,
         LedgerValidator.HardForkBase hardForkBase,
         long forgeEpoch,
@@ -1114,6 +1118,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource,
           registrationRefusals,
           hardForkBase,
           forgeEpoch,
@@ -1140,6 +1145,7 @@ public final class Mempool {
         LedgerValidator.DRepDelegationView drepDelegations,
         int protocolMajor,
         LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+        LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
         RegistrationRefusals registrationRefusals,
         LedgerValidator.HardForkBase hardForkBase,
         long forgeEpoch) {
@@ -1155,6 +1161,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource,
           registrationRefusals,
           hardForkBase,
           forgeEpoch,
@@ -1187,6 +1194,7 @@ public final class Mempool {
           null,
           Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
           null,
+          null,
           null, // no mempool to count a registration refusal on
           null,
           -1L,
@@ -1210,6 +1218,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource(),
           registrationRefusals,
           // Q10: the base stays the parent state's. Under a new major it no longer names the
           // version the validator judges under, and the successor test is silent.
@@ -1243,6 +1252,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource,
           refusals,
           hardForkBase,
           forgeEpoch,
@@ -1267,6 +1277,7 @@ public final class Mempool {
           drepDelegations,
           protocolMajor,
           poolVrfKeyHashSource,
+          poolBlsKeyHashSource,
           registrationRefusals,
           hardForkBase,
           epoch,
@@ -2843,6 +2854,7 @@ public final class Mempool {
     drepDelegatorIndex = live.drepDelegatorIndex;
     treasury = live.treasury;
     poolVrfKeyHashSource = live.poolVrfKeyHashSource;
+    poolBlsKeyHashSource = live.poolBlsKeyHashSource;
     epochOfSlot = live.epochOfSlot;
     certStateSource = sources.certState();
     certStateRequired = sources.certStateRequired();
@@ -2933,6 +2945,7 @@ public final class Mempool {
         drepDelegations,
         sources.protocolMajor(),
         poolVrfKeyHashSource,
+        poolBlsKeyHashSource,
         registrationRefusals,
         sources.hardForkBase() == null ? null : sources.hardForkBase().get(),
         -1L,
@@ -3243,6 +3256,7 @@ public final class Mempool {
     v.setEpochOfSlot(epochOfSlot);
     v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
     v.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47; null leaves the rule inert
+    v.setPoolBlsKeyHashSource(poolBlsKeyHashSource); // W49; null leaves the rule inert
     v.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2; null leaves it inert
     v.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears this set
     // ISVALID-GAPS item 2 is gated on the protocol major. A Dijkstra tip is 12 even when the
@@ -3283,6 +3297,13 @@ public final class Mempool {
    * inert.
    */
   private volatile LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
+
+  /**
+   * W49: the live BLS-key ownership source, forwarded to every validator this mempool builds
+   * ({@link #newValidator}). Admission (and the forge-subset re-check) enforces {@code
+   * BlsKeyAlreadyRegistered}; {@code null} leaves it inert.
+   */
+  private volatile LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource;
 
   /**
    * ISVALID-GAPS item 2: the DRep delegations a key-hash withdrawal account must carry, forwarded
@@ -3360,6 +3381,14 @@ public final class Mempool {
     this.poolVrfKeyHashSource = source;
     if (validator != null) {
       validator.setPoolVrfKeyHashSource(source);
+    }
+  }
+
+  /** Wire the BLS-ownership source (see {@link #poolBlsKeyHashSource}); read per validator. */
+  public synchronized void setPoolBlsKeyHashSource(LedgerValidator.PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
+    if (validator != null) {
+      validator.setPoolBlsKeyHashSource(source);
     }
   }
 
@@ -9663,6 +9692,7 @@ public final class Mempool {
               govStatePass,
               govStateRequired,
               poolVrfKeyHashSource,
+              poolBlsKeyHashSource,
               true,
               new TxAdmissionSeam.Phase1Context(
                   epochOfSlot,

@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,6 +65,8 @@ public record CertState(
     Map<Credential, Cert.DRep> voteDelegations,
     Map<String, String> poolVrfKeyHashes,
     Map<String, String> poolFutureVrfKeyHashes,
+    Map<String, String> poolBlsKeys,
+    Map<String, String> poolFutureBlsKeys,
     ConstitutionalCommitteeState committee) {
 
   /**
@@ -71,7 +74,7 @@ public record CertState(
    * committee is {@link ConstitutionalCommitteeState#UNKNOWN}: nothing is wired.
    */
   public static final CertState EMPTY =
-      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
 
   /**
    * NDC-4 back-compat: every caller that predates the committee seam built a {@link CertState} from
@@ -95,6 +98,38 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        Map.of(),
+        Map.of(),
+        ConstitutionalCommitteeState.UNKNOWN);
+  }
+
+  /**
+   * W49 back-compat: every pre-W49 caller built a {@link CertState} from the seven stake/pool/DRep
+   * components above. Kept so those call sites compile unchanged: an instance built this way
+   * carries no BLS-key tracking of its own, so {@link #poolBlsKeys} / {@link #poolFutureBlsKeys}
+   * are empty and the W49 duplicate-key rule ({@code BlsKeyAlreadyRegistered}) starts fresh from it
+   * — inert, never a false reject, exactly like the VRF maps before WS53.
+   */
+  public CertState(
+      Map<Credential, Long> stakeDeposits,
+      Map<Credential, String> delegations,
+      Map<String, Long> poolDeposits,
+      Map<Credential, Long> drepDeposits,
+      Map<Credential, Cert.DRep> voteDelegations,
+      Map<String, String> poolVrfKeyHashes,
+      Map<String, String> poolFutureVrfKeyHashes,
+      Map<String, String> poolBlsKeys,
+      Map<String, String> poolFutureBlsKeys) {
+    this(
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         ConstitutionalCommitteeState.UNKNOWN);
   }
 
@@ -160,7 +195,9 @@ public record CertState(
             && drepDeposits instanceof LiveMap
             && voteDelegations instanceof LiveMap
             && poolVrfKeyHashes instanceof LiveMap
-            && poolFutureVrfKeyHashes instanceof LiveMap;
+            && poolFutureVrfKeyHashes instanceof LiveMap
+            && poolBlsKeys instanceof LiveMap
+            && poolFutureBlsKeys instanceof LiveMap;
     if (!live) {
       stakeDeposits = Map.copyOf(stakeDeposits);
       delegations = Map.copyOf(delegations);
@@ -169,6 +206,8 @@ public record CertState(
       voteDelegations = Map.copyOf(voteDelegations);
       poolVrfKeyHashes = Map.copyOf(poolVrfKeyHashes);
       poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
+      poolBlsKeys = Map.copyOf(poolBlsKeys);
+      poolFutureBlsKeys = Map.copyOf(poolFutureBlsKeys);
     }
     committee = java.util.Objects.requireNonNull(committee, "committee");
   }
@@ -176,17 +215,17 @@ public record CertState(
   /**
    * Whether this state is the live view of an {@link Accumulator}: its maps change when the
    * accumulator is applied to, so it is a value only while nobody applies to it. The canonical
-   * constructor keeps live maps only when all seven are live, so one map answers for all.
+   * constructor keeps live maps only when all nine are live, so one map answers for all.
    */
   public boolean isLive() {
     return stakeDeposits instanceof LiveMap;
   }
 
   /**
-   * This state as an immutable value: {@code this} when it is not live, otherwise a copy whose
-   * seven maps are snapshotted out of the {@link Accumulator} they follow (NDC-C10). A pass that
-   * must keep a certificate view past the accumulator's next {@code apply} — across a pass boundary
-   * — detaches first, so a later fold cannot move the view under it.
+   * This state as an immutable value: {@code this} when it is not live, otherwise a copy whose nine
+   * maps are snapshotted out of the {@link Accumulator} they follow (NDC-C10). A pass that must
+   * keep a certificate view past the accumulator's next {@code apply} — across a pass boundary —
+   * detaches first, so a later fold cannot move the view under it.
    */
   public CertState detached() {
     if (!isLive()) {
@@ -216,12 +255,14 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
   /**
-   * A copy of this state's seven maps (immutable, so never live) with {@code committee}. The one
-   * way to build a value from an all-live set of maps: {@link Map#copyOf} of a {@link LiveMap}
+   * A copy of this state's nine maps (immutable, so never live) with {@code committee}. The one way
+   * to build a value from an all-live set of maps: {@link Map#copyOf} of a {@link LiveMap}
    * snapshots what the accumulator holds now.
    */
   private CertState detachedWith(ConstitutionalCommitteeState committee) {
@@ -234,6 +275,8 @@ public record CertState(
             Map.copyOf(voteDelegations),
             Map.copyOf(poolVrfKeyHashes),
             Map.copyOf(poolFutureVrfKeyHashes),
+            Map.copyOf(poolBlsKeys),
+            Map.copyOf(poolFutureBlsKeys),
             committee);
     assert !value.isLive() : "a detached CertState must be a value";
     return value;
@@ -251,6 +294,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -264,6 +309,8 @@ public record CertState(
         remove(voteDelegations, cred),
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -277,6 +324,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -294,6 +343,8 @@ public record CertState(
         put(voteDelegations, cred, drep),
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -313,6 +364,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -326,6 +379,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -339,6 +394,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -352,39 +409,8 @@ public record CertState(
         voteDelegations,
         poolVrfKeyHashes,
         poolFutureVrfKeyHashes,
-        committee);
-  }
-
-  /**
-   * Fold a {@code PoolRegister} certificate's full effect: the deposit ({@link #registerPool}'s
-   * existing semantics) AND the POOL Sum 6 VRF-key-hash bookkeeping (cardano-ledger {@code
-   * a8202cd7f3}, {@code Shelley/Rules/Pool.hs:264-306}) that {@link LedgerValidator
-   * #requirePoolVrfKeyNotDuplicated} judges against (WS53; WS51 finding H1).
-   *
-   * <p>A brand-new pool id (absent from {@link #poolDeposits}, mirroring upstream's {@code
-   * Map.lookup sppId psStakePools == Nothing}) claims {@code vrfHex} as its ACTIVE vrf immediately
-   * ({@code psVRFKeyHashesL %~ Map.insert sppVrf 1}, Pool.hs:266-268). An already-known pool id — a
-   * re-registration — stages {@code vrfHex} as its FUTURE (POOLREAP-pending) vrf, which simply
-   * <em>replaces</em> whatever it had staged before: this map holds at most one current entry per
-   * pool id, so overwriting the old value is exactly upstream's {@code updateFutureVRFKeyHash}
-   * deleting the superseded future vrf from {@code psVRFKeyHashes} before inserting the new one
-   * (Pool.hs:283-293) — the old value is no longer present in {@link #poolFutureVrfKeyHashes} once
-   * put() has overwritten the entry, so it reads as "no longer claimed" with no separate removal
-   * step.
-   */
-  private CertState applyPoolRegisterCert(String poolIdHex, long deposit, String vrfHex) {
-    boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
-    return new CertState(
-        stakeDeposits,
-        delegations,
-        // LED8-2: a re-registration preserves the deposit the original registration paid
-        // (upstream Shelley/Rules/Pool.hs:262-306 keeps the stake pool's deposit on re-register;
-        // only a new pool records one). Overwriting it refunded the wrong amount at retirement.
-        isNewPool ? put(poolDeposits, poolIdHex, deposit) : poolDeposits,
-        drepDeposits,
-        voteDelegations,
-        isNewPool ? put(poolVrfKeyHashes, poolIdHex, vrfHex) : poolVrfKeyHashes,
-        isNewPool ? poolFutureVrfKeyHashes : put(poolFutureVrfKeyHashes, poolIdHex, vrfHex),
+        poolBlsKeys,
+        poolFutureBlsKeys,
         committee);
   }
 
@@ -575,6 +601,8 @@ public record CertState(
     private Map<Credential, Cert.DRep> voteDelegations;
     private Map<String, String> poolVrfKeyHashes;
     private Map<String, String> poolFutureVrfKeyHashes;
+    private Map<String, String> poolBlsKeys;
+    private Map<String, String> poolFutureBlsKeys;
     private boolean ownStake;
     private boolean ownDelegations;
     private boolean ownPools;
@@ -582,6 +610,8 @@ public record CertState(
     private boolean ownVotes;
     private boolean ownVrf;
     private boolean ownFutureVrf;
+    private boolean ownBls;
+    private boolean ownFutureBls;
     // NDC-4 K: the committee seam is an immutable value; tags 14/15 replace it wholesale.
     private ConstitutionalCommitteeState committee;
 
@@ -605,6 +635,8 @@ public record CertState(
       voteDelegations = base.voteDelegations;
       poolVrfKeyHashes = base.poolVrfKeyHashes;
       poolFutureVrfKeyHashes = base.poolFutureVrfKeyHashes;
+      poolBlsKeys = base.poolBlsKeys;
+      poolFutureBlsKeys = base.poolFutureBlsKeys;
       committee = base.committee;
       if (detach && base.isLive()) {
         stake();
@@ -614,6 +646,8 @@ public record CertState(
         votes();
         vrf();
         futureVrf();
+        bls();
+        futureBls();
       }
     }
 
@@ -630,6 +664,8 @@ public record CertState(
           new LiveMap<>(() -> voteDelegations),
           new LiveMap<>(() -> poolVrfKeyHashes),
           new LiveMap<>(() -> poolFutureVrfKeyHashes),
+          new LiveMap<>(() -> poolBlsKeys),
+          new LiveMap<>(() -> poolFutureBlsKeys),
           committee);
     }
 
@@ -646,6 +682,8 @@ public record CertState(
           || ownVotes
           || ownVrf
           || ownFutureVrf
+          || ownBls
+          || ownFutureBls
           || committee != base.committee)) {
         return base;
       }
@@ -656,7 +694,9 @@ public record CertState(
               || ownDReps
               || ownVotes
               || ownVrf
-              || ownFutureVrf)) {
+              || ownFutureVrf
+              || ownBls
+              || ownFutureBls)) {
         // Committee-only change from a LIVE base: every map is still the base's live map, which the
         // canonical constructor would keep live (NDC fix2, item 2). Return a value instead.
         return base.detachedWith(committee);
@@ -669,6 +709,8 @@ public record CertState(
           voteDelegations,
           poolVrfKeyHashes,
           poolFutureVrfKeyHashes,
+          poolBlsKeys,
+          poolFutureBlsKeys,
           committee);
     }
 
@@ -695,7 +737,8 @@ public record CertState(
             applyPoolRegisterCert(
                 java.util.HexFormat.of().formatHex(p.poolId()),
                 poolDeposit,
-                java.util.HexFormat.of().formatHex(p.vrfKeyHash()));
+                java.util.HexFormat.of().formatHex(p.vrfKeyHash()),
+                blsKeyHexOf(p));
         // Scheduled / governance VState — no immediate effect on these core maps (applied in
         // B2.7):
         case Cert.UpdateDRep ignored -> {}
@@ -787,7 +830,26 @@ public record CertState(
      * present in {@link CertState#poolFutureVrfKeyHashes} once put() has overwritten the entry, so
      * it reads as "no longer claimed" with no separate removal step.
      */
-    private void applyPoolRegisterCert(String poolIdHex, long deposit, String vrfHex) {
+    /**
+     * Fold a {@code PoolRegister} certificate's full effect: the deposit ({@code registerPool}'s
+     * existing semantics), the POOL Sum 6 VRF-key-hash bookkeeping, AND the W49 BLS-key bookkeeping
+     * (cardano-ledger {@code cf400247}, {@code Dijkstra/Rules/Pool.hs:250-268}) that {@link
+     * LedgerValidator#requirePoolBlsKeyNotDuplicated} judges against.
+     *
+     * <p>A brand-new pool id claims its keys as ACTIVE immediately; a re-registration stages them
+     * as FUTURE (POOLREAP-pending), replacing whatever it had staged (upstream's {@code
+     * updateFutureBlsKeyHash}, which deletes the superseded hash unless it equals the active one —
+     * the per-pool map overwrite is exactly that delete-then-insert). A keyless registration
+     * records nothing in the BLS maps (upstream's {@code strictMaybe id Set.insert}: {@code
+     * SNothing} inserts nothing); a keyless re-registration clears the staged future entry, which
+     * is the folded form of the new future params carrying no key.
+     *
+     * @param blsHex the pool's raw 192-byte BLS public key (hex), or {@code null} when the
+     *     registration carries no {@code bls_key}. Stored verbatim (wire bytes, not hashed): the
+     *     rule canonicalises and hashes at judgement time, so the fold needs no cryptography.
+     */
+    private void applyPoolRegisterCert(
+        String poolIdHex, long deposit, String vrfHex, String blsHex) {
       boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
       // LED8-2: a re-registration preserves the deposit the original registration paid (upstream
       // Shelley/Rules/Pool.hs:262-306 keeps the stake pool's deposit on re-register; only a new
@@ -795,9 +857,33 @@ public record CertState(
       if (isNewPool) {
         pools().put(poolIdHex, deposit);
         vrf().put(poolIdHex, vrfHex);
+        if (blsHex != null) {
+          bls().put(poolIdHex, blsHex);
+        }
       } else {
         futureVrf().put(poolIdHex, vrfHex);
+        if (blsHex != null) {
+          futureBls().put(poolIdHex, blsHex);
+        } else {
+          futureBls().remove(poolIdHex);
+        }
       }
+    }
+
+    /**
+     * The pool registration's raw BLS public key (the {@code bls_key} slot's first half, hex), or
+     * {@code null} when the registration is keyless. Reads the slot structurally (array of two byte
+     * strings) without judging sizes — the ledger rule judges those under the armed generation.
+     */
+    private static String blsKeyHexOf(Cert.PoolRegister p) {
+      return p.leiosKeySlot()
+          .map(
+              slot -> {
+                CborReader r = new CborReader(MemorySegment.ofArray(slot));
+                r.readArrayHeader();
+                return HexFormat.of().formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+              })
+          .orElse(null);
     }
 
     // ---- copy-on-first-write accessors ----------------------------------------------------
@@ -856,6 +942,22 @@ public record CertState(
         ownFutureVrf = true;
       }
       return poolFutureVrfKeyHashes;
+    }
+
+    private Map<String, String> bls() {
+      if (!ownBls) {
+        poolBlsKeys = new HashMap<>(poolBlsKeys);
+        ownBls = true;
+      }
+      return poolBlsKeys;
+    }
+
+    private Map<String, String> futureBls() {
+      if (!ownFutureBls) {
+        poolFutureBlsKeys = new HashMap<>(poolFutureBlsKeys);
+        ownFutureBls = true;
+      }
+      return poolFutureBlsKeys;
     }
   }
 
@@ -1007,6 +1109,9 @@ public record CertState(
    *   v2+LED8-2: the v2 array with [vrfEntry*] and [futureVrfEntry*] appended (8 elements);
    *       written only while either VRF-key-hash map is non-empty, so the v2 encoding is
    *       byte-identical otherwise
+   *   v2+W49: the 8-element array with [blsEntry*] and [futureBlsEntry*] appended (10 elements);
+   *       written only while either BLS-key map is non-empty, so every pre-existing encoding is
+   *       byte-identical otherwise. {@code blsEntry = [poolId, blsPubkey]} (raw 192-byte key).
    *   v1: [ 1(version), [stakeEntry*], [delegEntry*], [poolEntry*], [drepEntry*] ] (read-compatible)
    *   stake/drepEntry = [ credTag, credHash, deposit ]   credTag: 1 key, 2 script
    *   delegEntry      = [ credTag, credHash, poolId ]
@@ -1020,25 +1125,33 @@ public record CertState(
     // LED8-2: while neither VRF-key-hash map carries an entry the codec keeps the 6-element
     // [2, deposits, pools, poolDeposits, drepDeposits, rewards] array, so every pre-existing
     // encoding is byte-identical. With either map non-empty it emits the 8-element array with the
-    // two trailing string-to-bytes maps, which decode() reads back.
+    // two trailing string-to-bytes maps, which decode() reads back. W49 extends the same ladder:
+    // with either BLS-key map non-empty it emits the 10-element array with two more trailing
+    // maps (possibly empty VRF maps between).
     boolean extended = !poolVrfKeyHashes.isEmpty() || !poolFutureVrfKeyHashes.isEmpty();
-    w.writeArrayHeader(extended ? 8 : 6);
+    boolean blsExtended = !poolBlsKeys.isEmpty() || !poolFutureBlsKeys.isEmpty();
+    w.writeArrayHeader(blsExtended ? 10 : extended ? 8 : 6);
     w.writeUInt(2); // version
     writeCredLongMap(w, stakeDeposits);
     writeDelegations(w);
     writePoolDeposits(w);
     writeCredLongMap(w, drepDeposits);
     writeVoteDelegations(w);
-    if (extended) {
+    if (extended || blsExtended) {
       writeStringBytesMap(w, poolVrfKeyHashes);
       writeStringBytesMap(w, poolFutureVrfKeyHashes);
+      if (blsExtended) {
+        writeStringBytesMap(w, poolBlsKeys);
+        writeStringBytesMap(w, poolFutureBlsKeys);
+      }
     }
     return w.toByteArray();
   }
 
   /**
-   * Reload a state produced by {@link #encode} (accepts the v1 format, the 6-element v2 format, and
-   * the 8-element v2 format with the two VRF-key-hash maps).
+   * Reload a state produced by {@link #encode} (accepts the v1 format, the 6-element v2 format, the
+   * 8-element v2 format with the two VRF-key-hash maps, and the 10-element v2 format with the two
+   * BLS-key maps appended).
    */
   public static CertState decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
@@ -1054,7 +1167,9 @@ public record CertState(
     Map<Credential, Cert.DRep> votes = version >= 2 ? readVoteDelegations(r) : Map.of();
     Map<String, String> vrfKeyHashes = Map.of();
     Map<String, String> futureVrfKeyHashes = Map.of();
-    if (arity == 8) {
+    Map<String, String> blsKeys = Map.of();
+    Map<String, String> futureBlsKeys = Map.of();
+    if (arity == 8 || arity == 10) {
       if (version != 2) {
         throw new IllegalStateException(
             "cert-state version " + version + " carries no VRF key-hash maps");
@@ -1062,7 +1177,20 @@ public record CertState(
       vrfKeyHashes = readStringBytesMap(r);
       futureVrfKeyHashes = readStringBytesMap(r);
     }
-    return new CertState(stake, deleg, pools, dreps, votes, vrfKeyHashes, futureVrfKeyHashes);
+    if (arity == 10) {
+      blsKeys = readStringBytesMap(r);
+      futureBlsKeys = readStringBytesMap(r);
+    }
+    return new CertState(
+        stake,
+        deleg,
+        pools,
+        dreps,
+        votes,
+        vrfKeyHashes,
+        futureVrfKeyHashes,
+        blsKeys,
+        futureBlsKeys);
   }
 
   private static void writeCredLongMap(CborWriter w, Map<Credential, Long> m) {

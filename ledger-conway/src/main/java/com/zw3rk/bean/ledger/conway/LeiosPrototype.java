@@ -94,9 +94,10 @@ public enum LeiosPrototype {
   }
 
   /**
-   * Optional assertion. {@code w42}; unset lets the genesis decide. {@code w35}, {@code w36} and
-   * {@code w41} are retired generations of earlier builds. Anything else throws. This property does
-   * not arm {@link #W42}.
+   * Optional assertion. {@code w42} (or its {@code w43}/{@code w44}/{@code w45} aliases), or {@code
+   * w49}; unset lets the genesis decide. {@code w35}, {@code w36} and {@code w41} are retired
+   * generations of earlier builds. Anything else throws. This property does not arm {@link #W42} or
+   * {@link #W49}.
    */
   public static final String PROPERTY = "cardano.bean.leios.prototype";
 
@@ -158,10 +159,10 @@ public enum LeiosPrototype {
   /**
    * The generation a dijkstra-genesis declares from its top-level key count and which of the two
    * multi-asset parameter keys it carries. {@value #W42_GENESIS_KEYS} keys with {@link
-   * #W49_MULTI_ASSET_BYTE_KEY} is {@link #W49}; without it, it is {@link #W42} (the genesis
-   * parser holds a 24-key document to exactly one of the two keys, so {@code false} here implies
-   * {@link #W42_MULTI_ASSET_POLICY_KEY} on a well-formed document). Any other count — including
-   * the retired 16-key {@code prototype-2026w36} shape — is refused: it is not {@link #NONE} (that
+   * #W49_MULTI_ASSET_BYTE_KEY} is {@link #W49}; without it, it is {@link #W42} (the genesis parser
+   * holds a 24-key document to exactly one of the two keys, so {@code false} here implies {@link
+   * #W42_MULTI_ASSET_POLICY_KEY} on a well-formed document). Any other count — including the
+   * retired 16-key {@code prototype-2026w36} shape — is refused: it is not {@link #NONE} (that
    * state is a boot without {@code --leios}).
    */
   public static LeiosPrototype forDijkstraKeys(int topLevelKeys, boolean hasMultiAssetByteKey) {
@@ -193,6 +194,32 @@ public enum LeiosPrototype {
   }
 
   /**
+   * The generation a dijkstra-genesis document declares, from its top-level key <b>names</b>. The
+   * same rule as {@link #forDijkstraKeys}, with the well-formedness check the count-and-flag form
+   * leaves to the genesis parser made here: a {@value #W42_GENESIS_KEYS}-key document must carry
+   * exactly one of {@link #W42_MULTI_ASSET_POLICY_KEY} ({@link #W42}) and {@link
+   * #W49_MULTI_ASSET_BYTE_KEY} ({@link #W49}); both or neither is refused, as is any other count.
+   */
+  public static LeiosPrototype forDijkstraDocument(java.util.Set<String> topLevelKeys) {
+    java.util.Objects.requireNonNull(topLevelKeys, "topLevelKeys");
+    if (topLevelKeys.size() != W42_GENESIS_KEYS) {
+      return forDijkstraKeyCount(topLevelKeys.size());
+    }
+    boolean perByte = topLevelKeys.contains(W49_MULTI_ASSET_BYTE_KEY);
+    boolean perPolicy = topLevelKeys.contains(W42_MULTI_ASSET_POLICY_KEY);
+    if (perByte == perPolicy) {
+      throw new IllegalArgumentException(
+          "a 24-key dijkstra-genesis declares no supported Leios generation: it must carry"
+              + " exactly one of "
+              + W49_MULTI_ASSET_BYTE_KEY
+              + " (W49) and "
+              + W42_MULTI_ASSET_POLICY_KEY
+              + " (W42)");
+    }
+    return forDijkstraKeys(topLevelKeys.size(), perByte);
+  }
+
+  /**
    * Refuse a {@link #PROPERTY} value that contradicts {@code detected}. An unset property agrees
    * with whatever the genesis declared.
    */
@@ -219,10 +246,10 @@ public enum LeiosPrototype {
   /**
    * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no assertion; {@code w42} (any case,
    * surrounding blanks ignored) ⇒ that generation, where {@code w43}, {@code 2026w43}, {@code
-   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45}
-   * and {@code rc-2026w45} are aliases for the same W42 line; {@code w49}, {@code 2026w49} and
-   * {@code rc-2026w49} assert the W49 line; anything else, including the retired {@code w35},
-   * {@code w36} and {@code w41} names, throws.
+   * rc-2026w43}, {@code w44}, {@code 2026w44}, {@code rc-2026w44}, {@code w45}, {@code 2026w45} and
+   * {@code rc-2026w45} are aliases for the same W42 line; {@code w49}, {@code 2026w49} and {@code
+   * rc-2026w49} assert the W49 line; anything else, including the retired {@code w35}, {@code w36}
+   * and {@code w41} names, throws.
    */
   public static Optional<LeiosPrototype> resolveOverride(String value) {
     if (value == null || value.isBlank()) {

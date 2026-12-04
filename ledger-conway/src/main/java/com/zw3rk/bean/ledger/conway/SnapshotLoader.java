@@ -2224,7 +2224,7 @@ public final class SnapshotLoader {
     }
     byte[] blsKey =
         r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bksKey = BlsKey = [bstr96, bstr48]
-    PoolParameters.requireWellFormedLeiosKey(blsKey);
+    PoolParameters.requireWellFormedLeiosKeyForActiveGeneration(blsKey);
     r.skipValue(); // bksRegisteredIn (EpochNo)
     return Optional.of(blsKey);
   }

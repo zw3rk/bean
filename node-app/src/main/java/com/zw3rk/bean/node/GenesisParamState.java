@@ -171,8 +171,28 @@ public final class GenesisParamState {
     this.base = List.copyOf(copy);
   }
 
-  /** The parameter name of update key {@code key}, or {@code "key N"}. */
+  /**
+   * The parameter name of update key {@code key}, or {@code "key N"}. Reads the armed process
+   * generation, so key 55 labels correctly on both lines without every diagnostic call site
+   * threading one.
+   */
   public static String nameOfKey(long key) {
+    return nameOfKey(key, com.zw3rk.bean.ledger.conway.LeiosPrototype.active());
+  }
+
+  /**
+   * The parameter name of update key {@code key} under {@code generation}, or {@code "key N"}. Key
+   * 55 is {@code refInputsCostPerMultiAssetPolicy} on W42 and {@code
+   * refInputsCostPerMultiAssetByte} from W49 (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a> renamed it); every
+   * other key is generation-independent.
+   */
+  public static String nameOfKey(long key, com.zw3rk.bean.ledger.conway.LeiosPrototype generation) {
+    if (key == 55
+        && generation != null
+        && generation.atLeast(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49)) {
+      return "refInputsCostPerMultiAssetByte";
+    }
     if (key == 14) {
       return "protocolVersion";
     }

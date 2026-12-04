@@ -182,6 +182,7 @@ final class PredicateMapping {
           "DisallowedProposalDuringBootstrap",
           "StakePoolVrfKeyAlreadyRegistered",
           "BlsKeyInvalidProofOfPossession",
+          "BlsKeyAlreadyRegistered",
           "BootstrapAddrAttrsTooBig",
           "BadTranslation",
           // NDC-B5: the MEMPOOL rule's text failure (LEDGER Sum 7). FixtureRunner drops the

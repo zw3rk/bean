@@ -219,9 +219,7 @@ final class BootConfigStage {
     GenesisInjectionHolder genesisInjection =
         GenesisInjectionHolder.forBoot(
             shelleyGenesisJson,
-            shelleyGenesisFile == null
-                ? null
-                : shelleyGenesisFile.toAbsolutePath().getParent());
+            shelleyGenesisFile == null ? null : shelleyGenesisFile.toAbsolutePath().getParent());
     // Fail-closed typo guard, once, up front: an unrecognised label on a public Cardano magic is
     // a mistyped public network name, and later seams (target resolution, schedule derivation,
     // snapshot overlay) each assume a previous stage already refused it. Running the guard here —
@@ -296,7 +294,8 @@ final class BootConfigStage {
       if (leiosPrototype.atLeast(LeiosPrototype.W42)) {
         // Entries 46-53 from the genesis. Not spliced into the served array: a from-genesis
         // boot still serves its Conway parameters, and a 46-entry array stays 46 entries.
-        // The W49 rename changed only the genesis key, so the served entries are identical.
+        // The W49 rename changed only the genesis key (entry 52 is the per-multi-asset-byte
+        // basis under W49, the per-policy one under W42), so the served entries are read alike.
         com.zw3rk.bean.ledger.conway.DijkstraW41Parameters.installInitialEntries(
             dijkstraGenesis.orElseThrow().parameterEntries());
       }

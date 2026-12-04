@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
@@ -39,8 +40,8 @@ import java.util.Optional;
  *       {@code [current, StrictMaybe future]}. The future uses the list form of {@code StrictMaybe}
  *       ({@code []} / {@code [x]}), not {@code encodeNullStrictMaybe}. A committee is {@code
  *       encCBOR . toList . leiosCommitteeSeats}: a definite array of seats. A seat is {@code
- *       [#6.30([n, d]), StrictMaybe bytes96]} and that key is also list-form, 96 bytes, with no
- *       proof of possession.
+ *       [#6.30([n, d]), StrictMaybe bytes]} and that key is also list-form with no proof of
+ *       possession: 96 bytes below W49, 192 bytes (uncompressed) from W49.
  *   <li>{@code GetStakePoolState} result ({@code :551-588}): {@code map<poolId,
  *       QueryResultStakePoolState>}. The value is a 14-field array. {@code BlsKeyState}, metadata,
  *       delegators, retiring and future parameters use {@code encodeNullStrictMaybe} ({@code f6} or
@@ -83,7 +84,10 @@ final class W42StakingQueries {
 
   private W42StakingQueries() {}
 
-  /** One committee seat: a stake ratio and, when the member has a key, 96 verification bytes. */
+  /**
+   * One committee seat: a stake ratio and, when the member has a key, the registered verification
+   * bytes — 96 below W49, 192 (uncompressed) from W49.
+   */
   record Seat(Ratio weight, byte[] verificationKey) {
 
     Seat {
@@ -108,12 +112,18 @@ final class W42StakingQueries {
     }
   }
 
-  /** {@code BlsKeyState = [[pk96, pop48], epoch]}. Null on the wire is {@code SNothing}. */
+  /**
+   * {@code BlsKeyState}. Below W49 the ledger keeps the proof: {@code [[pk96, pop48], epoch]}; from
+   * W49 (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6226">#6226</a>) it does not: {@code
+   * [pk192, epoch]}. A {@code null} {@code possessionProof} is the W49 shape. Null on the wire is
+   * {@code SNothing}.
+   */
   record BlsKeyState(byte[] publicKey, byte[] possessionProof, BigInteger epoch) {
 
     BlsKeyState {
       publicKey = publicKey.clone();
-      possessionProof = possessionProof.clone();
+      possessionProof = possessionProof == null ? null : possessionProof.clone();
     }
 
     @Override
@@ -123,7 +133,7 @@ final class W42StakingQueries {
 
     @Override
     public byte[] possessionProof() {
-      return possessionProof.clone();
+      return possessionProof == null ? null : possessionProof.clone();
     }
   }
 
@@ -271,7 +281,10 @@ final class W42StakingQueries {
   }
 
   private static byte[] readVerificationKey(CborReader r) {
-    return readBytes(r, 96);
+    // W49 seats carry the 192-byte uncompressed key (#6290); below W49 the 96-byte compressed one.
+    return LeiosPrototype.active().atLeast(LeiosPrototype.W49)
+        ? readBytes(r, 192)
+        : readBytes(r, 96);
   }
 
   private static void writeSeats(CborWriter w, List<Seat> seats) {
@@ -344,6 +357,11 @@ final class W42StakingQueries {
     if (n != 2) {
       throw new CborException("BlsKeyState is 2 fields, not " + n);
     }
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      // W49: [pk192, epoch] — the ledger state keeps the key but not the proof (#6226), so the
+      // query answer carries no proof either.
+      return new BlsKeyState(readBytes(r, 192), null, r.readBigInteger());
+    }
     long keyLen = r.readArrayHeader();
     if (keyLen != 2) {
       throw new CborException("BlsKey is 2 fields, not " + keyLen);
@@ -352,6 +370,11 @@ final class W42StakingQueries {
   }
 
   private static void writeBlsKeyState(CborWriter w, BlsKeyState key) {
+    if (key.possessionProof == null) {
+      // W49: [pk192, epoch], no proof (#6226).
+      w.writeArrayHeader(2).writeBytes(key.publicKey).writeInteger(key.epoch);
+      return;
+    }
     w.writeArrayHeader(2)
         .writeArrayHeader(2)
         .writeBytes(key.publicKey)
@@ -385,8 +408,11 @@ final class W42StakingQueries {
       if (keyLen != 2) {
         throw new CborException("future leios key is 2 fields, not " + keyLen);
       }
-      leiosPk = readBytes(r, 96);
-      leiosPop = readBytes(r, 48);
+      // The future parameters echo the registration certificate, proof included: sizes are the
+      // generation's ([bstr96, bstr48] below W49, [bstr192, bstr96] at W49).
+      boolean w49 = LeiosPrototype.active().atLeast(LeiosPrototype.W49);
+      leiosPk = readBytes(r, w49 ? 192 : 96);
+      leiosPop = readBytes(r, w49 ? 96 : 48);
     }
     BigInteger pledge = r.readBigInteger();
     BigInteger cost = r.readBigInteger();

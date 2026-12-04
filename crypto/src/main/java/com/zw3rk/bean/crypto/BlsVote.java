@@ -76,12 +76,25 @@ public final class BlsVote {
 
   /**
    * The uncompressed registered-key proof-of-possession size (bytes): {@code x ‖ y} over Fp,
-   * big-endian. The rc-2026w49 ledger carries pool proofs this way (dijkstra.cddl {@code bls_key
-   * = [bytes .size 192, bytes .size 96]}, cardano-ledger #6290); like the key, the message it
-   * proves is still the 96-byte <em>compressed</em> key (cardano-base {@code
+   * big-endian. The rc-2026w49 ledger carries pool proofs this way (dijkstra.cddl {@code bls_key =
+   * [bytes .size 192, bytes .size 96]}, cardano-ledger #6290); like the key, the message it proves
+   * is still the 96-byte <em>compressed</em> key (cardano-base {@code
    * verKeyToCompressedByteString}).
    */
   public static final int UNCOMPRESSED_POSSESSION_PROOF_SIZE = 2 * SIGNATURE_SIZE;
+
+  /**
+   * Uncompressed G2 public-key size (bytes) — the W49 {@code bls_pubkey} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>).
+   */
+  public static final int PUBLIC_KEY_SIZE_W49 = 192;
+
+  /**
+   * Uncompressed G1 proof-of-possession size (bytes) — the W49 {@code bls_possession_proof}
+   * (#6290). The message is still the COMPRESSED key under the same PoP DST; only the signature
+   * encoding is uncompressed.
+   */
+  public static final int POSSESSION_PROOF_SIZE_W49 = UNCOMPRESSED_POSSESSION_PROOF_SIZE;
 
   /**
    * Order of the prime-order subgroups (the BLS12-381 scalar field). Public because the backend
@@ -180,10 +193,10 @@ public final class BlsVote {
     }
 
     /**
-     * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the
-     * point at infinity and checking subgroup membership — the decode half of cardano-base's
-     * {@code rawDecodeFixedSized} for {@code PossessionProofDSIGN} plus the check verification
-     * performs. A backend without curve arithmetic cannot answer.
+     * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the point
+     * at infinity and checking subgroup membership — the decode half of cardano-base's {@code
+     * rawDecodeFixedSized} for {@code PossessionProofDSIGN} plus the check verification performs. A
+     * backend without curve arithmetic cannot answer.
      */
     default byte[] compressG1Point(byte[] uncompressed) {
       throw new UnsupportedOperationException(
@@ -199,6 +212,58 @@ public final class BlsVote {
         byte[] compressedPublicKey, byte[] uncompressedProof, PopDst dst) {
       throw new UnsupportedOperationException(
           getClass().getName() + " cannot decode a BLS12-381 G1 point");
+    }
+
+    /**
+     * The 192-byte <b>uncompressed</b> G2 public key for a secret key (W49 {@code bls_pubkey}).
+     * Default throws: a backend without uncompressed serialization cannot answer.
+     */
+    default byte[] publicKeyUncompressed(BigInteger secretKey) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot serialize an uncompressed BLS12-381 G2 key");
+    }
+
+    /**
+     * The W49 proof of possession: {@code sk · H_DST(compressedKey96)} in G1, 96 bytes
+     * <b>uncompressed</b> (cardano-ledger #6290: same message and DST as {@link
+     * #possessionProof(BigInteger, PopDst)}, uncompressed signature encoding). Default throws.
+     */
+    default byte[] possessionProofUncompressed(BigInteger secretKey, PopDst dst) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot create an uncompressed BLS12-381 proof of possession");
+    }
+
+    /**
+     * Verify a W49 proof of possession: {@code key} is the 192-byte uncompressed G2 key, {@code
+     * proof} the 96-byte uncompressed G1 proof, both fully validated (on-curve, non-infinity,
+     * subgroup) before the pairing. Returns {@code false} — never throws — on malformed input.
+     * Default throws: a backend without uncompressed deserialization cannot answer.
+     */
+    default boolean verifyPossessionProofUncompressed(byte[] key, byte[] proof, PopDst dst) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot verify an uncompressed BLS12-381 proof of possession");
+    }
+
+    /**
+     * The canonical 192-byte G2 encoding of an uncompressed W49 {@code bls_pubkey}: decode
+     * (on-curve, non-infinity) then re-serialize, so non-canonical-but-decodable inputs map to
+     * their point's bytes. Throws on undecodable input (malformed sizes throw in the facade, not
+     * here). Default throws: a backend without uncompressed deserialization cannot answer.
+     */
+    default byte[] canonicalBlsPublicKeyW49(byte[] key) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot canonicalise an uncompressed BLS12-381 public key");
+    }
+
+    /**
+     * The 96-byte compressed G2 encoding of an uncompressed W49 {@code bls_pubkey}: decode
+     * (on-curve, non-infinity, subgroup) then compress, so the committee seats the same key form
+     * the vote path verifies. Throws on undecodable input (malformed sizes throw in the facade, not
+     * here). Default throws: a backend without uncompressed deserialization cannot answer.
+     */
+    default byte[] compressedBlsPublicKeyW49(byte[] key) {
+      throw new UnsupportedOperationException(
+          getClass().getName() + " cannot compress an uncompressed BLS12-381 public key");
     }
 
     /** Reference {@code verify_cert_fa_pure}: the aggregate check under {@code Σ pk}. */
@@ -363,6 +428,21 @@ public final class BlsVote {
     }
 
     @Override
+    public byte[] publicKeyUncompressed(BigInteger secretKey) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] possessionProofUncompressed(BigInteger secretKey, PopDst dst) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyPossessionProofUncompressed(byte[] key, byte[] proof, PopDst dst) {
+      throw missing();
+    }
+
+    @Override
     public boolean fastAggregateVerifyLeios(
         List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
       throw missing();
@@ -438,7 +518,7 @@ public final class BlsVote {
   }
 
   /** Uncompressed G2 public-key size (bytes): {@code x ‖ y} over Fp2, big-endian. */
-  public static final int UNCOMPRESSED_PUBLIC_KEY_SIZE = 192;
+  public static final int UNCOMPRESSED_PUBLIC_KEY_SIZE = PUBLIC_KEY_SIZE_W49;
 
   /**
    * Compress a 192-byte uncompressed G2 public key to its 96-byte compressed form, checking
@@ -453,8 +533,8 @@ public final class BlsVote {
 
   /**
    * Serialize a 96-byte compressed G2 public key to its 192-byte uncompressed form ({@code x ‖ y}
-   * over Fp2, big-endian) — the form the rc-2026w49 pool registration carries the key in. The
-   * proof of possession still signs the 96-byte <em>compressed</em> key.
+   * over Fp2, big-endian) — the form the rc-2026w49 pool registration carries the key in. The proof
+   * of possession still signs the 96-byte <em>compressed</em> key.
    */
   public static byte[] serializeG2PublicKey(byte[] compressed) {
     return use().serializeG2PublicKey(compressed);
@@ -772,8 +852,8 @@ public final class BlsVote {
 
   /**
    * Serialize a 48-byte compressed G1 point to its 96-byte uncompressed form ({@code x ‖ y} over
-   * Fp, big-endian) — the form the rc-2026w49 pool registration carries the proof of possession
-   * in. The message the proof signs stays the 96-byte <em>compressed</em> key.
+   * Fp, big-endian) — the form the rc-2026w49 pool registration carries the proof of possession in.
+   * The message the proof signs stays the 96-byte <em>compressed</em> key.
    */
   public static byte[] serializeG1Point(byte[] compressed) {
     Objects.requireNonNull(compressed, "compressed");
@@ -785,8 +865,8 @@ public final class BlsVote {
   }
 
   /**
-   * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the point
-   * at infinity and checking subgroup membership.
+   * Compress a 96-byte uncompressed G1 point to its 48-byte compressed form, rejecting the point at
+   * infinity and checking subgroup membership.
    */
   public static byte[] compressG1Point(byte[] uncompressed) {
     Objects.requireNonNull(uncompressed, "uncompressed");
@@ -816,6 +896,72 @@ public final class BlsVote {
     return use()
         .verifyUncompressedPossessionProof(
             compressedPublicKey.clone(), uncompressedProof.clone(), dst);
+  }
+
+  /**
+   * The 192-byte <b>uncompressed</b> G2 public key for {@code secretKey} — the W49 {@code
+   * bls_pubkey} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>).
+   */
+  public static byte[] publicKeyW49(BigInteger secretKey) {
+    return use().publicKeyUncompressed(secretKey);
+  }
+
+  /**
+   * The W49 proof of possession for {@code secretKey} under an explicit PoP tag: {@code sk ·
+   * H_DST(compressedKey96)} in G1, 96 bytes uncompressed. Same message and DST as {@link
+   * #possessionProof(BigInteger, PopDst)}; only the signature encoding is uncompressed.
+   */
+  public static byte[] possessionProofW49(BigInteger secretKey, PopDst dst) {
+    return use().possessionProofUncompressed(secretKey, dst);
+  }
+
+  /**
+   * Verify a W49 proof of possession under an explicit PoP tag: {@code key} is the 192-byte
+   * uncompressed G2 key, {@code proof} the 96-byte uncompressed G1 proof. Returns {@code false}
+   * (never throws) on malformed input, so one bad registration cannot take a committee down.
+   */
+  public static boolean verifyPossessionProofW49(byte[] key, byte[] proof, PopDst dst) {
+    if (key == null
+        || proof == null
+        || key.length != PUBLIC_KEY_SIZE_W49
+        || proof.length != POSSESSION_PROOF_SIZE_W49) {
+      return false;
+    }
+    // One convention, both generations: malformed input is false; a backend problem throws (no
+    // backend installed, or a backend without the uncompressed arm). The ledger rule decides what
+    // a missing W49 arm means (fail-open, logged once), and boot probes the round trip first, so
+    // production never reaches the throw.
+    return use().verifyPossessionProofUncompressed(key, proof, dst);
+  }
+
+  /**
+   * The canonical 192-byte G2 encoding of an uncompressed W49 {@code bls_pubkey} (decode then
+   * re-serialize). The duplicate-key rule hashes this, never the wire bytes. Throws (never false)
+   * on undecodable input and on a backend without the uncompressed arm.
+   */
+  public static byte[] canonicalPublicKeyW49(byte[] key) {
+    if (key == null || key.length != PUBLIC_KEY_SIZE_W49) {
+      throw new IllegalArgumentException(
+          "W49 bls_pubkey must be 192 bytes but found " + (key == null ? "null" : key.length));
+    }
+    return use().canonicalBlsPublicKeyW49(key);
+  }
+
+  /**
+   * The 96-byte compressed G2 encoding of an uncompressed W49 {@code bls_pubkey} — the form a
+   * committee seat carries (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a> seats the registered
+   * key, and the vote path verifies 96-byte keys). Fully validating (on-curve, non-infinity,
+   * subgroup); throws (never a partial key) on undecodable input and on a backend without the
+   * uncompressed arm.
+   */
+  public static byte[] compressedPublicKeyW49(byte[] key) {
+    if (key == null || key.length != PUBLIC_KEY_SIZE_W49) {
+      throw new IllegalArgumentException(
+          "W49 bls_pubkey must be 192 bytes but found " + (key == null ? "null" : key.length));
+    }
+    return use().compressedBlsPublicKeyW49(key);
   }
 
   /**

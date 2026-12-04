@@ -82,8 +82,8 @@ public enum MonitoredRule {
    * 32/16/16-bit pointer from version 9 ({@link Addresses#outputAddressViolation}). An address both
    * checks refuse is rejected as before; only the tightening is monitored. Since F4 the output
    * decoder refuses the version-9 tightenings of a Conway or Dijkstra output itself, and a Babbage
-   * block decoded by its era arm has its trailing bytes refused at version 7, so on a decoded
-   * block this counts only what a Babbage output read without its era adds.
+   * block decoded by its era arm has its trailing bytes refused at version 7, so on a decoded block
+   * this counts only what a Babbage output read without its era adds.
    */
   OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce"),
 
@@ -95,6 +95,15 @@ public enum MonitoredRule {
    * forge; monitored here on the follow path, like every newly-added rule, pending soak evidence.
    */
   POOL_VRF_DUPLICATE("cardano.bean.poolVrfDuplicate.blockEnforce"),
+
+  /**
+   * {@code BlsKeyAlreadyRegistered} (POOL Sum 8): on the W49 Leios line only (cardano-ledger {@code
+   * cf400247}, {@code Dijkstra/Rules/Pool.hs:250-268}), a pool registration reusing a BLS key
+   * already registered to (or staged by) a different pool. Enforced unconditionally at mempool
+   * admission and forge; monitored here on the follow path, like every newly-added rule, pending
+   * soak evidence.
+   */
+  POOL_BLS_DUPLICATE("cardano.bean.poolBlsDuplicate.blockEnforce"),
 
   /**
    * D-BSIZE, {@code WrongBlockBodySizeBBODY}: the header's declared {@code block_body_size} must

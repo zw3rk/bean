@@ -297,10 +297,11 @@ public final class LeiosSeatCommittee {
       // so a node without --leios does not change seats.
       case NONE -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
       // W42 keeps the w36 cutoff: seatedLeiosCandidates is unchanged from the live line.
-      case W42 -> selectTopByCount(distribution, params.committeeSize());
-      // W49 keeps the same cutoff: selectLeiosCommittee is unchanged at the rc-2026w49 pin
-      // (cardano-ledger State/Leios.hs: top committeeSize by stake, ties by ascending pool id).
-      case W49 -> selectTopByCount(distribution, params.committeeSize());
+      case W42 -> selectTopByCount(distribution, params.committeeSize(), LeiosPrototype.W42);
+      // W49 keeps the same cutoff (seatedLeiosCandidates is unchanged by #6290/#6226/#6263):
+      // the wire moves encodings, not the selection rule. Only the seat KEYING changes (no PoP
+      // at seating; the registered 192-byte key is compressed to the 96-byte vote form).
+      case W49 -> selectTopByCount(distribution, params.committeeSize(), LeiosPrototype.W49);
     };
   }
 
@@ -324,16 +325,34 @@ public final class LeiosSeatCommittee {
    * committeeSize == 0} yields the EMPTY committee ({@code selectLeiosCommittee _ _ 0 _ =
    * emptyLeiosCommittee}) — not an unbounded one.
    *
-   * <p>Each seat is keyed exactly as under w35: {@code mkLeiosCommittee} keys it only if its
-   * registered proof of possession verifies, and a bad proof drops the seat to keyless rather than
-   * removing it, so one bad registration cannot shift every seat above it.
+   * <p>Each seat is keyed W42-style: {@code mkLeiosCommittee} keys it only if its registered proof
+   * of possession verifies, and a bad proof drops the seat to keyless rather than removing it, so
+   * one bad registration cannot shift every seat above it. For the W49 keying (compress, no PoP at
+   * seating) see {@link #selectTopByCount(List, long, LeiosPrototype)}.
    *
    * @throws IllegalArgumentException if {@code committeeSize} is negative, if a pool id repeats, or
    *     if the selected committee would exceed the {@code word16} seat space
    */
   public static LeiosSeatCommittee selectTopByCount(
       List<LeiosBlsStake> distribution, long committeeSize) {
+    return selectTopByCount(distribution, committeeSize, LeiosPrototype.W42);
+  }
+
+  /**
+   * {@code selectTopByCount} under an explicit generation. The cutoff is generation-independent
+   * (W42 and W49 share {@code seatedLeiosCandidates}); the generation chooses the seat KEYING: W42
+   * keys a seat iff its registered proof of possession verifies, W49 keys it with the compressed
+   * form of the registered 192-byte key — the proof was already checked at registration ({@code
+   * Rules/Pool.hs:checkBlsKeyPoP}) and the state keeps none ({@code
+   * State/StakePool.hs:BlsKeyState}). Any other generation keys W42-style.
+   *
+   * @throws IllegalArgumentException if {@code committeeSize} is negative, if a pool id repeats, or
+   *     if the selected committee would exceed the {@code word16} seat space
+   */
+  public static LeiosSeatCommittee selectTopByCount(
+      List<LeiosBlsStake> distribution, long committeeSize, LeiosPrototype prototype) {
     Objects.requireNonNull(distribution, "distribution");
+    Objects.requireNonNull(prototype, "prototype");
     if (committeeSize < 0) {
       throw new IllegalArgumentException(
           "leiosCommitteeSize must not be negative, got " + committeeSize);
@@ -344,11 +363,13 @@ public final class LeiosSeatCommittee {
       throw new IllegalArgumentException(
           "Leios committee of " + size + " seats exceeds the word16 seat space");
     }
-    // As in the w35 rule, the PoP tag travels with the selection rule (see LeiosPopDst).
-    BlsVote.PopDst popDst = LeiosPopDst.forPrototype(LeiosPrototype.W42);
+    boolean w49 = prototype.atLeast(LeiosPrototype.W49);
+    // As in the w35 rule, the PoP tag travels with the selection rule (see LeiosPopDst) — but
+    // only below W49, which verifies no proof at seating.
+    BlsVote.PopDst popDst = w49 ? null : LeiosPopDst.forPrototype(LeiosPrototype.W42);
     List<Seat> selected = new ArrayList<>(size);
     for (int i = 0; i < size; i++) {
-      selected.add(seatFor(ordered.get(i), popDst));
+      selected.add(w49 ? seatForW49(ordered.get(i)) : seatFor(ordered.get(i), popDst));
     }
     return new LeiosSeatCommittee(List.copyOf(selected));
   }
@@ -366,6 +387,32 @@ public final class LeiosSeatCommittee {
         key != null && BlsVote.verifyPossessionProof(key, entry.blsPossessionProof(), popDst);
     return new Seat(
         entry.sigmaNumerator(), entry.sigmaDenominator(), keyed ? key : null, entry.poolId());
+  }
+
+  /**
+   * {@code mkLeiosCommittee}'s per-seat rule under W49 (cardano-ledger {@code
+   * State/Leios.hs:honouredKey}): the seat carries the registered key, period — no proof is
+   * verified here because the registration rule already rejected bad proofs and the state keeps
+   * none. Age-honouring is enforced one layer up, at the key lookup ({@code
+   * LeiosLedgerCertVerifier#frozenKeyLookup} and the N2C mark lookup drop expired keys before the
+   * join), so an entry that reaches this method is honoured by construction.
+   *
+   * <p>The seat carries the 96-byte COMPRESSED form of the registered 192-byte key — the form the
+   * vote path verifies ({@code LeiosVoteTally} takes 96-byte committee keys). Anything unusable
+   * (absent, wrong size, undecodable, non-subgroup, no backend arm) seats keyless rather than
+   * shifting every seat above it, the same no-shift discipline as a bad PoP below W49.
+   */
+  private static Seat seatForW49(LeiosBlsStake entry) {
+    byte[] key = entry.blsPublicKey();
+    byte[] compressed = null;
+    if (key != null) {
+      try {
+        compressed = BlsVote.compressedPublicKeyW49(key);
+      } catch (RuntimeException unusable) {
+        compressed = null;
+      }
+    }
+    return new Seat(entry.sigmaNumerator(), entry.sigmaDenominator(), compressed, entry.poolId());
   }
 
   /** The seats in index order — index {@code i} is the {@code word16} a vote carries. */

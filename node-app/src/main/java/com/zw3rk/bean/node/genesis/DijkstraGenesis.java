@@ -54,7 +54,8 @@ import java.util.Optional;
  *
  *   w41  … the w36 document, plus EIGHT more required parameters (perasMinCandidateBlockAge,
  *          perasHealingFactor, perasCertBoost, perasTargetCommitteeSize, perasBootstrapRound,
- *          perasQuorumThresholdSafetyMargin, refInputsCostPerMultiAssetPolicy,
+ *          perasQuorumThresholdSafetyMargin, refInputsCostPerMultiAssetPolicy (W42) /
+ *          refInputsCostPerMultiAssetByte (W49, cardano-ledger #6263),
  *          refInputsCostPerDatumByte)
  *
  *   w49  … the w42 document with ONE key renamed: {@code refInputsCostPerMultiAssetPolicy} is
@@ -70,20 +71,22 @@ import java.util.Optional;
  * all nine Leios keys are parsed there with {@code .:}, i.e. REQUIRED. A file carrying some but not
  * all of them is a corrupt config. This reader says so instead of guessing.
  *
- * <p>The generation is the top-level key count plus which multi-asset key the document carries,
- * not a sentinel: 24 keys is W42 with {@code refInputsCostPerMultiAssetPolicy} and W49 with
- * {@code refInputsCostPerMultiAssetByte} ({@link #multiAssetByteKey}). Any other count parses
- * when the groups it does carry are well formed, and {@link #prototype()} then refuses it. The
- * four ref-script caps are such a document: they are not a Leios generation. W35, W36 and W41
- * are not generations this node arms.
+ * <p>The generation is the top-level key count plus which multi-asset key the document carries, not
+ * a sentinel: 24 keys is W42 with {@code refInputsCostPerMultiAssetPolicy} and W49 with {@code
+ * refInputsCostPerMultiAssetByte} ({@link #multiAssetByteKey}). Any other count parses when the
+ * groups it does carry are well formed, and {@link #prototype()} then refuses it. The four
+ * ref-script caps are such a document: they are not a Leios generation. W35, W36 and W41 are not
+ * generations this node arms.
  *
  * <p>rc-2026w41 adds a second group the same way: cardano-ledger {@code
  * 505fa72260632fca6df33e18e18719730bf9a460} {@code PParams.hs:442-468} parses the eight keys with
  * {@code .:} ({@code perasBootstrapRound} is a {@code StrictMaybe Word32}: the key is required, its
  * value may be {@code null}), and the live w40a line ({@code d93c6546} {@code :361-379}) has none
- * of them. All eight together with the nine Leios keys is the 24-key W42 document. Some of the
- * eight, or the eight without the nine, is refused by name. The class that holds those eight values
- * is still named {@code W41GenesisParams}.
+ * of them. All eight together with the nine Leios keys is the 24-key W42 document. rc-2026w49 keeps
+ * the eight in the same positions and renames the seventh to {@code refInputsCostPerMultiAssetByte}
+ * (cardano-ledger <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a>).
+ * Some of the eight, a mix of both spellings, or the eight without the nine, is refused by name.
+ * The class that holds those eight values is still named {@code W41GenesisParams}.
  *
  * <p>bean models only what it consumes. The ref-script cost parameters and {@code minPoolMargin}
  * are read by nothing here, so they are not modelled and their absence or renaming cannot stop bean
@@ -144,9 +147,9 @@ public record DijkstraGenesis(
    *
    * @param perasBootstrapRound empty for the genesis's {@code null}
    * @param refInputsCostPerMultiAssetPolicy the multi-asset reference-input cost ({@code Coin},
-   *     served index 55), read from {@code refInputsCostPerMultiAssetPolicy} before the
-   *     rc-2026w49 rename and from {@code refInputsCostPerMultiAssetByte} after; the component
-   *     keeps the pre-rename name so its readers do not churn with the genesis key
+   *     served index 55), read from {@code refInputsCostPerMultiAssetPolicy} before the rc-2026w49
+   *     rename and from {@code refInputsCostPerMultiAssetByte} after; the component keeps the
+   *     pre-rename name so its readers do not churn with the genesis key
    * @param plutusV4CostModel the {@code plutusV4CostModel} vector: exactly {@link
    *     #PLUTUS_V4_COST_MODEL_PARAMS} {@code Int64} values, in PlutusV3's parameter-name order
    */
@@ -157,7 +160,7 @@ public record DijkstraGenesis(
       int perasTargetCommitteeSize,
       java.util.OptionalLong perasBootstrapRound,
       Ratio perasQuorumThresholdSafetyMargin,
-      long refInputsCostPerMultiAssetPolicy,
+      long refInputsCostPerMultiAssetByte,
       long refInputsCostPerDatumByte,
       List<Long> plutusV4CostModel) {
 
@@ -229,7 +232,7 @@ public record DijkstraGenesis(
           perasTargetCommitteeSize,
           perasBootstrapRound,
           perasQuorumThresholdSafetyMargin,
-          refInputsCostPerMultiAssetPolicy,
+          refInputsCostPerMultiAssetByte,
           refInputsCostPerDatumByte);
     }
   }
@@ -271,8 +274,8 @@ public record DijkstraGenesis(
    * refInputsCostPerMultiAssetByte} for the rc-2026w49 Musashi respin (cardano-ledger #6290,
    * cardano-cli #1490). The served parameter (index 55, a Coin) is the same either way; which key
    * the document carries decides the generation (see {@link
-   * com.zw3rk.bean.ledger.conway.LeiosPrototype#forDijkstraKeys}). Exactly one must be present
-   * when the w41 group is.
+   * com.zw3rk.bean.ledger.conway.LeiosPrototype#forDijkstraKeys}). Exactly one must be present when
+   * the w41 group is.
    */
   private static final List<String> MULTI_ASSET_KEYS =
       List.of(
@@ -282,15 +285,15 @@ public record DijkstraGenesis(
   /**
    * The generation this genesis declares, from {@link #topLevelKeys} and which multi-asset key it
    * carries: 24 keys is W49 with the {@code Byte} key, W42 with the {@code Policy} key. Any other
-   * count is refused. A document that parses (the four ref-script caps, for example) is not
-   * thereby a Leios generation.
+   * count is refused. A document that parses (the four ref-script caps, for example) is not thereby
+   * a Leios generation.
    */
   public LeiosPrototype prototype() {
     return LeiosPrototype.forDijkstraKeys(topLevelKeys, multiAssetByteKey);
   }
 
   /**
-   * The eight initial parameter entries (served indices 46–53) of a 24-key genesis. A document with
+   * The eight initial parameter entries (served indices 46–53) of a W42 genesis. A document with
    * any other key count is refused and does not carry them.
    *
    * @throws IllegalStateException when this document is not a 24-key W42 or W49 genesis
@@ -320,7 +323,23 @@ public record DijkstraGenesis(
   public DijkstraW41Parameters.Values w42ParameterEntries() {
     if (prototype() != LeiosPrototype.W42) {
       throw new IllegalStateException(
-          "the rc-2026w41 parameter entries are read only from a 24-key W42 genesis, not "
+          "the rc-2026w41 parameter entries are read only from a W42 genesis, not "
+              + topLevelKeys
+              + " keys");
+    }
+    return parameterEntries();
+  }
+
+  /**
+   * The eight initial parameter entries (served indices 46–53) of a W49 genesis — the same eight
+   * positions, with the per-multi-asset-byte cost basis at entry 52.
+   *
+   * @throws IllegalStateException when this document is not {@link LeiosPrototype#W49}
+   */
+  public DijkstraW41Parameters.Values w49ParameterEntries() {
+    if (prototype() != LeiosPrototype.W49) {
+      throw new IllegalStateException(
+          "the rc-2026w49 parameter entries are read only from a W49 genesis, not "
               + topLevelKeys
               + " keys");
     }
@@ -455,9 +474,9 @@ public record DijkstraGenesis(
     }
     if (presentW41 != 0 && present == 0) {
       throw new IllegalArgumentException(
-          "dijkstra-genesis carries the rc-2026w41 parameters but none of the "
+          "dijkstra-genesis carries the rc-2026w41/rc-2026w49 parameters but none of the "
               + LEIOS_KEYS.size()
-              + " Leios parameters, which rc-2026w41 requires too: missing "
+              + " Leios parameters, which they require too: missing "
               + LEIOS_KEYS);
     }
     if (present == 0) {
@@ -492,12 +511,11 @@ public record DijkstraGenesis(
         perTx,
         presentW41 == 0 ? Optional.empty() : Optional.of(w41Params(m)),
         m.size(),
-        m.containsKey(
-            com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY));
+        m.containsKey(com.zw3rk.bean.ledger.conway.LeiosPrototype.W49_MULTI_ASSET_BYTE_KEY));
   }
 
   /**
-   * The eight w41 values, each checked against its upstream type ({@link W41GenesisParams}).
+   * The eight w41/w49 values, each checked against its upstream type ({@link W41GenesisParams}).
    * Numbers only: like the Leios quorum, a rational is read from its JSON decimal, not from
    * upstream's alternative {@code {numerator, denominator}} object.
    *

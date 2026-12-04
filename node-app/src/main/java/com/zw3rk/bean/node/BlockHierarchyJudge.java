@@ -67,10 +67,10 @@ import java.util.function.LongUnaryOperator;
  * #judge}). The transactions judged here are the raw-parts transactions that projection claims
  * ({@link TxLevelProjection#claimsRawParts}): every hierarchy, and a single-level transaction whose
  * only Dijkstra novelty is its witness set (a guarding redeemer or Plutus V4 witness scripts, from
- * W42), which is one level. It is an ordinary transaction of the era
- * (cardano-ledger pin {@code a8202cd7f3} {@code Dijkstra/Rules/Bbody.hs:358-366} runs LEDGERS over
- * every transaction; {@code 1.22.1.0} {@code :342-345}; the live rc-2026w45 ledger {@code 9df9f98c}
- * {@code :382-389}), so it is judged by the same rules, and a refusal refuses the block.
+ * W42), which is one level. It is an ordinary transaction of the era (cardano-ledger pin {@code
+ * a8202cd7f3} {@code Dijkstra/Rules/Bbody.hs:358-366} runs LEDGERS over every transaction; {@code
+ * 1.22.1.0} {@code :342-345}; the live rc-2026w45 ledger {@code 9df9f98c} {@code :382-389}), so it
+ * is judged by the same rules, and a refusal refuses the block.
  *
  * <p><b>Every transaction the folds claim is judged</b> (W4-C303-9/10). The retired W36 line
  * claimed a single-level guarding-redeemer transaction for the folds without judging it, and this
@@ -112,6 +112,7 @@ public final class BlockHierarchyJudge {
   private final RewardAccountView accounts;
   private final RewardAccountView.Overlay accountsPass;
   private final LedgerValidator.PoolVrfKeyHashSource vrf;
+  private final LedgerValidator.PoolBlsKeyHashSource bls;
   private final boolean certStateRequired;
   private final boolean govStateRequired;
 
@@ -150,6 +151,7 @@ public final class BlockHierarchyJudge {
       RewardAccountView accounts,
       RewardAccountView.Overlay accountsPass,
       LedgerValidator.PoolVrfKeyHashSource vrf,
+      LedgerValidator.PoolBlsKeyHashSource bls,
       boolean certStateRequired,
       boolean govStateRequired,
       CertState certState,
@@ -163,6 +165,7 @@ public final class BlockHierarchyJudge {
         accounts,
         accountsPass,
         vrf,
+        bls,
         certStateRequired,
         govStateRequired,
         certState,
@@ -183,6 +186,7 @@ public final class BlockHierarchyJudge {
       RewardAccountView accounts,
       RewardAccountView.Overlay accountsPass,
       LedgerValidator.PoolVrfKeyHashSource vrf,
+      LedgerValidator.PoolBlsKeyHashSource bls,
       boolean certStateRequired,
       boolean govStateRequired,
       CertState certState,
@@ -196,6 +200,7 @@ public final class BlockHierarchyJudge {
     this.accounts = accounts;
     this.accountsPass = accountsPass;
     this.vrf = vrf;
+    this.bls = bls;
     this.certStateRequired = certStateRequired;
     this.govStateRequired = govStateRequired;
     this.certState = certState;
@@ -272,9 +277,9 @@ public final class BlockHierarchyJudge {
 
   /**
    * Judge the hierarchy {@code bt} at {@code slot} (or the claimed single-level transaction {@code
-   * bt}, which is one level; {@link #isHierarchy}). When it is accepted its
-   * levels are applied to the leg's UTxO overlay and pass account overlay, and the certificate and
-   * governance state it leaves are handed to {@code conway}.
+   * bt}, which is one level; {@link #isHierarchy}). When it is accepted its levels are applied to
+   * the leg's UTxO overlay and pass account overlay, and the certificate and governance state it
+   * leaves are handed to {@code conway}.
    *
    * <p>A hierarchy the folds' projection will not fold ({@link TxLevelProjection#levelsOf} refuses
    * it: today a sub level carrying certificates or governance, which batch b200 is to fold) is
@@ -395,6 +400,7 @@ public final class BlockHierarchyJudge {
     validator.setCertState(certState);
     validator.setGovState(govState);
     validator.setPoolVrfKeyHashSource(vrf);
+    validator.setPoolBlsKeyHashSource(bls);
     // CON4-4: without this the pool-retirement epoch bound is a no-op on the hierarchy path.
     validator.setEpochOfSlot(epochOfSlot);
     if (certStateRequired) {

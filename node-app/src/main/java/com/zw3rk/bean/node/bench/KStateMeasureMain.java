@@ -219,6 +219,9 @@ public final class KStateMeasureMain {
       validator.setRewardAccounts(ledger);
       validator.setValidationCertStateSource(ledger::certStateForValidation);
       validator.setPoolVrfKeyHashSource(ledger::poolVrfKeyHashOwner);
+      // SOAK-WIRE twin: the live BLS-key ownership source, so POOL_BLS_DUPLICATE judges here
+      // as it does on the node (see MonitoredRuleSoakMain).
+      validator.setPoolBlsKeyHashSource(ledger.poolBlsKeyHashSource());
       validator.setTickedLedger(ledger);
       ReplayGovernance.Wiring governed =
           ReplayGovernance.snapshotBoot(

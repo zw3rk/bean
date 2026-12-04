@@ -386,9 +386,17 @@ public final class BlockValidator {
    */
   private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
 
+  /** Null leaves {@code BlsKeyAlreadyRegistered} inert. */
+  private LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource;
+
   /** Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}). */
   public void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
     this.poolVrfKeyHashSource = source;
+  }
+
+  /** Wire the live BLS-ownership source (see {@link #poolBlsKeyHashSource}). */
+  public void setPoolBlsKeyHashSource(LedgerValidator.PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
   }
 
   /**
@@ -1774,8 +1782,8 @@ public final class BlockValidator {
   /**
    * One-line retained range for the wbheld ancestor diagnostic ({@code
    * -Dcardano.bean.multipeer.ledgerGate.ancestorDiag=true}): the recorded per-epoch parameter
-   * history, the scheduled epoch, and whether the slot→epoch schedule is wired. Read-only;
-   * callers log it when a fork's epoch has no parameters.
+   * history, the scheduled epoch, and whether the slot→epoch schedule is wired. Read-only; callers
+   * log it when a fork's epoch has no parameters.
    */
   String diagParamsRange() {
     synchronized (this) {
@@ -2568,6 +2576,9 @@ public final class BlockValidator {
     validator.setTreasury(boundary != null ? boundary.treasury : treasury);
     // WS47 (monitor-only on this path)
     validator.setPoolVrfKeyHashSource(boundary != null ? boundary.vrf : poolVrfKeyHashSource);
+    // W49 (monitor-only on this path): the tip source the duplicate-BLS-key rule reads; boundary
+    // snapshots predate the BLS maps, so the live wiring always applies here.
+    validator.setPoolBlsKeyHashSource(poolBlsKeyHashSource);
     // ISVALID-GAPS item 2 (monitor-only)
     validator.setDRepDelegations(boundary != null ? boundary.drep : drepDelegations);
     validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
@@ -2652,6 +2663,9 @@ public final class BlockValidator {
             legAccounts,
             accountsPass,
             boundary != null ? boundary.vrf : poolVrfKeyHashSource,
+            // The ticked boundary snapshots predate the BLS maps (no BLS ownership in the tick);
+            // the rule stays inert on that path (null source), as VRF does when b.vrf is null.
+            boundary != null ? null : poolBlsKeyHashSource,
             validationCertStateRequired,
             govStateRequired,
             legCertState,

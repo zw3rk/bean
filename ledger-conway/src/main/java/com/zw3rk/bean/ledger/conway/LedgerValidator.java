@@ -838,6 +838,29 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * The live BLS-key ownership source: the pool id (hex), other than {@code excludePoolIdHex},
+   * currently registered — or staged in a pending re-registration — with BLS public-key hash {@code
+   * blsKeyHashHex} (hex of blake2b-256 over the canonical 192-byte key, {@code hashBlsKey}). Empty
+   * when no other pool holds it. Backs {@code BlsKeyAlreadyRegistered} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6226">#6226</a>, {@code
+   * Dijkstra/Rules/Pool.hs:250-268}): the W49 {@code psBlsKeyHashes} membership, queried against
+   * the parent tip exactly like {@link PoolVrfKeyHashSource#owner}.
+   */
+  public interface PoolBlsKeyHashSource {
+    Optional<String> owner(String blsKeyHashHex, String excludePoolIdHex);
+  }
+
+  /** null => {@link #requirePoolBlsKeyNotDuplicated} is not judged (unknown is not a mismatch). */
+  private PoolBlsKeyHashSource poolBlsKeyHashSource;
+
+  /**
+   * Wire the live BLS-ownership source (see {@link #poolBlsKeyHashSource}); null leaves it inert.
+   */
+  public void setPoolBlsKeyHashSource(PoolBlsKeyHashSource source) {
+    this.poolBlsKeyHashSource = source;
+  }
+
+  /**
    * Which amount test the withdrawal rule applies. See {@link #requireWithdrawals(Transaction,
    * RewardAccountView.AccountFacts, WithdrawalRule)}.
    */
@@ -2241,6 +2264,14 @@ public final class LedgerValidator implements AdmissionRules {
       if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
         blockMonitored(
             MonitoredRule.LEIOS_POOL_VRF_OCCURRENCE, () -> requireW42PoolVrfOccurrence(tx));
+        // W49: POOL tag 8 BlsKeyAlreadyRegistered — count-and-log on the follow path, like the
+        // VRF-occurrence rule above; enforced unconditionally at admission/forge instead
+        // (requirePoolVrfKey). A canonical block the network already accepted must never be
+        // rejected here.
+        if (withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+          blockMonitored(
+              MonitoredRule.POOL_BLS_DUPLICATE, () -> requirePoolBlsKeyNotDuplicated(tx));
+        }
       } else {
         blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
       }
@@ -6404,7 +6435,48 @@ public final class LedgerValidator implements AdmissionRules {
         withdrawalPrototype,
         tx,
         rawBody,
-        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed(),
+        skipOwnFutureKeys(tx, rawBody));
+  }
+
+  /**
+   * The pool ids whose registration re-stages exactly their own already-staged future BLS key
+   * (canonical bytes equal): upstream's {@code checkBlsKeyPoP [futureBlsKey]} ({@code
+   * Rules/Pool.hs:305-307}) skips the proof for those, since that key was already judged when it
+   * was staged. The skip set is empty when the verifier has no W49 arm (nothing can be compared),
+   * when the state was not seeded, or when a key does not decode — verifying again is always the
+   * safe direction. A W49-armless verifier still fail-opens the whole check downstream.
+   */
+  private Set<String> skipOwnFutureKeys(Transaction tx, byte[] rawBody) {
+    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49)
+        || rawBody == null
+        || certState.poolFutureBlsKeys().isEmpty()) {
+      return Set.of();
+    }
+    LeiosKeyRegistrationRule.PossessionProofVerifier verifier =
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed();
+    if (verifier == null) {
+      return Set.of();
+    }
+    Set<String> skip = new HashSet<>();
+    for (StakeDelegationCerts.PoolRegistration registration :
+        StakeDelegationCerts.fromTxBody(rawBody).poolRegistrations()) {
+      String stagedHex = certState.poolFutureBlsKeys().get(HEX.formatHex(registration.poolId()));
+      Optional<PoolParameters.BlsKey> slot = registration.params().blsKey(withdrawalPrototype);
+      if (stagedHex == null || slot.isEmpty()) {
+        continue;
+      }
+      try {
+        byte[] staged = verifier.canonicalBlsPublicKeyW49(HEX.parseHex(stagedHex));
+        byte[] offered = verifier.canonicalBlsPublicKeyW49(slot.get().publicKey());
+        if (Arrays.equals(staged, offered)) {
+          skip.add(HEX.formatHex(registration.poolId()));
+        }
+      } catch (RuntimeException undecodable) {
+        // Either side does not decode: verify again (the safe direction).
+      }
+    }
+    return skip;
   }
 
   /**
@@ -6418,10 +6490,14 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>The rule is new in rc-2026w41. The Leios testnet's {@code d93c6546}, the pin {@code
    * a8202cd7f3} and the relays' {@code cardano-ledger-conway-1.22.1.0} store the key unverified
    * (their POOL is Shelley's, {@code Shelley/Rules/Pool.hs}), so it binds under {@link
-   * LeiosPrototype#W42} or later only. The proof is checked under the w41 tag, which {@code
-   * LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO
-   * _POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
-   * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}).
+   * LeiosPrototype#W42} or later only. The proof is checked under the generation's tag, which
+   * {@code LeiosPopDst} selects for the installed verifier ({@code BLS_POP_BLS12381G1_XMD:SHA-256
+   * _SSWU_RO_POP_} over the 96-byte key, cardano-base {@code c1e1ed8d} {@code
+   * cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:267-269, 589-597}). From
+   * {@link LeiosPrototype#W49} the slot is {@code [bstr192, bstr96]} (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>), the message stays
+   * the compressed key under the same tag, and only the signature encoding is uncompressed — the
+   * {@code verifiesW49} arm judges it.
    *
    * <p>The decoded {@link Cert.PoolRegister} does not carry the key, so it is read from the
    * certificate bytes ({@link StakeDelegationCerts#fromTxBody}, the reader the folds use). With no
@@ -6429,21 +6505,59 @@ public final class LedgerValidator implements AdmissionRules {
    * certificate ({@link LeiosKeyRegistrationRule}). The failure carries no structured form yet:
    * {@link HardForkApplyTxErrCodec#encodePoolFailure} writes tag 7, but bean's reject envelope is
    * still the Conway one, which has no tag 7.
+   *
+   * <p>{@code generation} selects both the PoP tag arm and the slot SIZE gate (the split reads
+   * {@link PoolParameters#blsKey(LeiosPrototype)} under this generation), so the two agree even
+   * when the process armed something else — history decodes and unarmed unit tests judge bodies
+   * exactly as an armed node would. Everywhere else the slot gate reads the armed process
+   * generation ({@link PoolParameters#requireWellFormedLeiosKeyForActiveGeneration}): one process
+   * speaks one wire generation.
    */
   public static void requirePoolBlsKeyPossession(
       LeiosPrototype generation,
       Transaction tx,
       byte[] rawBody,
       LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
+    requirePoolBlsKeyPossession(generation, tx, rawBody, verifier, Set.of());
+  }
+
+  /**
+   * As {@link #requirePoolBlsKeyPossession(LeiosPrototype, Transaction, byte[],
+   * LeiosKeyRegistrationRule.PossessionProofVerifier)}, skipping the proof for the pool ids in
+   * {@code skipPoolIds} — upstream's {@code checkBlsKeyPoP [futureBlsKey]} ({@code
+   * Rules/Pool.hs:305-307}): a re-registration that re-stages its own already-judged future key is
+   * not re-judged. The instance path computes the set from its certificate state; direct callers
+   * (the Dijkstra validator's Gate B sites) pass none and always verify, which is the safe
+   * direction.
+   */
+  public static void requirePoolBlsKeyPossession(
+      LeiosPrototype generation,
+      Transaction tx,
+      byte[] rawBody,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      Set<String> skipPoolIds) {
     if (!generation.atLeast(LeiosPrototype.W42)
         || rawBody == null
         || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
       return;
     }
+    // The slot split below reads generation explicitly (PoolParameters.blsKey(generation)): the
+    // size gate must agree with this parameter's PoP arm even when the process armed something
+    // else (history decodes, unarmed unit tests).
+    // W49 (cardano-ledger #6290/#6226): the slot is [bstr192, bstr96] (split by
+    // PoolParameters.blsKey(generation), the same generation as the arm below) and the proof is
+    // judged by the W49 arm. A verifier without a W49 arm (a W42-era lambda or test fake) is "no
+    // W49 verifier":
+    // fail-open with the same one-time warning, never a false reject.
+    boolean w49 = generation.atLeast(LeiosPrototype.W49);
     for (StakeDelegationCerts.PoolRegistration registration :
         StakeDelegationCerts.fromTxBody(rawBody).poolRegistrations()) {
-      Optional<PoolParameters.BlsKey> key = registration.params().blsKey();
+      Optional<PoolParameters.BlsKey> key = registration.params().blsKey(generation);
       if (key.isEmpty()) {
+        continue;
+      }
+      if (w49 && skipPoolIds.contains(HEX.formatHex(registration.poolId()))) {
+        // checkBlsKeyPoP [futureBlsKey]: re-staging the pool's own already-judged future key.
         continue;
       }
       if (verifier == null) {
@@ -6456,7 +6570,23 @@ public final class LedgerValidator implements AdmissionRules {
         }
         return;
       }
-      if (!verifier.verifies(key.get().publicKey(), key.get().possessionProof())) {
+      boolean verifies;
+      try {
+        verifies =
+            w49
+                ? verifier.verifiesW49(key.get().publicKey(), key.get().possessionProof())
+                : verifier.verifies(key.get().publicKey(), key.get().possessionProof());
+      } catch (UnsupportedOperationException noW49Arm) {
+        if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a pool registration's W49 bls_key was admitted WITHOUT verifying its proof of"
+                  + " possession: the wired verifier has no W49 arm"
+                  + " (BlsKeyInvalidProofOfPossession is not judged)");
+        }
+        return;
+      }
+      if (!verifies) {
         throw new ValidationException(
             "pool registration "
                 + HEX.formatHex(registration.poolId())
@@ -6508,11 +6638,226 @@ public final class LedgerValidator implements AdmissionRules {
    * ({@code 9df9f98c} {@code Dijkstra/Rules/Pool.hs:265-274}). This method stays the pre-W42 rule.
    */
   private void requirePoolVrfKey(Transaction tx) {
-    if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
+    if (withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+      requireW42PoolVrfOccurrence(tx);
+      requirePoolBlsKeyNotDuplicated(tx);
+    } else if (withdrawalPrototype.atLeast(LeiosPrototype.W42)) {
       requireW42PoolVrfOccurrence(tx);
     } else {
       requirePoolVrfKeyNotDuplicated(tx);
     }
+  }
+
+  /**
+   * W49: reject a pool registration whose BLS key is already registered (or staged) by another pool
+   * — {@code DijkstraPoolPredFailure.BlsKeyAlreadyRegistered} (POOL tag 8, cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6290</a> {@code
+   * Rules/Pool.hs:250-268}). Keyless registrations carry nothing to check.
+   *
+   * <p>The duplicate test hashes (blake2b-256) the <em>canonical</em> 192-byte key, exactly as
+   * upstream's {@code hashBlsKey} hashes the re-serialized key rather than the wire bytes — decoded
+   * through the wired verifier ({@link
+   * LeiosKeyRegistrationRule.PossessionProofVerifier#canonicalBlsPublicKeyW49}), which throws
+   * {@link UnsupportedOperationException} when it has no W49 arm. With no verifier at all, or a
+   * W49-armless one, the check is skipped fail-open (logged once): the unknown is not a mismatch,
+   * the same discipline as the PoP rule above.
+   *
+   * <p>Own-key exemptions mirror upstream exactly: a pool re-registering with its own ACTIVE key
+   * (same params, e.g. a rotation that changes nothing) or re-staging its own FUTURE key is not a
+   * duplicate — upstream's {@code ownBlsKeyHashes = [activeBlsKeyHash, newFutureBlsKeyHash]}. A
+   * keyless re-registration stages nothing (upstream's {@code strictMaybe} inserts nothing) and
+   * clears the staged future entry, which is the folded form of future params carrying no key.
+   */
+  private void requirePoolBlsKeyNotDuplicated(Transaction tx) {
+    if (poolBlsKeyHashSource == null
+        || tx.certificates().certs().stream().noneMatch(Cert.PoolRegister.class::isInstance)) {
+      return;
+    }
+    LeiosKeyRegistrationRule.PossessionProofVerifier verifier =
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed();
+    if (verifier == null) {
+      if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "a pool registration's bls_key was admitted WITHOUT checking duplicates: no"
+                + " verifier is wired (BlsKeyAlreadyRegistered is not judged)");
+      }
+      return;
+    }
+    // Bare validators run with a null cert state; seed empty maps then (same guard as the VRF
+    // rule).
+    Map<String, String> activeBls =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolBlsKeys());
+    Map<String, String> futureBls =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureBlsKeys());
+    // Pools this pass touches: the pass's own disposition of their keys (seeded from the cert
+    // state above and updated per registration in order) is authoritative for them. A tip
+    // claimant that is itself re-registered in this pass must not veto through the stale tip
+    // snapshot: the pool may have freed the key earlier in this same pass (upstream folds
+    // per-certificate against the updated maps, never re-reading the tip).
+    Set<String> passPools =
+        tx.certificates().certs().stream()
+            .filter(Cert.PoolRegister.class::isInstance)
+            .map(c -> HEX.formatHex(((Cert.PoolRegister) c).poolId()))
+            .collect(java.util.stream.Collectors.toSet());
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(reg.poolId());
+      noteJudged(MonitoredRule.POOL_BLS_DUPLICATE);
+      // A slot that does not even structure-decode under this generation is not judged here:
+      // the PoP rule (tag 7) owns malformed keys, exactly as it owns undecodable ones below.
+      Optional<PoolParameters.BlsKey> slot;
+      try {
+        slot = slotBlsKey(reg, withdrawalPrototype);
+      } catch (RuntimeException unstructured) {
+        continue;
+      }
+      if (slot.isEmpty()) {
+        futureBls.remove(poolIdHex);
+        continue;
+      }
+      byte[] canonical;
+      try {
+        canonical = verifier.canonicalBlsPublicKeyW49(slot.get().publicKey());
+      } catch (RuntimeException unfingerprintable) {
+        // No W49 arm (UnsupportedOperationException), or a key that does not even decode
+        // (IllegalArgumentException from the backend): either way the duplicate rule has no
+        // fingerprint to judge. Judging the key itself belongs to the PoP rule (tag 7), which
+        // refuses undecodable keys; this rule only refuses collisions, so it fails open with
+        // the same one-time warning (cf. the tracker's hashMatches, which likewise does not
+        // claim what it cannot decode).
+        if (WARNED_UNVERIFIED_POOL_BLS_KEY.compareAndSet(false, true)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a pool registration's bls_key was admitted WITHOUT checking duplicates: the"
+                  + " verifier has no W49 arm, or the key does not decode"
+                  + " (BlsKeyAlreadyRegistered is not judged)");
+        }
+        return;
+      }
+      String hashHex = HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonical));
+      String ownActive = activeBls.get(poolIdHex);
+      String ownFuture = futureBls.get(poolIdHex);
+      boolean own =
+          (ownActive != null && hashMatchesHex(ownActive, hashHex, verifier))
+              || (ownFuture != null && hashMatchesHex(ownFuture, hashHex, verifier));
+      if (!own) {
+        boolean claimedInPass =
+            containsHashHex(activeBls, hashHex, verifier, poolIdHex)
+                || containsHashHex(futureBls, hashHex, verifier, poolIdHex);
+        // A tip claimant this pass re-registers is judged by the pass maps alone (see
+        // passPools above): its tip entry is stale the moment the pass touches it.
+        Optional<String> otherAtTip =
+            poolBlsKeyHashSource.owner(hashHex, poolIdHex).filter(o -> !passPools.contains(o));
+        if (claimedInPass || otherAtTip.isPresent()) {
+          String owner =
+              otherAtTip.orElseGet(
+                  () -> otherBlsClaimant(activeBls, futureBls, hashHex, verifier, poolIdHex));
+          // Upstream carries the re-serialized proof in the error, never the wire bytes. A
+          // proof that does not canonicalise falls back to the wire form: the proof bytes are
+          // diagnostic, and the key fingerprint above already decided the verdict.
+          byte[] proof;
+          try {
+            proof = verifier.canonicalBlsProofW49(slot.get().possessionProof());
+          } catch (RuntimeException undecodableProof) {
+            proof = slot.get().possessionProof();
+          }
+          throw new ValidationException(
+              "pool "
+                  + poolIdHex
+                  + " BLS key "
+                  + HEX.formatHex(canonical)
+                  + " is already registered to pool "
+                  + owner
+                  + " (BlsKeyAlreadyRegistered) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.BlsKeyAlreadyRegistered(reg.poolId(), canonical, proof));
+        }
+      }
+      // A pool the ledger already knows — registered before this pass, or claimed earlier in
+      // it — stages a changed key as future; a brand-new pool claims it as active immediately
+      // (upstream Pool.hs:283-293: new pools write the active slot, re-registrations the
+      // future one; the fold's applyPoolRegisterCert judges the same way).
+      boolean known =
+          (certState != null && certState.poolDeposits().containsKey(poolIdHex))
+              || activeBls.containsKey(poolIdHex)
+              || futureBls.containsKey(poolIdHex);
+      if (!known) {
+        activeBls.put(poolIdHex, HEX.formatHex(slot.get().publicKey()));
+      } else {
+        futureBls.put(poolIdHex, HEX.formatHex(slot.get().publicKey()));
+      }
+    }
+  }
+
+  /**
+   * The pool registration's BLS key, split from its {@code leios_key} slot under {@code generation}
+   * (the same gate the decode used), or empty when the registration is keyless.
+   */
+  private static Optional<PoolParameters.BlsKey> slotBlsKey(
+      Cert.PoolRegister reg, LeiosPrototype generation) {
+    Optional<byte[]> slot = reg.leiosKeySlot();
+    if (slot.isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] raw = slot.get();
+    PoolParameters.requireWellFormedLeiosKey(generation, raw);
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    byte[] publicKey = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    byte[] possessionProof = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    return Optional.of(new PoolParameters.BlsKey(publicKey, possessionProof));
+  }
+
+  /** Whether the raw stored key {@code storedHex} hashes to {@code hashHex}. */
+  private static boolean hashMatchesHex(
+      String storedHex, String hashHex, LeiosKeyRegistrationRule.PossessionProofVerifier verifier) {
+    try {
+      byte[] canonical = verifier.canonicalBlsPublicKeyW49(HEX.parseHex(storedHex));
+      return HEX.formatHex(com.zw3rk.bean.crypto.Blake2b.hash256(canonical)).equals(hashHex);
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
+
+  /**
+   * Whether any pool other than {@code excludePoolIdHex} in the pass-local map hashes to {@code
+   * hashHex}.
+   */
+  private static boolean containsHashHex(
+      Map<String, String> poolKeys,
+      String hashHex,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      String excludePoolIdHex) {
+    for (Map.Entry<String, String> e : poolKeys.entrySet()) {
+      if (!e.getKey().equals(excludePoolIdHex) && hashMatchesHex(e.getValue(), hashHex, verifier)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * First pool id (active map, then future) other than {@code exclude} hashing to {@code hashHex}.
+   */
+  private static String otherBlsClaimant(
+      Map<String, String> active,
+      Map<String, String> future,
+      String hashHex,
+      LeiosKeyRegistrationRule.PossessionProofVerifier verifier,
+      String excludePoolIdHex) {
+    for (Map<String, String> poolKeys : List.of(active, future)) {
+      for (Map.Entry<String, String> e : poolKeys.entrySet()) {
+        if (!e.getKey().equals(excludePoolIdHex)
+            && hashMatchesHex(e.getValue(), hashHex, verifier)) {
+          return e.getKey();
+        }
+      }
+    }
+    return "another pool in this transaction";
   }
 
   private void requirePoolVrfKeyNotDuplicated(Transaction tx) {

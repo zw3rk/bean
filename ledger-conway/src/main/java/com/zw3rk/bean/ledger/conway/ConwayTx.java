@@ -1216,9 +1216,10 @@ public final class ConwayTx {
 
   /**
    * Whether a {@code required_signers} element may be a credential array (Q9): the verdict reader
-   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the re-read of an admitted or stored body ({@link
-   * Governance.Rules#LENIENT}), which takes the widest form of each field. The verdict reader below
-   * version 12 (Shelley to Conway) reads key hashes only.
+   * of a Dijkstra transaction (decoder version 12, {@link Governance.Rules#verdict}), or the
+   * re-read of an admitted or stored body ({@link Governance.Rules#LENIENT}), which takes the
+   * widest form of each field. The verdict reader below version 12 (Shelley to Conway) reads key
+   * hashes only.
    */
   private static boolean guardCredentials(Governance.Rules rules) {
     return !rules.verdict() || rules.word64RatioTerms(); // decoder version 12 and later
@@ -1685,8 +1686,9 @@ public final class ConwayTx {
               // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
               // — the dedicated Leios voting-key registration (cardano-ledger#6048), Dijkstra-only
               // upstream. Shelley..Babbage never carried it, so reject it there the way tags 5/6
-              // are rejected from Conway on. From Conway on it is ACCEPTED unconditionally; see
-              // decodeLeiosKeyRegistration for why there is no Conway/Dijkstra gate here.
+              // are rejected from Conway on. From Conway on it is accepted below W49; at W49 the
+              // tag does not exist (cardano-ledger #6290 moved the key into pool_params) and
+              // decodeLeiosKeyRegistration refuses it outright.
               // NB it did NOT ship in prototype-2026w36 either — see MAX_CERTIFICATE_TAG. No
               // network produces this certificate, so this arm is unreachable in practice.
               if (preConway) {
@@ -1820,6 +1822,12 @@ public final class ConwayTx {
    * block, so with {@code exactSize} (the verdict reader) such a certificate fails the decode. It
    * used to be logged and skipped while the rest of the transaction applied. Without {@code
    * exactSize}, the re-read of an admitted or stored body, the tolerance above is kept.
+   *
+   * <p><b>W49.</b> The {@code leios-main} line has no tag-19 certificate (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a> moved the key into
+   * {@code pool_params}), so a W49-armed process refuses the tag outright: {@code exactSize} fails
+   * the decode, the tolerant re-read warns past it, and in neither case does a key or a proof reach
+   * ledger state.
    */
   private static void decodeLeiosKeyRegistration(
       CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs, boolean exactSize) {
@@ -1832,6 +1840,25 @@ public final class ConwayTx {
       for (long i = 0; i < rest; i++) {
         fields.add(bytes(r.readRawItem()));
       }
+    }
+    // W49 (leios-main) has no tag-19 certificate: the BLS key moves into pool_params
+    // (dijkstra.cddl:488, cardano-ledger #6290), and the tag-19 rule is gone with the certificate.
+    // A W49 process refuses the tag outright — exactSize (admission) fails the decode, the tolerant
+    // re-read warns past it — so no tag-19 key or proof can reach ledger state on a W49 network.
+    if (LeiosPrototype.active().atLeast(LeiosPrototype.W49)) {
+      if (exactSize) {
+        throw new IllegalStateException(
+            "bls_key_registration_cert (tag 19) does not exist on W49 networks (cardano-ledger"
+                + " #6290 moved the BLS key into pool_params): refusing "
+                + fields.size()
+                + " field(s)");
+      }
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "tolerated a bls_key_registration_cert (tag 19) on a W49 network: the tag does not"
+              + " exist there (cardano-ledger #6290) — decoded past it so the follow continues,"
+              + " but the key does NOT reach ledger state.");
+      return;
     }
     byte[] poolId = byteStringOfSize(fields, 0, 28);
     byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.LEIOS_PUBKEY_SIZE);

@@ -98,7 +98,10 @@ public final class DijkstraW41Parameters {
    * @param perasTargetCommitteeSize {@code Word16}
    * @param perasBootstrapRound {@code StrictMaybe Word32}; empty for {@code SNothing}
    * @param perasQuorumThresholdSafetyMargin {@code UnitInterval}: {@code [0, 1]}
-   * @param refInputsCostPerMultiAssetPolicy {@code Coin}, non-negative
+   * @param refInputsCostPerMultiAssetByte {@code Coin}, non-negative: the W49 name of the entry
+   *     (cardano-ledger <a
+   *     href="https://github.com/IntersectMBO/cardano-ledger/pull/6263">#6263</a> renamed the W42
+   *     {@code refInputsCostPerMultiAssetPolicy}). Same position, same type, new pricing basis
    * @param refInputsCostPerDatumByte {@code CoinPerByte}, a {@code Word64}
    */
   public record Values(
@@ -108,7 +111,7 @@ public final class DijkstraW41Parameters {
       int perasTargetCommitteeSize,
       OptionalLong perasBootstrapRound,
       Ratio perasQuorumThresholdSafetyMargin,
-      long refInputsCostPerMultiAssetPolicy,
+      long refInputsCostPerMultiAssetByte,
       long refInputsCostPerDatumByte) {
 
     /** Refuses a value outside its ledger type. */
@@ -138,7 +141,7 @@ public final class DijkstraW41Parameters {
             "perasQuorumThresholdSafetyMargin is a UnitInterval, at most 1: "
                 + perasQuorumThresholdSafetyMargin);
       }
-      word(refInputsCostPerMultiAssetPolicy, 64, "refInputsCostPerMultiAssetPolicy");
+      word(refInputsCostPerMultiAssetByte, 64, "refInputsCostPerMultiAssetByte");
       word(refInputsCostPerDatumByte, 64, "refInputsCostPerDatumByte");
     }
 
@@ -195,7 +198,7 @@ public final class DijkstraW41Parameters {
     }
     out.add(round.toByteArray());
     out.add(rational(values.perasQuorumThresholdSafetyMargin()));
-    out.add(uint(values.refInputsCostPerMultiAssetPolicy()));
+    out.add(uint(values.refInputsCostPerMultiAssetByte()));
     out.add(uint(values.refInputsCostPerDatumByte()));
     return out;
   }

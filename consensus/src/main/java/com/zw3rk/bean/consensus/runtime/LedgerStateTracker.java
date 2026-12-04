@@ -151,8 +151,8 @@ public final class LedgerStateTracker
    */
   /**
    * As {@link #appliedPoint()} but without the monitor: the volatile point published at each block
-   * commit and rollback. Never blocks behind a fold, so the Leios vote pulse (which also runs on the
-   * forge thread) can use it.
+   * commit and rollback. Never blocks behind a fold, so the Leios vote pulse (which also runs on
+   * the forge thread) can use it.
    */
   public Optional<LedgerPoint> appliedPointLockFree() {
     return Optional.ofNullable(currentPoint);
@@ -477,8 +477,7 @@ public final class LedgerStateTracker
    * WS58: the treasury withdrawals enacted entering {@code epoch}, reported to the settled
    * checkpointer's log like the deposit returns.
    */
-  private Map<com.zw3rk.bean.ledger.conway.Credential, Long> withdrawalsAtBoundary(
-      long epoch) {
+  private Map<com.zw3rk.bean.ledger.conway.Credential, Long> withdrawalsAtBoundary(long epoch) {
     Map<com.zw3rk.bean.ledger.conway.Credential, Long> withdrawals =
         enactedTreasuryWithdrawalsForEpoch.apply(epoch);
     if (withdrawals == null) {
@@ -1391,9 +1390,7 @@ public final class LedgerStateTracker
               fromEpoch + 1,
               boundaryParent,
               slot,
-              update == null
-                  ? Map.of()
-                  : java.util.Collections.unmodifiableMap(update.rewards()),
+              update == null ? Map.of() : java.util.Collections.unmodifiableMap(update.rewards()),
               creditTap));
     }
   }
@@ -2001,10 +1998,10 @@ public final class LedgerStateTracker
   /**
    * The live cert/stake/pool state as of the last applied block.
    *
-   * @deprecated fold-l0 S4e: readers move onto the {@code LiveLedger} (S4a–S4d move the
-   *     mempool, forge, N2C/relay and Leios-poll reads to {@code atTip}, {@code viewAt} and
-   *     {@code tip}). New readers must not use this seam; the remaining uses are counted by
-   *     {@code scripts/check-live-ledger-consumers.sh} and go away at L3.
+   * @deprecated fold-l0 S4e: readers move onto the {@code LiveLedger} (S4a–S4d move the mempool,
+   *     forge, N2C/relay and Leios-poll reads to {@code atTip}, {@code viewAt} and {@code tip}).
+   *     New readers must not use this seam; the remaining uses are counted by {@code
+   *     scripts/check-live-ledger-consumers.sh} and go away at L3.
    */
   @Deprecated
   public synchronized LedgerState ledgerState() {
@@ -2025,14 +2022,14 @@ public final class LedgerStateTracker
    * checkpointer's tracker share this tracker's per-output stake entries <b>and</b> its
    * credential-keyed accounting maps (delegations + registered stake, stake deposits, bootstrap
    * stake deposits, DRep deposits, reward balances). Makes the stake index readable from another
-   * thread, seeds {@code settled} as a sharing copy (call before either tracker folds a block,
-   * both at the same seed point), and has {@code settled} reuse this tracker's entries for the
-   * outputs, certificates and rewards it folds later. Returns {@code false}, sharing nothing, once
-   * this tracker has folded a block: its state is then no longer the seed point's, and the caller
-   * must seed {@code settled} from the UTxO and the snapshot itself. CKD-cred C2: also returns
-   * {@code false}, sharing nothing, when the settled state's six credential maps do not hold the
-   * same seed-point contents as this tracker's (a future seed-path change must fail closed into
-   * the UTxO-rescan fallback, never overwrite the settled payload with live's).
+   * thread, seeds {@code settled} as a sharing copy (call before either tracker folds a block, both
+   * at the same seed point), and has {@code settled} reuse this tracker's entries for the outputs,
+   * certificates and rewards it folds later. Returns {@code false}, sharing nothing, once this
+   * tracker has folded a block: its state is then no longer the seed point's, and the caller must
+   * seed {@code settled} from the UTxO and the snapshot itself. CKD-cred C2: also returns {@code
+   * false}, sharing nothing, when the settled state's six credential maps do not hold the same
+   * seed-point contents as this tracker's (a future seed-path change must fail closed into the
+   * UTxO-rescan fallback, never overwrite the settled payload with live's).
    */
   public synchronized boolean shareIncrementalStakeWith(LedgerState settled) {
     if (currentPoint != null) {
@@ -2052,10 +2049,10 @@ public final class LedgerStateTracker
   }
 
   /**
-   * CKD instrumentation ({@code -Dcardano.bean.ledger.checkpoint.shareStats=true}): {@code
-   * [indexed outputs, entries shared with the live tracker]} of this (the settled) tracker. Under
-   * this tracker's monitor; the live index it reads is concurrent ({@link
-   * #shareIncrementalStakeWith}). O(index size).
+   * CKD instrumentation ({@code -Dcardano.bean.ledger.checkpoint.shareStats=true}): {@code [indexed
+   * outputs, entries shared with the live tracker]} of this (the settled) tracker. Under this
+   * tracker's monitor; the live index it reads is concurrent ({@link #shareIncrementalStakeWith}).
+   * O(index size).
    */
   public synchronized long[] incrementalStakeShareStats(LedgerState live) {
     return new long[] {
@@ -2139,10 +2136,10 @@ public final class LedgerStateTracker
    * Fold-l0 S3: whether {@code point} is retained — the journal's anchor (when known) or an exact
    * retained frame — without the typed-priors gate (see {@link
    * com.zw3rk.bean.ledger.conway.LedgerState#retainsExactly}). The default node posture runs with
-   * priors off, so the live adapter's retention gates read this. No applied-point clause: the
-   * tip's frame is in the journal whenever anything is folded, and a bare applied-point check
-   * would accept a below-floor point the journal just emptied — diverging from {@code
-   * retainedPoints} with priors on.
+   * priors off, so the live adapter's retention gates read this. No applied-point clause: the tip's
+   * frame is in the journal whenever anything is folded, and a bare applied-point check would
+   * accept a below-floor point the journal just emptied — diverging from {@code retainedPoints}
+   * with priors on.
    */
   public synchronized boolean retainsExactly(LedgerPoint point) {
     return ledgerState.retainsExactly(point);
@@ -2262,10 +2259,9 @@ public final class LedgerStateTracker
   }
 
   /** Exact, read-only reward-account projection at a retained canonical point. */
-  public synchronized Optional<com.zw3rk.bean.ledger.conway.RewardAccountView.Accounts>
-      lookupAt(
-          LedgerPoint point,
-          java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
+  public synchronized Optional<com.zw3rk.bean.ledger.conway.RewardAccountView.Accounts> lookupAt(
+      LedgerPoint point,
+      java.util.Collection<com.zw3rk.bean.ledger.conway.Credential> credentials) {
     LedgerPoint live = liveStatePoint();
     if (live != null && live.equals(point)) {
       return Optional.of(ledgerState.lookup(credentials));
@@ -2291,11 +2287,11 @@ public final class LedgerStateTracker
    * BlockValidator.captureParentFork} pins at MONITOR hand-off (K-KPARAM / WS33 stale-pin review).
    * False while {@code point} is still the applied tip — the same fast path {@link #lookupAt} and
    * {@link #certStateAt} take, so a fresh pin is never wrongly called stale — otherwise true once
-   * the bounded undo journal ({@link com.zw3rk.bean.ledger.conway.LedgerState#journalRetains})
-   * has evicted it. The returned supplier is read again, later, off the async MONITOR worker
-   * thread: {@link #appliedPoint} stays {@code synchronized} for that read, and {@code
-   * journalRetains} is a single {@code volatile} field read, so neither needs this method itself to
-   * hold the tracker's lock.
+   * the bounded undo journal ({@link com.zw3rk.bean.ledger.conway.LedgerState#journalRetains}) has
+   * evicted it. The returned supplier is read again, later, off the async MONITOR worker thread:
+   * {@link #appliedPoint} stays {@code synchronized} for that read, and {@code journalRetains} is a
+   * single {@code volatile} field read, so neither needs this method itself to hold the tracker's
+   * lock.
    *
    * <p>WS57 L2b: {@code journalRetains} alone is slot-only — it reads {@code true} whenever {@code
    * point}'s SLOT is inside the window even when a reorg replaced that exact block, because {@code
@@ -2365,6 +2361,11 @@ public final class LedgerStateTracker
     // (it is a brand-new registration to whichever validation pass sees it first).
     java.util.Map<String, String> poolActiveVrf = new java.util.LinkedHashMap<>();
     java.util.Map<String, String> poolFutureVrf = new java.util.LinkedHashMap<>();
+    // W49: the same seeding for the BLS-key maps — raw 192-byte keys hex-encoded (hashing and
+    // canonicalisation are the rule's business, via its injected verifier). A pool not yet
+    // registered contributes neither; a keyless pool contributes no BLS entry.
+    java.util.Map<String, String> poolActiveBls = new java.util.LinkedHashMap<>();
+    java.util.Map<String, String> poolFutureBls = new java.util.LinkedHashMap<>();
     java.util.HexFormat hex = java.util.HexFormat.of();
     for (String poolId : poolIds) {
       if (ledgerState.isPoolRegistered(poolId)) {
@@ -2375,6 +2376,12 @@ public final class LedgerStateTracker
         ledgerState
             .poolFutureVrfKeyHash(poolId)
             .ifPresent(vrf -> poolFutureVrf.put(poolId, hex.formatHex(vrf)));
+        ledgerState
+            .poolBlsKey(poolId)
+            .ifPresent(bls -> poolActiveBls.put(poolId, hex.formatHex(bls)));
+        ledgerState
+            .poolFutureBlsKey(poolId)
+            .ifPresent(bls -> poolFutureBls.put(poolId, hex.formatHex(bls)));
       }
     }
     // L-REFUND-DREPSEED: the deposit each requested DRep's registration recorded, so a
@@ -2393,7 +2400,9 @@ public final class LedgerStateTracker
         dreps,
         java.util.Map.of(),
         poolActiveVrf,
-        poolFutureVrf);
+        poolFutureVrf,
+        poolActiveBls,
+        poolFutureBls);
   }
 
   /** The account-state transition version, read under the tracker's monitor (#204). */
@@ -2444,6 +2453,75 @@ public final class LedgerStateTracker
   public synchronized int poolVrfKeyHashOccurrences(
       String vrfHex, java.util.Set<String> excludePoolIds) {
     return ledgerState.poolVrfKeyHashOccurrences(vrfHex, excludePoolIds);
+  }
+
+  /**
+   * W49: the live BLS-ownership source for {@link
+   * com.zw3rk.bean.ledger.conway.LedgerValidator.PoolBlsKeyHashSource} — the pool id (hex), other
+   * than {@code excludePoolIdHex}, currently registered or staged with the BLS key hashing to
+   * {@code blsKeyHashHex} (hex of blake2b-256 over the canonical 192-byte key, {@code hashBlsKey}).
+   * A pool whose stored key does not canonicalise is skipped (fail-open, like the rule: it was
+   * admitted unverified, and the tip cannot judge it). Runs under this tracker's lock.
+   */
+  public synchronized java.util.Optional<String> poolBlsKeyHashOwner(
+      String blsKeyHashHex, String excludePoolIdHex) {
+    byte[] target;
+    try {
+      target = java.util.HexFormat.of().parseHex(blsKeyHashHex);
+    } catch (IllegalArgumentException notHex) {
+      return java.util.Optional.empty();
+    }
+    java.util.Set<String> poolIds = new java.util.LinkedHashSet<>(ledgerState.registeredPoolIds());
+    poolIds.addAll(ledgerState.futureStakePools().keySet());
+    for (String poolId : poolIds) {
+      if (poolId.equals(excludePoolIdHex)) {
+        continue;
+      }
+      if (matchesBlsHash(poolId, target)) {
+        return java.util.Optional.of(poolId);
+      }
+    }
+    return java.util.Optional.empty();
+  }
+
+  /** Whether pool {@code poolId}'s active or staged BLS key hashes to {@code target}. */
+  private boolean matchesBlsHash(String poolId, byte[] target) {
+    // A slot that does not structure-decode under the armed generation (mixed-generation
+    // state, which one process never produces) carries no fingerprint: same fail-closed
+    // treatment as an undecodable key in hashMatches below.
+    java.util.Optional<byte[]> active = poolKeyOrEmpty(poolId, false);
+    java.util.Optional<byte[]> future = poolKeyOrEmpty(poolId, true);
+    return (active.isPresent() && hashMatches(active.get(), target))
+        || (future.isPresent() && hashMatches(future.get(), target));
+  }
+
+  /** {@code poolBlsKey}/{@code poolFutureBlsKey}, or empty when the slot has no W49 shape. */
+  private java.util.Optional<byte[]> poolKeyOrEmpty(String poolId, boolean future) {
+    try {
+      return future ? ledgerState.poolFutureBlsKey(poolId) : ledgerState.poolBlsKey(poolId);
+    } catch (RuntimeException unstructured) {
+      return java.util.Optional.empty();
+    }
+  }
+
+  /** Whether {@code rawKey}'s canonical blake2b-256 hash equals {@code target}. */
+  private static boolean hashMatches(byte[] rawKey, byte[] target) {
+    try {
+      byte[] canonical = com.zw3rk.bean.crypto.BlsVote.canonicalPublicKeyW49(rawKey);
+      return java.util.Arrays.equals(com.zw3rk.bean.crypto.Blake2b.hash256(canonical), target);
+    } catch (RuntimeException undecodable) {
+      // Admitted unverified (fail-open) with a key that does not even decode: the tip cannot
+      // judge it, so it does not claim it.
+      return false;
+    }
+  }
+
+  /**
+   * The live BLS source for admission, forge and the block path. Runs under this tracker's lock.
+   */
+  public synchronized com.zw3rk.bean.ledger.conway.LedgerValidator.PoolBlsKeyHashSource
+      poolBlsKeyHashSource() {
+    return this::poolBlsKeyHashOwner;
   }
 
   /**

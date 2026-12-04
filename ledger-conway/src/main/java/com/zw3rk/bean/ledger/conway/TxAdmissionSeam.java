@@ -167,6 +167,7 @@ public interface TxAdmissionSeam {
       GovState govStatePass,
       boolean govStateRequired,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
       boolean phase2Valid) {
     return Phase1Outcome.ok();
   }
@@ -188,6 +189,7 @@ public interface TxAdmissionSeam {
       GovState govStatePass,
       boolean govStateRequired,
       LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource,
+      LedgerValidator.PoolBlsKeyHashSource poolBlsKeyHashSource,
       boolean phase2Valid,
       Phase1Context context) {
     return validatePhase1(
@@ -203,6 +205,7 @@ public interface TxAdmissionSeam {
         govStatePass,
         govStateRequired,
         poolVrfKeyHashSource,
+        poolBlsKeyHashSource,
         phase2Valid);
   }
 

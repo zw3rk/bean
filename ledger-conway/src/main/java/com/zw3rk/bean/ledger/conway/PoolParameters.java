@@ -112,8 +112,8 @@ public record PoolParameters(
   }
 
   /**
-   * A registered {@code bls_key}: the verification key and the G1 proof of possession in the
-   * armed generation's wire sizes — 96-byte compressed G2 + 48-byte proof before W49, 192-byte
+   * A registered {@code bls_key}: the verification key and the G1 proof of possession in the armed
+   * generation's wire sizes — 96-byte compressed G2 + 48-byte proof before W49, 192-byte
    * uncompressed G2 + 96-byte proof on a W49 boot (dijkstra.cddl {@code bls_key}, cardano-ledger
    * #6290). Both accessors return copies.
    */
@@ -136,15 +136,26 @@ public record PoolParameters(
 
   /**
    * The key of {@link #rawLeiosKey}, split into its two halves, or empty when the pool registered
-   * none. The slot was validated as {@code [bstr96, bstr48]} when it was captured ({@link
-   * #readOptionalLeiosKey}, {@link #encodeLeiosKey}); this reads it again with the same gate.
+   * none. The slot was validated in the active generation's shape when it was captured ({@link
+   * #readOptionalLeiosKey}, {@link #encodeLeiosKey}, {@link #encodeBlsKeyW49}); this reads it again
+   * with the same gate — {@code [bstr96, bstr48]} below W49, {@code [bstr192, bstr96]} at W49.
    */
   public Optional<BlsKey> blsKey() {
+    return blsKey(LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #blsKey()} under an explicit generation — {@code [bstr96, bstr48]} below W49, {@code
+   * [bstr192, bstr96]} at W49 — for callers that judge a body under a known generation while the
+   * process armed another (or none). The ledger rule reads this so its size gate agrees with its
+   * PoP arm.
+   */
+  public Optional<BlsKey> blsKey(LeiosPrototype generation) {
     if (rawLeiosKey.isEmpty()) {
       return Optional.empty();
     }
     byte[] raw = rawLeiosKey.get();
-    requireWellFormedLeiosKey(raw);
+    requireWellFormedLeiosKey(generation, raw);
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
     r.readArrayHeader();
     byte[] publicKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
@@ -256,7 +267,7 @@ public record PoolParameters(
       // Capture first, then validate the captured bytes: one pass over the reader, and the stored
       // slot is exactly what the chain carried.
       byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      requireWellFormedLeiosKey(raw);
+      requireWellFormedLeiosKeyForActiveGeneration(raw);
       return new LeiosKeySlot(1, Optional.of(raw));
     }
     if (major == 7) {
@@ -266,17 +277,25 @@ public record PoolParameters(
     return new LeiosKeySlot(0, Optional.empty());
   }
 
-  /** {@code leios_pubkey} — a compressed BLS12-381 G2 point (min-sig verification key). */
+  /**
+   * {@code leios_pubkey} — a compressed BLS12-381 G2 point (min-sig verification key): the W42
+   * {@code bls_pubkey} size.
+   */
   public static final int LEIOS_PUBKEY_SIZE = 96;
 
   /**
-   * {@code leios_pubkey} in its uncompressed form — {@code x ‖ y} over Fp2, big-endian. The
-   * rc-2026w49 ledger carries pool keys this way (dijkstra.cddl {@code bls_key = [bytes .size
-   * 192, bytes .size 96]}, cardano-ledger #6304); everything downstream of ingestion uses the
-   * {@link #LEIOS_PUBKEY_SIZE} compressed form (see {@link
-   * com.zw3rk.bean.crypto.BlsVote#compressG2PublicKey}).
+   * W49 {@code bls_pubkey} — an <b>uncompressed</b> BLS12-381 G2 point (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>, {@code
+   * dijkstra.cddl:488} {@code bls_key = [bls_pubkey : bytes .size 192, bls_possession_proof : bytes
+   * .size 96]}).
    */
-  public static final int LEIOS_UNCOMPRESSED_PUBKEY_SIZE = 192;
+  public static final int W49_BLS_PUBKEY_SIZE = 192;
+
+  /**
+   * W49 {@code bls_possession_proof} — an <b>uncompressed</b> G1 point (#6290). The message is
+   * still the compressed key under the same PoP DST; only the signature encoding is uncompressed.
+   */
+  public static final int W49_BLS_POSSESSION_PROOF_SIZE = 96;
 
   /**
    * {@code leios_possessionproof} — a <b>single</b> compressed G1 point: cardano-base's {@code
@@ -284,14 +303,6 @@ public record PoolParameters(
    * sk}. This is <em>not</em> the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof.
    */
   public static final int LEIOS_POSSESSION_PROOF_SIZE = 48;
-
-  /**
-   * {@code leios_possessionproof} in its uncompressed form — {@code x ‖ y} over Fp, big-endian.
-   * The rc-2026w49 ledger carries pool proofs this way (dijkstra.cddl {@code bls_key = [bytes
-   * .size 192, bytes .size 96]}, cardano-ledger #6290). The message the proof signs stays the
-   * 96-byte <em>compressed</em> key (cardano-base {@code verKeyToCompressedByteString}).
-   */
-  public static final int LEIOS_UNCOMPRESSED_POSSESSION_PROOF_SIZE = 96;
 
   /**
    * Encode a {@code leios_key} slot — {@code [bstr96, bstr48]} — for a pool registration. The
@@ -358,55 +369,18 @@ public record PoolParameters(
   }
 
   /**
-   * Encode a {@code leios_key} slot carrying the key and the proof uncompressed ({@code [bstr192,
-   * bstr96]}) — the form the rc-2026w49 ledger carries (dijkstra.cddl {@code bls_key = [bytes
-   * .size 192, bytes .size 96]}, cardano-ledger #6290). The caller proves the key first ({@link
-   * com.zw3rk.bean.node.leios.LeiosOperatorBlsKey#verifiedRegistrationSlot} verifies the
-   * compressed proof against the compressed key, then serializes both halves).
-   */
-  public static byte[] encodeUncompressedLeiosKey(
-      byte[] leiosUncompressedPubKey, byte[] leiosUncompressedPossessionProof) {
-    java.util.Objects.requireNonNull(leiosUncompressedPubKey, "leiosUncompressedPubKey");
-    java.util.Objects.requireNonNull(
-        leiosUncompressedPossessionProof, "leiosUncompressedPossessionProof");
-    if (leiosUncompressedPubKey.length != LEIOS_UNCOMPRESSED_PUBKEY_SIZE) {
-      throw new IllegalArgumentException(
-          "leios_pubkey must be "
-              + LEIOS_UNCOMPRESSED_PUBKEY_SIZE
-              + " bytes (uncompressed G2) but found "
-              + leiosUncompressedPubKey.length);
-    }
-    if (leiosUncompressedPossessionProof.length != LEIOS_UNCOMPRESSED_POSSESSION_PROOF_SIZE) {
-      throw new IllegalArgumentException(
-          "leios_possessionproof must be "
-              + LEIOS_UNCOMPRESSED_POSSESSION_PROOF_SIZE
-              + " bytes (uncompressed G1) but found "
-              + leiosUncompressedPossessionProof.length);
-    }
-    byte[] slot =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeBytes(leiosUncompressedPubKey)
-            .writeBytes(leiosUncompressedPossessionProof)
-            .toByteArray();
-    requireWellFormedLeiosKey(slot); // encoder and decoder share one structural gate
-    return slot;
-  }
-
-  /**
-   * Require the captured slot to be exactly upstream's {@code leios_key} for the armed generation
-   * — {@code [bstr96, bstr48]} before W49, {@code [bstr192, bstr96]} on a W49 boot (dijkstra.cddl
-   * {@code bls_key}, cardano-ledger #6290) — <b>one</b> complete CBOR item and nothing after it.
+   * Require the captured slot to be exactly upstream's {@code [bstr96, bstr48]} — <b>one</b>
+   * complete CBOR item and nothing after it.
    *
    * <p>The trailing-byte check is not pedantry. {@link PoolRegistrationCert#writeTo} splices this
    * slot into the certificate with {@code writeEncoded} — verbatim — while the certificate's array
-   * header counts it as a single element. So a slot carrying a well-formed key followed by junk
-   * would produce a certificate whose header says 11 elements while the array actually holds 12:
-   * malformed on the wire, and traceable to nothing. The decode path cannot deliver such a slot
-   * ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which is exactly one
-   * item), so the reachable producer is {@link PoolRegistrationCert#withRawLeiosKey}. Mirrors
-   * {@code LeiosOperatorBlsKey.loadFile}, which already refuses trailing CBOR after the key's byte
-   * string.
+   * header counts it as a single element. So a slot carrying a well-formed {@code [bstr96, bstr48]}
+   * followed by junk would produce a certificate whose header says 11 elements while the array
+   * actually holds 12: malformed on the wire, and traceable to nothing. The decode path cannot
+   * deliver such a slot ({@link #readOptionalLeiosKey} captures it with {@code readRawItem}, which
+   * is exactly one item), so the reachable producer is {@link
+   * PoolRegistrationCert#withRawLeiosKey}. Mirrors {@code LeiosOperatorBlsKey.loadFile}, which
+   * already refuses trailing CBOR after the key's byte string.
    */
   static void requireWellFormedLeiosKey(byte[] raw) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
@@ -414,37 +388,93 @@ public record PoolParameters(
     if (fields != 2 && fields != -1) {
       throw new CborException("leios_key must contain exactly 2 items but array has " + fields);
     }
-    boolean w49 = LeiosPrototype.active() == LeiosPrototype.W49;
-    requireLeiosPubKeyBytes(r);
-    requireLeiosKeyBytes(
-        r,
-        w49 ? LEIOS_UNCOMPRESSED_POSSESSION_PROOF_SIZE : LEIOS_POSSESSION_PROOF_SIZE,
-        "possession proof");
+    requireLeiosKeyBytes(r, LEIOS_PUBKEY_SIZE, "verification key");
+    requireLeiosKeyBytes(r, LEIOS_POSSESSION_PROOF_SIZE, "possession proof");
     if (fields == -1 && !r.tryReadBreak()) {
       throw new CborException("indefinite leios_key must end after exactly 2 items");
     }
     if (r.hasRemaining()) {
-      throw new CborException(
-          "leios_key must be exactly "
-              + (w49 ? "[bstr192, bstr96]" : "[bstr96, bstr48]")
-              + " with no trailing bytes");
+      throw new CborException("leios_key must be exactly [bstr96, bstr48] with no trailing bytes");
     }
   }
 
   /**
-   * Require the {@code leios_key} verification key in the armed generation's size: 96 compressed
-   * bytes before W49, exactly the 192 uncompressed bytes the rc-2026w49 ledger carries on a W49
-   * boot (dijkstra.cddl {@code bls_key}, cardano-ledger #6290 — a 96-byte key with a 96-byte proof
-   * is not that shape and is refused here, not left to the verifier). The verbatim capture is
-   * unchanged either way; extraction compresses the 192-byte form before committee use.
+   * Encode a W49 {@code bls_key} slot — {@code [bstr192, bstr96]} — for a pool registration under
+   * {@link LeiosPrototype#W49}. The inverse of the W49 arm of {@link #readOptionalLeiosKey}, and
+   * the single encode boundary for the W49 key.
+   *
+   * <p>The 96-byte compressed G2 key (or the 48-byte compressed proof) is refused outright: on a
+   * W49 network those are not the wire shapes ({@code dijkstra.cddl:488}), and an encoder lax
+   * enough to admit them would leave the pool keyless or the transaction invalid with no local
+   * signal.
+   *
+   * @throws IllegalArgumentException if either component is not its exact W49 length
    */
-  private static void requireLeiosPubKeyBytes(CborReader r) {
-    long actual = r.readByteString().byteSize();
-    boolean w49 = LeiosPrototype.active() == LeiosPrototype.W49;
-    long want = w49 ? LEIOS_UNCOMPRESSED_PUBKEY_SIZE : LEIOS_PUBKEY_SIZE;
-    if (actual != want) {
-      throw new CborException(
-          "leios_key verification key must be " + want + " bytes but found " + actual);
+  public static byte[] encodeBlsKeyW49(byte[] blsPubKey, byte[] blsPossessionProof) {
+    java.util.Objects.requireNonNull(blsPubKey, "blsPubKey");
+    java.util.Objects.requireNonNull(blsPossessionProof, "blsPossessionProof");
+    if (blsPubKey.length != W49_BLS_PUBKEY_SIZE) {
+      throw new IllegalArgumentException(
+          "bls_pubkey must be "
+              + W49_BLS_PUBKEY_SIZE
+              + " bytes (uncompressed G2) but found "
+              + blsPubKey.length);
+    }
+    if (blsPossessionProof.length != W49_BLS_POSSESSION_PROOF_SIZE) {
+      throw new IllegalArgumentException(
+          "bls_possession_proof must be "
+              + W49_BLS_POSSESSION_PROOF_SIZE
+              + " bytes (uncompressed G1) but found "
+              + blsPossessionProof.length);
+    }
+    byte[] slot =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeBytes(blsPubKey)
+            .writeBytes(blsPossessionProof)
+            .toByteArray();
+    requireWellFormedBlsKeyW49(slot); // encoder and decoder share one structural gate
+    return slot;
+  }
+
+  /**
+   * Require the captured slot to be exactly upstream's W49 {@code [bstr192, bstr96]} — <b>one</b>
+   * complete CBOR item and nothing after it (same trailing-byte discipline as {@link
+   * #requireWellFormedLeiosKey}, which guards {@code PoolRegistrationCert#writeTo}'s verbatim
+   * splice).
+   */
+  static void requireWellFormedBlsKeyW49(byte[] raw) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    long fields = r.readArrayHeader();
+    if (fields != 2 && fields != -1) {
+      throw new CborException("bls_key must contain exactly 2 items but array has " + fields);
+    }
+    requireBlsKeyBytes(r, W49_BLS_PUBKEY_SIZE, "verification key");
+    requireBlsKeyBytes(r, W49_BLS_POSSESSION_PROOF_SIZE, "possession proof");
+    if (fields == -1 && !r.tryReadBreak()) {
+      throw new CborException("indefinite bls_key must end after exactly 2 items");
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("bls_key must be exactly [bstr192, bstr96] with no trailing bytes");
+    }
+  }
+
+  /**
+   * The structural gate for the generation this process speaks: {@link #requireWellFormedBlsKeyW49}
+   * at {@link LeiosPrototype#W49} or later, {@link #requireWellFormedLeiosKey} below it. One
+   * process speaks one wire generation, so the gate is read from {@link LeiosPrototype#active()}
+   * rather than threaded through every call site.
+   */
+  static void requireWellFormedLeiosKeyForActiveGeneration(byte[] raw) {
+    requireWellFormedLeiosKey(LeiosPrototype.active(), raw);
+  }
+
+  /** {@link #requireWellFormedLeiosKeyForActiveGeneration} under an explicit generation. */
+  static void requireWellFormedLeiosKey(LeiosPrototype generation, byte[] raw) {
+    if (generation != null && generation.atLeast(LeiosPrototype.W49)) {
+      requireWellFormedBlsKeyW49(raw);
+    } else {
+      requireWellFormedLeiosKey(raw);
     }
   }
 
@@ -453,6 +483,14 @@ public record PoolParameters(
     if (actual != expected) {
       throw new CborException(
           "leios_key " + component + " must be " + expected + " bytes but found " + actual);
+    }
+  }
+
+  private static void requireBlsKeyBytes(CborReader r, long expected, String component) {
+    long actual = r.readByteString().byteSize();
+    if (actual != expected) {
+      throw new CborException(
+          "bls_key " + component + " must be " + expected + " bytes but found " + actual);
     }
   }
 }

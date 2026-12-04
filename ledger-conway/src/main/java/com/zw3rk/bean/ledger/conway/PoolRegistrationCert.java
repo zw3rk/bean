@@ -16,7 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -199,8 +202,9 @@ public record PoolRegistrationCert(
       throw new IllegalArgumentException("relays must be a CBOR array (major type 4)");
     }
     // The encode boundary: one validator, shared with the decoder, so a registration can only ever
-    // carry upstream's [bstr96, bstr48].
-    leiosKey.ifPresent(PoolParameters::requireWellFormedLeiosKey);
+    // carry upstream's slot shape for the active generation ([bstr96, bstr48] below W49,
+    // [bstr192, bstr96] at W49).
+    leiosKey.ifPresent(PoolParameters::requireWellFormedLeiosKeyForActiveGeneration);
     poolId = poolId.clone();
     vrfKeyHash = vrfKeyHash.clone();
     leiosKey = leiosKey.map(byte[]::clone);
@@ -254,6 +258,42 @@ public record PoolRegistrationCert(
   public PoolRegistrationCert withLeiosKey(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     return withRawLeiosKey(
         Optional.of(PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof)));
+  }
+
+  /**
+   * The same registration carrying the W49 {@code bls_key} {@code (blsPubKey192,
+   * blsPossessionProof96)} — the uncompressed key and proof (cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>). Use on a W49
+   * network; on a W42 one use {@link #withLeiosKey}.
+   *
+   * <p><b>The proof is not verified here</b> — same layering as {@link #withLeiosKey} (see {@link
+   * PoolParameters#encodeBlsKeyW49}). Assemble a real W49 registration through {@code
+   * LeiosOperatorBlsKey.verifiedBlsSlotW49} (node-app) and attach it with {@link #withRawLeiosKey}.
+   */
+  public PoolRegistrationCert withBlsKeyW49(byte[] blsPubKey, byte[] blsPossessionProof) {
+    return withRawLeiosKey(
+        Optional.of(PoolParameters.encodeBlsKeyW49(blsPubKey, blsPossessionProof)));
+  }
+
+  /**
+   * The key of {@link #leiosKey}, split into its two halves, or empty when the registration carries
+   * none. The slot was validated in the active generation's shape when it was captured or built
+   * ({@link PoolParameters#requireWellFormedLeiosKeyForActiveGeneration}); this reads it again with
+   * the same gate — {@code [bstr96, bstr48]} below W49, {@code [bstr192, bstr96]} at W49
+   * (cardano-ledger <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6290">#6290</a>).
+   * The same split {@link PoolParameters#blsKey()} reads off the ledger state.
+   */
+  public Optional<PoolParameters.BlsKey> blsKey() {
+    if (leiosKey.isEmpty()) {
+      return Optional.empty();
+    }
+    byte[] raw = leiosKey.get();
+    PoolParameters.requireWellFormedLeiosKeyForActiveGeneration(raw);
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    byte[] publicKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] possessionProof = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return Optional.of(new PoolParameters.BlsKey(publicKey, possessionProof));
   }
 
   /**

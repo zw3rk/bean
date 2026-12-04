@@ -346,7 +346,7 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // reaches the same rule (LeiosKeyRegistrationRule) through the verifier FullNodeMain installs
     // at boot (D-POP).
     validator.setLeiosPossessionProofVerifier(
-        com.zw3rk.bean.node.leios.LeiosPopVerifier::verifies);
+        com.zw3rk.bean.node.leios.LeiosPopVerifier.asVerifier());
     if (requireLiveState) {
       validator.requireCertState();
       validator.requireGovState();
