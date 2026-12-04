@@ -432,27 +432,19 @@ public record PoolParameters(
   }
 
   /**
-   * Require the {@code leios_key} verification key: 96 compressed bytes — or, on a W49 boot, the
-   * 192 uncompressed bytes the rc-2026w49 ledger carries (dijkstra.cddl {@code bls_key},
-   * cardano-ledger #6304). The verbatim capture is unchanged either way; extraction compresses
-   * the 192-byte form before committee use.
+   * Require the {@code leios_key} verification key in the armed generation's size: 96 compressed
+   * bytes before W49, exactly the 192 uncompressed bytes the rc-2026w49 ledger carries on a W49
+   * boot (dijkstra.cddl {@code bls_key}, cardano-ledger #6290 — a 96-byte key with a 96-byte proof
+   * is not that shape and is refused here, not left to the verifier). The verbatim capture is
+   * unchanged either way; extraction compresses the 192-byte form before committee use.
    */
   private static void requireLeiosPubKeyBytes(CborReader r) {
     long actual = r.readByteString().byteSize();
-    boolean compressed = actual == LEIOS_PUBKEY_SIZE;
-    boolean uncompressed =
-        actual == LEIOS_UNCOMPRESSED_PUBKEY_SIZE
-            && LeiosPrototype.active() == LeiosPrototype.W49;
-    if (!compressed && !uncompressed) {
+    boolean w49 = LeiosPrototype.active() == LeiosPrototype.W49;
+    long want = w49 ? LEIOS_UNCOMPRESSED_PUBKEY_SIZE : LEIOS_PUBKEY_SIZE;
+    if (actual != want) {
       throw new CborException(
-          "leios_key verification key must be "
-              + LEIOS_PUBKEY_SIZE
-              + " bytes"
-              + (LeiosPrototype.active() == LeiosPrototype.W49
-                  ? " or " + LEIOS_UNCOMPRESSED_PUBKEY_SIZE
-                  : "")
-              + " but found "
-              + actual);
+          "leios_key verification key must be " + want + " bytes but found " + actual);
     }
   }
 

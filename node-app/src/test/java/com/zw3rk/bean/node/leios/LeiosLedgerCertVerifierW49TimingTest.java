@@ -88,4 +88,17 @@ final class LeiosLedgerCertVerifierW49TimingTest {
         EbFoldingBlockSink.CertVerdict.UNVERIFIABLE,
         verifier().verify(new byte[] {1}, new byte[32], 1_000, 1_050));
   }
+
+  @Test
+  void aMissingScheduleEntryJudgesNothing() {
+    LeiosPrototype.arm(LeiosPrototype.W49);
+    // The schedule has no entry for the epoch: the TooEarly gate fails open (UNVERIFIABLE via
+    // the empty committee) instead of throwing on the missing params.
+    LeiosLedgerCertVerifier noSchedule =
+        new LeiosLedgerCertVerifier(
+            slot -> slot / EPOCH_LENGTH, epoch -> Optional.empty(), epoch -> null);
+    assertEquals(
+        EbFoldingBlockSink.CertVerdict.UNVERIFIABLE,
+        noSchedule.verify(new byte[] {1}, new byte[32], 1_000, 1_050));
+  }
 }
