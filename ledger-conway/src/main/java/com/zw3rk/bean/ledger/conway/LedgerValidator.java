@@ -6450,6 +6450,10 @@ public final class LedgerValidator implements AdmissionRules {
   private Set<String> skipOwnFutureKeys(Transaction tx, byte[] rawBody) {
     if (!withdrawalPrototype.atLeast(LeiosPrototype.W49)
         || rawBody == null
+        // An unseeded validator (the from-genesis mempool's) has no cert state: nothing staged.
+        // Reading it threw for EVERY transaction on a W49 chain (w49devnet run 20261204-210633:
+        // the mempool refused all 2048+ relayed txs with this NullPointerException).
+        || certState == null
         || certState.poolFutureBlsKeys().isEmpty()) {
       return Set.of();
     }

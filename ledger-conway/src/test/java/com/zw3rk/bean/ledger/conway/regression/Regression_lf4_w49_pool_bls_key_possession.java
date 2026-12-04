@@ -139,6 +139,29 @@ final class Regression_lf4_w49_pool_bls_key_possession {
                 .requirePoolBlsKeyPossession(tx(true), withKey(BAD_POP)));
   }
 
+  /**
+   * Regression (w49devnet run 20261204-210633): a validator with no cert state (the from-genesis
+   * mempool's) threw a NullPointerException from the own-future-key skip for every W49
+   * transaction, so the mempool refused every relayed tx. Unseeded means nothing is staged: the
+   * proof is verified as for any registration, and a transaction without one passes.
+   */
+  @Test
+  void w49UnseededValidatorJudgesWithoutACertState() {
+    LedgerValidator admission = validator(LeiosPrototype.W49, true);
+    admission.setCertState(null);
+    assertDoesNotThrow(() -> admission.requirePoolBlsKeyPossession(tx(true), withoutKey()));
+    assertDoesNotThrow(() -> admission.requirePoolBlsKeyPossession(tx(true), withKey(GOOD_POP)));
+    ValidationException refused =
+        assertThrows(
+            ValidationException.class,
+            () -> admission.requirePoolBlsKeyPossession(tx(true), withKey(BAD_POP)));
+    assertTrue(
+        refused.getMessage().contains("BlsKeyInvalidProofOfPossession"), refused.getMessage());
+    LedgerValidator followed = validator(LeiosPrototype.W49, true);
+    followed.setCertState(null);
+    assertDoesNotThrow(() -> followed.applyBlockTransaction(blockTx(withoutKey(), true), SLOT));
+  }
+
   // ---- fixtures ---------------------------------------------------------------------------------
 
   private static LedgerValidator validator(LeiosPrototype generation, boolean w49Verifier) {
