@@ -286,7 +286,7 @@ public final class LedgerState implements RewardAccountView {
    * PState}, and written by every followed re-registration of an already-registered pool, the
    * newest row winning ({@code Pool.hs:303-304}). Emptied at each boundary by {@link
    * #activateFutureStakePools}. Never applied earlier — SNAP must still freeze the pre-activation
-   * parameters on the Conway order.
+   * parameters on the Conway order, and under W49 on Dijkstra's too (POOLUPDATE, after SNAP).
    */
   private Map<String, FutureStakePool> futureStakePools = new HashMap<>();
 
@@ -1904,8 +1904,16 @@ public final class LedgerState implements RewardAccountView {
    * before it on the W36 arm. The deposit and the delegation map are separate fields here, so
    * replacing {@link #currentPoolParams} leaves both untouched. The undo of the clear is recorded
    * first, so a rollback restores the per-pool parameters and then the map.
+   *
+   * <p><b>W49 split (cardano-ledger {@code 7e72138b4}, #6310).</b> Dijkstra's POOLREAP activates
+   * only the future parameters of the pools that retire at the boundary ({@code
+   * retiringFutureParams = restrictKeys future retired}); every other pool's row stays pending
+   * until POOLUPDATE, which runs after SNAP ({@link #updatePoolsAfterSnap}). {@code only} names the
+   * pools to activate, {@code null} meaning every staged pool.
+   *
+   * @param only the pools whose staged row activates now, or {@code null} for all of them
    */
-  private void activateFutureStakePools(long adoptionEpoch) {
+  private void activateFutureStakePools(long adoptionEpoch, Set<String> only) {
     if (futureStakePools.isEmpty()) {
       return;
     }
@@ -1916,9 +1924,18 @@ public final class LedgerState implements RewardAccountView {
           futureStakePools.clear();
           futureStakePools.putAll(prior);
         });
-    futureStakePools.clear();
+    // `only` null: every staged row activates and the map empties. Otherwise only the named pools
+    // activate (W49 POOLREAP: the retiring ones) and every other row stays staged, untouched.
+    if (only == null) {
+      futureStakePools.clear();
+    } else {
+      futureStakePools.keySet().removeAll(only);
+    }
     for (Map.Entry<String, FutureStakePool> entry : prior.entrySet()) {
       String hex = entry.getKey();
+      if (only != null && !only.contains(hex)) {
+        continue;
+      }
       if (!registeredPools.containsKey(hex) && !currentPoolParams.containsKey(hex)) {
         continue;
       }
@@ -1937,6 +1954,25 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * POOLUPDATE, the rule rc-2026w49 re-tagged onto Dijkstra's EPOCH (cardano-ledger {@code
+   * 7e72138b4}, #6310 "POOLUPDATE adopts pool parameters after SNAP"; {@code
+   * Dijkstra/Rules/PoolUpdate.hs}, {@code Epoch.hs} {@code epochTransition}): after SNAP and
+   * HARDFORK, every stake pool that is still registered adopts its staged parameters, VRF key and
+   * voting key, so delegators get a whole epoch to react to the change. The parameters enter the
+   * NEXT mark, and the voting key is stamped {@code succ e} ({@code mkStakePoolState (succ e)}),
+   * one epoch later than POOLREAP's {@code e}, because the key reaches the mark one boundary later.
+   * Same-key adoption keeps the existing stamp, as in POOLREAP.
+   *
+   * <p>Runs once per Dijkstra boundary under {@link LeiosPrototype#W49}, in {@link #tickEpochW36}
+   * after the freeze and rotate; {@code enteredEpoch} is the epoch being entered ({@code e}). Every
+   * journalled effect records its inverse, so a rollback across the boundary restores the pending
+   * rows and the pool state together.
+   */
+  private void updatePoolsAfterSnap(long enteredEpoch) {
+    activateFutureStakePools(enteredEpoch + 1, null);
+  }
+
+  /**
    * Reap pools whose scheduled retirement epoch has been reached: at the boundary into {@code
    * newEpoch}, remove every pool with {@code pendingRetirements ≤ newEpoch} from the
    * registered-pool set, its parameters, and the pending map — so it drops out of the per-epoch
@@ -1944,16 +1980,22 @@ public final class LedgerState implements RewardAccountView {
    * and <b>clear the delegations pointing at it</b> ({@link #clearDelegationsTo}). cardano-ledger's
    * POOLREAP. Each removal records its inverse so a reorg across the boundary restores the pool
    * bit-for-bit. {@link #activateFutureStakePools} runs first, so a pool that both re-registers and
-   * retires refunds to the reward account in the future parameters.
+   * retires refunds to the reward account in the future parameters. From {@link LeiosPrototype#W49}
+   * it activates the retiring pools' rows only.
    */
   private void reapRetiredPools(long newEpoch) {
-    activateFutureStakePools(newEpoch);
     List<String> due = new ArrayList<>();
     for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
       if (e.getValue() <= newEpoch) {
         due.add(e.getKey());
       }
     }
+    // W49 (#6310): only the retiring pools adopt their future parameters here, to refund and retire
+    // under them. The rest stay pending until POOLUPDATE, after SNAP (updatePoolsAfterSnap), so the
+    // mark this boundary freezes still holds their old parameters, VRF key and voting key. Below
+    // W49 every staged row activates here.
+    activateFutureStakePools(
+        newEpoch, leiosPrototype().atLeast(LeiosPrototype.W49) ? Set.copyOf(due) : null);
     for (String hex : due) {
       recordPoolPrior(hex);
       for (JField f :
@@ -4766,6 +4808,9 @@ public final class LedgerState implements RewardAccountView {
    *   <li>{@code :231} HARDFORK — bean has no EPOCH-level era migration in this class.
    *   <li>{@code :234} SNAP — {@link #freezeLiveSnapshot} + {@link #recordedRotate}, now reading
    *       post-reap, post-return state.
+   *   <li>W49 only (cardano-ledger {@code 7e72138b4}, #6310): POOLUPDATE after SNAP — {@link
+   *       #updatePoolsAfterSnap}; POOLREAP above then activates the retiring pools' staged rows
+   *       only.
    * </ol>
    *
    * <p>Undo safety under the new order: every closure these steps record restores an ABSOLUTE prior
@@ -4800,6 +4845,12 @@ public final class LedgerState implements RewardAccountView {
     // rotate, as in the W35 arm.
     freezeRewardFeeSnapshot();
     rotateBlocks(); // NEWEPOCH-level; order-invariant (nothing above reads the block counts)
+    // Epoch.hs (7e72138b4): POOLUPDATE, after SNAP and HARDFORK. The mark above was frozen before
+    // the staged re-registrations took effect; they take effect now and reach the NEXT mark.
+    // currentEpoch() is the entered epoch after the rotate.
+    if (leiosPrototype().atLeast(LeiosPrototype.W49)) {
+      updatePoolsAfterSnap(snapshots.currentEpoch());
+    }
   }
 
   /**
