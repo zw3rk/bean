@@ -180,7 +180,10 @@ public final class DemoLeiosNotifyServer {
     try {
       switch (wire) {
         case W36 -> serveW36(running);
-        case W41, W42 -> serveW41(running);
+        // W49 keeps the W41 request/reply discipline (leiosNotify.cddl at b7e5a9447). Before it
+        // was listed here a W49 peer's RequestNext went unanswered for the whole connection
+        // (w49devnet run 20261204-210633: 1000 RequestNext from a cardano-node, 0 replies).
+        case W41, W42, W49 -> serveW41(running);
       }
     } catch (MuxException closed) {
       // peer disconnected — nothing to serve

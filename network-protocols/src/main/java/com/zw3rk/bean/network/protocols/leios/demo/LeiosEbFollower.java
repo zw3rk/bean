@@ -2762,10 +2762,13 @@ public final class LeiosEbFollower {
             instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
-        if (wire == WireGeneration.W42 && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
-          // Tag pin (840e789b): the reply does not echo the request. Bean sends one request
-          // and waits, so this batch is the head of the outstanding-request FIFO. A count
-          // other than the requested bit count applies nothing.
+        if ((wire == WireGeneration.W42 || wire.atLeast(WireGeneration.W49))
+            && reply.shape() == DemoLeiosFetch.BlockTxsShape.TAG_PIN) {
+          // Tag pin (840e789b; the only W49 shape, leiosFetch.cddl at b7e5a9447): the reply does
+          // not echo the request. Bean sends one request and waits, so this batch is the head of
+          // the outstanding-request FIFO. A count other than the requested bit count applies
+          // nothing. W49 fell to the echo branch below before (w49devnet run 20261204-210633):
+          // no bitmaps to pair with, so every closure pull came back CLOSURE_INCOMPLETE.
           store.replyShapes().observe(fetch.mux().peerLabel(), reply.shape());
           int accepted =
               checkBody(
@@ -2779,7 +2782,9 @@ public final class LeiosEbFollower {
           if (accepted < 0) {
             LOG.log(
                 System.Logger.Level.WARNING,
-                "🌿 LeiosFetch: W42 closure reply for "
+                "🌿 LeiosFetch: "
+                    + wire
+                    + " closure reply for "
                     + point
                     + " carries "
                     + reply.txs().size()
