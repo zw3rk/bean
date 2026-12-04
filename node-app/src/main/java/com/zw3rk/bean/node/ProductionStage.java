@@ -413,8 +413,22 @@ final class ProductionStage {
       // --leios-min-offer-lead above our immutable tip. The durable immutable tip is a cheap
       // lock-free read and never ahead of the live one, so it errs towards offering. A w36
       // subscriber reads neither.
+      // rc-2026w49 has no offer lead (LeiosOfferDiscipline.effectiveMinOfferLead): 0 there,
+      // whatever --leios-min-offer-lead says, as upstream ignores LeiosMinOfferLead.
+      long minOfferLead =
+          com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferDiscipline.effectiveMinOfferLead(
+              demoWire, cfg.leiosMinOfferLead());
+      if (minOfferLead != cfg.leiosMinOfferLead()) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 leios offers: no offer lead on "
+                + demoWire
+                + " (upstream ignores LeiosMinOfferLead); the configured "
+                + cfg.leiosMinOfferLead()
+                + " slots do not apply");
+      }
       demoLeiosStore.setOfferLead(
-          () -> chainDb.immutable().tipSlot().orElse(0L), cfg.leiosMinOfferLead());
+          () -> chainDb.immutable().tipSlot().orElse(0L), minOfferLead);
       // w44 egress: an EB closure first held (fetched or forged) refills the egress credit by its
       // bytes while its announcement is fresh (LeiosDemoLogic.hs:1112-1132). Inert unscheduled.
       egressClosures(demoLeiosStore, FollowSinkStage.egressOnsetMillis(bootConfig));

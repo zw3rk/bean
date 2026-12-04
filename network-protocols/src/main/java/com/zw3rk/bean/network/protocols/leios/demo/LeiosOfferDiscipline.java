@@ -95,6 +95,22 @@ public final class LeiosOfferDiscipline {
   private LeiosOfferDiscipline() {}
 
   /**
+   * The offer lead a sender applies on a {@code generation} link. rc-2026w49 dropped the lead:
+   * its release notes say {@code LeiosMinOfferLead} "is ignored: this node has no such limit"
+   * (ouroboros-leios {@code b7e5a9447}, {@code CHANGELOG.md:33}), the pinned ouroboros-consensus
+   * {@code a65b396b} has no such setting, and its server relays every notification of its log
+   * ({@code leiosNotifyServer}, {@code
+   * Ouroboros/Consensus/Network/NodeToNode/LeiosNotify.hs:191-223}).
+   * Keeping the w41 default of {@value #DEFAULT_MIN_OFFER_LEAD} slots there withholds every offer
+   * on a chain younger than an hour past its immutable tip, so no peer fetches bean's EBs and none
+   * of them certifies. W41/W42 keep the configured lead.
+   */
+  public static long effectiveMinOfferLead(
+      LeiosResourceLimits.WireGeneration generation, long configured) {
+    return generation == LeiosResourceLimits.WireGeneration.W49 ? 0L : configured;
+  }
+
+  /**
    * Whether an EB of {@code ebSlot} may be offered: {@code ebSlot >= immutableTipSlot +
    * minOfferLead} ({@code leiosOfferRelayDecision}, {@code LeiosDemoLogic.hs:2357-2359}). A
    * negative tip is Origin, read as slot 0. Written without the addition, so a huge lead cannot
