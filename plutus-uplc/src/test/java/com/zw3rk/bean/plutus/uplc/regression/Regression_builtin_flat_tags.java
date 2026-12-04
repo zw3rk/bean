@@ -55,7 +55,7 @@ import org.junit.jupiter.api.Test;
  */
 class Regression_builtin_flat_tags {
 
-  /** Canonical Plutus DefaultFun Flat tags 0..100 → bean enum-constant name, indexed by tag. */
+  /** Canonical Plutus DefaultFun Flat tags 0..105 → bean enum-constant name, indexed by tag. */
   private static final String[] CANONICAL_TAGS = {
     "ADD_INTEGER", //  0
     "SUBTRACT_INTEGER", //  1
@@ -158,6 +158,11 @@ class Regression_builtin_flat_tags {
     "VALUE_DATA", // 98
     "UN_VALUE_DATA", // 99
     "SCALE_VALUE", // 100
+    "MULTI_INDEX_ARRAY", // 101
+    "POLICIES", // 102
+    "ASSET_COUNT", // 103
+    "KEEP_POLICIES", // 104
+    "DROP_POLICIES", // 105
   };
 
   // ── Positive: every canonical tag resolves to the right builtin ───────────
@@ -227,7 +232,7 @@ class Regression_builtin_flat_tags {
 
   // ── Invariant: non-canonical *_AGGREGATE helpers are parked out-of-band ───
   // They are not in upstream DefaultFun, so they must never collide with a real
-  // tag (0..100): sentinel tags >= 200, unreachable by a real flat decode.
+  // tag (0..105): sentinel tags >= 200, unreachable by a real flat decode.
 
   @Test
   void phantomAggregateBuiltinsAreOutOfBand() {
@@ -255,10 +260,10 @@ class Regression_builtin_flat_tags {
     assertThrows(IllegalArgumentException.class, () -> BuiltinFunction.byIndex(-1));
     assertThrows(
         IllegalArgumentException.class,
-        () -> BuiltinFunction.byIndex(101)); // first gap above canonical
+        () -> BuiltinFunction.byIndex(106)); // first gap above canonical
     assertThrows(
         IllegalArgumentException.class,
-        () -> BuiltinFunction.byIndex(150)); // inside the 101..199 gap
+        () -> BuiltinFunction.byIndex(150)); // inside the 106..199 gap
     assertThrows(IllegalArgumentException.class, () -> BuiltinFunction.byIndex(1000));
   }
 

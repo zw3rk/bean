@@ -221,13 +221,18 @@ public final class CekErrors {
   private static final int DIJKSTRA_PV = 12;
 
   /**
-   * Whether {@code case} on a {@code Data} constant is available: only under plutus 1.71, at
-   * protocol version 12+, for a program declaring Plutus Core 1.2.0+. Without parameters (the bare
-   * conformance path) the caser has no Data arm.
+   * Whether {@code case} on a {@code Data} constant is available: only under plutus 1.71+, at
+   * protocol version 12+, for a program declaring Plutus Core 1.2.0+. 1.73 keeps the 1.2.0 caser
+   * ({@code defaultCaserBuiltinFor} is unchanged). Without parameters (the bare conformance path)
+   * the caser has no Data arm.
    */
   public static boolean caseOnDataAvailable(CekMachine.MachineParameters parameters) {
-    return parameters != null
-        && parameters.rules() == PlutusRules.DIJKSTRA_1_71
+    if (parameters == null) {
+      return false;
+    }
+    boolean dijkstraRelease =
+        parameters.rules() == PlutusRules.DIJKSTRA_1_71 || parameters.rules().isDijkstra173();
+    return dijkstraRelease
         && parameters.protocolMajor() >= DIJKSTRA_PV
         && atLeast(parameters.programVersion(), UplcAst.Version.V1_2_0);
   }

@@ -14,6 +14,12 @@
 #   plutus-ledger-api/src/PlutusLedgerApi/Common/ProtocolVersions.hs
 #       the PV aliases -> the PV numbers below
 #
+# Batch 7 (tags 101..105) is appended from plutus 1.73.0.0 (IntersectMBO/plutus
+# tag 1.73.0.0): the same 'instance Flat DefaultFun' constructor order, and
+# 'builtinsIntroducedIn' mapping batch7 -> dijkstraPV (12) in every language
+# (PlutusV4, which has no column here — it rides PlutusV3's profile via
+# Phase2Validator.evaluatorLanguage — gets the same set at the same PV upstream).
+#
 # Upstream rule (Versions.hs), quoted:
 #
 #   builtinsIntroducedIn :: PlutusLedgerLanguage -> Map.Map MajorProtocolVersion (Set.Set DefaultFun)
@@ -206,3 +212,9 @@
 98   ValueData                         11  11  11
 99   UnValueData                       11  11  11
 100  ScaleValue                        11  11  11
+# batch 7 (Dijkstra/PV12, plutus 1.73.0.0)
+101  MultiIndexArray                   12  12  12
+102  Policies                          12  12  12
+103  AssetCount                        12  12  12
+104  KeepPolicies                      12  12  12
+105  DropPolicies                      12  12  12

@@ -233,6 +233,25 @@ final class ExMemory {
   }
 
   /**
+   * {@code ValueOuterSize}: the number of policies (the outer map size) — the {@code policies}
+   * builtin's {@code linear_in_x} argument measure.
+   */
+  static long valueOuterSize(SortedMap<String, SortedMap<String, BigInteger>> v) {
+    return v.size();
+  }
+
+  /**
+   * {@code ValueOuterDepth}: {@code outerSize > 0 ? floor(log2(outerSize)) + 1 : 1} — the {@code
+   * keepPolicies}/{@code dropPolicies} second-argument measure. The empty value measures 1, not 0,
+   * so that a model multiplying the two argument sizes still charges for the list (upstream Note
+   * [ValueOuterDepth]).
+   */
+  static long valueOuterDepth(SortedMap<String, SortedMap<String, BigInteger>> v) {
+    int outerSize = v.size();
+    return outerSize > 0 ? (64 - Long.numberOfLeadingZeros(outerSize)) : 1;
+  }
+
+  /**
    * {@code ValueMaxDepth}: {@code logOuter + logInner} where {@code logX = size > 0 ?
    * floor(log2(size)) + 1 : 0}; outer size = number of policies, inner size = the largest token-map
    * size across policies.

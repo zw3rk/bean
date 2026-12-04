@@ -208,6 +208,170 @@ final class BuiltinValue {
     return UplcAst.Const.ValueValue.wrapOwned(assets);
   }
 
+  // ---- Batch 7 (Dijkstra/PV12, plutus 1.73) --------------------------------------------
+  //
+  // plutus-core 1.73.0.0 PlutusCore/Value.hs + PlutusCore/Arrays.hs. The policy-filter
+  // semantics below are the 1.73 ones: the id list — repeats and over-32-byte ids included —
+  // may hold at most 256 ids, and the 8191-policy cap on the Value is gone (1.71 failed a
+  // Value with more than 8191 policies and put no bound on the list). The W42 line is
+  // superseded by the rc-2026w49 respin, so no 1.71 denotation is kept: a filter with more
+  // than 256 ids, which the 1.71 node would still evaluate, fails here. No live chain carries
+  // such a filter (it names hundreds of distinct policies in one call).
+
+  /**
+   * The most policy ids {@code keepPolicies} and {@code dropPolicies} accept; every element of the
+   * id list counts, repeated ids and ids longer than 32 bytes included.
+   */
+  private static final int POLICY_FILTER_MAX_IDS = 256;
+
+  /** The most indices {@code multiIndexArray} accepts, checked during the traversal. */
+  private static final int MULTI_INDEX_MAX_COUNT = 1024;
+
+  /**
+   * plutus 1.73 {@code multiIndexArray}: look up every index of the list in the array, failing on
+   * an out-of-bounds index or more than {@value #MULTI_INDEX_MAX_COUNT} indices (checked during the
+   * traversal, so the count is exact without walking the list twice).
+   */
+  static UplcAst.Const multiIndexArray(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("multiIndexArray"), args, 2);
+    var array = args.get(0);
+    if (!(array instanceof UplcAst.Const.ProtoArray arr)) {
+      throw new CekMachine.CekException(
+          "multiIndexArray: expected array, got " + array.getClass().getSimpleName());
+    }
+    var indices = Builtins.getProtoList(args, 1, "multiIndexArray");
+    var elements = arr.elements();
+    var out = new java.util.ArrayList<UplcAst.Const>(indices.elements().size());
+    int taken = 0;
+    for (var index : indices.elements()) {
+      if (!(index instanceof UplcAst.Const.IntegerValue iv)) {
+        throw new CekMachine.CekException(
+            "multiIndexArray: expected integer index, got " + index.getClass().getSimpleName());
+      }
+      if (taken >= MULTI_INDEX_MAX_COUNT) {
+        throw new CekMachine.CekException(
+            "multiIndexArray: too many indices (maximum is " + MULTI_INDEX_MAX_COUNT + ")");
+      }
+      BigInteger i = iv.value();
+      if (i.signum() < 0 || i.bitLength() > 31 || i.intValue() >= elements.size()) {
+        throw new CekMachine.CekException(
+            "multiIndexArray: array index out of bounds; Index: " + i);
+      }
+      out.add(elements.get(i.intValue()));
+      taken++;
+    }
+    // The result list carries the array's element type, as listToArray propagates its list's.
+    return new UplcAst.Const.ProtoList(
+        arr.elementType() == null ? null : new UplcAst.Type.ListOf(arr.elementType()),
+        List.copyOf(out));
+  }
+
+  /**
+   * plutus 1.73 {@code policies}: the currency symbols of a {@code Value} in ascending order, the
+   * lovelace (empty) symbol included first. The assets map is already in that order (hex order
+   * equals byte order), so this walks it once.
+   */
+  static UplcAst.Const policies(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("policies"), args, 1);
+    var v = getValue(args, 0, "policies");
+    var out = new java.util.ArrayList<UplcAst.Const>(v.assets().size());
+    for (String policyHex : v.assets().keySet()) {
+      out.add(new UplcAst.Const.ByteStringValue(HEX.parseHex(policyHex)));
+    }
+    return new UplcAst.Const.ProtoList(
+        new UplcAst.Type.ListOf(UplcAst.Type.BYTESTRING), List.copyOf(out));
+  }
+
+  /**
+   * plutus 1.73 {@code assetCount}: the number of distinct (policy, token) pairs (upstream {@code
+   * toInteger . Value.totalSize}).
+   */
+  static UplcAst.Const assetCount(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("assetCount"), args, 1);
+    var v = getValue(args, 0, "assetCount");
+    long total = 0;
+    for (var inner : v.assets().values()) {
+      total += inner.size();
+    }
+    return new UplcAst.Const.IntegerValue(BigInteger.valueOf(total));
+  }
+
+  /**
+   * plutus 1.73 {@code keepPolicies}: the {@code Value} restricted to the given currency symbols.
+   * Fails if the id list holds more than {@value #POLICY_FILTER_MAX_IDS} elements — every element
+   * counts, repeats and longer-than-32-byte ids included. Ids the value does not have, including
+   * longer-than-32-byte ones, are ignored. The 8191-policy cap on the value is gone.
+   */
+  static UplcAst.Const keepPolicies(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("keepPolicies"), args, 2);
+    var ids = getIdList(args, 0, "keepPolicies");
+    var v = getValue(args, 1, "keepPolicies");
+    if (ids.size() > POLICY_FILTER_MAX_IDS) {
+      throw new CekMachine.CekException(
+          "keepPolicies: maximum number of policy ids (" + POLICY_FILTER_MAX_IDS + ") exceeded");
+    }
+    var keep = new java.util.LinkedHashSet<String>();
+    for (byte[] id : ids) {
+      if (id.length <= ASSET_KEY_MAX) {
+        keep.add(HEX.formatHex(id));
+      }
+    }
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
+    for (var pe : v.assets().entrySet()) {
+      if (keep.contains(pe.getKey())) {
+        assets.put(pe.getKey(), pe.getValue());
+      }
+    }
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
+  }
+
+  /**
+   * plutus 1.73 {@code dropPolicies}: the {@code Value} with the given currency symbols removed.
+   * Same list bound and unknown-id rule as {@link #keepPolicies}.
+   */
+  static UplcAst.Const dropPolicies(List<UplcAst.Const> args) {
+    Builtins.checkArgCount(Builtins.builtinName("dropPolicies"), args, 2);
+    var ids = getIdList(args, 0, "dropPolicies");
+    var v = getValue(args, 1, "dropPolicies");
+    if (ids.size() > POLICY_FILTER_MAX_IDS) {
+      throw new CekMachine.CekException(
+          "dropPolicies: maximum number of policy ids (" + POLICY_FILTER_MAX_IDS + ") exceeded");
+    }
+    var drop = new java.util.HashSet<String>();
+    for (byte[] id : ids) {
+      if (id.length <= ASSET_KEY_MAX) {
+        drop.add(HEX.formatHex(id));
+      }
+    }
+    if (drop.isEmpty()) {
+      return v;
+    }
+    var assets = UplcAst.Const.ValueValue.newOwnedOuter();
+    for (var pe : v.assets().entrySet()) {
+      if (!drop.contains(pe.getKey())) {
+        assets.put(pe.getKey(), pe.getValue());
+      }
+    }
+    return UplcAst.Const.ValueValue.wrapOwned(assets);
+  }
+
+  /**
+   * The raw bytes of a list-of-bytestring argument, in order (repeats kept: the caller counts every
+   * element).
+   */
+  private static List<byte[]> getIdList(List<UplcAst.Const> args, int idx, String name) {
+    var list = Builtins.getProtoList(args, idx, name);
+    var out = new java.util.ArrayList<byte[]>(list.elements().size());
+    for (var element : list.elements()) {
+      if (!(element instanceof UplcAst.Const.ByteStringValue b)) {
+        throw new CekMachine.CekException(
+            name + ": expected bytestring, got " + element.getClass().getSimpleName());
+      }
+      out.add(b.bytes().clone());
+    }
+    return out;
+  }
+
   /**
    * Upstream {@code PlutusCore/Value.hs:585-598} {@code valueDataMaxSize}: {@code valueData}
    * rejects a {@code Value} whose total entry count (the number of {@code (currency, token,

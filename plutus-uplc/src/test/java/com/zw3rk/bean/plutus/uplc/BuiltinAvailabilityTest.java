@@ -30,10 +30,10 @@ import org.junit.jupiter.api.Test;
  * Pins bean's vendored per-language builtin-availability table against upstream.
  *
  * <p>The oracle here is deliberately <b>not</b> the resource file: the expected per-(language,
- * protocol version) sets are transcribed from upstream's own test,
- * {@code plutus-ledger-api/test/Spec/Versions.hs testPermittedBuiltins} at commit
- * {@code 252301cbb76fab8b764f26338e9c0682275b05a4}, which enumerates the batches that must
- * deserialise for each LL/PV pair and asserts every other builtin fails:
+ * protocol version) sets are transcribed from upstream's own test, {@code
+ * plutus-ledger-api/test/Spec/Versions.hs testPermittedBuiltins} at commit {@code
+ * 252301cbb76fab8b764f26338e9c0682275b05a4}, which enumerates the batches that must deserialise for
+ * each LL/PV pair and asserts every other builtin fails:
  *
  * <pre>
  *   PlutusV1: shelley/allegra/mary -> []; alonzo..plomin -> builtins1; newestPV -> allBuiltins
@@ -41,6 +41,10 @@ import org.junit.jupiter.api.Test;
  *             newestPV -> allBuiltins
  *   PlutusV3: ..valentine -> []; chang -> b1+b2+b3+b4a+b4b; plomin -> +b5; newestPV -> allBuiltins
  * </pre>
+ *
+ * <p>At plutus 1.73.0.0 batch7 (tags 101-105) joins every language at {@code dijkstraPV} (12);
+ * {@code vanRossemEnablesEveryCanonicalBuiltinInEveryLanguage} pins the 0-100 set at 11 and the
+ * 0-105 set from 12 on.
  *
  * <p>and the batch→flat-tag ranges come from {@code Common/Versions.hs} batch1..batch6 read against
  * {@code PlutusCore.Default.Builtins}' {@code instance Flat DefaultFun} (the tag assignment itself
@@ -57,6 +61,7 @@ final class BuiltinAvailabilityTest {
   private static final int[] BATCH4B = range(73, 74); // IntegerToByteString, ByteStringToInteger
   private static final int[] BATCH5 = range(75, 86); // bitwise + Ripemd_160
   private static final int[] BATCH6 = range(87, 100); // ExpModInteger .. ScaleValue
+  private static final int[] BATCH7 = range(101, 105); // multiIndexArray .. dropPolicies
 
   /** Upstream PV aliases (Common/ProtocolVersions.hs). */
   private static final int SHELLEY = 2;
@@ -69,6 +74,7 @@ final class BuiltinAvailabilityTest {
   private static final int CHANG = 9;
   private static final int PLOMIN = 10;
   private static final int VAN_ROSSEM = 11;
+  private static final int DIJKSTRA = 12;
 
   private static int[] range(int lo, int hi) {
     int[] out = new int[hi - lo + 1];
@@ -120,6 +126,10 @@ final class BuiltinAvailabilityTest {
         PlutusLanguage.PLUTUS_V1,
         VAN_ROSSEM,
         tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6));
+    expect(
+        PlutusLanguage.PLUTUS_V1,
+        DIJKSTRA,
+        tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6, BATCH7));
   }
 
   @Test
@@ -137,6 +147,10 @@ final class BuiltinAvailabilityTest {
         PlutusLanguage.PLUTUS_V2,
         VAN_ROSSEM,
         tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6));
+    expect(
+        PlutusLanguage.PLUTUS_V2,
+        DIJKSTRA,
+        tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6, BATCH7));
   }
 
   @Test
@@ -151,6 +165,10 @@ final class BuiltinAvailabilityTest {
         PlutusLanguage.PLUTUS_V3,
         VAN_ROSSEM,
         tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6));
+    expect(
+        PlutusLanguage.PLUTUS_V3,
+        DIJKSTRA,
+        tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6, BATCH7));
   }
 
   // ── 2. structural properties upstream relies on ──────────────────────────────────────────────
@@ -173,11 +191,15 @@ final class BuiltinAvailabilityTest {
   void vanRossemEnablesEveryCanonicalBuiltinInEveryLanguage() {
     // "All builtins are available in a given LL in a given PV. All builtins are available in all
     // LLs from `vanRossemPV` onwards." (Common/Versions.hs builtinsAvailableIn haddock.)
-    Set<Integer> all = tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6);
-    assertEquals(101, all.size(), "canonical DefaultFun tags at the 252301c pin");
+    Set<Integer> vanRossemAll = tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6);
+    assertEquals(101, vanRossemAll.size(), "canonical DefaultFun tags at the 252301c pin");
+    Set<Integer> dijkstraAll =
+        tags(BATCH1, BATCH2, BATCH3, BATCH4A, BATCH4B, BATCH5, BATCH6, BATCH7);
+    assertEquals(106, dijkstraAll.size(), "canonical DefaultFun tags at plutus 1.73.0.0");
     for (PlutusLanguage language : PlutusLanguage.values()) {
-      expect(language, VAN_ROSSEM, all);
-      expect(language, VAN_ROSSEM + 7, all); // and every later PV
+      expect(language, VAN_ROSSEM, vanRossemAll);
+      expect(language, DIJKSTRA, dijkstraAll); // batch7 joins at dijkstraPV
+      expect(language, DIJKSTRA + 6, dijkstraAll); // and every later PV
     }
   }
 

@@ -20,6 +20,7 @@ import java.math.BigInteger;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 
 /**
@@ -162,11 +163,14 @@ public final class UplcFlatDecoder {
 
   /**
    * P-FLAT: the protocol version from which the ledger decoder bounds constr fields and constant
-   * types — plutus {@code 252301cb}, {@code PlutusLedgerApi/Common/Versions.hs maxBoundsByPV}:
-   * {@code if pv >= vanRossemPV then MaxBounds {mbHeader = 32, mbConstr = 1024} else maxBound}.
-   * {@code SerialisedScript.hs scriptCBORDecoder} applies them ({@code checkConstr} on the field
-   * count, {@code checkConstant} on {@code defaultUniSize} of the constant's type). Only the gated
-   * (ledger) decode applies them, as only the ledger decoder does upstream.
+   * types — plutus 1.71.0.0, {@code PlutusLedgerApi/Common/Versions.hs:397-401} ({@code
+   * maxBoundsByPV}: {@code if pv >= vanRossemPV then MaxBounds {mbHeader = 32, mbConstr = 1024}
+   * else maxBound}). {@code SerialisedScript.hs scriptCBORDecoder} applies them ({@code
+   * checkConstr} on the field count, {@code checkConstant} on {@code defaultUniSize} of the
+   * constant's type). Plutus 1.73.0.0 drops the gate (unconditional {@code maxHeaderSize = 32},
+   * {@code maxConstrFields = 1024}), so the bounds hold at every protocol version — but only under
+   * the 1.73 rules. Under older rules the pre-vanRossem replay behaviour is preserved. Only the
+   * gated (ledger) decode applies them, as only the ledger decoder does upstream.
    */
   private static final int VAN_ROSSEM_PV = 11;
 
@@ -240,8 +244,7 @@ public final class UplcFlatDecoder {
     FlatReader r = new FlatReader(bytes);
     r.language = language;
     r.protocolMajor = protocolMajor;
-    r.introducedForLang =
-        language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
+    r.plutusRules = rules;
     UplcAst.Version version = decodeVersion(r);
     if (r.versionOutOfRange != null && language == null) {
       // Ungated tooling path: no availability judgement to defer the version to, and a saturated
@@ -326,8 +329,7 @@ public final class UplcFlatDecoder {
     FlatReader r = new FlatReader(bytes);
     r.language = language;
     r.protocolMajor = protocolMajor;
-    r.introducedForLang =
-        language == null ? null : FlatReader.INTRODUCED_BY_LANG[language.ordinal()];
+    r.plutusRules = rules;
     final UplcProfile.Collector prof = UplcProfile.current();
     final boolean timed = prof != null && prof.timing;
     long tVersion = timed ? System.nanoTime() : 0L;
@@ -398,6 +400,13 @@ public final class UplcFlatDecoder {
     int protocolMajor;
 
     /**
+     * The plutus release whose tables apply ({@link PlutusRules}), set by {@link
+     * UplcFlatDecoder#decodeProgram} next to {@link #language}. Null only on paths that never set
+     * it; every such path leaves {@link #language} null too, so the gated checks fail closed.
+     */
+    PlutusRules plutusRules;
+
+    /**
      * Non-null when a version component exceeded {@code Integer.MAX_VALUE} (the message). The
      * component was saturated to {@code Integer.MAX_VALUE}, which keeps every comparison the
      * decoder makes (the {@code >= 1.1.0} Constr/Case gate, availability: a saturated version
@@ -449,37 +458,13 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * Per-language builtin introduction table, indexed by {@code
-     * [language.ordinal()][builtin.ordinal()]}: the major protocol version introducing the builtin,
-     * or {@code Integer.MAX_VALUE} when no released protocol version enables it. Hoisting the
-     * {@link BuiltinAvailability} lookup out of the per-builtin gate turns the check in tag 7 into
-     * a single array load. Populated from the wire tag ({@link UplcAst.BuiltinFunction#index}) so
-     * the table is correct however the enum is ordered.
+     * Whether the ledger decode bounds apply: the gated ledger decode from {@link
+     * UplcFlatDecoder#VAN_ROSSEM_PV} on, or at any protocol version under the 1.73 rules (plutus
+     * 1.73.0.0 dropped the {@code maxBoundsByPV} gate, so no {@code protocolMajor} floor there).
      */
-    static final int[][] INTRODUCED_BY_LANG = buildIntroducedByLang();
-
-    private static int[][] buildIntroducedByLang() {
-      CostModelParamOrder.PlutusLanguage[] langs = CostModelParamOrder.PlutusLanguage.values();
-      UplcAst.BuiltinFunction[] fns = UplcAst.BuiltinFunction.values();
-      int[][] table = new int[langs.length][fns.length];
-      for (CostModelParamOrder.PlutusLanguage lang : langs) {
-        for (UplcAst.BuiltinFunction fn : fns) {
-          table[lang.ordinal()][fn.ordinal()] = BuiltinAvailability.introducedIn(fn, lang);
-        }
-      }
-      return table;
-    }
-
-    /**
-     * This reader's language row of {@link #INTRODUCED_BY_LANG}, or {@code null} on the ungated
-     * tooling path (no availability gate is consulted there). Assigned in {@link
-     * UplcFlatDecoder#decodeProgram} next to {@link #language}.
-     */
-    int[] introducedForLang;
-
-    /** Whether the vanRossem decode bounds apply: the gated ledger decode at protocol 11 on. */
-    boolean vanRossemBounds() {
-      return language != null && protocolMajor >= VAN_ROSSEM_PV;
+    boolean ledgerDecodeBounds() {
+      return language != null
+          && (plutusRules == PlutusRules.DIJKSTRA_1_73 || protocolMajor >= VAN_ROSSEM_PV);
     }
 
     /**
@@ -1158,12 +1143,12 @@ public final class UplcFlatDecoder {
    */
   private static UplcAst.Term finishConstr(
       FlatReader r, BigInteger constrTag, List<UplcAst.Term> fields) {
-    if (r.vanRossemBounds() && fields.size() > MAX_CONSTR_FIELDS) {
+    if (r.ledgerDecodeBounds() && fields.size() > MAX_CONSTR_FIELDS) {
       throw new IllegalArgumentException(
           "flat: constr with "
               + fields.size()
-              + " fields is not available in protocol version "
-              + r.protocolMajor);
+              + " fields exceeds the maximum of "
+              + MAX_CONSTR_FIELDS);
     }
     return new UplcAst.Term.Constr(constrTag, fields);
   }
@@ -1236,12 +1221,12 @@ public final class UplcFlatDecoder {
       }
       r.typeTags[r.typeTagLen++] = r.readTag4();
     }
-    if (r.vanRossemBounds() && r.typeTagLen > MAX_CONSTANT_TYPE_SIZE) {
+    if (r.ledgerDecodeBounds() && r.typeTagLen > MAX_CONSTANT_TYPE_SIZE) {
       throw new IllegalArgumentException(
           "flat: constant type of size "
               + r.typeTagLen
-              + " is not available in protocol version "
-              + r.protocolMajor);
+              + " exceeds the maximum type header size of "
+              + MAX_CONSTANT_TYPE_SIZE);
     }
     r.typeTagPos = 0;
     UplcAst.Type t = parseConstType(r);
@@ -1847,6 +1832,41 @@ public final class UplcFlatDecoder {
 
   // ---- Builtin --------------------------------------------------------------
 
+  /**
+   * Batch 7 (plutus {@code Versions.hs batch7}): {@code MultiIndexArray}, {@code Policies}, {@code
+   * AssetCount}, {@code KeepPolicies}, {@code DropPolicies} (tags 101-105). Upstream enables them
+   * only from the Dijkstra protocol version: in plutus 1.71.0.0 they sit at {@code futurePV}
+   * ("implemented but not yet approved for release in any protocol version"), in 1.73.0.0 at {@code
+   * dijkstraPV}. A pre-1.73 release therefore rejects these tags at deserialisation at every
+   * protocol version, so the decoder must too — otherwise a {@code isValid=false} transaction
+   * naming one would be phase-2-valid for bean and phase-1-invalid upstream.
+   */
+  private static final EnumSet<UplcAst.BuiltinFunction> BATCH_7 =
+      java.util.EnumSet.of(
+          UplcAst.BuiltinFunction.MULTI_INDEX_ARRAY,
+          UplcAst.BuiltinFunction.POLICIES,
+          UplcAst.BuiltinFunction.ASSET_COUNT,
+          UplcAst.BuiltinFunction.KEEP_POLICIES,
+          UplcAst.BuiltinFunction.DROP_POLICIES);
+
+  /**
+   * Whether builtin {@code fn} may decode for {@code language} at {@code protocolMajor} under
+   * {@code rules}: the language's introducing protocol version from {@link BuiltinAvailability},
+   * plus the batch-7 release gate (a pre-1.73 release keeps the batch at {@code futurePV}, so it
+   * rejects those tags at every protocol version). This is the {@code decodeBuiltinIndex} gate
+   * below, factored out so the phase-2 test gate ({@code NdcUplcRunner}) asks the same question.
+   */
+  static boolean builtinAdmitted(
+      UplcAst.BuiltinFunction fn,
+      CostModelParamOrder.PlutusLanguage language,
+      int protocolMajor,
+      PlutusRules rules) {
+    if (BATCH_7.contains(fn) && rules != PlutusRules.DIJKSTRA_1_73) {
+      return false;
+    }
+    return BuiltinAvailability.isAvailable(fn, language, protocolMajor);
+  }
+
   private static UplcAst.BuiltinFunction decodeBuiltinIndex(FlatReader r) {
     // Builtins: exactly 7 bits, no escape. Upstream plutus-core decodes the tag with
     // `decodeBuiltin = dBEBits8 builtinTagWidth` (`builtinTagWidth = 7`), so tag 127 is a decode
@@ -1868,19 +1888,18 @@ public final class UplcFlatDecoder {
     // report the transaction VALID. The gate is one array load into the reader's precomputed
     // language row (the introducing protocol version, MAX_VALUE when never): exactly
     // BuiltinAvailability.isAvailable's comparison, without the EnumMap lookup per builtin node.
-    if (r.language != null) {
-      int minPv = r.introducedForLang[fn.ordinal()];
-      if (minPv == Integer.MAX_VALUE || r.protocolMajor < minPv) {
-        throw new IllegalArgumentException(
-            "flat: builtin "
-                + fn
-                + " (tag "
-                + tag
-                + ") is not available in language "
-                + r.language
-                + " at protocol version "
-                + r.protocolMajor);
-      }
+    if (r.language != null && !builtinAdmitted(fn, r.language, r.protocolMajor, r.plutusRules)) {
+      // A null rules can only happen with a null language, which never reaches this gate, so the
+      // rules comparison inside builtinAdmitted is fail-closed.
+      throw new IllegalArgumentException(
+          "flat: builtin "
+              + fn
+              + " (tag "
+              + tag
+              + ") is not available in language "
+              + r.language
+              + " at protocol version "
+              + r.protocolMajor);
     }
     return fn;
   }
