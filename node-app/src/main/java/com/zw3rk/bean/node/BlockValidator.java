@@ -39,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
+import com.zw3rk.bean.ledger.conway.Phase2ReuseCache;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -299,6 +300,12 @@ public final class BlockValidator {
   // construction (FullNodeMain knows the network). Null until wired → phase-2 emits raw slots in
   // txInfoValidRange (the legacy behaviour; correct shape, wrong unit).
   private SlotTime slotTime;
+
+  // Peer-adoption fast path: the shared mempool Phase-2 reuse cache (see setPhase2ReuseCache).
+  // Null until wired → every transaction evaluates from scratch. Volatile: wired once at boot,
+  // read on worker threads. Propagated to forks (forkFor) — never cleared here (the mempool owns
+  // invalidation on epoch/parameter change).
+  private volatile Phase2ReuseCache phase2Reuse;
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
@@ -2011,6 +2018,22 @@ public final class BlockValidator {
   }
 
   /**
+   * Wire the shared mempool Phase-2 reuse cache ({@link Mempool#phase2ReuseCache}) so peer block
+   * adoption reuses verdicts the mempool already verified at admission instead of re-running UPLC
+   * evaluation. The reuse is fail-closed (see {@link Phase2ReuseCache}): any contract miss falls
+   * back to full evaluation, and an unwired (null) cache evaluates everything from scratch.
+   * Propagated to forks by {@link #forkFor}. Set once during node wiring.
+   */
+  public void setPhase2ReuseCache(Phase2ReuseCache cache) {
+    this.phase2Reuse = cache;
+  }
+
+  /** The shared mempool Phase-2 reuse cache, or null when unwired (full evaluation). */
+  public Phase2ReuseCache phase2ReuseCache() {
+    return phase2Reuse;
+  }
+
+  /**
    * Wire the live reward-account state (the {@code LedgerStateTracker}) so the withdrawal drain
    * rule (#204) can be checked on followed blocks. Unlike the sources above this does <b>not</b>
    * fail-open: {@code LedgerValidator} refuses a withdrawal-bearing transaction it cannot check, so
@@ -2122,6 +2145,7 @@ public final class BlockValidator {
       ProtocolParams effectiveProtocolParams) {
     BlockValidator fork = new BlockValidator(utxo, effectiveProtocolParams, networkId, enforce);
     fork.phase2Enforce = phase2Enforce;
+    fork.phase2Reuse = phase2Reuse;
     fork.scriptPlanEnforce = scriptPlanEnforce;
     fork.bootstrapWitnessEnforce = bootstrapWitnessEnforce;
     fork.ratifyEnact = ratifyEnact;
@@ -4118,7 +4142,8 @@ public final class BlockValidator {
                 blockSlot,
                 (this.enforce && this.scriptPlanEnforce)
                     || ScriptPurposePlan.enforcementConfigured(),
-                guardsRead(bt));
+                guardsRead(bt),
+                this.phase2Reuse);
         phase2JobForTx[txIndex] = job;
         phase2Jobs.add(job);
       }
@@ -4202,6 +4227,7 @@ public final class BlockValidator {
     final OptionalLong slot;
     final boolean planEnforce;
     final Set<Credential> guards;
+    final Phase2ReuseCache reuse;
     final String immediateRefusal;
     final String immediateMessage;
     // Written once by evaluate() on at most one worker thread; read after the pass-2 join.
@@ -4217,7 +4243,8 @@ public final class BlockValidator {
         SlotTime slotTime,
         OptionalLong slot,
         boolean planEnforce,
-        Set<Credential> guards) {
+        Set<Credential> guards,
+        Phase2ReuseCache reuse) {
       this.bt = bt;
       this.scriptInputs = scriptInputs;
       this.params = params;
@@ -4226,6 +4253,7 @@ public final class BlockValidator {
       this.slot = slot;
       this.planEnforce = planEnforce;
       this.guards = guards;
+      this.reuse = reuse;
       this.immediateRefusal = null;
       this.immediateMessage = null;
     }
@@ -4240,6 +4268,7 @@ public final class BlockValidator {
       this.slot = OptionalLong.empty();
       this.planEnforce = false;
       this.guards = null;
+      this.reuse = null;
       this.immediateRefusal = immediateRefusal;
       this.immediateMessage = immediateMessage;
     }
@@ -4258,6 +4287,21 @@ public final class BlockValidator {
         evaluator.setProtocolMajor(major);
         evaluator.setScriptPlanEnforce(planEnforce);
         evaluator.setGuards(guards);
+        if (reuse != null) {
+          // Peer-adoption fast path: reuse the verdict the mempool already verified at admission
+          // when every fail-closed check matches. Any miss — or any surprise — falls through to
+          // the full evaluation below, so the cache can only skip redundant work, never change a
+          // verdict.
+          try {
+            prevalidated = evaluator.adoptMempoolPhase2(reuse, bt, slot);
+          } catch (RuntimeException e) {
+            prevalidated = null;
+          }
+          if (prevalidated != null) {
+            result = prevalidated.result();
+            return;
+          }
+        }
         prevalidated = evaluator.prevalidatePhase2(bt.tx(), bt.witnessSet(), slot);
         if (prevalidated == null) {
           throw new IllegalStateException("phase-2 input state is incomplete");

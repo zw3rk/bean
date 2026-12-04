@@ -3029,9 +3029,86 @@ public final class LedgerValidator implements AdmissionRules {
     return true;
   }
 
+  /**
+   * Adopt a mempool-verified Phase-2 verdict for a peer block's transaction, or null when any
+   * fail-closed check differs (the caller then runs full {@link Phase2Validator} evaluation).
+   *
+   * <p>This is the block-side half of {@link Phase2ReuseCache}: the mempool publishes the verdict
+   * it computed at admission, and this method re-verifies the full fail-closed contract (exact
+   * body/witness bytes, exact resolved input contents, exact parameters/major, compatible
+   * slot-to-POSIX horizon, same plan enforcement/text mode/guards/generation, never for {@code
+   * is_valid == false} or Dijkstra hierarchies) before wrapping the cached {@link
+   * Phase2Validator.Result} in a token that is indistinguishable from a freshly evaluated one —
+   * the downstream {@link #matches} path and {@link #applyBlockTransaction} treat it identically.
+   *
+   * <p>The script-purpose plan is built exactly as {@link #prevalidatePhase2} builds it (and
+   * throws identically when the transaction's collection refuses), so an adopted token and a
+   * fresh token agree on plan and verdict in every case.
+   */
+  public PrevalidatedPhase2 adoptMempoolPhase2(
+      Phase2ReuseCache cache, ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    if (cache == null
+        || getClass() != LedgerValidator.class
+        || !orderedGuards.isEmpty()
+        || !plutusV4WitnessScripts.isEmpty()
+        || blockTx == null
+        || !blockTx.decoded()
+        || !blockTx.valid()
+        || blockTx.bodyBytes() == null
+        || blockTx.witnessBytes() == null) {
+      return null;
+    }
+    Transaction tx = blockTx.tx();
+    WitnessSet witnesses = blockTx.witnessSet();
+    if (tx == null || witnesses == null || witnesses.redeemers().isEmpty()) {
+      return null;
+    }
+    if (TxLevelProjection.active().isHierarchy(blockTx.bodyBytes())) {
+      return null;
+    }
+    Map<Transaction.Input, List<Object>> inputs = new HashMap<>();
+    for (Transaction.Input input : tx.readInputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        return null;
+      }
+      inputs.put(input, phase2InputContents(entry));
+    }
+    Phase2ReuseCache.Snapshot snapshot =
+        Phase2ReuseCache.snapshotFor(
+            tx,
+            witnesses,
+            blockTx.witnessBytes(),
+            blockTx.valid(),
+            utxo,
+            pparams,
+            protocolMajor,
+            phase2SlotTime(slot),
+            scriptPlanEnforce,
+            textMeasureMode(),
+            guards,
+            LeiosPrototype.active(),
+            false,
+            false);
+    if (snapshot == null) {
+      return null;
+    }
+    Phase2Validator.Result cached = cache.lookup(snapshot);
+    if (cached == null) {
+      return null;
+    }
+    // Same plan construction as prevalidatePhase2 (a refusing collection throws here exactly as
+    // the fresh path throws there — an adopted token never papers over a plan failure).
+    ScriptPurposePlan.Plan plan = scriptPlanEnforce ? followScriptPlan(tx, witnesses) : null;
+    return new PrevalidatedPhase2(this, tx, witnesses, slot, inputs, plan, cached);
+  }
+
   // Use content values, never record equality on byte[] or UTxO object identity. Hex is an exact
   // lossless snapshot (not a hash); null and empty remain distinct. The list is private/immutable.
-  private static List<Object> phase2InputContents(UtxoEntry e) {
+  //
+  // Package-visible (not private) so the mempool Phase-2 reuse cache snapshots the same field
+  // selection: any field added here is automatically covered there, via value-safe normalization.
+  static List<Object> phase2InputContents(UtxoEntry e) {
     WitnessSet.PlutusScript script = e.referenceScript();
     WitnessSet.NativeScriptWitness nativeScript = e.referenceNativeScript();
     Transaction.Output.OutputDatum datum = e.datum();

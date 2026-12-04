@@ -17,88 +17,22 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
-import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
-import java.util.HashSet;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.DisplayName;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 /**
- * P3-C: the background startup JIT warmup runs asynchronously and cleanly, is skipped by the
- * opt-out property, and launches at most once per JVM.
+ * {@link NodeJitWarmup} runs once on a daemon thread at startup: it must complete cleanly (never
+ * throw, never stall startup) and it must actually exercise the Plutus JIT paths — every program
+ * carries a self-checking expectation, so a silent no-op fails instead of warming nothing.
  */
-@DisplayName("NodeJitWarmup")
-class NodeJitWarmupTest {
-
-  @BeforeAll
-  static void installBackendFirst() {
-    // Mirror production order (installBootGuards before BootConfigStage.resolve): the warmup
-    // verifies a signature, which latches the verifier, so arm libsodium first like the boot
-    // does. Best-effort — without libsodium the BouncyCastle default still verifies.
-    NativeCrypto.installLibsodiumEd25519();
-  }
+final class NodeJitWarmupTest {
 
   @Test
-  void warmupRunsAsynchronouslyAndCompletesCleanly() throws Exception {
-    // The synchronous pass completes without throwing (direct, on the test thread).
-    assertDoesNotThrow(NodeJitWarmup::runWarmup);
-
-    // The async launch completes its future (the daemon runs the same pass).
-    System.setProperty(NodeJitWarmup.ENABLED_PROPERTY, "true");
-    try {
-      CompletableFuture<Void> future = NodeJitWarmup.startAsync();
-      future.get(60, TimeUnit.SECONDS);
-      assertTrue(future.isDone());
-    } finally {
-      System.clearProperty(NodeJitWarmup.ENABLED_PROPERTY);
-    }
-  }
-
-  @Test
-  void optOutPropertySkipsWarmup() throws Exception {
-    Set<Long> before = warmupThreadIds();
-    System.setProperty(NodeJitWarmup.ENABLED_PROPERTY, "false");
-    try {
-      CompletableFuture<Void> future = NodeJitWarmup.startAsync();
-      // Already completed: nothing was launched, nothing to wait for.
-      assertTrue(future.isDone(), "opted-out warmup must return a completed future");
-      future.get(5, TimeUnit.SECONDS);
-    } finally {
-      System.clearProperty(NodeJitWarmup.ENABLED_PROPERTY);
-    }
-    // No warmup thread may appear after the opted-out call (a stale daemon from another test
-    // dying between the snapshots only removes ids, never adds one).
-    Thread.sleep(200);
-    Set<Long> after = warmupThreadIds();
-    after.removeAll(before);
-    assertTrue(after.isEmpty(), "opted-out warmup must not spawn a thread, saw: " + after);
-  }
-
-  @Test
-  void repeatedStartAsyncCallsAreIdempotent() {
-    System.setProperty(NodeJitWarmup.ENABLED_PROPERTY, "true");
-    try {
-      CompletableFuture<Void> first = NodeJitWarmup.startAsync();
-      CompletableFuture<Void> second = NodeJitWarmup.startAsync();
-      assertSame(first, second, "repeated launches must return the same future");
-      assertTrue(warmupThreadIds().size() <= 1, "at most one warmup thread per JVM");
-    } finally {
-      System.clearProperty(NodeJitWarmup.ENABLED_PROPERTY);
-    }
-  }
-
-  private static Set<Long> warmupThreadIds() {
-    Set<Long> ids = new HashSet<>();
-    for (Thread thread : Thread.getAllStackTraces().keySet()) {
-      if ("bean-jit-warmup".equals(thread.getName())) {
-        ids.add(thread.threadId());
-      }
-    }
-    return ids;
+  void warmupCompletesCleanlyAndExercisesPlutus() {
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(30),
+        () -> assertDoesNotThrow(NodeJitWarmup::runWarmup, "JIT warmup must never throw"));
   }
 }

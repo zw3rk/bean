@@ -2285,6 +2285,12 @@ public final class Mempool {
       this.pparamsChangedSinceRebuild = true;
       armForgeRebuildPending();
       awaitBeforeForgeSourcesPublish();
+      // New parameters cost scripts differently: drop cached Phase-2 verdicts, but only when the
+      // value actually changed (a re-enactment of identical parameters keeps the warm cache; the
+      // key's value comparison would miss a drift anyway).
+      if (!Objects.equals(this.pparams, updated)) {
+        phase2Reuse.clear();
+      }
       this.pparams = updated;
       updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
       // The validator is admission state, not the lock-free forge view. Sources stay on the
@@ -2329,6 +2335,10 @@ public final class Mempool {
       this.pparamsChangedSinceRebuild = true;
       armForgeRebuildPending();
       awaitBeforeForgeSourcesPublish();
+      // Past the semantic no-op guard above, the parameters and/or the major change: cached
+      // Phase-2 verdicts belong to the old posture (the key's value comparison would miss them
+      // anyway).
+      phase2Reuse.clear();
       this.pparams = updated;
       // Set the major BEFORE building the validator: newValidator reads effectiveProtocolMajor(),
       // so the rebuilt validator — and the rebuild this triggers below — sees pparams and major
@@ -7630,6 +7640,23 @@ public final class Mempool {
   private boolean phase2Enforce =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.phase2.enforce", "true"));
 
+  /**
+   * Verified mempool Phase-2 verdicts, shared with peer block adoption: when a peer's block
+   * contains a transaction this mempool already validated, the block path reuses the cached
+   * verdict instead of re-running UPLC evaluation. The reuse is fail-closed (see {@link
+   * Phase2ReuseCache}); any contract miss falls back to full evaluation. Never null; cleared
+   * whenever the protocol parameters or major version change.
+   */
+  private final Phase2ReuseCache phase2Reuse = new Phase2ReuseCache();
+
+  /**
+   * The shared verified-verdict cache the block validator consults on peer block adoption (wired
+   * once at boot; see {@code SnapshotBoot}).
+   */
+  public Phase2ReuseCache phase2ReuseCache() {
+    return phase2Reuse;
+  }
+
   /** Toggle M5 phase-2 mempool enforcement (the reversible flip; for ops / tests). */
   public synchronized void setPhase2Enforce(boolean enforce) {
     this.phase2Enforce = enforce;
@@ -7679,6 +7706,9 @@ public final class Mempool {
         // major with the pre-rebuild held set.
         this.pparamsChangedSinceRebuild = true;
         armForgeRebuildPending();
+        // A new major costs scripts differently: drop cached Phase-2 verdicts (value comparison
+        // in the key would miss them anyway; this frees the entries immediately).
+        phase2Reuse.clear();
       }
       this.protocolMajor = enactedMajor;
       if (validator != null) {
@@ -7790,11 +7820,12 @@ public final class Mempool {
       }
       phase2Reevaluations++;
     } else if (phase2DeferArmed) {
-      deferredPhase2 =
-          Phase2Job.capture(tx, pparams, effectiveSt, major, scriptPlanEnforce, seam, working);
+      deferredPhase2 = Phase2Job.capture(
+          tx, pparams, effectiveSt, major, scriptPlanEnforce, seam, working, phase2Reuse);
       return Optional.of(PHASE2_DEFERRED);
     }
-    return evaluatePhase2(tx, pparams, working, effectiveSt, major, scriptPlanEnforce, seam);
+    return evaluatePhase2(
+        tx, pparams, working, effectiveSt, major, scriptPlanEnforce, seam, phase2Reuse);
   }
 
   private SlotTime effectivePhase2SlotTime(SlotTime st) {
@@ -7864,7 +7895,8 @@ public final class Mempool {
     List<Phase2Job> jobs = new ArrayList<>();
     for (Tx tx : sequence) {
       if (hasPlutus(tx, view)) {
-        jobs.add(Phase2Job.capture(tx, pp, effectiveSt, major, scriptPlanEnforce, seam, view));
+        jobs.add(
+            Phase2Job.capture(tx, pp, effectiveSt, major, scriptPlanEnforce, seam, view, phase2Reuse));
       }
       applyDeltaTo(view, tx);
     }
@@ -7923,7 +7955,8 @@ public final class Mempool {
   }
 
   /** A deferred phase-2 evaluation: the candidate plus its {@link Phase2Capture}. */
-  private record Phase2Job(Tx tx, Phase2Capture capture, TxAdmissionSeam seam) {
+  private record Phase2Job(
+      Tx tx, Phase2Capture capture, TxAdmissionSeam seam, Phase2ReuseCache reuse) {
 
     /** Capture under the monitor. O(inputs) lookups; no evaluation. */
     static Phase2Job capture(
@@ -7933,7 +7966,8 @@ public final class Mempool {
         int protocolMajor,
         boolean scriptPlanEnforce,
         TxAdmissionSeam seam,
-        Map<Transaction.Input, UtxoEntry> working) {
+        Map<Transaction.Input, UtxoEntry> working,
+        Phase2ReuseCache reuse) {
       Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
       for (TxLevelProjection.TxLevel level : tx.levels()) {
         for (Transaction.Input in : level.inputs()) {
@@ -7956,7 +7990,8 @@ public final class Mempool {
       return new Phase2Job(
           tx,
           new Phase2Capture(pparams, slotTime, protocolMajor, scriptPlanEnforce, resolved),
-          seam);
+          seam,
+          reuse);
     }
 
     /**
@@ -7973,7 +8008,8 @@ public final class Mempool {
               capture.slotTime(),
               capture.protocolMajor(),
               capture.scriptPlanEnforce(),
-              seam);
+              seam,
+              reuse);
       return view.stray ? null : new Phase2Verdict(tx.transaction().txId(), capture, reject);
     }
   }
@@ -8018,6 +8054,52 @@ public final class Mempool {
   }
 
   /**
+   * Publish a mempool-verified Phase-2 verdict into the shared reuse cache for peer block
+   * adoption. Only passing Conway evaluations are published — never seam-claimed or hierarchical
+   * transactions, never {@code is_valid == false} — and every fail-closed gate of {@link
+   * Phase2ReuseCache#snapshotFor} applies. Never throws: a snapshot failure only costs a future
+   * re-evaluation, and admission must never break on a cache hook.
+   */
+  private static void publishPhase2Reuse(
+      Phase2ReuseCache reuse,
+      Tx tx,
+      ProtocolParams pparams,
+      Map<Transaction.Input, UtxoEntry> working,
+      SlotTime slotTime,
+      int protocolMajor,
+      boolean scriptPlanEnforce,
+      Phase2Validator.Result result) {
+    if (reuse == null || result == null || !result.valid() || !result.planValid()) {
+      return;
+    }
+    try {
+      byte[] rawBody = tx.rawBody();
+      boolean hierarchy = rawBody == null || TxLevelProjection.active().isHierarchy(rawBody);
+      Phase2ReuseCache.Snapshot snapshot =
+          Phase2ReuseCache.snapshotFor(
+              tx.transaction(),
+              tx.witnessSet(),
+              tx.rawWitnessSet(),
+              tx.valid(),
+              working,
+              pparams,
+              protocolMajor,
+              slotTime,
+              scriptPlanEnforce,
+              com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE,
+              Set.of(),
+              LeiosPrototype.active(),
+              false,
+              hierarchy);
+      if (snapshot != null) {
+        reuse.publish(snapshot, result);
+      }
+    } catch (RuntimeException e) {
+      // Fail-closed: skip the publish; the verdict stands, the block path re-evaluates.
+    }
+  }
+
+  /**
    * The pure phase-2 costing sub-step of {@link #validatePhase2} (GOD-2): evaluate the
    * transaction's Plutus scripts against the supplied state; empty = passed, present = the reject
    * reason. Static — it reads exactly its parameters, never Mempool fields — so {@link Phase2Job}
@@ -8032,7 +8114,8 @@ public final class Mempool {
       SlotTime slotTime,
       int protocolMajor,
       boolean scriptPlanEnforce,
-      TxAdmissionSeam seam) {
+      TxAdmissionSeam seam,
+      Phase2ReuseCache reuse) {
     if (seam != null && protocolMajor >= DIJKSTRA_PROTOCOL_MAJOR && seam.claims(tx)) {
       try {
         TxAdmissionSeam.Phase2Outcome out =
@@ -8078,6 +8161,7 @@ public final class Mempool {
               // (characters under A-C); only the block path counts before it enforces.
               com.zw3rk.bean.plutus.uplc.CostModel.TextMeasureMode.ENFORCE);
       if (r.valid()) {
+        publishPhase2Reuse(reuse, tx, pparams, working, slotTime, protocolMajor, scriptPlanEnforce, r);
         return Optional.empty();
       }
       // T20 / #102: a failing script is NOT its own ledger failure — the UTXOS rule rejects the

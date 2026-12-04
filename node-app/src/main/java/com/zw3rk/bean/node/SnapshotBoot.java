@@ -809,6 +809,10 @@ final class SnapshotBoot {
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
     // unit) so time-checking validators agree with the network.
     blockValidator.setSlotTime(slotTime);
+    // Peer-adoption fast path: the block validator reuses Phase-2 verdicts this mempool already
+    // verified at admission instead of re-running UPLC evaluation (fail-closed; any contract miss
+    // falls back to full evaluation).
+    blockValidator.setPhase2ReuseCache(mempool.phase2ReuseCache());
     // L-PRET: the POOL rule bounds a pool_retirement certificate's epoch against the CURRENT epoch
     // (cepoch < e <= cepoch + eMax), the one piece of chain context neither rule sequence already
     // had. Both the follow path and admission resolve it from the slot they already judge at. An
