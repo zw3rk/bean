@@ -1252,6 +1252,25 @@ public final class LedgerValidator implements AdmissionRules {
     this.govActionResolver = govActionResolver;
     this.slotTime = slotTime;
     this.witnesses = new WitnessValidator(utxo, networkId);
+    this.witnesses.setPoolOwnersRequired(this::poolOwnersWitnessRequired);
+  }
+
+  /**
+   * Whether the owners of {@code registration} must sign its transaction.
+   *
+   * <p>From {@link LeiosPrototype#W49} (cardano-ledger {@code 7e72138b}) they need not when the
+   * certificate only changes the pool's BLS key, re-registers its pending parameters unchanged, or
+   * un-retires it: {@code Dijkstra/UTxO.hs:170-171} passes {@code poolOwnersWitnessRequired} to
+   * {@code getConwayWitsVKeyNeededWith} ({@code Conway/UTxO.hs:196-207}), which hands it to {@code
+   * getShelleyWitsVKeyNeededNoGovWith} ({@code Shelley/UTxO.hs}, the {@code owners} union). Every
+   * earlier generation, Conway and the W42 line require them always. Without a wired {@link
+   * CertState} the answer stays "required".
+   */
+  private boolean poolOwnersWitnessRequired(Cert.PoolRegister registration) {
+    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49) || certState == null) {
+      return true;
+    }
+    return certState.poolOwnersWitnessRequired(registration);
   }
 
   /**

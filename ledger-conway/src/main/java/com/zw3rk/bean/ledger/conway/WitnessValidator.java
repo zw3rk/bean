@@ -116,6 +116,48 @@ final class WitnessValidator {
     this.hierarchyNativeScripts = scripts == null ? null : Map.copyOf(scripts);
   }
 
+  /**
+   * Dijkstra's {@code poolOwnersWitnessRequired}: whether the owners of a pool-registration
+   * certificate must sign. {@code null}, the default, is every era before Dijkstra: they always
+   * must. See {@link LedgerValidator#poolOwnersWitnessRequired}, which owns the contract.
+   */
+  private java.util.function.Predicate<Cert.PoolRegister> poolOwnersRequired;
+
+  void setPoolOwnersRequired(java.util.function.Predicate<Cert.PoolRegister> required) {
+    this.poolOwnersRequired = required;
+  }
+
+  /**
+   * {@code tx.requiredKeyWitnesses()} less the owners of every pool-registration certificate whose
+   * owners need not sign. The decode adds each certificate's owners to that list once, a
+   * certificate at a time and in wire order, so removing one occurrence per exempt owner takes back
+   * exactly what the certificate added and leaves the same key needed for another reason (a
+   * withdrawal, a delegation, another pool's owner) in place.
+   */
+  private List<byte[]> declaredKeyWitnesses(Transaction tx) {
+    List<byte[]> declared = tx.requiredKeyWitnesses();
+    if (poolOwnersRequired == null) {
+      return declared;
+    }
+    List<byte[]> kept = null;
+    for (Cert cert : tx.certificates().certs()) {
+      if (cert instanceof Cert.PoolRegister registration
+          && !registration.owners().isEmpty()
+          && !poolOwnersRequired.test(registration)) {
+        kept = kept == null ? new ArrayList<>(declared) : kept;
+        for (byte[] owner : registration.owners()) {
+          for (int i = 0; i < kept.size(); i++) {
+            if (Arrays.equals(kept.get(i), owner)) {
+              kept.remove(i);
+              break;
+            }
+          }
+        }
+      }
+    }
+    return kept == null ? declared : kept;
+  }
+
   /** See {@link LedgerValidator#setGuards}, which owns the public contract. */
   void setGuards(Set<Credential> guards) {
     this.guards = guards == null ? Set.of() : Set.copyOf(guards);
@@ -308,7 +350,7 @@ final class WitnessValidator {
     // withdraws rewards, deregisters/delegates a key stake credential, or registers a pool must
     // carry those signatures. Script-credential authorizers are excluded at decode (script-locked,
     // deferred like script inputs).
-    requiredKeys.addAll(tx.requiredKeyWitnesses());
+    requiredKeys.addAll(declaredKeyWitnesses(tx));
     // RV1: the third union of Conway's need set, `voterWitnesses` (cardano-ledger a8202cd7f3
     // eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:172-195; Dijkstra/UTxO.hs:160 reuses it).
     addVoterKeyWitnesses(tx, requiredKeys);

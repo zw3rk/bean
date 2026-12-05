@@ -3266,6 +3266,38 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The pool's ACTIVE parameters (VRF key hash included, BLS key excluded) as a {@link
+   * PoolParamsFingerprint}: {@code psStakePools[pool]} for {@code
+   * CertState#poolOwnersWitnessRequired}. {@link PoolParamsFingerprint#UNKNOWN} when the pool is
+   * registered but its parameters were not captured whole; empty when it is not registered.
+   */
+  public java.util.Optional<String> poolParamsFingerprint(String poolIdHex) {
+    byte[] vrf = registeredPools.get(poolIdHex);
+    if (vrf == null) {
+      return java.util.Optional.empty();
+    }
+    PoolParameters p = currentPoolParams.get(poolIdHex);
+    String fp =
+        p == null ? null : PoolParamsFingerprint.of(java.util.HexFormat.of().formatHex(vrf), p);
+    return java.util.Optional.of(fp == null ? PoolParamsFingerprint.UNKNOWN : fp);
+  }
+
+  /**
+   * The parameters a pending re-registration will put in force ({@code psFutureStakePoolParams}),
+   * as a {@link PoolParamsFingerprint}; empty when none is pending.
+   */
+  public java.util.Optional<String> poolFutureParamsFingerprint(String poolIdHex) {
+    FutureStakePool staged = futureStakePools.get(poolIdHex);
+    if (staged == null) {
+      return java.util.Optional.empty();
+    }
+    String fp =
+        PoolParamsFingerprint.of(
+            java.util.HexFormat.of().formatHex(staged.vrfKeyHash()), staged.params());
+    return java.util.Optional.of(fp == null ? PoolParamsFingerprint.UNKNOWN : fp);
+  }
+
+  /**
    * A snapshot of the pending pool retirements (pool id hex → the epoch the retirement takes
    * effect). Feeds the {@code GetPoolState} reply's retiring map. A defensive copy.
    */

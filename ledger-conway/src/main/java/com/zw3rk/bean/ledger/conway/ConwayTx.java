@@ -1965,6 +1965,24 @@ public final class ConwayTx {
   }
 
   /**
+   * The relays of a stored pool registration, decoded from the verbatim {@code [* relay]} array it
+   * was registered with, as the same lossless {@link Cert.PoolRelay} values the certificate decode
+   * builds. For {@link PoolParamsFingerprint}.
+   */
+  static List<Cert.PoolRelay> decodeWireRelays(byte[] rawRelays) {
+    CborReader r = new CborReader(java.lang.foreign.MemorySegment.ofArray(rawRelays));
+    List<Cert.PoolRelay> relays = new ArrayList<>();
+    StrictCborReader.forEachItem(r, () -> relays.add(decodeRelay(r, false)));
+    return relays;
+  }
+
+  /** The metadata of a stored pool registration ({@code [url, hash] / null}), or {@code null}. */
+  static Cert.PoolRegister.MetadataRef decodeRawMetadata(byte[] rawMetadata) {
+    return readPoolMetadata(
+        new CborReader(java.lang.foreign.MemorySegment.ofArray(rawMetadata)), false);
+  }
+
+  /**
    * Decode one {@code relay} with the checks the Haskell type makes, keeping every part the wire
    * carried ({@link Cert.PoolRelay}; {@link #relayDisplay} derives pool_dim's topology string). The
    * sigma fold's reader ({@link Relay}) takes a superset of what this accepts (it ignores an

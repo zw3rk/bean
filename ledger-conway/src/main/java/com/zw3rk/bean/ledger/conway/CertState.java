@@ -67,6 +67,8 @@ public record CertState(
     Map<String, String> poolFutureVrfKeyHashes,
     Map<String, String> poolBlsKeys,
     Map<String, String> poolFutureBlsKeys,
+    Map<String, String> poolParamsFingerprints,
+    Map<String, String> poolFutureParamsFingerprints,
     ConstitutionalCommitteeState committee) {
 
   /**
@@ -100,6 +102,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         Map.of(),
         Map.of(),
+        Map.of(),
+        Map.of(),
         ConstitutionalCommitteeState.UNKNOWN);
   }
 
@@ -130,7 +134,42 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        Map.of(),
+        Map.of(),
         ConstitutionalCommitteeState.UNKNOWN);
+  }
+
+  /**
+   * Pool-parameter back-compat: every caller that predates the Dijkstra pool-owner witness rule
+   * built a {@link CertState} from the BLS maps and a committee. Kept so those call sites compile
+   * unchanged: an instance built this way tracks no pool parameters, so {@link
+   * #poolOwnersWitnessRequired} answers {@code true} for every certificate (the owners must sign,
+   * the rule every era before Dijkstra uses) — never a false accept.
+   */
+  public CertState(
+      Map<Credential, Long> stakeDeposits,
+      Map<Credential, String> delegations,
+      Map<String, Long> poolDeposits,
+      Map<Credential, Long> drepDeposits,
+      Map<Credential, Cert.DRep> voteDelegations,
+      Map<String, String> poolVrfKeyHashes,
+      Map<String, String> poolFutureVrfKeyHashes,
+      Map<String, String> poolBlsKeys,
+      Map<String, String> poolFutureBlsKeys,
+      ConstitutionalCommitteeState committee) {
+    this(
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes,
+        poolBlsKeys,
+        poolFutureBlsKeys,
+        Map.of(),
+        Map.of(),
+        committee);
   }
 
   /**
@@ -197,7 +236,9 @@ public record CertState(
             && poolVrfKeyHashes instanceof LiveMap
             && poolFutureVrfKeyHashes instanceof LiveMap
             && poolBlsKeys instanceof LiveMap
-            && poolFutureBlsKeys instanceof LiveMap;
+            && poolFutureBlsKeys instanceof LiveMap
+            && poolParamsFingerprints instanceof LiveMap
+            && poolFutureParamsFingerprints instanceof LiveMap;
     if (!live) {
       stakeDeposits = Map.copyOf(stakeDeposits);
       delegations = Map.copyOf(delegations);
@@ -208,6 +249,8 @@ public record CertState(
       poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
       poolBlsKeys = Map.copyOf(poolBlsKeys);
       poolFutureBlsKeys = Map.copyOf(poolFutureBlsKeys);
+      poolParamsFingerprints = Map.copyOf(poolParamsFingerprints);
+      poolFutureParamsFingerprints = Map.copyOf(poolFutureParamsFingerprints);
     }
     committee = java.util.Objects.requireNonNull(committee, "committee");
   }
@@ -257,6 +300,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -277,6 +322,8 @@ public record CertState(
             Map.copyOf(poolFutureVrfKeyHashes),
             Map.copyOf(poolBlsKeys),
             Map.copyOf(poolFutureBlsKeys),
+            Map.copyOf(poolParamsFingerprints),
+            Map.copyOf(poolFutureParamsFingerprints),
             committee);
     assert !value.isLive() : "a detached CertState must be a value";
     return value;
@@ -296,6 +343,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -311,6 +360,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -326,6 +377,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -345,6 +398,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -366,6 +421,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -381,6 +438,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -396,6 +455,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -411,6 +472,8 @@ public record CertState(
         poolFutureVrfKeyHashes,
         poolBlsKeys,
         poolFutureBlsKeys,
+        poolParamsFingerprints,
+        poolFutureParamsFingerprints,
         committee);
   }
 
@@ -603,6 +666,8 @@ public record CertState(
     private Map<String, String> poolFutureVrfKeyHashes;
     private Map<String, String> poolBlsKeys;
     private Map<String, String> poolFutureBlsKeys;
+    private Map<String, String> poolParamsFingerprints;
+    private Map<String, String> poolFutureParamsFingerprints;
     private boolean ownStake;
     private boolean ownDelegations;
     private boolean ownPools;
@@ -612,6 +677,8 @@ public record CertState(
     private boolean ownFutureVrf;
     private boolean ownBls;
     private boolean ownFutureBls;
+    private boolean ownParams;
+    private boolean ownFutureParams;
     // NDC-4 K: the committee seam is an immutable value; tags 14/15 replace it wholesale.
     private ConstitutionalCommitteeState committee;
 
@@ -637,6 +704,8 @@ public record CertState(
       poolFutureVrfKeyHashes = base.poolFutureVrfKeyHashes;
       poolBlsKeys = base.poolBlsKeys;
       poolFutureBlsKeys = base.poolFutureBlsKeys;
+      poolParamsFingerprints = base.poolParamsFingerprints;
+      poolFutureParamsFingerprints = base.poolFutureParamsFingerprints;
       committee = base.committee;
       if (detach && base.isLive()) {
         stake();
@@ -648,6 +717,8 @@ public record CertState(
         futureVrf();
         bls();
         futureBls();
+        params();
+        futureParams();
       }
     }
 
@@ -666,6 +737,8 @@ public record CertState(
           new LiveMap<>(() -> poolFutureVrfKeyHashes),
           new LiveMap<>(() -> poolBlsKeys),
           new LiveMap<>(() -> poolFutureBlsKeys),
+          new LiveMap<>(() -> poolParamsFingerprints),
+          new LiveMap<>(() -> poolFutureParamsFingerprints),
           committee);
     }
 
@@ -684,6 +757,8 @@ public record CertState(
           || ownFutureVrf
           || ownBls
           || ownFutureBls
+          || ownParams
+          || ownFutureParams
           || committee != base.committee)) {
         return base;
       }
@@ -696,7 +771,9 @@ public record CertState(
               || ownVrf
               || ownFutureVrf
               || ownBls
-              || ownFutureBls)) {
+              || ownFutureBls
+              || ownParams
+              || ownFutureParams)) {
         // Committee-only change from a LIVE base: every map is still the base's live map, which the
         // canonical constructor would keep live (NDC fix2, item 2). Return a value instead.
         return base.detachedWith(committee);
@@ -711,6 +788,8 @@ public record CertState(
           poolFutureVrfKeyHashes,
           poolBlsKeys,
           poolFutureBlsKeys,
+          poolParamsFingerprints,
+          poolFutureParamsFingerprints,
           committee);
     }
 
@@ -738,7 +817,8 @@ public record CertState(
                 java.util.HexFormat.of().formatHex(p.poolId()),
                 poolDeposit,
                 java.util.HexFormat.of().formatHex(p.vrfKeyHash()),
-                blsKeyHexOf(p));
+                blsKeyHexOf(p),
+                PoolParamsFingerprint.of(p));
         // Scheduled / governance VState — no immediate effect on these core maps (applied in
         // B2.7):
         case Cert.UpdateDRep ignored -> {}
@@ -849,7 +929,7 @@ public record CertState(
      *     rule canonicalises and hashes at judgement time, so the fold needs no cryptography.
      */
     private void applyPoolRegisterCert(
-        String poolIdHex, long deposit, String vrfHex, String blsHex) {
+        String poolIdHex, long deposit, String vrfHex, String blsHex, String paramsFingerprint) {
       boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
       // LED8-2: a re-registration preserves the deposit the original registration paid (upstream
       // Shelley/Rules/Pool.hs:262-306 keeps the stake pool's deposit on re-register; only a new
@@ -860,7 +940,11 @@ public record CertState(
         if (blsHex != null) {
           bls().put(poolIdHex, blsHex);
         }
+        putFingerprint(params(), poolIdHex, paramsFingerprint);
       } else {
+        // psFutureStakePoolParams is a plain Map.insert (Pool.hs): the latest registration is the
+        // pending one, whatever it holds.
+        putFingerprint(futureParams(), poolIdHex, paramsFingerprint);
         futureVrf().put(poolIdHex, vrfHex);
         if (blsHex != null) {
           futureBls().put(poolIdHex, blsHex);
@@ -868,6 +952,15 @@ public record CertState(
           futureBls().remove(poolIdHex);
         }
       }
+    }
+
+    /**
+     * Record {@code fp}; parameters that cannot be compared are recorded as {@link
+     * PoolParamsFingerprint#UNKNOWN}, which equals nothing, so a pending registration never falls
+     * back to the active parameters it replaced.
+     */
+    private static void putFingerprint(Map<String, String> into, String poolIdHex, String fp) {
+      into.put(poolIdHex, fp == null ? PoolParamsFingerprint.UNKNOWN : fp);
     }
 
     /**
@@ -959,6 +1052,22 @@ public record CertState(
       }
       return poolFutureBlsKeys;
     }
+
+    private Map<String, String> params() {
+      if (!ownParams) {
+        poolParamsFingerprints = new HashMap<>(poolParamsFingerprints);
+        ownParams = true;
+      }
+      return poolParamsFingerprints;
+    }
+
+    private Map<String, String> futureParams() {
+      if (!ownFutureParams) {
+        poolFutureParamsFingerprints = new HashMap<>(poolFutureParamsFingerprints);
+        ownFutureParams = true;
+      }
+      return poolFutureParamsFingerprints;
+    }
   }
 
   // ---- queries (the consumers: HE-B3 gov-state checks, HE-B4 conservation) --------------------
@@ -989,6 +1098,30 @@ public record CertState(
       pools.put(poolId, 0L);
     }
     return new CertState(Map.of(), Map.of(), pools, Map.of(), Map.of());
+  }
+
+  /**
+   * Whether the owners listed in {@code registration} must sign the transaction that carries it
+   * (Dijkstra's {@code poolOwnersWitnessRequired}, cardano-ledger {@code 7e72138b} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:187-202}). They must, unless the pool is
+   * already registered and the certificate matches its latest parameters — the pending
+   * re-registration's when there is one, else the active ones — in everything except the BLS key.
+   * That exempts a BLS-key-only update, a no-op re-registration, and un-retiring a pool.
+   *
+   * <p>Conservative: a pool this state tracks no parameters for, or a certificate that cannot be
+   * compared, answers {@code true}.
+   */
+  public boolean poolOwnersWitnessRequired(Cert.PoolRegister registration) {
+    String poolId = java.util.HexFormat.of().formatHex(registration.poolId());
+    if (!poolDeposits.containsKey(poolId)) {
+      return true; // a new pool
+    }
+    String latest =
+        poolFutureParamsFingerprints.containsKey(poolId)
+            ? poolFutureParamsFingerprints.get(poolId)
+            : poolParamsFingerprints.get(poolId);
+    String proposed = PoolParamsFingerprint.of(registration);
+    return latest == null || proposed == null || !latest.equals(proposed);
   }
 
   /** The deposit recorded for a registered pool — the amount conservation refunds (HE-B4). */
