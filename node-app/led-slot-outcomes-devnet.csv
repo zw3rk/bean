@@ -1,0 +1,3 @@
+ts_iso,network,slot,pool,reason,eligible_led,forged,block_no,hash
+2026-12-05T15:24:58.085157Z,devnet,113,6dc69d472f7f40f4,forged,true,true,0,f9b9aef4d3fd5f8272addb17361352be786711460bc02fd7246cab52fba61e50
+2026-12-05T15:25:00.084884Z,devnet,115,6dc69d472f7f40f4,forged,true,true,1,52b7b26da3012ce111eb70716cd2ec16b6e53a17ee181b7daee6766d8f71701c

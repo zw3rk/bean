@@ -663,6 +663,91 @@ final class ProducerWiringTest {
     assertEquals(99, supplier.getAsInt());
   }
 
+  /**
+   * Regression (w49 forge era): a from-genesis boot has no served pparams, so the forge major was
+   * the frozen genesis major 11 and bean forged Conway blocks after the governance hard fork to 12
+   * (peers: HardForkEnvelopeErrWrongEra). It must follow the live enacted major.
+   */
+  @Test
+  void fromGenesisForgeMajorFollowsGovernanceHardForkToDijkstra() {
+    java.util.concurrent.atomic.AtomicLong enacted = new java.util.concurrent.atomic.AtomicLong(11);
+    java.util.function.IntSupplier supplier =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            -1,
+            null,
+            11,
+            new java.util.concurrent.atomic.AtomicBoolean(false),
+            enacted::get,
+            () -> 11);
+    assertEquals(11, supplier.getAsInt()); // negative: before the HF the era stays Conway
+    assertEquals(
+        com.zw3rk.bean.network.protocols.era.Era.CONWAY,
+        com.zw3rk.bean.network.protocols.era.Era.forProtocolMajor(supplier.getAsInt())
+            .orElseThrow());
+    enacted.set(12); // HardForkInitiation enacted at the epoch-9 boundary
+    assertEquals(12, supplier.getAsInt());
+    assertEquals(
+        com.zw3rk.bean.network.protocols.era.Era.DIJKSTRA,
+        com.zw3rk.bean.network.protocols.era.Era.forProtocolMajor(supplier.getAsInt())
+            .orElseThrow());
+    // the frozen 4-argument supplier (the bug) still says 11
+    assertEquals(
+        11,
+        ProducerWiring.forgeProtocolMajorSupplier(
+                -1, null, 11, new java.util.concurrent.atomic.AtomicBoolean(false))
+            .getAsInt());
+  }
+
+  @Test
+  void fromGenesisForgeMajorUsesMempoolDijkstraPinAndSurvivesUnreadableEnactedArray() {
+    java.util.function.IntSupplier pinned =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            -1,
+            null,
+            11,
+            new java.util.concurrent.atomic.AtomicBoolean(false),
+            () -> {
+              throw new IllegalStateException("unreadable");
+            },
+            () -> 12);
+    assertEquals(12, pinned.getAsInt());
+    java.util.function.IntSupplier unknown =
+        ProducerWiring.forgeProtocolMajorSupplier(
+            -1,
+            null,
+            11,
+            new java.util.concurrent.atomic.AtomicBoolean(false),
+            () -> {
+              throw new IllegalStateException("unreadable");
+            },
+            () -> 11);
+    assertEquals(11, unknown.getAsInt());
+  }
+
+  @Test
+  void overrideAndServedPparamsIgnoreTheFromGenesisEnactedSource() {
+    assertEquals(
+        99,
+        ProducerWiring.forgeProtocolMajorSupplier(
+                99,
+                null,
+                11,
+                new java.util.concurrent.atomic.AtomicBoolean(false),
+                () -> 12,
+                () -> 12)
+            .getAsInt());
+    assertEquals(
+        11,
+        ProducerWiring.forgeProtocolMajorSupplier(
+                -1,
+                () -> pparamsWithProtocolMajor(11),
+                11,
+                new java.util.concurrent.atomic.AtomicBoolean(false),
+                () -> 12,
+                () -> 12)
+            .getAsInt());
+  }
+
   private static Mempool.Tx mempoolTx(int id, byte[] body, byte[] witnessSet) {
     return new Mempool.Tx(
         new Transaction(new byte[] {(byte) id}, List.of(), List.of(), 0),

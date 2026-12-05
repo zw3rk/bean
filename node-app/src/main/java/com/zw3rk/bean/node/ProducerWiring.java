@@ -258,6 +258,42 @@ public final class ProducerWiring {
     return new ForgeProtocolMajorSource(servedPParams);
   }
 
+  /**
+   * The forge major on a snapshot-less (from-genesis) boot, which has no served pparams. The
+   * startup major (the shelley genesis' 11 on magic-164) must not stay frozen: a chain that
+   * hard-forks by governance (HardForkInitiation, PV 11 to 12) would keep forging Conway blocks
+   * every peer rejects as {@code HardForkEnvelopeErrWrongEra}. The forge follows the live enacted
+   * major instead: the highest of the startup major, the parameter follower's enacted major, and
+   * the mempool's major (pinned to 12 once the tip is Dijkstra). An explicit {@code
+   * --protocol-major} override and a boot with served pparams are unchanged.
+   */
+  static java.util.function.IntSupplier forgeProtocolMajorSupplier(
+      int protocolMajorArg,
+      java.util.function.Supplier<byte[]> servedPParams,
+      int fallbackProtocolMajor,
+      java.util.concurrent.atomic.AtomicBoolean warnedOverride,
+      java.util.function.LongSupplier enactedMajor,
+      java.util.function.IntSupplier mempoolMajor) {
+    if (protocolMajorArg >= 0 || servedPParams != null) {
+      return forgeProtocolMajorSupplier(
+          protocolMajorArg, servedPParams, fallbackProtocolMajor, warnedOverride);
+    }
+    return () -> {
+      int major = fallbackProtocolMajor;
+      if (enactedMajor != null) {
+        try {
+          major = Math.max(major, Math.toIntExact(enactedMajor.getAsLong()));
+        } catch (RuntimeException unreadable) {
+          // unknown enacted array: keep what the other sources say
+        }
+      }
+      if (mempoolMajor != null) {
+        major = Math.max(major, mempoolMajor.getAsInt());
+      }
+      return major;
+    };
+  }
+
   static BlockPacker.Limits blockPackingLimits(
       java.util.function.Supplier<byte[]> servedPParams,
       java.util.concurrent.atomic.AtomicBoolean warnedUnavailable) {
@@ -4609,7 +4645,11 @@ public final class ProducerWiring {
       // WB-11: the schedule's birth era (empty when no fork schedule is configured or no
       // shelley genesis is loaded). The forge shapes its blocks by this era, not by the
       // stamped ledger major.
-      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra) {}
+      java.util.Optional<com.zw3rk.bean.network.protocols.era.Era> birthEra,
+      // The live ENACTED protocol major of a snapshot-less (from-genesis) boot, which has no served
+      // pparams: the parameter follower's folded enacted array. Null on a snapshot boot or when
+      // unavailable; the forge then reads the mempool's era-pinned major alone.
+      java.util.function.LongSupplier enactedMajor) {}
 
   /**
    * DEF-5 escalation (owner decision 2026-08-24): the pool-start loop below isolates one broken key
@@ -4787,7 +4827,12 @@ public final class ProducerWiring {
         new java.util.concurrent.atomic.AtomicBoolean(false);
     java.util.function.IntSupplier protocolMajorForForge =
         forgeProtocolMajorSupplier(
-            protocolMajorArg, servedPParams, protocolMajor, warnedProtocolMajorOverride);
+            protocolMajorArg,
+            servedPParams,
+            protocolMajor,
+            warnedProtocolMajorOverride,
+            spec.enactedMajor(),
+            mempool == null ? null : mempool::protocolMajor);
     // T1.5 (#51) blocker 1: prefer the shelley-genesis system-start (the magic table knows only
     // Preprod/Preview, so magic 164 was empty here ⇒ "producer disabled: no system start"). With a
     // genesis loaded a snapshot-less devnet gets its slot-0 wall-clock from it.

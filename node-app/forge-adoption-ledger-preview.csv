@@ -1,0 +1,3 @@
+ts_iso,network,slot,pool,eligible_led,outcome_reason,forged,block_no,hash,verdict_source,adoption_status,adopted,skip_reason,latency_slots,reorg_depth,slot_gap,loss_kind
+2026-12-05T15:21:46.674676Z,preview,129828106,570a030084c89ead,,no_eta,false,,,producer,unknown_eligibility,,no_eta,,,,
+2026-12-05T15:21:47.615492Z,preview,129828107,570a030084c89ead,,no_eta,false,,,producer,unknown_eligibility,,no_eta,,,,
