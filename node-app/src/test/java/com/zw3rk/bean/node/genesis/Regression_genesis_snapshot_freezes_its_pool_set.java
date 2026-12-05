@@ -94,8 +94,7 @@ final class Regression_genesis_snapshot_freezes_its_pool_set {
     assertTrue(hasGenesisPool(ls.poolDistributionForEpoch(1L).orElseThrow()));
   }
 
-  // (+) a genesis with no pools seeds an empty frozen set: nothing appears in epoch 0 or 1, even
-  // when a pool is registered later through the live map (it cannot hold genesis stake).
+  // (+) a genesis with no pools seeds an empty frozen set: epoch 0 has no pools.
   @Test
   void genesisWithoutPoolsFreezesAnEmptyDistribution() {
     LedgerState ls = new LedgerState();
