@@ -198,7 +198,91 @@ Fixable with `pool reregister` / `REREG=1` (no new deposit).
 
 ## 3. Network parameters
 
-### Current respin, 2026-10-18 (W42)
+### Current respin, 2026-12-04/05 (W49, rc-2026w49) - supersedes W42 above
+
+Post-mortem: `lode/postmortem/2026-12-05-musashi-w49-respin.md`. The live chain is NOT the
+`testnet/config` set we staged. Source: the book, `environments-pre/leios`, as published 2026-12-04
+20:46Z (copy in `bean-agent-work/leios-w49-upstream/config-live-20261204/`).
+
+| parameter | value |
+|---|---|
+| systemStart | `2026-12-03T00:00:00Z` (early epochs synthesised; epoch 9 starts 2026-12-05 06:00Z) |
+| epochLength / slot / k | 21600 / 1 s / 108. Epoch 12 starts 2026-12-06T00:00Z |
+| first era | Conway PV 11. Dijkstra arrives through a governance HF (enacted epoch 9). No `TestDijkstraHardForkAtEpoch` |
+| shelley / dijkstra genesis | shelley hash `a0aac062...`; dijkstra `62db904f...` (369 V4 params, 24 keys, `maxRefScriptSizePerEndorserBlock` 4000000). `DijkstraGenesisHash` of the re-tagged node: `cd9ee531...` on the staged config only |
+| genesis pools | one, under `extraConfig.stakePools`; retired in epoch 0 |
+| node | `MinNodeVersion` 11.3.0.164-rc-2026w49; darwin-5 runs `2d43d1c5` (tag `f29ddfb0e`) |
+| wire / BLS | N2N V17, Leios Notify 18 / Fetch 19 (`--leios-wire demo`); BLS keys are uncompressed 192-byte public key + 96-byte PoP |
+| faucet | `faucet.leios.play.dev.cardano.org`, `/send-money` and `/delegate`; the API key is a file under `~/.config/bean/`, never pasted into logs |
+
+#### Topology (current)
+
+- darwin-2 is behind NAT with no IPv6. The Leios JVM listens on `:3003` and is reached through two
+  netcup hosts, P1 (`x.zw3rkpool.com`) and P2 (`y.zw3rkpool.com`), by reverse ssh tunnels to
+  `darwin-2:3003` (`~/bean/leios-netcup-tunnel.sh`). Fly is retired for Leios (the relay code
+  there is W42-only). The Hetzner relay-4 serves preview and preprod only.
+- Each pool registers a DISTINCT relay port, because ledger-peer promotion is about one per 3 h
+  per address per node: BEAN1..BEAN10 on `3003..3012`, JAVA0..JAVA9 on `3013..3022`, host
+  `x.zw3rkpool.com`/`y.zw3rkpool.com`. P1 and P2 redirect `tcp 3004-3022` to `:3003` through the
+  runtime nft table `inet zw3rk-relay-ports` (prerouting). It is NOT persistent: after a netcup
+  reboot, re-create it until it is in the NixOS config.
+- The supervisor passes NO `--relay` (the retired Fly address is dropped) and sets
+  `-Djava.net.preferIPv4Stack=true`. Do not re-add `--relay`: it is a comma list and not repeatable.
+- Verify reachability with `cardano-cli ping` from darwin-5 against both hosts (v4 and v6). A
+  successful V17 handshake proves the responder and tunnels; it does not prove anyone pulls from us.
+  The ping reports PeerSharing `Disabled` because that is the probe's own proposal.
+
+#### darwin-5 local-root probe (orphan storms)
+
+When our blocks are forged but not adopted, ask the Haskell reference node directly instead of
+reasoning about diffusion. Point darwin-5 at darwin-2 as a local root with
+`topology-d2probe.json` (kept in darwin-5's config dir), restart the node, and read its log:
+`HardForkEnvelopeErrWrongEra` means we forged the wrong era; `AddedToCurrentChain` with our hash
+means adoption. 0 lines of `is pulling our chain` on our side means nobody dials us. A block that
+appears only on darwin-2 and never in darwin-5's chain is an orphan; compare tip hash at equal
+slot.
+
+#### ssh to darwin-2 when the agent fails
+
+The ssh agent sometimes answers "communication with agent failed" (id_rsa is not authorised on
+darwin-2; a locked laptop screen also refuses new logins). Use the key files and no agent:
+
+```bash
+ssh -o BatchMode=yes -o IdentityAgent=none -i ~/.ssh/id_ed25519 \
+    -o ProxyCommand='ssh -o BatchMode=yes -i ~/.ssh/id_rsa -W %h:%p aarch64-darwin-1.lan' \
+    <user>@aarch64-darwin-2.lan
+```
+
+Plain `-J` can time out in the banner exchange. Always wrap in `timeout`.
+
+#### W49 BLS seating: key registered in epoch R seats from R+3
+
+SNAP runs before POOLUPDATE at the boundary, the stamp is `succ e`, and the committee reads the
+set snapshot. A key registered in epoch R is therefore keyless in epochs R+1 and R+2 and keyed
+from R+3. All 20 pools registered W49 BLS keys in epoch 9, so they were KEYLESS in epoch 11 (84
+seats, tau 3/4, a correct log line) and seat in epoch 12. A same-key relay re-registration keeps
+the stamp; a changed key does not. The warning text still says "two boundaries" (it is three).
+Check at an epoch start: `KEYLESS` lines in the producer log, then own votes in certificates.
+
+#### Respin checklist (W49 lessons)
+
+1. Verify the LIVE config against the repo before preparing anything: fetch the book's
+   `environments-pre/leios` and compare `systemStart`, shelley/dijkstra hashes, first era and
+   `MinNodeVersion`. Do not trust the release note or `testnet/config`. Re-check on any upstream
+   tag move (`rc-2026w49` moved once).
+2. Start a keyless follower (darwin-3) on the live config to tip and compare stake distribution and
+   UTxO with darwin-5 BEFORE respinning the producer.
+3. Respin darwin-2: stop pool-guard, auto-delegate, supervisor and the Leios JVM by exact PID; move
+   `db/leios` aside as `leios-abandoned-<gen>-<UTC>` (the pruner and disk guard skip that name);
+   deploy the bundle; fresh sync; check `leios wire: W49`.
+4. Registration order: Conway-era registration without BLS first, then the W49 BLS re-registration
+   via `bean-wallet pool-registration-transaction` once the chain is Dijkstra. Read-back of
+   Dijkstra pool state is unavailable: verify with `cardano-cli debug transaction view` on darwin-5.
+5. After the governance HF, confirm darwin-5 reports `AddedToCurrentChain` for our hashes, with 0
+   `WrongEra`, before treating the producer as healthy.
+6. Do not restart darwin-2 in a leader slot. Deploy in a leader gap.
+
+### Previous respin, 2026-10-18 (W42)
 
 Source: iohk-nix `d68984be9f18e8a17afed32adf43a0e7cf7ecd70`, `cardano-lib/leios/`. The files are
 taken as published. `book.play` `environments-pre/leios` still serves the abandoned 2026-09-07 set.
