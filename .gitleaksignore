@@ -58,3 +58,4 @@ node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:
 node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:85
 node-app/src/test/resources/genesis/musashi-w49/pool-state.json:generic-api-key:122
 node-app/src/test/resources/genesis/musashi-w49/shelley-genesis-live-20261204.json:generic-api-key:21
+ledger-conway/src/test/resources/genesis-real/leios-164-w49-shelley-genesis-live-20261204.json:generic-api-key:21
