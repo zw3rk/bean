@@ -76,6 +76,10 @@ final class RealNetworkGenesisSeedTest {
     // parameters). Only the two digests move; the totals above are unchanged. Real-vector
     // coverage is EnactedPlutusParametersTest (preview named map, 166 params); the flat-vector
     // form and the fail-closed gates are pinned by AlonzoGenesisCostModelsSeedTest.
+    // W49: the genesis snapshot now freezes its own pool set (poolVrfs), as upstream's
+    // resetStakeDistribution does, so the checkpoint of a genesis that names pools carries it.
+    // Only leios-164 (the one network here with genesis pools) moves, and only its two digests;
+    // reserves, outputs and totals are unchanged.
     // network, alonzo file, networkId, magic, transitionEpoch, beforeEpochSlots,
     // afterEpochSlots, expected
     "mainnet, mainnet, 1, 764824073, 208, 21600, 432000,"
@@ -92,8 +96,8 @@ final class RealNetworkGenesisSeedTest {
         + " provider=2b65ab9709c4c7cb76a7456d4a9339046d0fb257cb2b30f11ad84e0f0ebe8120",
     "leios-164, preview, 0, 164, 0, 21600, 21600,"
         + " reserves=14999999100000000 treasury=0 outputs=2 lovelace=30000000900000000"
-        + " seed=69d14b56caffcd2dce6a9ad95be667fb756570603bbed17b33f7d11f1604c902"
-        + " provider=df8bed7f870259ce482bf91f75147cd0b9b67e8d892e19670e40d86891f34756",
+        + " seed=8672a0445be2737f233e1b2eeb4150df0eff4299afcfd71b2dc9b783c981815a"
+        + " provider=c7e83221fac6a5a348cee1dbef72a938a16e554b05866ff9d569758cdfdb9b85",
   })
   void theRealGenesisFilesSeedAsBefore(
       String network,
