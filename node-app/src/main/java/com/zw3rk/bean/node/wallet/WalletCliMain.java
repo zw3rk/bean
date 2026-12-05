@@ -54,14 +54,21 @@ import java.util.Optional;
  *       [--metadata-url URL --metadata-hash HEX32] [--bls-skey-file FILE] --out-file FILE
  *   bean-wallet stake-registration --stake-verification-key-file FILE --deposit LOVELACE --out-file FILE
  *   bean-wallet stake-delegation --stake-verification-key-file FILE --pool-id HEX --out-file FILE
+ *   bean-wallet pool-registration-transaction --pool-cert-file FILE --tx-in TXID#IX=LOVELACE ...
+ *       --funding-addr ADDR --min-fee-a N --min-fee-b N --ttl SLOT --payment-skey FILE
+ *       --cold-skey FILE (--owner-skey FILE ... | --no-owner-witnesses) --out-file FILE
  *   bean-wallet verify --cert-file FILE
  * </pre>
  *
+ * <p>Global flags, accepted anywhere: {@code --dijkstra-genesis FILE} or {@code --prototype
+ * w49|w42} arm the Leios generation (the stock {@code main} otherwise runs as a NONE network).
+ *
  * <p><b>What this builds.</b> Certificates — the parts of a transaction whose bytes are fixed by
  * the CDDL and whose BLS proof of possession only this operator's BLS key can generate. It does
- * <b>not</b> build or sign the surrounding transaction: that needs a funded input, a fee, a change
- * address and the pool's <em>cold signing key</em>, none of which this repository has a path for
- * (see {@link LeiosKeyRegistrationMain} for the same boundary). Splice the printed certificate into
+ * <b>not</b> build or sign the surrounding transaction: those verbs print a certificate only (see
+ * {@link LeiosKeyRegistrationMain} for the same boundary). {@code pool-registration-transaction}
+ * is the separate step that wraps a finished certificate into a signed Dijkstra transaction from
+ * explicit inputs and signing-key files ({@link PoolRegistrationTransactionVerb}). Splice the printed certificate into
  * a transaction whose witness set signs with the cold key.
  *
  * <p><b>Which generation.</b> The BLS key encoding is the network's: {@code [bstr96, bstr48]} below
@@ -102,6 +109,10 @@ public final class WalletCliMain {
       return usage(err, "a subcommand is required");
     }
     try {
+      args = armGeneration(args);
+      if (args.length == 0) {
+        return usage(err, "a subcommand is required");
+      }
       return switch (args[0]) {
         case "bls-registration-certificate" ->
             blsRegistrationCertificate(List.of(args).subList(1, args.length), out, err);
@@ -110,12 +121,55 @@ public final class WalletCliMain {
         case "stake-registration" ->
             stakeRegistration(List.of(args).subList(1, args.length), out, err);
         case "stake-delegation" -> stakeDelegation(List.of(args).subList(1, args.length), out, err);
+        case "pool-registration-transaction" ->
+            PoolRegistrationTransactionVerb.run(List.of(args).subList(1, args.length), out, err);
         case "verify" -> verify(List.of(args).subList(1, args.length), out, err);
         default -> usage(err, "unknown subcommand: " + args[0]);
       };
     } catch (FlagSyntaxException badFlag) {
       return usage(err, badFlag.getMessage());
+    } catch (IllegalStateException conflictingGeneration) {
+      // LeiosPrototype.arm refuses to re-arm a different generation: report, do not trace.
+      err.println("error: " + conflictingGeneration.getMessage());
+      return 2;
     }
+  }
+
+  /**
+   * Arm the Leios generation from the global flags and return the remaining arguments. The stock
+   * {@code main} never armed one, so {@code pool-registration} / {@code
+   * bls-registration-certificate} / {@code verify} answered as a NONE network ("arm W49 first").
+   * {@code --dijkstra-genesis FILE} arms what the network's own genesis declares; {@code
+   * --prototype w49|w42} arms it by name. Both are optional: an already armed process (a test, an
+   * embedding node) is left as it is, and a conflicting request is refused by {@code arm}.
+   */
+  private static String[] armGeneration(String[] args) throws IOException {
+    List<String> rest = new ArrayList<>();
+    for (int i = 0; i < args.length; i++) {
+      switch (args[i]) {
+        case "--dijkstra-genesis" -> {
+          if (++i >= args.length) {
+            throw new FlagSyntaxException("--dijkstra-genesis needs a file");
+          }
+          LeiosPrototype.arm(
+              com.zw3rk.bean.node.genesis.DijkstraGenesis.parse(
+                      Files.readString(Path.of(args[i]), StandardCharsets.UTF_8))
+                  .prototype());
+        }
+        case "--prototype" -> {
+          if (++i >= args.length) {
+            throw new FlagSyntaxException("--prototype needs w49 or w42");
+          }
+          switch (args[i].toLowerCase(Locale.ROOT)) {
+            case "w49" -> LeiosPrototype.arm(LeiosPrototype.W49);
+            case "w42" -> LeiosPrototype.arm(LeiosPrototype.W42);
+            default -> throw new FlagSyntaxException("--prototype needs w49 or w42");
+          }
+        }
+        default -> rest.add(args[i]);
+      }
+    }
+    return rest.toArray(new String[0]);
   }
 
   // ---- bls-registration-certificate ---------------------------------------------------
@@ -836,7 +890,8 @@ public final class WalletCliMain {
     err.println("error: " + problem);
     err.println(
         "usage: bean-wallet <bls-registration-certificate|pool-registration|"
-            + "stake-registration|stake-delegation|verify> [flags]");
+            + "stake-registration|stake-delegation|pool-registration-transaction|verify> [flags]"
+            + " (global: --dijkstra-genesis FILE | --prototype w49|w42)");
     return 2;
   }
 
