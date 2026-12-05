@@ -1256,6 +1256,23 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Whether the transaction being judged is phase-2 valid; the default, and every non-block path.
+   * See {@link #setPhase2Valid}.
+   */
+  private boolean phase2Valid = true;
+
+  /**
+   * Declare the phase-2 outcome of the (top-level) transaction this validator judges. From {@link
+   * LeiosPrototype#W49} a phase-2-invalid transaction needs no pool owner's signature at any level
+   * ({@code validateDijkstraNeededWitnesses}, cardano-ledger {@code 7e72138b} {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:512-527}, also used by SubUtxow:
+   * the sub-levels take the top level's flag). Earlier generations and Conway ignore it.
+   */
+  public void setPhase2Valid(boolean phase2Valid) {
+    this.phase2Valid = phase2Valid;
+  }
+
+  /**
    * Whether the owners of {@code registration} must sign its transaction.
    *
    * <p>From {@link LeiosPrototype#W49} (cardano-ledger {@code 7e72138b}) they need not when the
@@ -1267,7 +1284,13 @@ public final class LedgerValidator implements AdmissionRules {
    * CertState} the answer stays "required".
    */
   private boolean poolOwnersWitnessRequired(Cert.PoolRegister registration) {
-    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49) || certState == null) {
+    if (!withdrawalPrototype.atLeast(LeiosPrototype.W49)) {
+      return true;
+    }
+    if (!phase2Valid) {
+      return false; // validateDijkstraNeededWitnesses: Phase2Invalid -> const False
+    }
+    if (certState == null) {
       return true;
     }
     return certState.poolOwnersWitnessRequired(registration);
@@ -2215,6 +2238,16 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
+    boolean priorPhase2Valid = phase2Valid;
+    phase2Valid = blockTx.valid();
+    try {
+      applyBlockTransaction0(blockTx, slot);
+    } finally {
+      phase2Valid = priorPhase2Valid;
+    }
+  }
+
+  private void applyBlockTransaction0(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
     recordValidationSlot(slot);
     Transaction tx = blockTx.tx();
     // Redeemer-container rules are applied by the era decoder that parsed the witness bytes.

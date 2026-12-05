@@ -145,6 +145,10 @@ final class Regression_w49_pool_owners_need_not_sign_a_bls_only_reregistration {
   }
 
   private static void validate(CertState certs) {
+    validate(certs, true);
+  }
+
+  private static void validate(CertState certs, boolean phase2Valid) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(
         new Transaction.Input(HEX.parseHex(SPENT_TX), 0),
@@ -152,7 +156,7 @@ final class Regression_w49_pool_owners_need_not_sign_a_bls_only_reregistration {
     DijkstraLedgerValidator validator =
         new DijkstraLedgerValidator(input -> Optional.ofNullable(utxo.get(input)));
     validator.setCertState(certs);
-    validator.validate(realTx());
+    validator.validate(realTx(), 201_226L, phase2Valid);
   }
 
   private static PoolParameters withCost(PoolParameters p, long cost) {
@@ -212,5 +216,23 @@ final class Regression_w49_pool_owners_need_not_sign_a_bls_only_reregistration {
   @Test
   void aPoolWhoseParametersAreNotTrackedStillNeedsTheOwner() {
     assertOwnerMissing(state(Map.of(POOL, PoolParamsFingerprint.UNKNOWN), Map.of()));
+  }
+
+  // ---- a phase-2-invalid transaction needs no owner (Utxow.hs:512-527, Phase2Invalid -> const
+  // False)
+
+  /** Any owner-signature gap is forgiven on the invalid arm, whatever the pool state. */
+  @Test
+  void aPhase2InvalidTransactionNeedsNoPoolOwner() {
+    assertDoesNotThrow(() -> validate(state(Map.of(), Map.of()), false), "a new pool");
+    StakeDelegationCerts.PoolRegistration original = originalRegistration();
+    String other = fingerprint(withCost(original.params(), 1L), original);
+    assertDoesNotThrow(() -> validate(state(Map.of(POOL, other), Map.of()), false), "changed");
+  }
+
+  /** The same state on the valid arm still needs the owner (the rule is not switched off). */
+  @Test
+  void theSameStateOnTheValidArmStillNeedsTheOwner() {
+    assertOwnerMissing(state(Map.of(), Map.of()));
   }
 }

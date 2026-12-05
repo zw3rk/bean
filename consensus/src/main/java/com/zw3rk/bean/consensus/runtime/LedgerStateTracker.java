@@ -2366,10 +2366,9 @@ public final class LedgerStateTracker
     // registered contributes neither; a keyless pool contributes no BLS entry.
     java.util.Map<String, String> poolActiveBls = new java.util.LinkedHashMap<>();
     java.util.Map<String, String> poolFutureBls = new java.util.LinkedHashMap<>();
-    // Dijkstra pool-owner witness rule (poolOwnersWitnessRequired): each requested pool's ACTIVE
-    // and
-    // pending parameters, as comparable fingerprints, so the witness check of a re-registration
-    // meets the state it will actually see.
+    // Dijkstra pool-owner witness rule (poolOwnersWitnessRequired): the active and pending
+    // parameters of each requested pool, as comparable fingerprints, so the witness check of a
+    // re-registration meets the state it will actually see.
     java.util.Map<String, String> poolActiveParams = new java.util.LinkedHashMap<>();
     java.util.Map<String, String> poolFutureParams = new java.util.LinkedHashMap<>();
     java.util.HexFormat hex = java.util.HexFormat.of();
