@@ -61,3 +61,7 @@ lode/runbooks/.jupyter/
 notebooks/*.nb/executed.*
 notebooks/__pycache__/
 scripts/__pycache__/
+
+# runtime forge/adoption captures written by tests or local runs (never commit captures)
+/node-app/forge-*.csv
+/node-app/led-slot-outcomes-*.csv

@@ -1,2 +1,0 @@
-build_start_ts,build_finish_ts,build_ms,schedule_epoch,from_slot,to_slot,pool_count,nonzero_sigma_pool_count,vrf_proves_attempted,leader_slots_found,build_result
-2026-12-05T15:24:05Z,2026-12-05T15:24:05Z,41,0,0,600,1,1,600,27,installed

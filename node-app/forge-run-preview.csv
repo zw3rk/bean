@@ -1,3 +1,0 @@
-ts_iso,network,bundle_sha,git_sha,protocol_major,resolved_era,leios_wire,leios_produce,forge_dijkstra,forge_veto_mode,pool_count,listen_port,peer_mode,peer_rank,follow_pipeline_depth,jvm_xmx,cmdline_hash
-2026-12-05T15:21:46Z,preview,unknown,7b06c88f90f6,10,Conway,none,false,false,off,1,0,multi-peer,adoption,16,2g,9a8c5d9ee599
-2026-12-05T15:21:47Z,preview,unknown,7b06c88f90f6,10,Conway,none,false,false,off,1,0,multi-peer,adoption,16,2g,9a8c5d9ee599
